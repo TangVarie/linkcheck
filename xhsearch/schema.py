@@ -388,8 +388,9 @@ def _maintenance_missing(meta) -> list[MissingColumn]:
 #     评论配图 / 随贴评论配图（安深、百健士、Hatherine、sportsix、途鸽用后一个）。
 #     两个都认（`aliases`），**不让人改名**——truth-vault 的夜里同步按各表自己的
 #     列名映射，改了名那边就对不上了；
-#   * 笔记状态（10/11）、父记录（9/11）不是每张都有；已删除评论留底（1）、发布截图（3）、
-#     找人备注、作者、评论的素人编号（0）线上基本没有。这几列只留在新建表的模板里
+#   * 笔记状态 10/11 张有，负责人定算标准（2026-12-01；西屋一期缺它，会被报出来）；
+#   * 父记录（9/11）负责人定不算；已删除评论留底（1）、发布截图（3）、找人备注、作者、
+#     评论的素人编号（0）线上基本没有。这几列只留在新建表的模板里
 #     （TEMPLATE_ONLY_COLUMNS）：体检不查、补齐不建。
 #
 # 定义只有这一份：建表模板（provision.FULL_LAYOUT）按名字引用这里。
@@ -427,6 +428,8 @@ class BusinessColumn:
 # 每张表都该有的：体检查、补齐建（缺了建的是第一个名字，西屋那套）。
 BUSINESS_COLUMNS: tuple = (
     BusinessColumn("素人编号", TEXT),
+    BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
+                                      "已投流，等回收数据", "待回复", "待删除竞品评论")),
     BusinessColumn("方向", SINGLE, ("流量贴", "产品贴")),
     BusinessColumn("内容配图", ATTACHMENT, aliases=("笔记配图",)),
     BusinessColumn("文案", TEXT, aliases=("笔记内容",)),
@@ -439,8 +442,6 @@ BUSINESS_COLUMNS: tuple = (
 # 只在西屋模板里有、线上不是每张表都有的：新建表照建，体检不查、补齐不建（见上）。
 TEMPLATE_ONLY_COLUMNS: tuple = (
     BusinessColumn("已删除评论留底", ATTACHMENT),
-    BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
-                                      "已投流，等回收数据", "待回复", "待删除竞品评论")),
     BusinessColumn("找人备注", TEXT),
     BusinessColumn("评论的素人编号", TEXT),
     BusinessColumn("发布截图", ATTACHMENT),

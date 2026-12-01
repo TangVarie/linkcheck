@@ -80,10 +80,18 @@ class TestBusinessColumnsAreStandard(unittest.TestCase):
 
     def test_choice_columns_come_with_their_options(self):
         """新建的列没有存量数据，带着选项一次建完是纯追加。"""
-        meta = full_meta(self.settings, drop=("方向",))
+        meta = full_meta(self.settings, drop=("笔记状态", "方向"))
         bodies = {c.name: c.body() for c in schema.diff(self.settings, meta).missing_columns}
         self.assertEqual([o["name"] for o in bodies["方向"]["property"]["options"]],
                          ["流量贴", "产品贴"])
+        self.assertIn("重点关注⭐️",
+                      [o["name"] for o in bodies["笔记状态"]["property"]["options"]])
+
+    def test_note_status_counts_and_parent_record_does_not(self):
+        """负责人定的（2026-12-01）：笔记状态算标准（11 张里 10 张有），父记录不算。"""
+        self.assertIn("笔记状态", schema.BUSINESS_NAMES)
+        self.assertNotIn("父记录", schema.BUSINESS_NAMES)
+        self.assertIn("父记录", [c.name for c in schema.TEMPLATE_ONLY_COLUMNS])
 
     def test_the_other_naming_family_counts_as_present(self):
         """线上两套叫法并存（truth-vault 映射，2026-12-01）：安深、百健士、Hatherine、
