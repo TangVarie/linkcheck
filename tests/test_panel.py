@@ -427,7 +427,7 @@ class TestCollect(unittest.TestCase):
                                  settings_for=lambda t: tuned if t == "tblT" else settings)
         custom, default = overview.projects
         self.assertEqual(custom.refresh_text,
-                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 24 小时 · 满 30 天归档")
+                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 24 小时 · 满 30 天不再自动查")
         self.assertEqual((custom.refresh_custom, default.refresh_custom), (True, False))
         card = panel_view._project_card(custom, 8)
         self.assertIn("8 天起每 24 小时", card)
@@ -2574,8 +2574,8 @@ class TestTodosAreSplitByProject(unittest.TestCase):
             r"<button type=button role=tab (?:id='tab-p\d+' )?class='tab( on)?' "
             r"aria-selected=(true|false) "
             r"data-tab='(p\d+)' data-project='([^']*)' aria-controls='todos-\3'>"
-            r"<span class=tab-name>\4</span><span class=tab-count>"
-            r"<span class='(cnt[^']*)'>(\d+)</span> 行要管</span>", page)
+            r"<span class=tab-name>\4</span><span class=tab-count[^>]*>"
+            r"<span class='(cnt[^']*)'>(\d+)</span> 行还没处理完", page)
 
     def _panels(self, page):
         return re.findall(
@@ -2651,7 +2651,8 @@ class TestTodosAreSplitByProject(unittest.TestCase):
 
     def test_the_lede_explains_the_tabs(self):
         page = self._page([self._snap("甲", "ta", [["有负面"]])])
-        self.assertIn("每个项目一个标签", page)
+        self.assertIn("左边的数字是这个项目还没处理完的行数", page)
+        self.assertIn("不再自动查不等于处理完了", page)
         self.assertIn("aria-label='按项目分开看'", page)
 
 
@@ -3073,8 +3074,8 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         page = self._page(self._two_projects())
         tugo, xiwu = self._panel(page, "途鸽"), self._panel(page, "西屋")
         self.assertIn("<details class=fold>", tugo)
-        self.assertIn("还有 <b class=foldN>2</b> 行已归档的老帖也有异常", tugo)
-        self.assertIn("还有 <b class=foldN>1</b> 行已归档的老帖也有异常", xiwu)
+        self.assertIn("还有 <b class=foldN>2</b> 行老帖也有异常（不再自动查）", tugo)
+        self.assertIn("还有 <b class=foldN>1</b> 行老帖也有异常（不再自动查）", xiwu)
         self.assertNotIn("帖子b1", tugo, "别的项目的老帖不摊在这一页")
         self.assertNotIn("帖子a1", xiwu)
         self.assertNotIn("id=s-side", page, "不再有一个汇总所有项目的区")
@@ -3088,16 +3089,18 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertIn("风控中 1", summary_line, "条上就写着各是什么问题")
         self.assertIn("有负面 1", summary_line)
         self.assertIn("点开看", summary_line)
-        self.assertIn("绕过归档线", tugo)
+        self.assertIn("绕过「不再自动查」这条线", tugo)
+        self.assertIn("还没处理", tugo, "不再自动查不等于处理完了，条下要说清")
         self.assertIn("取消巡查", tugo)
 
     def test_a_project_with_only_old_problems_still_gets_a_tab(self):
         page = self._page(self._two_projects())
         tab = re.search(r"data-project='西屋'[^>]*><span class=tab-name>西屋</span>"
-                        r"<span class=tab-count><span class='cnt[^']*'>(\d+)</span> 行要管"
-                        r"<span class=more[^>]*>另 (\d+) 行已归档</span>", page)
-        self.assertIsNotNone(tab, "只有老帖的项目也要有 tab，上面写着另有几行已归档")
-        self.assertEqual(tab.groups(), ("0", "1"))
+                        r"<span class=tab-count[^>]*><span class='cnt[^']*'>(\d+)</span> 行还没处理完"
+                        r"<span class=more[^>]*>其中 (\d+) 行是老帖<span class=nw>（不再自动查）</span></span>", page)
+        self.assertIsNotNone(tab, "只有老帖的项目也要有 tab，上面写着其中几行是老帖")
+        self.assertEqual(tab.groups(), ("1", "1"),
+                         "左边的数连老帖一起算：和进度条后面的待处理 + 正在处理对得上")
         self.assertIn("class=tab-empty", self._panel(page, "西屋"))
         self.assertNotIn("没有需要处理的行", page)
 
@@ -3149,9 +3152,12 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertNotIn("<details class=fold", main, "24 小时内查过的不进折叠区")
         rows = dict(re.findall(r"<tr data-rec='(\w+)'.*?<input type=checkbox class='?([^ >']+(?: solo)?)", main))
         self.assertEqual(rows, {"n": "todoPick", "old": "todoPick solo", "ad": "todoPick solo"})
-        self.assertIn(">已归档</span>", main)
+        self.assertIn(">老帖·不自动查</span>", main)
         self.assertIn(">未巡查</span>", main)
-        self.assertIn(">3</span> 行要管</span>", page, "tab 上的数把它们算进去")
+        self.assertIn(">3</span> 行还没处理完", page, "tab 上的数把它们算进去")
+        self.assertIn(">其中 1 行是老帖<span class=nw>", page,
+                      "最近查过、回到主列表的老帖也是老帖（Codex 在 #100 上指出只数了折叠区）")
+        self.assertIn("data-old=1", main, "主列表里的老帖行带标记，脚本数得到")
 
     def test_select_all_skips_solo_rows_in_the_script(self):
         script = panel_view._SCRIPT

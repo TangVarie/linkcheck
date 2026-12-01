@@ -915,10 +915,16 @@ def work_stats(overview: Overview, resolved: dict, settings: Settings) -> list[d
     result = []
     for project in shown.projects:
         counts = {"pending": 0, "processing": 0, "resolved": 0}
+        old = 0
         for todo in (*project.todos, *project.adhoc_todos):
             counts[todo.work_state] += 1
+            # 还没处理完的里面有几行是不再自动查的老帖——主列表里最近 24 小时查过的
+            # 那几行和底下折叠区的一起算（面板那一行写「其中 N 行是老帖」）。
+            if todo.archived and todo.work_state != "resolved":
+                old += 1
         counts["resolved"] = sum(t.table_id == project.table_id for t in shown.resolved)
         result.append({"table_id": project.table_id, "label": project.label, **counts,
+                       "old": old,
                        "latest_checked_ms": project.latest_checked_ms,
                        "error": project.error})
     return result
@@ -951,7 +957,7 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                 "window_negative_comments_lower_bound": False,
                 "window_negative_comments_estimated": True,
                 "window_post_states": dict.fromkeys(states), "window_comment_states": dict.fromkeys(states),
-                "scope": "在管帖子（含归档）及最近24小时临时检查帖子",
+                "scope": "在管帖子（含不再自动查的老帖）及最近24小时临时检查帖子",
                 "error": project.error}
         if not available:
             out.append(item)
@@ -1138,7 +1144,7 @@ def describe_forecast(before: "rows_mod.Forecast", after: "rows_mod.Forecast") -
     def money(f) -> str:
         return f"¥{f.yuan:.2f}（约 ¥{f.per_day:.2f}/天，刷 {f.refreshes} 次）"
 
-    head = (f"按现在在管、还没归档的 {after.rows} 篇帖子算，未来 {days} 天："
+    head = (f"按现在还在自动查的 {after.rows} 篇帖子算，未来 {days} 天："
             if after.rows else f"按现在在管的帖子算，未来 {days} 天：")
     if abs(after.yuan - before.yuan) < 0.005 and after.refreshes == before.refreshes:
         text = f"{head}{money(after)}，和现在一样"

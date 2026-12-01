@@ -148,20 +148,40 @@ class TestPanelDailyUI(unittest.TestCase):
 
     def test_each_project_is_a_row_with_progress_not_a_bare_number_tab(self):
         """以前是一排横着的标签，上面只有「2 +1」「14 +26」，不解释看不懂。现在一行一个
-        项目：要管几行、另几行已归档写成字；进度条、三个数、最近检查时间由脚本按
+        项目：还没处理完几行（其中几行是老帖）写成字；进度条、三个数、最近检查时间由脚本按
         work_stats 填（2026-11-11）。"""
         page = self.page()
         tab = page[page.index("<button type=button role=tab"):]
         tab = tab[:tab.index("</button>")]
         self.assertIn("<span class=tab-name>途鸽</span>", tab)
-        self.assertIn("行要管", tab)
+        self.assertIn("行还没处理完", tab)
         for part in ("class=pbar", "class=p-pending", "class=p-processing", "class=p-resolved",
                      "class=tab-states", "class=tab-latest"):
             self.assertIn(part, tab)
         script = panel_view._SCRIPT
         self.assertIn("function renderProjectRows(){", script)
         self.assertIn('"最近检查 " + chinaTime(latest, true)', script)
-        self.assertIn('more.textContent = "另 " + old + " 行已归档"', script)
+        self.assertIn('"其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"', script)
+        self.assertIn("cnt.textContent = sum.pending + sum.processing", script,
+                      "左边的数按 work_stats 校成待处理 + 正在处理，和右边三个数同一份")
+        recount = script[script.index("function recount(){"):script.index("function projectStats(")]
+        self.assertIn("projectStats(tab.dataset.project)", recount,
+                      "重数时有 work_stats 就用它：页面最多画 500 行，不能拿画出来的行数盖掉整张表的数"
+                      "（Codex 在 #100 上指出）")
+
+    def test_work_stats_count_open_old_posts_in_both_places(self):
+        from tests.test_panel_workflow import todo
+        rows = [todo("a"), todo("b", archived=True), todo("c", archived=True, recent=True)]
+        source = summary.Overview(projects=[summary.ProjectSnapshot(
+            label="项目甲", app_token="baseA", table_id="tblA", todos=rows)])
+        stats = summary.work_stats(source, {}, panel.Settings())
+        self.assertEqual((stats[0]["pending"], stats[0]["old"]), (3, 2))
+
+    def test_the_project_card_keeps_the_total_label(self):
+        """「在管」那个数本来就含老帖，不能写成「自动查」（Codex 在 #100 上指出）。"""
+        page = self.page()
+        self.assertNotIn("自动查 / 老帖不再查", page)
+        self.assertIn("<span class=lbl>在管</span><span>0 行，其中老帖 0 行（不再自动查）</span>", page)
 
     def test_work_stats_carry_the_latest_check_per_project(self):
         from tests.test_panel_workflow import overview, todo

@@ -1644,7 +1644,7 @@ class TestWholeDayTiers(unittest.TestCase):
         """项目卡和改参数回执上的那一句，档位界线和表单「发布 0–2 天 / 3–7 天 /
         8 天起」一致，和 interval_hours_for_age 的整天口径一致。"""
         self.assertEqual(self.refresh.describe(),
-                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 72 小时 · 满 30 天归档")
+                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 72 小时 · 满 30 天不再自动查")
         self.refresh.tiers = []
         self.assertEqual(self.refresh.describe(), "不自动刷新")
 
