@@ -663,10 +663,11 @@ class TestCheckSeesDisabledEntries(unittest.TestCase):
     def _known(self, *entries):
         projects = panel.Projects.__new__(panel.Projects)
         projects.settings = Settings()
+        projects.config = mock.Mock(allow_option_patch=False, label_column="")
         projects.list = lambda: list(entries)                   # noqa: ARG005
         captured = {}
 
-        def fake_check(_table, _settings, *, label, target, known_tables):
+        def fake_check(_table, _settings, *, label, target, known_tables, **_kw):
             captured["known"] = list(known_tables)
             return None
 
@@ -1875,10 +1876,13 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
         self.assertEqual(status, 200)
         self.actions.create.assert_called_with("甲", template="full")
         self.assertEqual(json.loads(body)["created"]["columns"], 37)
-        self._call("/api/projects/create",
-                   data=json.dumps({"name": "乙", "template": "monitor"}).encode(),
-                   headers=self._login(), method="POST")
-        self.actions.create.assert_called_with("乙", template="monitor")
+        # 只建必备列的模板停用了（表要求统一）：点名要它就是 400，一列都不建。
+        self.actions.create.reset_mock()
+        status, body = self._call("/api/projects/create",
+                                  data=json.dumps({"name": "乙", "template": "monitor"}).encode(),
+                                  headers=self._login(), method="POST")
+        self.assertEqual(status, 400)
+        self.actions.create.assert_not_called()
 
     def test_listing_chats_is_read_only_and_needs_a_session(self):
         self.assertEqual(self._call("/api/chats")[0], 401)
@@ -1967,6 +1971,39 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["manual_steps"][0]["paste"], "指令原文")
         self.assertEqual(payload["failures"], ["「曝光量」没建：它要引用「数据整理」"])
+
+    def test_build_passes_the_choices_through_and_hands_back_what_is_pending(self):
+        """缺「文案」、表里有「正文」：第一次点交回去让人选，选完带着选择再点一次。"""
+        from xhsearch import provision as provision_mod
+        self.actions.build.side_effect = None
+        self.actions.build.return_value = provision_mod.BuildResult(
+            created=["素人编号"], renamed=[("笔记内容", "文案")],
+            pending=[provision_mod.Conflict("作者", "单选", "达人", "单选", can_rename=False,
+                                            why_not="单选 / 多选列改名……")],
+            left_alone=["方向"], waiting=["「曝光量」要引用「数据整理」"])
+        choices = {"文案": {"action": "rename", "from": "笔记内容"}, "方向": {"action": "skip"}}
+        status, body = self._call(
+            "/api/projects/build",
+            data=json.dumps({"app_token": "a", "table_id": "t", "decisions": choices},
+                            ensure_ascii=False).encode(),
+            headers=self._login(), method="POST")
+        self.assertEqual(status, 200)
+        self.actions.build.assert_called_with("a", "t", decisions=choices)
+        payload = json.loads(body)
+        self.assertEqual(payload["renamed"], [{"from": "笔记内容", "to": "文案"}])
+        self.assertEqual(payload["pending"][0]["existing"], "达人")
+        self.assertFalse(payload["pending"][0]["can_rename"])
+        self.assertEqual(payload["left_alone"], ["方向"])
+        self.assertEqual(len(payload["waiting"]), 1)
+
+    def test_build_refuses_choices_it_does_not_understand(self):
+        for bad in ([1], {"文案": "rename"}, {"文案": {"action": "delete"}}):
+            with self.subTest(bad):
+                status, _ = self._call(
+                    "/api/projects/build",
+                    data=json.dumps({"app_token": "a", "table_id": "t", "decisions": bad}).encode(),
+                    headers=self._login(), method="POST")
+                self.assertEqual(status, 400)
 
     def test_a_feishu_error_carries_its_remedy(self):
         """面板要把「怎么修」摆在错误旁边，而不是让人从报错文本里自己找。"""

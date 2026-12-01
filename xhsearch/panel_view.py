@@ -2182,6 +2182,50 @@ _SCRIPT = r"""
     });
     return lines;
   }
+  // 表里有叫法相近的列（缺「文案」、表里有「正文」）：补齐没动它们，交回来让人选。
+  // 默认选「改名」——表要统一，改名数据留在原地；改不了名的默认「先不动」，
+  // 灰掉的那一项写清为什么。另建一列是给「其实不是一回事」留的口子。
+  var cfSeq = 0;
+  // 第一次点补齐时建出来的列，挂 AI 捷径那一步要一直挂在结果里：选完相近的列
+  // 再点「按上面选的处理」会整个换掉结果框，而第二次的回执只带它自己建的列。
+  // 按表记着，直到没有要选的了（那一次的结果里照样带上）。
+  var carriedSteps = {};
+  function mergeSteps(held, fresh){
+    var seen = {}, out = [];
+    (held || []).concat(fresh || []).forEach(function(m){
+      if (seen[m.column]) return; seen[m.column] = true; out.push(m);
+    });
+    return out;
+  }
+  function conflictForm(items, app, tbl){
+    var rows = items.map(function(c){
+      var n = "cf" + (cfSeq++);
+      var rename = c.can_rename
+        ? "<label><input type=radio name='" + n + "' value=rename checked> 把「" + esc(c.existing) + "」改名成「" + esc(c.column) + "」<span class=muted>（数据原地不动）</span></label>"
+        : "<label class=muted><input type=radio name='" + n + "' value=rename disabled> 改名做不了：" + esc(c.why_not) + "</label>";
+      return "<div class=cf data-col='" + attr(c.column) + "' data-from='" + attr(c.existing) + "' style='margin:8px 0'>" +
+        "<div>" + esc(c.describe) + "</div>" +
+        (c.note ? "<div class=muted style='font-size:12px'>" + esc(c.note) + "</div>" : "") +
+        "<div style='margin-left:8px'>" + rename + "<br>" +
+        "<label><input type=radio name='" + n + "' value=create> 另建一列空的「" + esc(c.column) + "」，「" + esc(c.existing) + "」留着不动</label><br>" +
+        "<label><input type=radio name='" + n + "' value=skip" + (c.can_rename ? "" : " checked") + "> 先不动</label></div></div>";
+    }).join("");
+    return "<div class=conflicts style='margin-top:8px'>表里有叫法相近的列，这几列补齐没动。选一下怎么处理：" + rows +
+      "<div class=muted style='font-size:12px;margin-bottom:8px'>改名只改列名：类型、选项、格子里的值都不动。" +
+      "别的地方（下游表、自动化）要是按老名字找这一列，记得跟着改。</div>" +
+      "<button type=button data-act=build data-resolve=1 data-app='" + attr(app) + "' data-tbl='" + attr(tbl) + "'>按上面选的处理</button></div>";
+  }
+  function conflictChoices(box){
+    var out = {};
+    box.querySelectorAll(".cf").forEach(function(row){
+      var picked = row.querySelector("input[type=radio]:checked");
+      if (!picked) return;
+      var choice = {action: picked.value};
+      if (picked.value === "rename") choice.from = row.dataset.from;
+      out[row.dataset.col] = choice;
+    });
+    return out;
+  }
   function thresholdForm(e){
     // 按组画（刷新频率 / 评论扫描 / 热度判定）；老的面板接口没有 params 就按列名平铺。
     var specs = e.params || (e.threshold_columns || []).map(function(c){
@@ -2369,6 +2413,10 @@ _SCRIPT = r"""
       var body = act === "build" ? {app_token: b.dataset.app, table_id: b.dataset.tbl}
                : act === "enable" ? {record_id: b.dataset.rec, enabled: b.dataset.on === "1"}
                : {record_id: b.dataset.rec};
+      if (act === "build" && b.dataset.resolve) {
+        var cbox = b.closest(".conflicts");
+        body.decisions = cbox ? conflictChoices(cbox) : {};
+      }
       // 报错要显示在**出错的那一行旁边**。原来一律写进下面「加一张表」那个框，
       // 清单一长就跑到屏幕外，表现成「点了没反应」。
       var row = b.closest(".proj");
@@ -2380,12 +2428,20 @@ _SCRIPT = r"""
       post(act, body).then(function(j){
         if (act === "build") {
           var built = [esc(j.summary)];
+          if (j.renamed && j.renamed.length) built.push("改了名：\n· " + j.renamed.map(function(r){
+            return "「" + esc(r.from) + "」→「" + esc(r.to) + "」"; }).join("\n· "));
           if (j.failures && j.failures.length) built.push("没成的：\n· " + j.failures.map(esc).join("\n· "));
+          if (j.waiting && j.waiting.length) built.push("这次没建：\n· " + j.waiting.map(esc).join("\n· "));
           if (j.skipped_options && j.skipped_options.length) built.push("这几处要去飞书手工补（补选项会整体覆盖，默认不代劳）：\n· " + j.skipped_options.map(esc).join("\n· "));
-          var steps = manualLines(j.manual_steps);
+          var pending = j.pending || [];
+          var stepItems = mergeSteps(b.dataset.resolve ? carriedSteps[b.dataset.tbl] : [], j.manual_steps);
+          if (pending.length) carriedSteps[b.dataset.tbl] = stepItems;
+          else delete carriedSteps[b.dataset.tbl];
+          var steps = manualLines(stepItems);
           if (steps.length) built.push(steps.join("\n"));
-          // 还有手动步骤没做时不标绿：列建好了，但「数据整理」还不会自己填。
-          tell(built.join("\n\n"), j.ok && !steps.length ? "ok" : "");
+          // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
+          tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
+               j.ok && !steps.length && !pending.length ? "ok" : "");
           // **不重画清单。** 补列不改注册表里的任何一行，而 load() 会整个重画、
           // 把刚写进这一行的结果（连同挂捷径的步骤和要粘的指令）一起冲掉——
           // 人还没看清就没了。按钮放开：没建成的修好了，再点一次就补上。
@@ -2416,6 +2472,8 @@ _SCRIPT = r"""
       if (!c.reachable) { say(esc(c.error), ""); return; }
       lines.push("读到了这张表" + (c.sample_rows === 0 ? "，但一行记录都没读到——多半也是没加协作者" : ""));
       if (c.buildable.length) lines.push("缺 " + c.buildable.length + " 列，面板能建：\n· " + c.buildable.map(esc).join("\n· "));
+      if (c.similar && c.similar.length) lines.push("这几列表里有叫法相近的，入册后点「补齐缺的列」时会先问你改名还是另建：\n· " +
+        c.similar.map(function(x){ return esc(x.describe); }).join("\n· "));
       if (c.manual.length) lines.push("这几条要人去飞书改（改类型会丢数据、补选项会整体覆盖，都不代劳）：\n· " + c.manual.map(esc).join("\n· "));
       if (c.ready) lines.push("配置齐了，可以直接入册。");
       lines.push("<button type=button id=btnAdd>加进清单</button> <span class=muted>加进来默认<b>不启用</b>，体检绿了再点启用</span>");
@@ -2535,13 +2593,10 @@ _SCRIPT = r"""
   if (btnCreate) btnCreate.addEventListener("click", function(){
     var name = document.getElementById("addLabel").value.trim();
     if (!name) { say("先填个项目名", ""); return; }
-    var fullBox = document.getElementById("addFull");
-    var full = !fullBox || fullBox.checked;
-    var what = full ? "按标准业务表的结构建齐（业务列 + 巡查列，四十多列）" : "只建必备的列（巡查列 + 截图读数四列，近三十列）";
-    if (!confirm("新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，" + what + "，建完按配置给人和群开权限。")) return;
+    if (!confirm("新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，按标准业务表的结构建齐（业务列 + 巡查列，五十多列），建完按配置给人和群开权限。")) return;
     btnCreate.disabled = true;
     say("建表中…", "muted");
-    post("create", {name: name, template: full ? "full" : "monitor"}).then(function(j){
+    post("create", {name: name, template: "full"}).then(function(j){
       var c = j.created;
       document.getElementById("addTarget").value = c.target;
       var lines = ["建好了：<a href='" + attr(safeUrl(c.url)) + "' target=_blank rel='noopener noreferrer'>打开它</a>（" + c.columns + " 列）",
@@ -2775,7 +2830,9 @@ _SCRIPT = r"""
       if (what === "build") {
         b.disabled = true; trialSay("在建缺的列…", "muted");
         post("build", {app_token: b.dataset.app, table_id: b.dataset.tbl}).then(function(j){
-          trialSay(esc(j.summary), j.ok ? "ok" : ""); loadTrial();
+          var held = (j.pending || []).length;
+          trialSay(esc(j.summary) + (held ? "\n表里有叫法相近的列，到上面「项目」里点这张表的「补齐缺的列」选怎么处理。" : ""),
+                   j.ok && !held ? "ok" : ""); loadTrial();
         }).catch(function(err){ trialSay(esc(errText(err)), ""); b.disabled = false; });
         return;
       }
@@ -3671,11 +3728,9 @@ def _projects_section(config) -> str:
     <button type=button id=btnCheck>体检一下</button>
   </div>
   <div class=muted>体检不花钱。也可以 <button type=button id=btnCreate>直接新建一张</button>
-    —— 连类型带选项一次建齐，一次飞书都不用点。
-    <label style='white-space:nowrap'><input type=checkbox id=addFull checked>
-    连业务列一起建</label>（素人编号、文案、配图、截图、蓝词、笔记状态……
-    照西屋表的结构和顺序，四十多列；不勾就只建必备的：巡查列 + 截图读数四列，
-    近三十列）。</div>
+    —— 连类型带选项一次建齐，一次飞书都不用点。按标准业务表建：素人编号、文案、
+    配图、截图、蓝词、笔记状态……照西屋表的结构和顺序，五十多列。表要统一，
+    接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>
 </div>"""
