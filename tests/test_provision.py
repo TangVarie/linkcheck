@@ -29,6 +29,13 @@ def full_meta(settings=None, drop=(), retype=None, drop_options=None):
     for name, _hint in schema.MAINTENANCE_COLUMNS:
         if name not in drop:
             meta[name] = {"type": 4, "ui_type": "", "options": []}
+    # 标准业务列和「下次检查时间」同理：表要统一，补齐会建。
+    for column in schema.BUSINESS_COLUMNS:
+        if column.name not in drop:
+            meta[column.name] = {"type": column.type_code, "ui_type": "",
+                                 "options": list(column.options) if column.type_code in (3, 4) else None}
+    if provision.NEXT_CHECK_COLUMN not in drop:
+        meta[provision.NEXT_CHECK_COLUMN] = {"type": 20, "ui_type": "", "options": None}
     for name, code in (retype or {}).items():
         meta[name]["type"] = code
     for name, keep in (drop_options or {}).items():
@@ -276,28 +283,16 @@ def fake_workspace():
 
 
 class TestCreateMonitoredTable(unittest.TestCase):
-    def test_the_monitor_template_builds_every_expected_column_in_one_call(self):
-        settings = Settings()
+    def test_the_minimal_template_is_refused_before_anything_is_built(self):
+        """「只建必备列」停用了（2026-12-01，表要求统一）：它建出来的表缺业务列，
+        一建出来就过不了自己的体检。点名要它要说清为什么不行，而且一列都不建。"""
         workspace = fake_workspace()
-        got = provision.create_monitored_table(workspace, settings, "途鸽三期",
-                                               template="monitor")
-        self.assertEqual(got["target"], "bascnNEW:tblNEW")
-        fields = workspace.create_table.call_args[0][2]
-        # 巡查列 + 「数据整理」+ 投流维护三列一次带上；三个拆数公式要引用
-        # 「数据整理」，建完再补。
-        self.assertEqual(len(fields), len(schema.expected_schema(settings)) + 1
-                         + len(schema.MAINTENANCE_COLUMNS))
-        self.assertIn({"field_name": "数据整理", "type": 1}, fields)
-        self.assertEqual([f["field_name"] for f in fields[-3:]],
-                         ["维护情况", "维护时间", "维护效果"])
-        deferred = [c[0][2]["field_name"] for c in workspace.create_field.call_args_list]
-        self.assertEqual(deferred, ["曝光量", "阅读量", "互动数"])
-        self.assertEqual(got["columns"], len(fields) + len(deferred))
-        traffic = next(f for f in fields
-                       if f["field_name"] == settings.fields.traffic_status)
-        self.assertEqual([o["name"] for o in traffic["property"]["options"]],
-                         settings.tags.machine_written())
-        self.assertEqual(got["skipped_columns"], [])
+        with self.assertRaises(ValueError) as caught:
+            provision.create_monitored_table(workspace, Settings(), "途鸽三期",
+                                             template="monitor")
+        self.assertIn("统一", str(caught.exception))
+        workspace.create_base.assert_not_called()
+        self.assertEqual(provision.TEMPLATES, ("full",))
 
     def test_a_failed_base_creation_raises(self):
         workspace = mock.Mock()
@@ -389,11 +384,10 @@ class TestFullTemplate(unittest.TestCase):
         self.assertEqual(schema.schema_problems(self.settings, meta), [])
         self.assertTrue(schema.diff(self.settings, meta).clean)
 
-    def test_the_minimal_template_builds_them_too(self):
+    def test_the_new_table_builds_them_too(self):
         """自己建的表要过得了自己的体检。"""
         made = provision.create_monitored_table(
-            fake_workspace(), self.settings, "只巡查", template="monitor",
-            log=lambda *a: None)
+            fake_workspace(), self.settings, "甲", log=lambda *a: None)
         for name in ("维护情况", "维护时间", "维护效果"):
             self.assertIn(name, made["built"])
 
@@ -940,18 +934,18 @@ class TestDataColumns(unittest.TestCase):
         就是把人支去找一列不存在的东西。"""
         self.assertEqual(provision.manual_steps(["素人编号", "相关截图"]), [])
 
-    def test_the_monitor_template_has_them_too(self):
-        """这四列每张表都必须有。最小的模板不带的话，建出来的表第一次体检
-        就是红的——自己建的表过不了自己的体检。"""
+    def test_the_new_table_has_them_too(self):
+        """这四列每张表都必须有。不带的话，建出来的表第一次体检就是红的——
+        自己建的表过不了自己的体检。"""
         workspace = fake_workspace()
         made = provision.create_monitored_table(
-            workspace, self.settings, "只巡查", template="monitor",
-            log=lambda *a: None)
+            workspace, self.settings, "甲", log=lambda *a: None)
         for name in readout.NAMES:
             self.assertIn(name, made["built"])
         self.assertEqual([s["column"] for s in made["manual_steps"]], ["数据整理"])
         formulas = {c[0][2]["field_name"]: c[0][2]["property"]["formula_expression"]
-                    for c in workspace.create_field.call_args_list}
+                    for c in workspace.create_field.call_args_list
+                    if "formula_expression" in (c[0][2].get("property") or {})}
         self.assertEqual(formulas, dict(readout.FORMULAS))
 
     def test_a_table_built_from_either_template_passes_its_own_checkup(self):

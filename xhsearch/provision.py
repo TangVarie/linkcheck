@@ -6,6 +6,9 @@
 1. **体检一分钱不花。** 只读字段元数据、只读一行——判定链路一个请求都不发。
 2. **只追加。** 建列是 `POST fields`，这张表已有的列一个都不碰，
    建错了删掉那列就回退干净。**绝不改已有列的类型**（会转换/丢数据）。
+   唯一的例外是**改名**：缺「文案」、表里有一列「正文」，人在页面上明确选了
+   「改名」才改，而且只改名字（类型、选项、格子里的值原样不动，改回去也只是
+   再改一次名）。没人选就一个字不碰（见 build_missing、Conflict）。
 3. **补选项默认不做。** `PUT fields` 对 property 是整体覆盖、飞书按 id 认
    选项，写错一次就是清空全表那一列的值且不可逆。默认只给清单，
    等真机验过（见 docs/待验证清单.md）再由 `PANEL_ALLOW_OPTION_PATCH` 放行。
@@ -27,6 +30,10 @@ from typing import Optional
 from . import feishu, readout, runner, schema, summary
 from .config import Settings
 from .schema import expected_schema
+# 类型码和业务列的定义搬到了 schema（体检也要用）；这里沿用原来的名字，
+# provision.TEXT、provision.BusinessColumn 照旧能用。
+from .schema import (ATTACHMENT, CHECKBOX, DATE, FORMULA, LINK, MULTI,  # noqa: F401
+                     NUMBER, SINGLE, TEXT, BusinessColumn)
 
 # 「应用没被加进这张表」的标准话术。这是接管已有表时唯一必须人做的一步，
 # 也是最容易卡住半天的一步——飞书对它是**静默返回空结果**，不报错。
@@ -53,6 +60,8 @@ class Checkup:
     diff: Optional[schema.SchemaDiff] = None
     sample_rows: Optional[int] = None
     duplicate: str = ""
+    # 缺的列里，表里有叫法相近的（见 Conflict）。补齐时要人先选怎么处理。
+    conflicts: list = field(default_factory=list)
 
     @property
     def ready(self) -> bool:
@@ -62,7 +71,10 @@ class Checkup:
 
     @property
     def buildable(self) -> list:
-        return list(self.diff.missing_columns) if self.diff else []
+        """缺的、补齐直接就建的列。表里有叫法相近的不在这里，在 conflicts 里。"""
+        if self.diff is None:
+            return []
+        return [c for c in self.diff.missing_columns if c.name not in self.diff.similar]
 
     @property
     def manual(self) -> list[str]:
@@ -77,7 +89,8 @@ class Checkup:
 
 def check(table: feishu.Bitable, settings: Settings, *,
           label: str = "", target: str = "",
-          known_tables: Optional[list] = None) -> Checkup:
+          known_tables: Optional[list] = None,
+          allow_select_rename: bool = False, protected=()) -> Checkup:
     """给一张候选表做体检。只读，不花钱。"""
     result = Checkup(label=label, target=target,
                      app_token=table.app_token, table_id=table.table_id)
@@ -101,7 +114,10 @@ def check(table: feishu.Bitable, settings: Settings, *,
         return result
 
     result.reachable = True
-    result.diff = schema.diff(settings, meta)
+    result.diff = plan(settings, meta)
+    result.conflicts = conflicts(result.diff, meta,
+                                 allow_select_rename=allow_select_rename,
+                                 protected=protected)
     try:
         # 读一行确认真读得到记录。字段列表读得到、记录读到 0 行，
         # 也是「没加协作者」的典型症状之一。
@@ -121,6 +137,14 @@ class BuildResult:
     # 建出来了、但还要人在飞书里补一步的列（「数据整理」要挂 AI 捷径），
     # 和新建表的结果同一个形状（见 manual_steps）。
     manual_steps: list = field(default_factory=list)
+    # 表里叫法相近、人选了改名的：[(原来的名字, 标准名)]。
+    renamed: list = field(default_factory=list)
+    # 表里叫法相近、还没选怎么处理的（Conflict）。这几列这次没动。
+    pending: list = field(default_factory=list)
+    # 人选了「先不动」的列。
+    left_alone: list = field(default_factory=list)
+    # 要引用的列还没定下来（在等人选、或人选了先不动），这次没建的。
+    waiting: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -130,6 +154,15 @@ class BuildResult:
         parts = []
         if self.created:
             parts.append(f"建了 {len(self.created)} 列（{'、'.join(self.created)}）")
+        if self.renamed:
+            done = "、".join(f"{old} → {new}" for old, new in self.renamed)
+            parts.append(f"改了 {len(self.renamed)} 列的名（{done}）")
+        if self.pending:
+            parts.append(f"{len(self.pending)} 列表里有叫法相近的，等你选怎么处理（见下）")
+        if self.left_alone:
+            parts.append(f"{len(self.left_alone)} 列按你选的先不动（{'、'.join(self.left_alone)}）")
+        if self.waiting:
+            parts.append(f"{len(self.waiting)} 列等它要引用的列定下来再建")
         if self.options_added:
             done = "；".join(f"{k} +{'、'.join(v)}"
                              for k, v in self.options_added.items())
@@ -141,11 +174,13 @@ class BuildResult:
         # 「没有要做的」要说清**查了哪些列**：以前只说这一句，运营以为表里该有的
         # 都齐了——其实投流维护三列那时根本不在核对范围里（2026-10-26）。
         return "；".join(parts) or (
-            "没有要做的：巡查要用的列、截图读数四列、投流维护三列都已经在表里了")
+            "没有要做的：巡查要用的列、截图读数四列、投流维护三列、标准业务列、"
+            "下次检查时间都已经在表里了")
 
 
 def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
-                  allow_option_patch: bool = False,
+                  meta: Optional[dict] = None, decisions: Optional[dict] = None,
+                  allow_option_patch: bool = False, protected=(),
                   log=print) -> BuildResult:
     """把缺的列建出来。**只追加，绝不改已有列的类型。**
 
@@ -154,31 +189,97 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
 
     `allow_option_patch` 默认关：补选项对已有列是整体覆盖，未经真机验证之前
     只给清单。开之前请照 docs/待验证清单.md 在一张废表上验一次。
+
+    缺的列里表里有叫法相近的（`diff.similar`：缺「文案」、表里有「正文」），
+    **不直接建**——照建表里就成了两列。没在 `decisions` 里说怎么办的，原样放进
+    `pending` 交回去让人选；说了的照办：
+
+        {"文案": {"action": "rename", "from": "正文"}}   把「正文」改名成「文案」
+        {"文案": {"action": "create"}}                    另建一列，「正文」留着
+        {"文案": {"action": "skip"}}                      先不动
+
+    改名只认这次认出来的那一列（`from` 对不上就当没选、再问一次），也只改名：
+    类型、选项、格子里的值都不动（见 feishu.rename_field）。`meta` 是调用方已经
+    读过的字段元数据，给了就不再读一遍。
     """
     result = BuildResult()
     tag = f"{table.app_token[-6:]}/{table.table_id}"
+    decisions = decisions or {}
+    if diff.similar and meta is None:
+        meta = table.fields_meta() or {}
+    found = {c.column: c for c in conflicts(diff, meta, allow_select_rename=allow_option_patch,
+                                            protected=protected)}
 
-    failed: set = set()
+    failed: set = set()        # 这一批建 / 改失败的
+    absent: set = set()        # 这一批没出现在表里的（失败、等人选、先不动）
     for column in diff.missing_columns:
-        blocked = [name for name in column.needs if name in failed]
+        blocked = [name for name in column.needs if name in absent]
         if blocked:
-            # 公式要引用的列这次没建成：硬建只会再收一条看不懂的飞书错误，
-            # 不如直接说清楚卡在哪。先把那一列弄好，再点一次就会补上。
-            failed.add(column.name)
-            result.failures.append(
-                f"「{column.name}」没建：它要引用「{'」「'.join(blocked)}」，"
-                "那一列这次没建成。先把它弄好，再点一次「补齐缺的列」")
+            absent.add(column.name)
+            if any(name in failed for name in blocked):
+                # 公式要引用的列这次没建成：硬建只会再收一条看不懂的飞书错误，
+                # 不如直接说清楚卡在哪。先把那一列弄好，再点一次就会补上。
+                failed.add(column.name)
+                result.failures.append(
+                    f"「{column.name}」没建：它要引用「{'」「'.join(blocked)}」，"
+                    "那一列这次没建成。先把它弄好，再点一次「补齐缺的列」")
+            else:
+                result.waiting.append(
+                    f"「{column.name}」要引用「{'」「'.join(blocked)}」，那一列还没定下来，"
+                    "定了再点一次「补齐缺的列」就会建上")
             continue
+        conflict = found.get(column.name)
+        if conflict is not None:
+            choice = decisions.get(column.name) or {}
+            action = choice.get("action") if isinstance(choice, dict) else None
+            if action == "rename" and choice.get("from") == conflict.existing:
+                if not conflict.can_rename:
+                    failed.add(column.name)
+                    absent.add(column.name)
+                    result.failures.append(
+                        f"没把「{conflict.existing}」改成「{column.name}」：{conflict.why_not}")
+                    continue
+                try:
+                    table.rename_field(conflict.existing, column.name,
+                                       allow_select=allow_option_patch)
+                except Exception as exc:                        # noqa: BLE001
+                    failed.add(column.name)
+                    absent.add(column.name)
+                    result.failures.append(
+                        f"把「{conflict.existing}」改名成「{column.name}」失败：{exc}")
+                    log(f"🧱 [{tag}] 改名失败 {conflict.existing} → {column.name}：{exc}")
+                    continue
+                result.renamed.append((conflict.existing, column.name))
+                log(f"🧱 [{tag}] 改名 {conflict.existing} → {column.name}")
+                continue
+            if action == "skip":
+                absent.add(column.name)
+                result.left_alone.append(column.name)
+                continue
+            if action != "create":
+                absent.add(column.name)
+                result.pending.append(conflict)
+                continue
         try:
-            table.create_field(column.body())
+            if column.name == NEXT_CHECK_COLUMN and column.type_code == FORMULA:
+                # 和新建表走同一条路：id 引用 + 按日期显示（见 create_monitored_table）。
+                as_date = column.formula != '""'
+                shown = table.create_formula_field(
+                    column.name, column.formula,
+                    result_type=feishu.DATE_RESULT if as_date else None)
+                if as_date and not shown:
+                    result.manual_steps.append(_date_format_step(column.name))
+            else:
+                table.create_field(column.body(table_id=table.table_id))
         except Exception as exc:                                # noqa: BLE001
             failed.add(column.name)
+            absent.add(column.name)
             result.failures.append(f"建列「{column.name}」失败：{exc}")
             log(f"🧱 [{tag}] 建列失败 {column.name}：{exc}")
             continue
         result.created.append(column.name)
         log(f"🧱 [{tag}] 建列 {column.describe()}")
-    result.manual_steps = manual_steps(result.created)
+    result.manual_steps = manual_steps(result.created) + result.manual_steps
     for step in result.manual_steps:
         log(f"✋ [{tag}] 「{step['column']}」还要人在飞书里补一步")
 
@@ -200,6 +301,120 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
     return result
 
 
+def _date_format_step(column: str) -> dict:
+    return {"column": column,
+            "step": f"「{column}」现在按数字显示（一串像 46312 的数）："
+                    "点列名 → 编辑字段 → 「格式」选日期，不用动公式",
+            "paste": ""}
+
+
+# ---------- 近似列名：缺「文案」、表里有「正文」 ----------
+
+
+@dataclass
+class Conflict:
+    """缺的一列在表里有叫法相近的另一列。补齐不直接建它，先问人。"""
+
+    column: str               # 标准列名（缺的那一列）
+    type_label: str           # 标准列要的类型
+    existing: str             # 表里叫法相近的那一列
+    existing_type: str        # 那一列现在的类型
+    can_rename: bool = True
+    why_not: str = ""         # 不能改名的原因（can_rename 为假时）
+    note: str = ""            # 能改名，但要提醒一句的
+
+    def describe(self) -> str:
+        return (f"缺「{self.column}」（{self.type_label}），"
+                f"表里有一列「{self.existing}」（{self.existing_type}），看着是同一样东西")
+
+
+def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
+              allow_select_rename: bool = False, protected=()) -> list:
+    """把 `diff.similar` 展开成给人看、给人选的样子。**纯函数。**
+
+    改不改得了名在这里就判好，页面上直接把「改名」那个选项灰掉、说清楚为什么：
+
+    * 面板「哪一条」按 PANEL_LABEL_COLUMN 指名读的那一列（`protected`），改了名
+      那一栏就空了；
+    * 机器要读写的列，改过来的那一列类型得对，不然改了名机器还是读不到；
+    * 单选 / 多选列改名要把带 id 的选项原样发回去，和补选项是同一个没在真表上
+      验过的问题，跟着同一个开关（PANEL_ALLOW_OPTION_PATCH）；
+    * 关联 / 引用列不碰。
+    """
+    meta = meta or {}
+    protected = {p for p in (protected or ()) if p}
+    by_name = {c.name: c for c in diff.missing_columns}
+    out = []
+    for name, existing in diff.similar.items():
+        column = by_name.get(name)
+        info = meta.get(existing)
+        if column is None or info is None:
+            continue
+        code = info.get("type")
+        found = Conflict(column=name, type_label=column.type_label, existing=existing,
+                         existing_type=schema.type_name(code))
+        if existing in protected:
+            found.can_rename = False
+            found.why_not = (f"面板「哪一条」那一栏按 PANEL_LABEL_COLUMN 读的就是「{existing}」，"
+                             "改了名那一栏会空掉——要改名先把 PANEL_LABEL_COLUMN 一起改")
+        elif column.accepts and code not in column.accepts:
+            found.can_rename = False
+            found.why_not = (f"「{existing}」是「{found.existing_type}」，这一列要「{column.type_label}」，"
+                             "改了名机器也读不到、写不进。改类型会动已有的数据，面板不代劳")
+        elif code in feishu.Bitable.RENAME_REFUSED_TYPES:
+            found.can_rename = False
+            found.why_not = "关联 / 引用列改名要动它指向别的表的配置，面板不碰——在飞书里点列名直接改"
+        elif code in feishu.Bitable.RENAME_GATED_TYPES and not allow_select_rename:
+            found.can_rename = False
+            found.why_not = ("单选 / 多选列改名要把带 id 的选项原样发回去，能不能保住格子里的值"
+                             "还没在真表上验过（和「补选项」同一个问题），面板先不代劳——"
+                             "在飞书里点列名 → 编辑字段 → 改名就行，改名不丢数据")
+        elif not column.accepts and code != column.type_code:
+            found.note = (f"「{existing}」是「{found.existing_type}」，模板里这一列是"
+                          f"「{column.type_label}」。人工列，机器不管类型；想完全一样，"
+                          "改完名在飞书里自己改类型")
+        if found.can_rename and column.machine:
+            found.note = (f"「{name}」是机器要读写的列：改了名，机器下一轮就按它读写。"
+                          "机器写的列，原来手填的值会被新值覆盖")
+        out.append(found)
+    return out
+
+
+def plan(settings: Settings, meta: Optional[dict]) -> schema.SchemaDiff:
+    """「补齐缺的列」要做的全部事：`schema.diff` 加上「下次检查时间」，
+    缺的列按西屋表的先后排好。**纯函数，不发请求。** 体检和补齐都用它。
+
+    「下次检查时间」不在 `schema.diff` 里，是因为它的公式要按这张表的刷新频率
+    拼（next_check_formula），那在 provision 这一层。表里有它或者老叫法
+    「下次巡查时间」就不算缺。它引用四列巡查列，排在最后建，那四列这次也缺的话
+    先建它们。
+    """
+    meta = meta or {}
+    result = schema.diff(settings, meta)
+    order = {name: index for index, name in enumerate(_layout_names(settings))}
+    tail = len(order)
+    result.missing_columns.sort(key=lambda c: order.get(c.name, tail))
+    if not any(name in meta for name in NEXT_CHECK_ALIASES):
+        f = settings.fields
+        result.missing_columns.append(schema.MissingColumn(
+            name=NEXT_CHECK_COLUMN, type_code=FORMULA, type_label="公式",
+            formula=next_check_formula(settings), accepts=(FORMULA,),
+            needs=(f.publish_time, f.last_updated, f.refresh_status,
+                   f.consecutive_failures),
+            note="飞书按公式算，表里看得到下一次什么时候查"))
+    result.similar = schema.similar_columns(
+        result.missing_columns, meta, schema.standard_names(settings))
+    return result
+
+
+def _layout_names(settings: Settings) -> list:
+    """西屋表的列名顺序（FULL_LAYOUT 展开成列名）。"""
+    names = []
+    for item in FULL_LAYOUT:
+        names.append(getattr(settings.fields, item) if isinstance(item, str) else item.name)
+    return names
+
+
 # ---------- 从零建表：标准业务表模板 ----------
 #
 # 「直接新建一张」原来只建巡查要用的那二十来列。但运营真正用的表远不止这些
@@ -211,29 +426,9 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
 # 巡查列**不在这里重复定义**：它们的名字和类型只有 schema.expected_schema
 # 一份真相，这里只按角色名引用（"link"、"traffic_status"……），改列名两边不漂。
 
-TEXT, NUMBER, SINGLE, MULTI, DATE, CHECKBOX, ATTACHMENT, LINK, FORMULA = (
-    1, 2, 3, 4, 5, 7, 17, 18, 20)
-
-
-@dataclass(frozen=True)
-class BusinessColumn:
-    """一列机器**完全不读不写**的业务列。选项为空 = 建成空的选择列，运营
-    往里填的时候飞书会自动加选项（作者这类每个项目都不一样的词）。"""
-
-    name: str
-    type_code: int
-    options: tuple = ()
-    # 单向关联到**本表**（「父记录」）。property 里要填 table_id，而 table_id
-    # 要等表建出来才有——所以这种列不能跟着 create_table 一次带上，得建完再补。
-    self_link: bool = False
-    # 公式列。公式按列名引用别的列（[最近检查时间]），那些列得先存在，
-    # 所以同样是建完再补。飞书的 POST fields 只会追加到末尾，这两种列
-    # 在新表里会排在最后，而不是西屋表里的位置——顺序在视图里拖一下就好。
-    formula: str = ""
-
-    @property
-    def deferred(self) -> bool:
-        return self.self_link or bool(self.formula)
+# 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS：体检、「补齐缺的列」
+# 和这里的建表模板用同一份，新建和补齐建出来的是同一个样子。
+_BIZ = {c.name: c for c in schema.BUSINESS_COLUMNS}
 
 
 def _tier_expr(age_expr: str, tiers) -> str:
@@ -251,14 +446,10 @@ def _tier_expr(age_expr: str, tiers) -> str:
     return expr
 
 
-# 「下次检查时间」不是巡查列（机器不读不写，飞书自己算），名字就定在这里。
-NEXT_CHECK_COLUMN = "下次检查时间"
-# 同一列在老表里的另一个叫法：运营自己建过一列「下次巡查时间」。只有它的表，
-# 以前判成「表里没有这一列」就跳过，那一列一直按默认 72 小时报下次时间。
-# 新建的表仍然叫「下次检查时间」；两个名字都在的表，认前一个，另一个见
-# next_check_shadows——途鸽那张表就是两列都在，机器换的是「下次检查时间」，
-# 运营看的是「下次巡查时间」，看上去就像改了频率没生效。
-NEXT_CHECK_ALIASES = (NEXT_CHECK_COLUMN, "下次巡查时间")
+# 「下次检查时间」的名字和老叫法定在 schema（认近似列名时它们也算标准列），
+# 这里沿用原来的名字。
+NEXT_CHECK_COLUMN = schema.NEXT_CHECK_COLUMN
+NEXT_CHECK_ALIASES = schema.NEXT_CHECK_ALIASES
 
 
 def next_check_column(meta: Optional[dict]) -> str:
@@ -320,24 +511,23 @@ def next_check_formula(settings: Settings) -> str:
 
 # 字符串 = 巡查列的角色名（settings.fields 上的属性），BusinessColumn = 业务列。
 FULL_LAYOUT: tuple = (
-    BusinessColumn("素人编号", TEXT),
+    _BIZ["素人编号"],
     "publish_time",
     "link",
-    BusinessColumn("已删除评论留底", ATTACHMENT),
+    _BIZ["已删除评论留底"],
     "traffic_status",
     "surge_time",
-    BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
-                                      "已投流，等回收数据", "待回复", "待删除竞品评论")),
-    BusinessColumn("方向", SINGLE, ("流量贴", "产品贴")),
-    BusinessColumn("找人备注", TEXT),
-    BusinessColumn("内容配图", ATTACHMENT),
-    BusinessColumn("文案", TEXT),
-    BusinessColumn("随贴评论", TEXT),
-    BusinessColumn("评论的素人编号", TEXT),
-    BusinessColumn("评论配图", ATTACHMENT),
+    _BIZ["笔记状态"],
+    _BIZ["方向"],
+    _BIZ["找人备注"],
+    _BIZ["内容配图"],
+    _BIZ["文案"],
+    _BIZ["随贴评论"],
+    _BIZ["评论的素人编号"],
+    _BIZ["评论配图"],
     "comment_status",
-    BusinessColumn("发布截图", ATTACHMENT),
-    BusinessColumn(readout.SCREENSHOT_COLUMN, ATTACHMENT),
+    _BIZ["发布截图"],
+    _BIZ[readout.SCREENSHOT_COLUMN],
     # 截图读数：紧挨着「相关截图」，因为读的就是它。三个公式列要等
     # 「数据整理」先存在，所以和其他公式列一样建完再补、排到表尾。
     *(BusinessColumn(c.name, c.type_code, formula=c.formula) for c in readout.COLUMNS),
@@ -357,8 +547,8 @@ FULL_LAYOUT: tuple = (
     "blue_word_shot",
     "blue_word_images",
     "blue_word_sources",
-    BusinessColumn("作者", SINGLE),
-    BusinessColumn("父记录", LINK, self_link=True),
+    _BIZ["作者"],
+    _BIZ["父记录"],
     "negative_keywords",
     "seed_keywords",
     "monitoring",
@@ -399,35 +589,24 @@ NOT_BUILT: tuple = ()
 # 零风险；接管已有表时**不**补它们——补选项对已有列是整体覆盖（见 build_missing）。
 EXTRA_OPTIONS = {"traffic_status": ("观察中", "爆帖预备")}
 
-TEMPLATES = ("full", "monitor")
+# 以前还有一个 "monitor"（只建巡查列 + 截图读数 + 投流维护）。表要求统一之后
+# （2026-12-01），业务列体检也要查，只建必备列的表一建出来就过不了自己的体检，
+# 所以停了：新建一律按西屋表建齐。
+TEMPLATES = ("full",)
 
 
 def template_fields(settings: Settings, template: str = "full"
                     ) -> tuple[list[dict], list[BusinessColumn], list[str]]:
     """把模板翻译成建表请求：(建表时一次带上的列, 建完再补的列, 没建的列)。
 
-    `monitor` = 只建必备的列：巡查列（顺序按 expected_schema）+ 截图读数四列
-    + 投流维护三列；
-    `full` = 按西屋表的结构连业务列一起建。
+    只有 `full`：按西屋表的结构连业务列一起建。
     """
     if template not in TEMPLATES:
-        raise ValueError(f"不认识的建表模板 {template!r}，只有 {'/'.join(TEMPLATES)}")
+        raise ValueError(f"不认识的建表模板 {template!r}，只有 {'/'.join(TEMPLATES)}"
+                         + ("（只建必备列的模板停用了：表要求统一，新建一律按标准业务表建齐）"
+                            if template == "monitor" else ""))
     expected = {name: (allowed, list(options or []))
                 for name, allowed, _label, options, _note in expected_schema(settings)}
-    if template == "monitor":
-        # 截图读数四列每张表都必须有（见 readout）。最小的模板不带它们的话，
-        # 建出来的表第一次体检就是红的——自己建的表过不了自己的体检。
-        fields = [schema.create_field_body(name, allowed[0], options or None)
-                  for name, (allowed, options) in expected.items()]
-        fields += [schema.create_field_body(c.name, c.type_code)
-                   for c in readout.COLUMNS if not c.formula]
-        # 投流维护三列同理：体检要它们，最小模板就得带上。
-        fields += [schema.create_field_body(name, MULTI)
-                   for name, _hint in schema.MAINTENANCE_COLUMNS]
-        deferred = [BusinessColumn(c.name, c.type_code, formula=c.formula)
-                    for c in readout.COLUMNS if c.formula]
-        return fields, deferred, []
-
     fields: list[dict] = []
     deferred: list[BusinessColumn] = []
     placed: set = set()

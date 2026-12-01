@@ -949,6 +949,63 @@ class Bitable:
         _check(resp)
         return added
 
+    # 改名时，这几类列的 property 面板不往回发：选项有 id（带 id 回填能不能保住
+    # 格子里的值还没在真表上验过，同 add_field_options），关联 / 引用指着别的表。
+    RENAME_GATED_TYPES = (3, 4)
+    RENAME_REFUSED_TYPES = (18, 19, 21)
+
+    def rename_field(self, column: str, new_name: str, *,
+                     allow_select: bool = False) -> None:
+        """把一列改个名字，**别的一样不动**：类型、property、ui_type 原样发回去。
+
+        给「补齐缺的列」用：表里已经有一列「正文」，标准名叫「文案」——改名
+        比另建一列空的「文案」干净（数据在原地，格子的值一个不动）。
+
+        `PUT .../fields/:field_id` 对 property 是**整体覆盖**，所以照样读-改-写
+        （和 set_formula 同一个做法）：读回原样的 field item，只换 field_name。
+        单选 / 多选列的 property 里是带 id 的选项，原样回填能不能保住值和补选项
+        是同一个没验过的问题——`allow_select` 不开就拒绝（面板跟着
+        PANEL_ALLOW_OPTION_PATCH 走）。关联 / 引用列一律拒绝。
+        """
+        new_name = str(new_name or "").strip()
+        if not new_name:
+            raise FeishuError(-1, "新列名是空的")
+        raw = self.fields_meta_raw()
+        if raw is None:
+            raise FeishuError(-1, f"读不到字段元数据，不能改「{column}」的名字——"
+                                  "改名要把这一列的配置原样发回去，读不到就没有安全的写法")
+        if new_name in raw:
+            raise FeishuError(-1, f"表里已经有「{new_name}」这一列了，不能再把「{column}」改成它")
+        info = raw.get(column)
+        if info is None:
+            raise FeishuError(-1, f"表里没有「{column}」这一列")
+        field_id = str(info.get("field_id") or "")
+        if not field_id:
+            raise FeishuError(-1, f"「{column}」没有 field_id，改不了")
+        ftype = info.get("type")
+        if ftype in self.RENAME_REFUSED_TYPES:
+            raise FeishuError(-1, f"「{column}」是关联 / 引用列，改名要动它指向别的表的配置，"
+                                  "这里不代劳，在飞书里点列名改")
+        if ftype in self.RENAME_GATED_TYPES and not allow_select:
+            raise FeishuError(-1, f"「{column}」是单选 / 多选列：改名要把选项原样发回去，"
+                                  "这一步还没在真表上验过，没放行（PANEL_ALLOW_OPTION_PATCH）")
+        body: dict[str, Any] = {"field_name": new_name, "type": ftype}
+        prop = info.get("property")
+        if isinstance(prop, dict) and prop:
+            body["property"] = prop
+        if info.get("ui_type"):
+            # 不带的话，评分 / 进度 / 货币这些「和数字共用类型码」的列可能被打回普通数字。
+            body["ui_type"] = info["ui_type"]
+        if info.get("description"):
+            body["description"] = info["description"]
+        resp = transport.request_with_retry(
+            "PUT", self._url(f"fields/{urllib.parse.quote(field_id, safe='')}"),
+            self._headers(), json.dumps(body, ensure_ascii=False),
+            timeout=self.timeout,
+            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
+        )
+        _check(resp)
+
     def set_formula(self, column: str, expression: str, *,
                     result_type: Optional[dict] = None) -> bool:
         """把一个**已有公式列**的公式换掉。只给 tools/update_next_check_formula.py 用。

@@ -1024,17 +1024,23 @@ class Projects:
                  for e in self.list() if e.table_id]
         return provision.check(
             self._bitable(parsed.app_token, parsed.table_id), self.settings,
-            label=label or parsed.label, target=target, known_tables=known)
+            label=label or parsed.label, target=target, known_tables=known,
+            allow_select_rename=self.config.allow_option_patch,
+            protected=(self.config.label_column,))
 
-    def build(self, app_token: str, table_id: str):
-        """把缺的列建出来。只追加，绝不改已有列。"""
+    def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None):
+        """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、下次检查时间）。
+        只追加，绝不改已有列的类型。表里有叫法相近的列，没在 `decisions` 里选过就
+        不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。"""
         table = self._bitable(app_token, table_id)
         meta = table.fields_meta()
         if not meta:
             raise feishu.FeishuError(-1, provision.NOT_A_COLLABORATOR)
         return provision.build_missing(
-            table, schema.diff(self._settings_for_table(table_id), meta),
-            allow_option_patch=self.config.allow_option_patch, log=self.log)
+            table, provision.plan(self._settings_for_table(table_id), meta),
+            meta=meta, decisions=decisions,
+            allow_option_patch=self.config.allow_option_patch,
+            protected=(self.config.label_column,), log=self.log)
 
     def _settings_for_table(self, table_id: str) -> Settings:
         """这张表自己的 Settings（全局 + 登记表里它那一行）。「补齐缺的列」要建哪些
@@ -3036,7 +3042,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 raise ValueError("要填个项目名")
             template = text("template") or "full"
             if template not in provision.TEMPLATES:
-                raise ValueError(f"template 只认 {'/'.join(provision.TEMPLATES)}")
+                raise ValueError(f"template 只认 {'/'.join(provision.TEMPLATES)}"
+                                 + ("（只建必备列的模板停用了：表要求统一，新建一律按标准业务表建齐）"
+                                    if template == "monitor" else ""))
             return {"created": projects.create(name, template=template)}
         if action == "share_chats":
             chats = payload.get("chats")
@@ -3050,12 +3058,23 @@ class PanelHandler(BaseHTTPRequestHandler):
             return {"granted": result.granted, "failures": result.failures,
                     "ok": not result.failures}
         if action == "build":
-            result = projects.build(text("app_token"), text("table_id"))
+            decisions = payload.get("decisions") or {}
+            if not isinstance(decisions, dict):
+                raise ValueError("decisions 要是对象：{标准列名: {action, from}}")
+            for name, choice in decisions.items():
+                if not isinstance(choice, dict) or choice.get("action") not in (
+                        "rename", "create", "skip"):
+                    raise ValueError(f"「{name}」的选择不认识：action 只认 rename / create / skip")
+            result = projects.build(text("app_token"), text("table_id"),
+                                    decisions=decisions)
             return {"summary": result.summary(), "created": result.created,
                     "options_added": result.options_added,
                     "skipped_options": result.skipped_options,
                     "failures": result.failures, "ok": result.ok,
-                    "manual_steps": result.manual_steps}
+                    "manual_steps": result.manual_steps,
+                    "renamed": [{"from": old, "to": new} for old, new in result.renamed],
+                    "pending": [_conflict_json(c) for c in result.pending],
+                    "left_alone": result.left_alone, "waiting": result.waiting}
         if action == "thresholds":
             values = payload.get("values")
             if not isinstance(values, dict):
@@ -3142,8 +3161,16 @@ def _checkup_json(c) -> dict:
         "duplicate": c.duplicate, "ready": c.ready,
         "sample_rows": c.sample_rows,
         "buildable": [col.describe() for col in c.buildable],
+        "similar": [_conflict_json(x) for x in getattr(c, "conflicts", [])],
         "manual": c.manual,
     }
+
+
+def _conflict_json(c) -> dict:
+    return {"column": c.column, "type_label": c.type_label,
+            "existing": c.existing, "existing_type": c.existing_type,
+            "can_rename": c.can_rename, "why_not": c.why_not, "note": c.note,
+            "describe": c.describe()}
 
 
 def _run_json(run) -> dict:

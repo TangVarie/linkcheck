@@ -17,7 +17,9 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from . import readout, runner
 from .config import Settings
@@ -290,6 +292,12 @@ def schema_problems(settings: Settings, meta: dict) -> list[str]:
         problems.append(
             f"投流维护的列缺了：{'、'.join(gaps)}。人工列，巡查不受影响；在面板「项目」里"
             "点这张表的「补齐缺的列」就能建上（空的多选，选项填的时候自己长出来）。")
+    business = [c.name for c in _business_missing(meta)]
+    if business:
+        problems.append(
+            f"标准业务列缺了：{'、'.join(business)}。人工列，机器不读不写、巡查不受影响；"
+            "表要统一，在面板「项目」里点这张表的「补齐缺的列」就能建上。表里有叫法相近的列"
+            "（比如用的是「正文」不是「文案」），补齐时会先问你改名还是另建。")
     return problems
 
 
@@ -321,7 +329,7 @@ def _readout_diff(meta) -> tuple[list, list, list]:
             missing.append(MissingColumn(
                 name=column.name, type_code=column.type_code,
                 type_label=column.type_label, formula=column.formula,
-                needs=column.needs))
+                needs=column.needs, accepts=(column.type_code,)))
             continue
         if info.get("type") != column.type_code:
             wrong_types.append(WrongType(
@@ -361,6 +369,187 @@ def _maintenance_missing(meta) -> list[MissingColumn]:
                 note=f"人工列（{hint}），机器不读不写；建成空的多选，"
                      "填的时候飞书自动加选项")
             for name, hint in MAINTENANCE_COLUMNS if name not in (meta or {})]
+
+
+# ---------- 标准业务列：人工列，体检只看在不在 ----------
+#
+# 西屋表里机器不读不写的那些列（素人编号、文案、随贴评论……）。以前只有
+# 「直接新建一张」会建，接管来的老表缺了体检不说、「补齐缺的列」也不建——
+# 可表是要求统一的（2026-12-01 负责人定）：新建能建齐的，补齐也要补得齐。
+# 所以和投流维护三列一样：缺了体检提醒（巡查不受影响），面板一键能补。
+# 只看在不在，**不看类型**：机器不读这些列，类型是运营的事。
+#
+# 定义只有这一份：建表模板（provision.FULL_LAYOUT）按名字引用这里，
+# 新建和补齐建出来的是同一个样子。
+
+TEXT, NUMBER, SINGLE, MULTI, DATE, CHECKBOX, ATTACHMENT, LINK, FORMULA = (
+    1, 2, 3, 4, 5, 7, 17, 18, 20)
+
+
+@dataclass(frozen=True)
+class BusinessColumn:
+    """一列机器**完全不读不写**的业务列。选项为空 = 建成空的选择列，运营
+    往里填的时候飞书会自动加选项（作者这类每个项目都不一样的词）。"""
+
+    name: str
+    type_code: int
+    options: tuple = ()
+    # 单向关联到**本表**（「父记录」）。property 里要填 table_id，新建表时
+    # table_id 要等表建出来才有——所以这种列不能跟着 create_table 一次带上，得建完再补。
+    self_link: bool = False
+    # 公式列。公式按列名引用别的列（[最近检查时间]），那些列得先存在，
+    # 所以同样是建完再补。飞书的 POST fields 只会追加到末尾，这两种列
+    # 在新表里会排在最后，而不是西屋表里的位置——顺序在视图里拖一下就好。
+    formula: str = ""
+
+    @property
+    def deferred(self) -> bool:
+        return self.self_link or bool(self.formula)
+
+
+BUSINESS_COLUMNS: tuple = (
+    BusinessColumn("素人编号", TEXT),
+    BusinessColumn("已删除评论留底", ATTACHMENT),
+    BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
+                                      "已投流，等回收数据", "待回复", "待删除竞品评论")),
+    BusinessColumn("方向", SINGLE, ("流量贴", "产品贴")),
+    BusinessColumn("找人备注", TEXT),
+    BusinessColumn("内容配图", ATTACHMENT),
+    BusinessColumn("文案", TEXT),
+    BusinessColumn("随贴评论", TEXT),
+    BusinessColumn("评论的素人编号", TEXT),
+    BusinessColumn("评论配图", ATTACHMENT),
+    BusinessColumn("发布截图", ATTACHMENT),
+    # 「数据整理」上的 AI 捷径读的就是这一列。以前它算普通业务列、补齐不建，
+    # 结果老表补出了「数据整理」，捷径却没有图可读。
+    BusinessColumn(readout.SCREENSHOT_COLUMN, ATTACHMENT),
+    BusinessColumn("作者", SINGLE),
+    BusinessColumn("父记录", LINK, self_link=True),
+)
+BUSINESS_NAMES = tuple(c.name for c in BUSINESS_COLUMNS)
+
+# 「下次检查时间」不是巡查列（机器不读不写，飞书自己算），公式在
+# provision.next_check_formula（要按这张表的刷新频率拼）。
+NEXT_CHECK_COLUMN = "下次检查时间"
+# 同一列在老表里的另一个叫法：运营自己建过一列「下次巡查时间」。只有它的表，
+# 以前判成「表里没有这一列」就跳过，那一列一直按默认 72 小时报下次时间。
+# 新建的表仍然叫「下次检查时间」；两个名字都在的表，认前一个，另一个见
+# provision.next_check_shadows——途鸽那张表就是两列都在，机器换的是「下次检查时间」，
+# 运营看的是「下次巡查时间」，看上去就像改了频率没生效。
+NEXT_CHECK_ALIASES = (NEXT_CHECK_COLUMN, "下次巡查时间")
+
+
+def _business_missing(meta) -> list[MissingColumn]:
+    out = []
+    for column in BUSINESS_COLUMNS:
+        if column.name in (meta or {}):
+            continue
+        note = ("人工列，机器不读不写；单向关联到本表自己" if column.self_link
+                else "人工列，机器不读不写")
+        out.append(MissingColumn(
+            name=column.name, type_code=column.type_code,
+            type_label=type_name(column.type_code), options=list(column.options),
+            note=note, self_link=column.self_link))
+    return out
+
+
+def standard_names(settings: Settings) -> set:
+    """标准表里会出现的全部列名：巡查列、搜索列、截图读数、投流维护、业务列、
+    「下次检查时间」和它的老叫法。
+
+    认「近似列名」时，这些名字**不当候选**：表里有「评论配图」没有「内容配图」，
+    不能把「评论配图」当成「内容配图」改名——它自己就是一列标准列。
+    搜索列不看开关：开关关着的表里那一列也是标准列，不是写歪了的什么。"""
+    names = {row[0] for row in expected_schema(settings)}
+    names.update(row[0] for row in search_columns(settings))
+    names.update(readout.NAMES)
+    names.update(name for name, _hint in MAINTENANCE_COLUMNS)
+    names.update(BUSINESS_NAMES)
+    names.update(NEXT_CHECK_ALIASES)
+    return names
+
+
+# ---------- 近似列名：表里有一列「正文」，缺的是「文案」 ----------
+#
+# 补齐是按列名逐字比的。老表里同一样东西常常叫法不同（「正文」「笔记内容」
+# 之于「文案」，「达人」之于「作者」，「随帖评论」之于「随贴评论」），照缺的
+# 直接建，表里就成了两列、一列有数一列空着。所以建之前先认一遍：缺的那一列
+# 在表里有没有名字相近的。认出来的**不自动做任何事**，由人选改名、另建还是先不动。
+#
+# 认法从严到宽，一列只配一个：
+#   1. 去掉空格、标点、表情、大小写、全半角、「帖/贴」之后一模一样；
+#   2. 在下面这张别名表里；
+#   3. 一个名字整个包含另一个（「文案（终稿）」之于「文案」）；
+#   4. 字面很像（错一个字：「评论关健词」）。
+# 宽的几档会认错，所以只是「建议」——页面上让人确认，从不自己改。
+
+COLUMN_ALIASES = {
+    "文案": ("正文", "笔记正文", "笔记内容", "笔记文案", "帖子正文", "帖子内容",
+            "内容", "文案内容", "内容文案"),
+    "素人编号": ("编号", "素人ID", "博主编号", "达人编号", "账号编号", "KOC编号"),
+    "作者": ("达人", "博主", "达人昵称", "博主昵称", "作者昵称", "账号昵称", "发布账号"),
+    "随贴评论": ("跟评", "随评", "评论文案", "随贴评论文案"),
+    "评论的素人编号": ("评论素人编号", "评论人编号", "评论账号编号"),
+    "内容配图": ("配图", "笔记配图", "图片", "内容图片", "笔记图片"),
+    "评论配图": ("评论图片",),
+    "发布截图": ("发布后截图", "发帖截图"),
+    "相关截图": ("截图", "数据截图", "后台截图", "后台数据截图"),
+    "笔记状态": ("状态", "帖子状态", "内容状态"),
+    "方向": ("内容方向", "笔记方向", "帖子方向"),
+    "找人备注": ("备注",),
+    "已删除评论留底": ("删评留底", "删除评论留底", "已删评论留底"),
+    "反馈链接": ("链接", "笔记链接", "帖子链接", "发布链接", "作品链接", "视频链接"),
+    "发布时间": ("发帖时间", "发布日期", "发文时间"),
+}
+
+
+def _name_key(name: str) -> str:
+    """比较用的列名：全半角归一、小写、帖→贴，只留字母数字和汉字。"""
+    text = unicodedata.normalize("NFKC", str(name)).lower().replace("帖", "贴")
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+def _similarity(wanted: str, existing: str) -> int:
+    """`existing` 像不像 `wanted`：0 = 不像，分越高越像（只用来排先后）。"""
+    a, b = _name_key(wanted), _name_key(existing)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 100
+    if b in {_name_key(x) for x in COLUMN_ALIASES.get(wanted, ())}:
+        return 90
+    if len(a) >= 2 and a in b:
+        return 70
+    if len(b) >= 2 and b in a:
+        return 60
+    if min(len(a), len(b)) >= 3 and SequenceMatcher(None, a, b).ratio() >= 0.8:
+        return 50
+    return 0
+
+
+def similar_columns(missing: list, meta, reserved) -> dict:
+    """缺的列 → 表里名字相近的那一列（列名）。**纯函数。**
+
+    `reserved` 是标准列名（`standard_names`）：它们自己就是标准列，不当候选。
+    一列只配一个：同一列「正文」既像「文案」又像别的，给最像的那个；
+    分数一样时按缺列的先后。"""
+    names = [str(n) for n in (meta or {}) if n not in reserved]
+    pairs = []
+    for order, column in enumerate(missing):
+        for position, name in enumerate(names):
+            score = _similarity(column.name, name)
+            if score:
+                pairs.append((-score, order, position, column.name, name))
+    taken_missing: set = set()
+    taken_existing: set = set()
+    out: dict = {}
+    for _score, _order, _pos, wanted, name in sorted(pairs):
+        if wanted in taken_missing or name in taken_existing:
+            continue
+        out[wanted] = name
+        taken_missing.add(wanted)
+        taken_existing.add(name)
+    return out
 
 
 def _readout_problems(meta) -> list[str]:
@@ -445,8 +634,20 @@ class MissingColumn:
     formula: str = ""
     # 建它之前得先在的列：这一批里它们没建成，这一列就不硬建（见 build_missing）。
     needs: tuple = ()
+    # 单向关联到本表自己（「父记录」）：建的时候要带上这张表的 table_id。
+    self_link: bool = False
+    # 表里一列别的名字的列改名过来顶替它，那一列得是这几种类型（机器才读得到、
+    # 写得进）。空 = 什么类型都行：人工列（投流维护、业务列）只看在不在。
+    accepts: tuple = ()
+    # 巡查列（机器要读写的）。别的列改名过来顶替它，机器就开始按它读写。
+    machine: bool = False
 
-    def body(self) -> dict:
+    def body(self, table_id: str = "") -> dict:
+        if self.self_link:
+            if not table_id:
+                raise ValueError(f"「{self.name}」关联的是本表，建它要知道 table_id")
+            return {"field_name": self.name, "type": self.type_code,
+                    "property": {"table_id": table_id, "multiple": False}}
         return create_field_body(self.name, self.type_code, self.options,
                                  formula=self.formula)
 
@@ -502,6 +703,10 @@ class SchemaDiff:
     missing_options: list = field(default_factory=list)
     wrong_types: list = field(default_factory=list)
     wrong_formulas: list = field(default_factory=list)
+    # 缺的列里，表里有叫法相近的那几列：缺的列名 → 表里那一列的名字
+    # （`similar_columns`）。它们照样在 missing_columns 里（就是缺），
+    # 但补齐不直接建，先问人：改名、另建，还是先不动（见 provision.build_missing）。
+    similar: dict = field(default_factory=dict)
 
     @property
     def clean(self) -> bool:
@@ -531,7 +736,8 @@ def diff(settings: Settings, meta: dict) -> SchemaDiff:
         if info is None:
             result.missing_columns.append(MissingColumn(
                 name=name, type_code=allowed[0], type_label=type_label,
-                options=list(required_options or []), note=note or ""))
+                options=list(required_options or []), note=note or "",
+                accepts=tuple(allowed), machine=True))
             continue
         if info["type"] not in allowed:
             # 类型建错**不自动改**：改类型会转换/丢已有数据。只报。
@@ -558,7 +764,7 @@ def diff(settings: Settings, meta: dict) -> SchemaDiff:
             if info is None:
                 result.missing_columns.append(MissingColumn(
                     name=name, type_code=allowed[0], type_label=type_label,
-                    note=note or ""))
+                    note=note or "", accepts=tuple(allowed), machine=True))
             elif info.get("type") not in allowed:
                 result.wrong_types.append(WrongType(
                     column=name, actual=type_name(info.get("type")),
@@ -570,4 +776,6 @@ def diff(settings: Settings, meta: dict) -> SchemaDiff:
     result.wrong_types.extend(wrong_types)
     result.wrong_formulas.extend(wrong_formulas)
     result.missing_columns.extend(_maintenance_missing(meta))
+    result.missing_columns.extend(_business_missing(meta))
+    result.similar = similar_columns(result.missing_columns, meta, standard_names(settings))
     return result
