@@ -564,7 +564,7 @@ class TestPanelSave(unittest.TestCase):
         self.assertIn("「下次巡查时间」的公式已按新频率换好", result["formula"])
         self.assertIn("8 天起每 24 小时", result["formula"], "回执里说清楚现在按什么跑")
         self.assertEqual(result["refresh"],
-                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 24 小时 · 满 30 天归档")
+                         "0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 24 小时 · 满 30 天不再自动查")
 
     def test_the_formula_follows_what_was_just_written_not_a_stale_read_back(self):
         """刚写完立刻读回来，读到的可能还是旧值。公式要按这次写进去的值算，

@@ -148,20 +148,22 @@ class TestPanelDailyUI(unittest.TestCase):
 
     def test_each_project_is_a_row_with_progress_not_a_bare_number_tab(self):
         """以前是一排横着的标签，上面只有「2 +1」「14 +26」，不解释看不懂。现在一行一个
-        项目：要管几行、另几行已归档写成字；进度条、三个数、最近检查时间由脚本按
+        项目：还没处理完几行（其中几行是老帖）写成字；进度条、三个数、最近检查时间由脚本按
         work_stats 填（2026-11-11）。"""
         page = self.page()
         tab = page[page.index("<button type=button role=tab"):]
         tab = tab[:tab.index("</button>")]
         self.assertIn("<span class=tab-name>途鸽</span>", tab)
-        self.assertIn("行要管", tab)
+        self.assertIn("行还没处理完", tab)
         for part in ("class=pbar", "class=p-pending", "class=p-processing", "class=p-resolved",
                      "class=tab-states", "class=tab-latest"):
             self.assertIn(part, tab)
         script = panel_view._SCRIPT
         self.assertIn("function renderProjectRows(){", script)
         self.assertIn('"最近检查 " + chinaTime(latest, true)', script)
-        self.assertIn('more.textContent = "另 " + old + " 行已归档"', script)
+        self.assertIn('"其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"', script)
+        self.assertIn("cnt.textContent = sum.pending + sum.processing", script,
+                      "左边的数按 work_stats 校成待处理 + 正在处理，和右边三个数同一份")
 
     def test_work_stats_carry_the_latest_check_per_project(self):
         from tests.test_panel_workflow import overview, todo

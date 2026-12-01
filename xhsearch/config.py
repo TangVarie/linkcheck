@@ -632,7 +632,7 @@ class RefreshTiers:
             span = f"{start} 天起" if last else f"{start}–{max_age_days} 天"
             parts.append(f"{span}每 {hours:g} 小时")
             start = max_age_days + 1
-        parts.append(f"满 {self.archive_after_days} 天归档")
+        parts.append(f"满 {self.archive_after_days} 天不再自动查")
         return " · ".join(parts)
 
 
