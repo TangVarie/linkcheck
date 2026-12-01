@@ -915,10 +915,16 @@ def work_stats(overview: Overview, resolved: dict, settings: Settings) -> list[d
     result = []
     for project in shown.projects:
         counts = {"pending": 0, "processing": 0, "resolved": 0}
+        old = 0
         for todo in (*project.todos, *project.adhoc_todos):
             counts[todo.work_state] += 1
+            # 还没处理完的里面有几行是不再自动查的老帖——主列表里最近 24 小时查过的
+            # 那几行和底下折叠区的一起算（面板那一行写「其中 N 行是老帖」）。
+            if todo.archived and todo.work_state != "resolved":
+                old += 1
         counts["resolved"] = sum(t.table_id == project.table_id for t in shown.resolved)
         result.append({"table_id": project.table_id, "label": project.label, **counts,
+                       "old": old,
                        "latest_checked_ms": project.latest_checked_ms,
                        "error": project.error})
     return result

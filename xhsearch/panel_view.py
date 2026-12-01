@@ -968,13 +968,16 @@ _SCRIPT = r"""
     panels.forEach(function(p){
       var tab = document.querySelector("#todos .tab[data-tab='" + p.dataset.tab + "']");
       var cnt = tab ? tab.querySelector(".cnt") : null;
-      // 「还没处理完」= 待处理 + 正在处理，连底下的老帖一起算，**不跟筛选走**：它要和
-      // 右边进度条后面那两个数对得上（renderProjectRows 拿到 work_stats 会再按它校一遍）。
-      // 已处理的行 hidden（收进「已处理记录」），不算。
+      // 「还没处理完」= 待处理 + 正在处理，连老帖一起算，**不跟筛选走**：它要和右边
+      // 进度条后面那两个数对得上。有 work_stats 就用它（整张表的数，不受页面最多画
+      // 多少行的限制）；还没拿到才数页面上的行。已处理的行 hidden，不算。
       var open = function(tr){ return !tr.hidden; };
       var mainRows = p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec]");
-      var old = Array.prototype.filter.call(p.querySelectorAll(".fold tr[data-rec]"), open).length;
-      if (cnt) cnt.textContent = Array.prototype.filter.call(mainRows, open).length + old;
+      var stats = tab ? projectStats(tab.dataset.project) : null;
+      var old = stats ? stats.old : Array.prototype.filter.call(
+        p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec][data-old], .fold tr[data-rec]"), open).length;
+      if (cnt) cnt.textContent = stats ? stats.pending + stats.processing
+        : Array.prototype.filter.call(p.querySelectorAll("tr[data-rec]"), open).length;
       if (cnt) {
         var worst = "";
         mainRows.forEach(function(tr){
@@ -989,6 +992,17 @@ _SCRIPT = r"""
       var more = tab ? tab.querySelector(".more") : null;
       if (more) { more.innerHTML = "其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"; more.hidden = !old; }
     });
+  }
+  // 一个项目名下（可能几张表）的 work_stats 加起来；还没拿到就是 null。
+  function projectStats(label){
+    var sum = {pending:0, processing:0, resolved:0, old:0}, found = false;
+    // workStats 在下面才赋初值（var 提升上来时是 undefined），页面一加载就重算时还没有。
+    (workStats || []).forEach(function(s){
+      if (s.label !== label) return;
+      found = true;
+      Object.keys(sum).forEach(function(k){ sum[k] += Number(s[k] || 0); });
+    });
+    return found ? sum : null;
   }
   // remember=true 只在人亲手切页时给：存的是「你选的是哪个项目」。
   // 页面加载时的兜底（记住的那个项目这一轮没有待办，退回第一页）不算选，
@@ -1394,17 +1408,18 @@ _SCRIPT = r"""
     tabs.forEach(function(tab){
       var bar = tab.querySelector(".pbar"), states = tab.querySelector(".tab-states"), when = tab.querySelector(".tab-latest");
       if (!bar || !states || !when) return;
-      var sum = {pending:0, processing:0, resolved:0}, latest = null, found = false;
+      var latest = null, stats = projectStats(tab.dataset.project), found = !!stats;
+      var sum = stats || {pending:0, processing:0, resolved:0, old:0};
       workStats.forEach(function(s){
         if (s.label !== tab.dataset.project) return;
-        found = true;
-        keys.forEach(function(k){ sum[k] += Number(s[k] || 0); });
         if (typeof s.latest_checked_ms === "number" && (latest === null || s.latest_checked_ms > latest))
           latest = s.latest_checked_ms;
       });
       var total = sum.pending + sum.processing + sum.resolved;
-      var cnt = tab.querySelector(".cnt");
+      var cnt = tab.querySelector(".cnt"), more = tab.querySelector(".more");
       if (found && cnt) cnt.textContent = sum.pending + sum.processing;
+      if (found && more) { more.innerHTML = "其中 " + Number(sum.old) + " 行是老帖<span class=nw>（不再自动查）</span>";
+        more.hidden = !sum.old; }
       bar.hidden = !found || !total;
       keys.forEach(function(k){
         var seg = bar.querySelector(".p-" + k);
@@ -1557,7 +1572,7 @@ _SCRIPT = r"""
       segment("resolve", "已处理", "标记这篇帖子的问题已处理") + '</span>' : '';
     return '<tr data-rec="' + attr(t.record_id) + '" data-app="' + attr(t.app_token) +
       '" data-tbl="' + attr(t.table_id) + '" data-project="' + attr(t.project) +
-      '" data-key="' + attr(t.key) + '" data-work-state="' + attr(state) +
+      '" data-key="' + attr(t.key) + '"' + (t.archived ? ' data-old="1"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
       '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
       '<td class="which" title="' + attr(t.label || t.record_id) + '"><span class="todo-title">' +
@@ -3396,7 +3411,8 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"<tr data-rec='{_e(todo.record_id)}' data-app='{_e(todo.app_token)}' "
         f"data-tbl='{_e(todo.table_id)}'{key} data-find='{_e(_find_text(todo))}' "
         f"data-reasons='{_e(json.dumps(todo.reasons, ensure_ascii=False))}' "
-        f"data-checked='{checked}' data-project='{_e(todo.project)}' data-work-state='{_e(state)}'>"
+        f"data-checked='{checked}' data-project='{_e(todo.project)}'"
+        f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'>"
         f"{pick}"
         f"<td class=which title='{_e(todo.label)}'><span class=todo-title>{_e(_clip(todo.label))}</span>"
         f"<div class=todo-meta><span class=persona>{_e(todo.persona) or '—'}</span>"
@@ -3544,8 +3560,12 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
         # 「还没处理完」= 待处理 + 正在处理，连底下不再自动查的老帖一起算——和右边进度条
         # 后面竖线前那两个数是同一个数。以前左边写「N 行要管 另 M 行已归档」、右边写
         # 「待处理 X」，两边口径不同，要人自己换算（还以为「已归档」= 处理完了）。
-        more = (f"<span class=more title='发布超过设定天数、机器不再自动查的老帖，问题还没处理，"
-                f"收在这一页最下面'>其中 {len(old)} 行是老帖<span class=nw>（不再自动查）</span></span>" if old
+        # 老帖有两处：最近 24 小时有人查过的在主列表里（带「老帖·不自动查」标记），
+        # 其余在这一页最下面的折叠区。两处一起算。
+        old_open = len(old) + sum(1 for t in items if t.archived)
+        more = (f"<span class=more title='发布超过设定天数、机器不再自动查的老帖，问题还没处理；"
+                f"最近查过的在列表里，其余收在这一页最下面'>其中 {old_open} 行是老帖"
+                f"<span class=nw>（不再自动查）</span></span>" if old_open
                 else "<span class=more hidden></span>")
         # 进度条、三个数和最近检查时间由脚本按 work_stats 填（renderProjectRows）：
         # 它们跟着后台同步变，服务端只摆骨架。
@@ -3642,7 +3662,7 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
   <details class=project-detail{' open' if problems else ''}>
     <summary>费用、巡检与字段详情<span class=detail-link><span class=d-open>查看</span><span class=d-close>收起</span></span></summary>
     <div class=rows>
-      <div><span class=lbl>自动查 / 老帖不再查</span><span>{p.total_rows} / {p.archived_rows} 行</span></div>
+      <div><span class=lbl>在管</span><span>{p.total_rows} 行，其中老帖 {p.archived_rows} 行（不再自动查）</span></div>
       <div><span class=lbl>到期待刷</span><span>{due_text}</span></div>
       <div><span class=lbl>排队中</span><span>{p.queued_rows} 行</span></div>
       <div><span class=lbl>卡住了</span><span>{p.stale_rows} 行

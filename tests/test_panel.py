@@ -3155,6 +3155,9 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertIn(">老帖·不自动查</span>", main)
         self.assertIn(">未巡查</span>", main)
         self.assertIn(">3</span> 行还没处理完", page, "tab 上的数把它们算进去")
+        self.assertIn(">其中 1 行是老帖<span class=nw>", page,
+                      "最近查过、回到主列表的老帖也是老帖（Codex 在 #100 上指出只数了折叠区）")
+        self.assertIn("data-old=1", main, "主列表里的老帖行带标记，脚本数得到")
 
     def test_select_all_skips_solo_rows_in_the_script(self):
         script = panel_view._SCRIPT
