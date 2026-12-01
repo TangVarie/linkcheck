@@ -339,7 +339,9 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
     * 机器要读写的列，改过来的那一列类型得对，不然改了名机器还是读不到；
     * 单选 / 多选列改名要把带 id 的选项原样发回去，和补选项是同一个没在真表上
       验过的问题，跟着同一个开关（PANEL_ALLOW_OPTION_PATCH）；
-    * 关联 / 引用列不碰。
+    * 关联 / 引用列不碰；
+    * 机器要读写的列，候选是评分 / 进度 / 货币这种「共用类型码、写法不同」的
+      子类型（schema.EXOTIC_UI_TYPES），和类型不对同样处理。
     """
     meta = meta or {}
     protected = {p for p in (protected or ()) if p}
@@ -351,8 +353,10 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
         if column is None or info is None:
             continue
         code = info.get("type")
+        # 评分 / 进度 / 货币和普通数字、文本共用类型码，光看类型码会当成普通列。
+        exotic = schema.EXOTIC_UI_TYPES.get(str(info.get("ui_type") or ""), "")
         found = Conflict(column=name, type_label=column.type_label, existing=existing,
-                         existing_type=schema.type_name(code))
+                         existing_type=exotic or schema.type_name(code))
         if existing in protected:
             found.can_rename = False
             found.why_not = (f"面板「哪一条」那一栏按 PANEL_LABEL_COLUMN 读的就是「{existing}」，"
@@ -361,6 +365,13 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
             found.can_rename = False
             found.why_not = (f"「{existing}」是「{found.existing_type}」，这一列要「{column.type_label}」，"
                              "改了名机器也读不到、写不进。改类型会动已有的数据，面板不代劳")
+        elif column.machine and exotic:
+            # 改名会把这个子类型原样带过去（见 feishu.rename_field），体检照样报它，
+            # 机器写进去也会被截（评分封顶 5 星）。
+            found.can_rename = False
+            found.why_not = (f"「{existing}」是「{exotic}」字段：和普通「{column.type_label}」共用"
+                             "类型码，但写入行为不同（评分封顶 5 星、进度按百分比），改了名机器"
+                             "写进去会出错。改类型会动已有的数据，面板不代劳")
         elif code in feishu.Bitable.RENAME_REFUSED_TYPES:
             found.can_rename = False
             found.why_not = "关联 / 引用列改名要动它指向别的表的配置，面板不碰——在飞书里点列名直接改"

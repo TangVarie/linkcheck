@@ -197,6 +197,20 @@ class TestConflicts(unittest.TestCase):
         self.assertTrue(c.can_rename)
         self.assertIn("覆盖", c.note)
 
+    def test_a_machine_column_candidate_of_an_exotic_subtype_is_not_renamed(self):
+        """「评论数」是评分字段：类型码是数字，可评分封顶 5 星。改了名体检照样报它，
+        机器写评论数也会被截——不能当普通数字放行（Codex 在 #98 上报的）。"""
+        f = self.settings.fields
+        c = self.conflict(f.comment_count, "评论数", {"type": 2, "ui_type": "Rating", "options": None})
+        self.assertFalse(c.can_rename)
+        self.assertEqual(c.existing_type, "评分")
+        self.assertIn("评分", c.why_not)
+
+    def test_an_exotic_subtype_is_fine_for_a_human_column(self):
+        """人工列机器不写，子类型是运营的事：照样能改名，只提醒一句类型不一样。"""
+        c = self.conflict("素人编号", "编号", {"type": 1, "ui_type": "Barcode", "options": None})
+        self.assertTrue(c.can_rename)
+
     def test_the_panels_label_column_is_protected(self):
         c = self.conflict("文案", "笔记内容", text_column(), protected=("笔记内容",))
         self.assertFalse(c.can_rename)

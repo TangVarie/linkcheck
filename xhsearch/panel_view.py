@@ -2186,6 +2186,17 @@ _SCRIPT = r"""
   // 默认选「改名」——表要统一，改名数据留在原地；改不了名的默认「先不动」，
   // 灰掉的那一项写清为什么。另建一列是给「其实不是一回事」留的口子。
   var cfSeq = 0;
+  // 第一次点补齐时建出来的列，挂 AI 捷径那一步要一直挂在结果里：选完相近的列
+  // 再点「按上面选的处理」会整个换掉结果框，而第二次的回执只带它自己建的列。
+  // 按表记着，直到没有要选的了（那一次的结果里照样带上）。
+  var carriedSteps = {};
+  function mergeSteps(held, fresh){
+    var seen = {}, out = [];
+    (held || []).concat(fresh || []).forEach(function(m){
+      if (seen[m.column]) return; seen[m.column] = true; out.push(m);
+    });
+    return out;
+  }
   function conflictForm(items, app, tbl){
     var rows = items.map(function(c){
       var n = "cf" + (cfSeq++);
@@ -2422,9 +2433,12 @@ _SCRIPT = r"""
           if (j.failures && j.failures.length) built.push("没成的：\n· " + j.failures.map(esc).join("\n· "));
           if (j.waiting && j.waiting.length) built.push("这次没建：\n· " + j.waiting.map(esc).join("\n· "));
           if (j.skipped_options && j.skipped_options.length) built.push("这几处要去飞书手工补（补选项会整体覆盖，默认不代劳）：\n· " + j.skipped_options.map(esc).join("\n· "));
-          var steps = manualLines(j.manual_steps);
-          if (steps.length) built.push(steps.join("\n"));
           var pending = j.pending || [];
+          var stepItems = mergeSteps(b.dataset.resolve ? carriedSteps[b.dataset.tbl] : [], j.manual_steps);
+          if (pending.length) carriedSteps[b.dataset.tbl] = stepItems;
+          else delete carriedSteps[b.dataset.tbl];
+          var steps = manualLines(stepItems);
+          if (steps.length) built.push(steps.join("\n"));
           // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
           tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
                j.ok && !steps.length && !pending.length ? "ok" : "");
