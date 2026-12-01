@@ -373,14 +373,27 @@ def _maintenance_missing(meta) -> list[MissingColumn]:
 
 # ---------- 标准业务列：人工列，体检只看在不在 ----------
 #
-# 西屋表里机器不读不写的那些列（素人编号、文案、随贴评论……）。以前只有
+# 西屋表里机器不读不写的那些列（素人编号、随贴评论……）。以前只有
 # 「直接新建一张」会建，接管来的老表缺了体检不说、「补齐缺的列」也不建——
 # 可表是要求统一的（2026-12-01 负责人定）：新建能建齐的，补齐也要补得齐。
 # 所以和投流维护三列一样：缺了体检提醒（巡查不受影响），面板一键能补。
 # 只看在不在，**不看类型**：机器不读这些列，类型是运营的事。
 #
-# 定义只有这一份：建表模板（provision.FULL_LAYOUT）按名字引用这里，
-# 新建和补齐建出来的是同一个样子。
+# ⚠️ 「标准」以线上在跑的表为准，不以西屋模板为准。第一版把西屋模板（2026-09）
+# 的十四列全当标准，上线一看途鸽第一期、sportsix、百健士-成人款一直正常跑的表
+# 报的缺列一模一样——是模板和线上对不上，不是表缺列。对过 truth-vault 的映射
+# （mappings/*.yaml，2026-12-01，linkcheck 在巡查的 11 张表）：
+#   * 11 张全有：素人编号、方向、随贴评论、相关截图；
+#   * 线上两套叫法并存，每张表恰好有其中一个：文案 / 笔记内容、内容配图 / 笔记配图、
+#     评论配图 / 随贴评论配图（安深、百健士、Hatherine、sportsix、途鸽用后一个）。
+#     两个都认（`aliases`），**不让人改名**——truth-vault 的夜里同步按各表自己的
+#     列名映射，改了名那边就对不上了；
+#   * 笔记状态 10/11 张有，负责人定算标准（2026-12-01；西屋一期缺它，会被报出来）；
+#   * 父记录（9/11）负责人定不算；已删除评论留底（1）、发布截图（3）、找人备注、作者、
+#     评论的素人编号（0）线上基本没有。这几列只留在新建表的模板里
+#     （TEMPLATE_ONLY_COLUMNS）：体检不查、补齐不建。
+#
+# 定义只有这一份：建表模板（provision.FULL_LAYOUT）按名字引用这里。
 
 TEXT, NUMBER, SINGLE, MULTI, DATE, CHECKBOX, ATTACHMENT, LINK, FORMULA = (
     1, 2, 3, 4, 5, 7, 17, 18, 20)
@@ -401,28 +414,37 @@ class BusinessColumn:
     # 所以同样是建完再补。飞书的 POST fields 只会追加到末尾，这两种列
     # 在新表里会排在最后，而不是西屋表里的位置——顺序在视图里拖一下就好。
     formula: str = ""
+    # 线上另一套表里的叫法：表里有其中一个就算有这一列（不缺、不建、不问改名）。
+    aliases: tuple = ()
 
     @property
     def deferred(self) -> bool:
         return self.self_link or bool(self.formula)
 
+    def present_in(self, meta) -> bool:
+        return any(name in (meta or {}) for name in (self.name, *self.aliases))
 
+
+# 每张表都该有的：体检查、补齐建（缺了建的是第一个名字，西屋那套）。
 BUSINESS_COLUMNS: tuple = (
     BusinessColumn("素人编号", TEXT),
-    BusinessColumn("已删除评论留底", ATTACHMENT),
     BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
                                       "已投流，等回收数据", "待回复", "待删除竞品评论")),
     BusinessColumn("方向", SINGLE, ("流量贴", "产品贴")),
-    BusinessColumn("找人备注", TEXT),
-    BusinessColumn("内容配图", ATTACHMENT),
-    BusinessColumn("文案", TEXT),
+    BusinessColumn("内容配图", ATTACHMENT, aliases=("笔记配图",)),
+    BusinessColumn("文案", TEXT, aliases=("笔记内容",)),
     BusinessColumn("随贴评论", TEXT),
-    BusinessColumn("评论的素人编号", TEXT),
-    BusinessColumn("评论配图", ATTACHMENT),
-    BusinessColumn("发布截图", ATTACHMENT),
+    BusinessColumn("评论配图", ATTACHMENT, aliases=("随贴评论配图",)),
     # 「数据整理」上的 AI 捷径读的就是这一列。以前它算普通业务列、补齐不建，
     # 结果老表补出了「数据整理」，捷径却没有图可读。
     BusinessColumn(readout.SCREENSHOT_COLUMN, ATTACHMENT),
+)
+# 只在西屋模板里有、线上不是每张表都有的：新建表照建，体检不查、补齐不建（见上）。
+TEMPLATE_ONLY_COLUMNS: tuple = (
+    BusinessColumn("已删除评论留底", ATTACHMENT),
+    BusinessColumn("找人备注", TEXT),
+    BusinessColumn("评论的素人编号", TEXT),
+    BusinessColumn("发布截图", ATTACHMENT),
     BusinessColumn("作者", SINGLE),
     BusinessColumn("父记录", LINK, self_link=True),
 )
@@ -442,7 +464,7 @@ NEXT_CHECK_ALIASES = (NEXT_CHECK_COLUMN, "下次巡查时间")
 def _business_missing(meta) -> list[MissingColumn]:
     out = []
     for column in BUSINESS_COLUMNS:
-        if column.name in (meta or {}):
+        if column.present_in(meta):
             continue
         note = ("人工列，机器不读不写；单向关联到本表自己" if column.self_link
                 else "人工列，机器不读不写")
@@ -454,8 +476,8 @@ def _business_missing(meta) -> list[MissingColumn]:
 
 
 def standard_names(settings: Settings) -> set:
-    """标准表里会出现的全部列名：巡查列、搜索列、截图读数、投流维护、业务列、
-    「下次检查时间」和它的老叫法。
+    """标准表里会出现的全部列名：巡查列、搜索列、截图读数、投流维护、业务列
+    （连只在模板里的那几列）、「下次检查时间」和它的老叫法。
 
     认「近似列名」时，这些名字**不当候选**：表里有「评论配图」没有「内容配图」，
     不能把「评论配图」当成「内容配图」改名——它自己就是一列标准列。
@@ -464,7 +486,9 @@ def standard_names(settings: Settings) -> set:
     names.update(row[0] for row in search_columns(settings))
     names.update(readout.NAMES)
     names.update(name for name, _hint in MAINTENANCE_COLUMNS)
-    names.update(BUSINESS_NAMES)
+    for column in (*BUSINESS_COLUMNS, *TEMPLATE_ONLY_COLUMNS):
+        names.add(column.name)
+        names.update(column.aliases)
     names.update(NEXT_CHECK_ALIASES)
     return names
 
@@ -484,13 +508,15 @@ def standard_names(settings: Settings) -> set:
 # 宽的几档会认错，所以只是「建议」——页面上让人确认，从不自己改。
 
 COLUMN_ALIASES = {
-    "文案": ("正文", "笔记正文", "笔记内容", "笔记文案", "帖子正文", "帖子内容",
+    # 「笔记内容」「笔记配图」「随贴评论配图」不在这里：那是线上另一套表的标准叫法，
+    # 直接算有（BusinessColumn.aliases），不问改名。
+    "文案": ("正文", "笔记正文", "笔记文案", "帖子正文", "帖子内容",
             "内容", "文案内容", "内容文案"),
     "素人编号": ("编号", "素人ID", "博主编号", "达人编号", "账号编号", "KOC编号"),
     "作者": ("达人", "博主", "达人昵称", "博主昵称", "作者昵称", "账号昵称", "发布账号"),
     "随贴评论": ("跟评", "随评", "评论文案", "随贴评论文案"),
     "评论的素人编号": ("评论素人编号", "评论人编号", "评论账号编号"),
-    "内容配图": ("配图", "笔记配图", "图片", "内容图片", "笔记图片"),
+    "内容配图": ("配图", "图片", "内容图片", "笔记图片"),
     "评论配图": ("评论图片",),
     "发布截图": ("发布后截图", "发帖截图"),
     "相关截图": ("截图", "数据截图", "后台截图", "后台数据截图"),
