@@ -6,7 +6,7 @@
 1. **体检一分钱不花。** 只读字段元数据、只读一行——判定链路一个请求都不发。
 2. **只追加。** 建列是 `POST fields`，这张表已有的列一个都不碰，
    建错了删掉那列就回退干净。**绝不改已有列的类型**（会转换/丢数据）。
-   唯一的例外是**改名**：缺「文案」、表里有一列「正文」，人在页面上明确选了
+   唯一的例外是**改名**：缺「随贴评论」、表里有一列「跟评」，人在页面上明确选了
    「改名」才改，而且只改名字（类型、选项、格子里的值原样不动，改回去也只是
    再改一次名）。没人选就一个字不碰（见 build_missing、Conflict）。
 3. **补选项默认不做。** `PUT fields` 对 property 是整体覆盖、飞书按 id 认
@@ -190,7 +190,7 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
     `allow_option_patch` 默认关：补选项对已有列是整体覆盖，未经真机验证之前
     只给清单。开之前请照 docs/待验证清单.md 在一张废表上验一次。
 
-    缺的列里表里有叫法相近的（`diff.similar`：缺「文案」、表里有「正文」），
+    缺的列里表里有叫法相近的（`diff.similar`：缺「随贴评论」、表里有「跟评」），
     **不直接建**——照建表里就成了两列。没在 `decisions` 里说怎么办的，原样放进
     `pending` 交回去让人选；说了的照办：
 
@@ -439,7 +439,7 @@ def _layout_names(settings: Settings) -> list:
 
 # 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS：体检、「补齐缺的列」
 # 和这里的建表模板用同一份，新建和补齐建出来的是同一个样子。
-_BIZ = {c.name: c for c in schema.BUSINESS_COLUMNS}
+_BIZ = {c.name: c for c in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS)}
 
 
 def _tier_expr(age_expr: str, tiers) -> str:

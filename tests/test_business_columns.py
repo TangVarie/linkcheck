@@ -1,8 +1,11 @@
 """「补齐缺的列」也补标准业务列，表里有叫法相近的列时先问人。全部离线。
 
-2026-12-01 负责人定：表要求统一，新建能建齐的，补齐也要补得齐。盯三件事：
+2026-12-01 负责人定：表要求统一，新建能建齐的，补齐也要补得齐。盯四件事：
 
 * 业务列（素人编号、文案、随贴评论……）缺了体检要说、补齐要建，定义只有一份；
+* 「标准」是线上在跑的表都有的那几列，不是西屋模板的全部；线上两套叫法
+  （文案 / 笔记内容……）都算有——第一版照西屋模板报，把途鸽、sportsix、百健士
+  这些一直正常跑的表全报成了缺列；
 * 缺「文案」、表里有「正文」这种，**不直接建**（照建就成了两列），交回去问人：
   改名、另建、先不动；没人选就一个字不碰；
 * 改名只改名字：类型、选项、ui_type 原样发回去；选项列和关联列不代劳。
@@ -49,7 +52,7 @@ class TestBusinessColumnsAreStandard(unittest.TestCase):
     def test_one_definition_for_the_template_and_the_checkup(self):
         """建表模板按名字引用 schema 那一份：新建和补齐建出来的是同一个样子。"""
         layout = [item for item in provision.FULL_LAYOUT if not isinstance(item, str)]
-        for column in schema.BUSINESS_COLUMNS:
+        for column in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS):
             with self.subTest(column.name):
                 self.assertEqual(sum(1 for item in layout if item is column), 1)
 
@@ -69,24 +72,57 @@ class TestBusinessColumnsAreStandard(unittest.TestCase):
         self.assertEqual(sorted(names), ["文案", "素人编号"])
 
     def test_only_presence_is_checked(self):
-        """人工列：机器不读，类型是运营的事。「作者」改成文本不算问题。"""
+        """人工列：机器不读，类型是运营的事。「方向」改成文本不算问题。"""
         meta = full_meta(self.settings)
-        meta["作者"] = text_column()
+        meta["方向"] = text_column()
         self.assertEqual(schema.schema_problems(self.settings, meta), [])
         self.assertTrue(schema.diff(self.settings, meta).clean)
 
     def test_choice_columns_come_with_their_options(self):
         """新建的列没有存量数据，带着选项一次建完是纯追加。"""
-        meta = full_meta(self.settings, drop=("笔记状态", "方向"))
+        meta = full_meta(self.settings, drop=("方向",))
         bodies = {c.name: c.body() for c in schema.diff(self.settings, meta).missing_columns}
         self.assertEqual([o["name"] for o in bodies["方向"]["property"]["options"]],
                          ["流量贴", "产品贴"])
-        self.assertIn("重点关注⭐️",
-                      [o["name"] for o in bodies["笔记状态"]["property"]["options"]])
+
+    def test_the_other_naming_family_counts_as_present(self):
+        """线上两套叫法并存（truth-vault 映射，2026-12-01）：安深、百健士、Hatherine、
+        sportsix、途鸽用「笔记内容」「笔记配图」「随贴评论配图」。不缺、不建、不问改名
+        ——改了名 truth-vault 的夜里同步就对不上了。"""
+        meta = full_meta(self.settings, drop=("文案", "内容配图", "评论配图"))
+        for name in ("笔记内容", "笔记配图", "随贴评论配图"):
+            meta[name] = text_column()
+        self.assertEqual(schema.schema_problems(self.settings, meta), [])
+        plan = provision.plan(self.settings, meta)
+        self.assertEqual(plan.missing_columns, [])
+        self.assertEqual(plan.similar, {})
+
+    def test_the_tables_that_were_flagged_by_mistake_are_clean(self):
+        """途鸽第一期、sportsix、百健士-成人款：第一版把它们报成缺八列。照 truth-vault
+        映射里它们的业务列搭一张表，体检一条都不该报。"""
+        meta = full_meta(self.settings)
+        for column in schema.BUSINESS_COLUMNS:
+            meta.pop(column.name, None)
+        for name in ("素人编号", "笔记内容", "方向", "随贴评论", "笔记状态", "相关截图",
+                     "父记录", "笔记配图", "随贴评论配图", "观众分析"):
+            meta[name] = text_column()
+        self.assertEqual(schema.schema_problems(self.settings, meta), [])
+        self.assertEqual(provision.plan(self.settings, meta).missing_columns, [])
+
+    def test_template_only_columns_are_neither_checked_nor_built(self):
+        """线上不是每张表都有的（笔记状态、父记录、作者……）只在新建表的模板里。"""
+        meta = full_meta(self.settings)
+        names = [c.name for c in provision.plan(self.settings, meta).missing_columns]
+        for column in schema.TEMPLATE_ONLY_COLUMNS:
+            self.assertNotIn(column.name, meta)
+            self.assertNotIn(column.name, names)
+        template = [item.name for item in provision.FULL_LAYOUT if not isinstance(item, str)]
+        for column in schema.TEMPLATE_ONLY_COLUMNS:
+            self.assertIn(column.name, template)
 
     def test_the_parent_record_links_to_its_own_table(self):
-        column = next(c for c in schema.diff(self.settings, full_meta(
-            self.settings, drop=("父记录",))).missing_columns if c.name == "父记录")
+        column = schema.MissingColumn(name="父记录", type_code=18, type_label="单向关联",
+                                      self_link=True)
         self.assertEqual(column.body(table_id="tblB"),
                          {"field_name": "父记录", "type": 18,
                           "property": {"table_id": "tblB", "multiple": False}})
@@ -123,7 +159,7 @@ class TestSimilarNames(unittest.TestCase):
 
     def test_the_usual_other_names_are_recognised(self):
         cases = {
-            ("文案", "正文"), ("文案", "笔记内容"), ("作者", "达人"),
+            ("文案", "正文"), ("方向", "内容方向"), ("随贴评论", "跟评"),
             ("随贴评论", "随帖评论"),       # 帖 / 贴
             ("文案", "文案（终稿）"),       # 多了个括号注
             ("素人编号", "素人 ID"),         # 空格、大小写
@@ -138,12 +174,17 @@ class TestSimilarNames(unittest.TestCase):
                          {f.seed_keywords: "评论关健词"})
 
     def test_standard_columns_are_never_candidates(self):
-        """表里有「评论配图」没有「内容配图」：「评论配图」自己就是标准列，不能拿去顶。"""
+        """表里有「评论配图」没有「内容配图」：「评论配图」自己就是标准列，不能拿去顶。
+        模板里的列（「评论的素人编号」之于「素人编号」）也一样。"""
         self.assertEqual(self.similar(("内容配图",), ()), {})
+        self.assertEqual(self.similar(("素人编号",), ("评论的素人编号",)), {})
 
     def test_one_existing_column_is_offered_once_to_the_best_fit(self):
         """「内容」既像「文案」（别名）又被「内容配图」包含：给更像的那个。"""
         self.assertEqual(self.similar(("文案", "内容配图"), ("内容",)), {"文案": "内容"})
+        f = self.settings.fields
+        self.assertEqual(self.similar(("相关截图", f.blue_word_shot), ("截图",)),
+                         {"相关截图": "截图"})
 
     def test_unrelated_columns_are_left_alone(self):
         self.assertEqual(self.similar(("文案",), ("备用列1", "合作价格")), {})
@@ -177,11 +218,11 @@ class TestConflicts(unittest.TestCase):
 
     def test_a_choice_column_waits_for_the_option_patch_switch(self):
         """选项带 id 回填能不能保住值没验过，和补选项跟同一个开关。"""
-        info = {"type": 3, "ui_type": "", "options": ["小明"]}
-        c = self.conflict("作者", "达人", info)
+        info = {"type": 3, "ui_type": "", "options": ["产品贴"]}
+        c = self.conflict("方向", "内容方向", info)
         self.assertFalse(c.can_rename)
         self.assertIn("没在真表上验过", c.why_not)
-        self.assertTrue(self.conflict("作者", "达人", info, allow_select_rename=True).can_rename)
+        self.assertTrue(self.conflict("方向", "内容方向", info, allow_select_rename=True).can_rename)
 
     def test_a_machine_column_needs_the_right_type(self):
         """改过来机器还是读不到，改了也白改。"""
@@ -212,7 +253,7 @@ class TestConflicts(unittest.TestCase):
         self.assertTrue(c.can_rename)
 
     def test_the_panels_label_column_is_protected(self):
-        c = self.conflict("文案", "笔记内容", text_column(), protected=("笔记内容",))
+        c = self.conflict("文案", "正文", text_column(), protected=("正文",))
         self.assertFalse(c.can_rename)
         self.assertIn("PANEL_LABEL_COLUMN", c.why_not)
 
@@ -328,17 +369,18 @@ class TestBuildEverythingTheTemplateHas(unittest.TestCase):
         self.settings = Settings()
 
     def test_business_columns_follow_the_template_order(self):
-        meta = full_meta(self.settings, drop=("作者", "素人编号", "文案"))
+        meta = full_meta(self.settings, drop=("随贴评论", "素人编号", "文案"))
         table = RenamingTable(meta)
         provision.build_missing(table, provision.plan(self.settings, meta), meta=meta,
                                 log=lambda *a: None)
-        self.assertEqual([b["field_name"] for b in table.created], ["素人编号", "文案", "作者"])
+        self.assertEqual([b["field_name"] for b in table.created], ["素人编号", "文案", "随贴评论"])
 
-    def test_the_parent_record_is_built_against_this_table(self):
-        meta = full_meta(self.settings, drop=("父记录",))
+    def test_a_self_link_is_built_against_this_table(self):
+        meta = full_meta(self.settings)
         table = RenamingTable(meta, table_id="tblSELF")
-        provision.build_missing(table, provision.plan(self.settings, meta), meta=meta,
-                                log=lambda *a: None)
+        diff = schema.SchemaDiff(missing_columns=[schema.MissingColumn(
+            name="父记录", type_code=18, type_label="单向关联", self_link=True)])
+        provision.build_missing(table, diff, meta=meta, log=lambda *a: None)
         self.assertEqual(table.created, [{"field_name": "父记录", "type": 18,
                                           "property": {"table_id": "tblSELF",
                                                        "multiple": False}}])
