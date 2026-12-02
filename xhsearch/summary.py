@@ -90,7 +90,8 @@ class TodoRow:
     handoff_at_ms: Optional[int] = None
     post_key: str = ""
     # 短链已经展开成作品 ID 的行：展开之前按链接文字算的那个帖子键（rows.post_aliases）。
-    # 面板记处理状态留痕时带上，日报才认得出展开前后点的是同一篇。别的行是空的。
+    # 面板记处理状态留痕时带上，日报才认得出展开前后点的是同一篇；展开之前点的处理记录
+    # 也靠它认回这一行（same_post）。别的行是空的。
     post_alias: str = ""
 
     @property
@@ -211,6 +212,8 @@ class ReportRow:
     negative_count_lower_bound: bool
     reasons: list[str] = field(default_factory=list)
     adhoc: bool = False
+    # 和 TodoRow.post_alias 同一个东西：短链已经展开的行，展开之前按链接文字算的帖子键。
+    post_alias: str = ""
     # 日报 AI 归纳「仍有负面的帖子」用：这一行的内容标题，和「负面评论快照」里
     # 解析出来的 (评论正文, 命中词)。昵称、IP、赞数在解析时就丢掉，见
     # negative_digest_comments。只有 negative_found 的行才填评论。
@@ -512,6 +515,12 @@ _REASON_RANK = {
 _post_key = rows_mod.post_key
 
 
+def _post_alias(row: rows_mod.Row) -> str:
+    """短链已经展开成作品 ID 的行：展开之前按链接文字算的那个帖子键（rows.post_aliases）。
+    别的行是空串。"""
+    return next(iter(rows_mod.post_aliases(row) - {_post_key(row)}), "")
+
+
 def negative_digest_count(text: str, settings: Settings) -> tuple[Optional[int], bool]:
     """只识别机器的编号格式，不保留正文；返回命中条数及是否仅为下界。
 
@@ -575,6 +584,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         successfully_checked=feishu.read_text(cells.get(f.refresh_status)) == runner.STATUS_OK,
         negative_found=negative, negative_digest_count=count,
         negative_count_lower_bound=lower, reasons=list(reasons), adhoc=adhoc,
+        post_alias=_post_alias(row),
         label=clean(row_label(row, cells, settings, label_column)),
         negative_comments=[(clean(text), word) for text, word
                            in negative_digest_comments(digest, settings)])
@@ -607,10 +617,9 @@ def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
                archived: bool = False, adhoc: bool = False,
                recent: bool = False) -> TodoRow:
     f = settings.fields
-    post_key = _post_key(row)
     return TodoRow(
-        post_key=post_key,
-        post_alias=next(iter(rows_mod.post_aliases(row) - {post_key}), ""),
+        post_key=_post_key(row),
+        post_alias=_post_alias(row),
         archived=archived,
         adhoc=adhoc,
         recent=recent,
@@ -869,13 +878,24 @@ def _int_ms(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def same_post(entry: dict, todo: TodoRow) -> bool:
+    """这条记录点的是不是这一行现在这篇帖子。**纯函数。**
+
+    记录不带帖子键（老记录）算是。带了的，要等于这一行的帖子键，或者这一行短链展开之前
+    按链接文字算的那个（post_alias）：展开只是同一篇换了个认法，展开之前点的「已处理」
+    「正在处理」、转交都还作数——巡检那边认记录也是两个键都认（negatives.resolution_cut）。
+    换了链接的行两个都对不上，还是另一篇。"""
+    marked = entry.get("post_key")
+    return not marked or marked in (todo.post_key, todo.post_alias)
+
+
 def still_resolved(todo: TodoRow, entry: Any, sticky: set[str]) -> bool:
     """这一行按那条「已解决」记录该不该继续收着。**纯函数。**"""
     if not isinstance(entry, dict):
         return False
     if entry.get("state", "resolved") != "resolved":
         return False
-    if entry.get("post_key") and entry["post_key"] != todo.post_key:
+    if not same_post(entry, todo):
         return False
     marked = entry.get("reasons")
     if not isinstance(marked, list) or not set(todo.reasons) <= set(marked):
@@ -900,7 +920,7 @@ def apply_resolutions(overview: Overview, resolved: dict,
     def apply(todo: TodoRow) -> Optional[TodoRow]:
         entry = resolved.get(resolution_key(todo.table_id, todo.record_id))
         if (isinstance(entry, dict) and entry.get("state") == "processing"
-                and (not entry.get("post_key") or entry["post_key"] == todo.post_key)
+                and same_post(entry, todo)
                 and isinstance(entry.get("reasons"), list)
                 and set(todo.reasons) <= set(entry["reasons"])):
             return replace(todo, work_state="processing",
@@ -987,9 +1007,10 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
         def row_state(row: ReportRow) -> str:
             entry = resolved.get(resolution_key(project.table_id, row.record_id))
             todo = TodoRow(record_id=row.record_id, project=project.label, record_url="", link_cell="",
-                           reasons=row.reasons, checked_at_ms=row.last_checked_ms, post_key=row.post_key)
+                           reasons=row.reasons, checked_at_ms=row.last_checked_ms,
+                           post_key=row.post_key, post_alias=row.post_alias)
             if (isinstance(entry, dict) and entry.get("state") == "processing"
-                    and (not entry.get("post_key") or entry["post_key"] == todo.post_key)
+                    and same_post(entry, todo)
                     and isinstance(entry.get("reasons"), list)
                     and set(todo.reasons) <= set(entry["reasons"])):
                 return "processing"
@@ -1083,7 +1104,7 @@ def trim_resolutions(overview: Overview, resolved: dict) -> dict[str, Optional[l
         todo = rows_of[table_id].get(record_id)
         marked = entry.get("reasons") if isinstance(entry.get("reasons"), list) else []
         kept = [r for r in marked if todo is not None and r in todo.reasons]
-        if todo is not None and entry.get("post_key") and entry["post_key"] != todo.post_key:
+        if todo is not None and not same_post(entry, todo):
             kept = []
         if kept != marked:
             edits[key] = kept or None

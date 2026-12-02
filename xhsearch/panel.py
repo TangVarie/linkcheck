@@ -1811,8 +1811,9 @@ class Resolutions:
             return 0
         stamps = {key: current[key].get("at") for key in edits}
         now = int(self._wall() * 1000)
-        rows = {summary.resolution_key(p.table_id, t.record_id): t
-                for p in overview.projects for t in (*p.todos, *p.adhoc_todos)}
+        # 这一行现在的两个帖子键。不只看待办：问题消了的行已经不在待办里，可它还在表里。
+        rows = {summary.resolution_key(p.table_id, t.record_id): t for p in overview.projects
+                for t in (*(p.report_rows or ()), *p.todos, *p.adhoc_todos)}
 
         def change(stored):
             data = dict(stored) if isinstance(stored, dict) else {}
@@ -1838,9 +1839,10 @@ class Resolutions:
                          "state": "pending", "auto": True}
                 if entry.get("post_key"):
                     event["post_key"] = entry["post_key"]
-                    # 这一行还在待办里、短链已经展开成作品 ID：留痕记作品 ID、带上链接那个键
-                    # （transition 里同一个做法）。记录是展开之前按链接键点的也一样——
-                    # 日报靠这层对照认出它和之后在作品 ID 下点的是同一篇。
+                    # 这一行还在表里、短链已经展开成作品 ID：留痕记作品 ID、带上链接那个键
+                    # （transition 里同一个做法）。记录是展开之前按链接键点的也一样（展开
+                    # 不收记录，它可能一直留到这里）——日报靠这层对照认出它和作品 ID 下的
+                    # 扫描、之后在作品 ID 下点的状态是同一篇。
                     row = rows.get(key)
                     if (row is not None and row.post_alias
                             and entry["post_key"] in (row.post_key, row.post_alias)):
@@ -1872,9 +1874,10 @@ class Resolutions:
     def mark(self, table_id: str, record_id: str, reasons: list,
              seen: Optional[int], *, state: str = "resolved",
              at_ms: Optional[int] = None, post_key: str = "",
-             handoff: bool = False) -> None:
+             handoff: bool = False, post_alias: str = "") -> None:
         """记下「这一行的这几个问题处理完了」。seen = 点的时候看到的那一次检查。
-        handoff = 这一下「正在处理」是点「转交评论区」进来的：多记一个转交的时刻。"""
+        handoff = 这一下「正在处理」是点「转交评论区」进来的：多记一个转交的时刻。
+        post_alias = 这一行短链展开之前的帖子键：只用来认被换掉的旧记录是不是同一篇。"""
         key = summary.resolution_key(table_id, record_id)
         if state not in ("processing", "resolved"):
             raise ValueError("state 只认 processing / resolved")
@@ -1887,7 +1890,7 @@ class Resolutions:
             data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
             if state == "processing":
                 data[key]["state"] = state
-                handed = at if handoff else _kept_handoff(replaced, post_key)
+                handed = at if handoff else _kept_handoff(replaced, post_key, post_alias)
                 if handed is not None:
                     data[key]["handoff"] = handed
             if post_key:
@@ -1927,7 +1930,7 @@ class Resolutions:
                     self.unmark(table_id, record_id)
                 else:
                     self.mark(table_id, record_id, reasons, seen, state=state, at_ms=at,
-                              post_key=post_key, handoff=bool(handoff))
+                              post_key=post_key, handoff=bool(handoff), post_alias=post_alias)
                 return ""
             key = summary.resolution_key(table_id, record_id)
             event = {"type": "status", "at": at, "table_id": table_id,
@@ -1952,7 +1955,7 @@ class Resolutions:
                     data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
                     if state == "processing":
                         data[key]["state"] = state
-                        handed = at if handoff else _kept_handoff(undone, post_key)
+                        handed = at if handoff else _kept_handoff(undone, post_key, post_alias)
                         if handed is not None:
                             data[key]["handoff"] = handed
                     if post_key:
@@ -2108,14 +2111,15 @@ class Resolutions:
                 self._loaded_at, self._failed_at = self._clock(), None
 
 
-def _kept_handoff(entry: Any, post_key: str) -> Optional[int]:
+def _kept_handoff(entry: Any, post_key: str, post_alias: str = "") -> Optional[int]:
     """被换掉的旧记录是同一篇帖子的「正在处理」、而且转交过：返回当时转交的时刻。
 
     已转交的行上再点一次普通的「正在处理」（这一行多了个原因、显示回了待处理；或者另一个
     标签页还没同步到转交），记录整条重写，但转交没有被撤回——时刻原样带到新记录上，
-    行上的「已转交」和日报里的这次转交都还在。换了链接（帖子键变了）的不带。"""
+    行上的「已转交」和日报里的这次转交都还在。换了链接（帖子键变了）的不带；短链展开
+    之前按链接键记的（post_alias）是同一篇，带。"""
     if (isinstance(entry, dict) and entry.get("state") == "processing"
-            and str(entry.get("post_key") or "") == post_key):
+            and str(entry.get("post_key") or "") in (post_key, post_alias or post_key)):
         handed = entry.get("handoff")
         if isinstance(handed, int) and not isinstance(handed, bool):
             return handed

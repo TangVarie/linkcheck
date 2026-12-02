@@ -51,6 +51,25 @@ class TestWorkProgress(unittest.TestCase):
             self.assertEqual(result.resolved, [])
             self.assertEqual(summary.trim_resolutions(overview(row), marked), {"tblA/r": None})
 
+    def test_expanding_the_short_link_keeps_the_work_state(self):
+        """短链被巡检展开成作品 ID：同一行同一篇帖子换了个认法，不是换了链接。展开之前
+        按链接键点的「正在处理」（连同转交的时刻）、「已处理」都还作数，记录也不收。"""
+        link = "douyin:url:abc"
+        row = todo(post_key="douyin:7301", post_alias=link)
+        marked = {"tblA/r": {"state": "processing", "reasons": ["有负面"], "seen": TS,
+                             "at": TS, "handoff": TS - 1, "post_key": link}}
+        shown = summary.apply_resolutions(overview(row), marked, Settings()).projects[0].todos[0]
+        self.assertEqual((shown.work_state, shown.handoff_at_ms), ("processing", TS - 1))
+        self.assertEqual(summary.trim_resolutions(overview(row), marked), {})
+        del marked["tblA/r"]["state"], marked["tblA/r"]["handoff"]
+        result = summary.apply_resolutions(overview(row), marked, Settings())
+        self.assertEqual([t.work_state for t in result.resolved], ["resolved"])
+        self.assertEqual(summary.trim_resolutions(overview(row), marked), {})
+        # 换成了另一条短链：链接那个键也跟着变，旧记录两个都对不上。
+        other = todo(post_key="douyin:7302", post_alias="douyin:url:other")
+        self.assertEqual(summary.apply_resolutions(overview(other), marked, Settings()).resolved, [])
+        self.assertEqual(summary.trim_resolutions(overview(other), marked), {"tblA/r": None})
+
     def test_processing_survives_refresh_without_mutating_cache(self):
         source = overview(todo())
         marked = {"tblA/r": {"state": "processing", "reasons": ["有负面"],
