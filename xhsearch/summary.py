@@ -78,13 +78,16 @@ class TodoRow:
     digest: str = ""
     # 「负面评论快照」（只有命中负面词的那几条）：**总是填**，不看那个开关——运营要在
     # 详情里直接看到是哪几条、命中了什么词，才知道怎么处理（负责人 2026-11-12 定的，
-    # 知道里面带昵称和 IP 属地）。只在登录后的待办详情里显示。
+    # 知道里面带昵称和 IP 属地）。只在登录后的待办详情里显示。「转交评论区」的转交单从它
+    # 取条数和命中词；评论正文要 PANEL_SHOW_DIGEST 开着才带（见 handoff.ticket）。
     negative_digest: str = ""
     # 只在 Overview.resolved 里的行有：运营什么时候点的「已解决」（毫秒）。
     resolved_at_ms: Optional[int] = None
     # 帖子级运营进度；正在处理保留在主列表，刷新不会清掉人工进行中的工作。
     work_state: str = "pending"
     working_at_ms: Optional[int] = None
+    # 「正在处理」是在面板上点「转交评论区」进来的：转交的时刻（毫秒）。没转交过是 None。
+    handoff_at_ms: Optional[int] = None
     post_key: str = ""
 
     @property
@@ -115,6 +118,9 @@ class ProjectSnapshot:
     # 项目卡上直接摆出来：改完参数，看这一行就知道机器下一轮按什么跑。
     refresh_text: str = ""
     refresh_custom: bool = False
+    # 这张表的负面评论是攒着的（开了「最新评论」或「展开楼中楼」，见 negatives.accumulates）：
+    # 评论被压下去了机器也不会自己收掉，转交评论区之后的验收要人去看。
+    negatives_accumulate: bool = False
 
     total_rows: int = 0
     archived_rows: int = 0
@@ -894,7 +900,8 @@ def apply_resolutions(overview: Overview, resolved: dict,
                 and isinstance(entry.get("reasons"), list)
                 and set(todo.reasons) <= set(entry["reasons"])):
             return replace(todo, work_state="processing",
-                           working_at_ms=_int_ms(entry.get("at")))
+                           working_at_ms=_int_ms(entry.get("at")),
+                           handoff_at_ms=_int_ms(entry.get("handoff")))
         if entry is None or not still_resolved(todo, entry, sticky):
             return todo
         hidden.append(replace(todo, resolved_at_ms=_int_ms(entry.get("at")),

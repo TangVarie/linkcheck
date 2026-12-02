@@ -57,8 +57,8 @@ from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
-from . import (channels as channels_mod, feishu, negatives, panel_fonts, panel_settings,
-               panel_view, provision, railway, readout, registry,
+from . import (channels as channels_mod, feishu, handoff as handoff_mod, negatives,
+               panel_fonts, panel_settings, panel_view, provision, railway, readout, registry,
                report_ai as report_ai_mod, schema, standby as standby_mod, summary,
                tablespec, trial as trial_mod)
 
@@ -371,6 +371,7 @@ def collect(
         snap.refresh_custom = (
             per_table.refresh.tiers != settings.refresh.tiers
             or per_table.refresh.archive_after_days != settings.refresh.archive_after_days)
+        snap.negatives_accumulate = negatives.accumulates(per_table)
         projects.append(snap)
     return summary.Overview(projects=projects, generated_at=now,
                             disabled_tables=[t for t in disabled_tables if t])
@@ -1861,8 +1862,10 @@ class Resolutions:
 
     def mark(self, table_id: str, record_id: str, reasons: list,
              seen: Optional[int], *, state: str = "resolved",
-             at_ms: Optional[int] = None, post_key: str = "") -> None:
-        """记下「这一行的这几个问题处理完了」。seen = 点的时候看到的那一次检查。"""
+             at_ms: Optional[int] = None, post_key: str = "",
+             handoff: bool = False) -> None:
+        """记下「这一行的这几个问题处理完了」。seen = 点的时候看到的那一次检查。
+        handoff = 这一下「正在处理」是点「转交评论区」进来的：多记一个转交的时刻。"""
         key = summary.resolution_key(table_id, record_id)
         if state not in ("processing", "resolved"):
             raise ValueError("state 只认 processing / resolved")
@@ -1875,6 +1878,8 @@ class Resolutions:
             data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
             if state == "processing":
                 data[key]["state"] = state
+                if handoff:
+                    data[key]["handoff"] = at
             if post_key:
                 data[key]["post_key"] = post_key
             return data
@@ -1883,8 +1888,15 @@ class Resolutions:
         self.log(f"✓ {'正在处理' if state == 'processing' else '已解决'} {key}：{'、'.join(reasons)}")
 
     def transition(self, table_id: str, record_id: str, reasons: list,
-                   seen: Optional[int], state: str, reports=None, *, post_key: str = "") -> str:
-        """同一个转换串行保存显示状态和日报留痕，共用时间戳，保持并发顺序。"""
+                   seen: Optional[int], state: str, reports=None, *, post_key: str = "",
+                   handoff: str = "") -> str:
+        """同一个转换串行保存显示状态和日报留痕，共用时间戳，保持并发顺序。
+
+        handoff：这一下「正在处理」是点「转交评论区」进来的，值是期望动作的代号
+        （handoff.WANTS）。记录里多记一个转交的时刻，留痕的那条状态事件带上 handoff——
+        不另开事件类型：没升级的那一方读到它，照常当一条「正在处理」。"""
+        if handoff and state != "processing":
+            raise ValueError("转交只和「正在处理」一起记")
         with self._transition_lock:
             self.snapshot()
             with self._lock:
@@ -1899,13 +1911,15 @@ class Resolutions:
                     self.unmark(table_id, record_id)
                 else:
                     self.mark(table_id, record_id, reasons, seen, state=state, at_ms=at,
-                              post_key=post_key)
+                              post_key=post_key, handoff=bool(handoff))
                 return ""
             key = summary.resolution_key(table_id, record_id)
             event = {"type": "status", "at": at, "table_id": table_id,
                      "record_id": record_id, "state": state}
             if post_key:
                 event["post_key"] = post_key
+            if handoff:
+                event["handoff"] = handoff
 
             def change(current):
                 data = self._pruned(current, at, room=int(state != "pending"))
@@ -1920,6 +1934,8 @@ class Resolutions:
                     data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
                     if state == "processing":
                         data[key]["state"] = state
+                        if handoff:
+                            data[key]["handoff"] = at
                     if post_key:
                         data[key]["post_key"] = post_key
                 return data
@@ -2481,6 +2497,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._queue_action()
         if path == "/api/resolve":
             return self._resolve_action()
+        if path == "/api/handoff":
+            return self._handoff_action()
         if path == "/api/standby":
             return self._standby_action()
         if path == "/api/refresh":
@@ -2858,6 +2876,78 @@ class PanelHandler(BaseHTTPRequestHandler):
         return self._send_json(200, {"ok": True, "undo": undo, "state": state,
                                      "work_stats": self._work_stats(), "warning": warning})
 
+    def _handoff_action(self):
+        """「转交评论区」：把这一行的负面拼成一段转交单回给页面（handoff.ticket），同时
+        这一行进入「正在处理」、记成转交（Resolutions.transition，和点「正在处理」同一条路）。
+
+        **不发消息、不写业务表、不花钱**——转交单由人自己复制去发。已经转交过、还在
+        处理中的行再点一次，只是把转交单重拼一遍，不重复记。验收不另造：下一轮巡查后
+        还是点「已处理」。"""
+        resolutions = self.deps.resolutions
+        if resolutions is None or not resolutions.enabled:
+            projects = self.deps.projects
+            why = projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"
+            return self._send_json(400, {"error": f"转交记录要存在注册表那个 base 里，现在存不了：{why}"})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("要是一个对象")
+            table_id = str(payload.get("table_id") or "")
+            record_id = str(payload.get("record_id") or "")
+            if not (_ID_RE.match(table_id) and _ID_RE.match(record_id)):
+                raise ValueError("table_id / record_id 不对")
+            want, cause = payload.get("want", "control"), payload.get("cause", "negative")
+            if (not isinstance(want, str) or want not in handoff_mod.WANTS
+                    or not isinstance(cause, str) or cause not in handoff_mod.CAUSES):
+                raise ValueError("want / cause 不认识")
+            reasons = _clean_reasons(payload.get("reasons"))
+            seen = payload.get("checked_at_ms")
+            if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int)):
+                raise ValueError("checked_at_ms 要是整数")
+        except (ValueError, TypeError) as exc:
+            return self._send_json(400, {"error": f"请求体不对：{exc}"})
+        # 和「已处理」一样：只认服务端完整快照里确有的行，转交单也只用那一行拼。
+        overview, error, _ = self.deps.cache.view()
+        if overview is None:
+            return self._send_json(409, {"error": error or "监控数据还未就绪，请稍后再试"})
+        project = next((p for p in overview.projects if p.table_id == table_id), None)
+        if project is None or project.error:
+            return self._send_json(409, {"error": "项目已移除或暂时读取失败，请刷新后再试"})
+        todo = next((t for t in (*project.todos, *project.adhoc_todos)
+                     if t.record_id == record_id), None)
+        if todo is None:
+            return self._send_json(409, {"error": "这条记录已不在待办中，请刷新后再试"})
+        if (set(reasons) != set(todo.reasons)
+                or (seen is not None and seen != todo.checked_at_ms)):
+            return self._send_json(409, {"error": "扫描结果已更新，请查看最新问题后再转交"})
+        settings = self.deps.settings or Settings()
+        if settings.negative_status.found not in todo.reasons:
+            return self._send_json(409, {"error": "这一行现在没有负面评论，转交评论区只用于有负面的帖子"})
+        text = handoff_mod.ticket(todo, want=want, cause=cause, settings=settings,
+                                  show_comments=self.deps.config.show_digest)
+        key = summary.resolution_key(table_id, record_id)
+        shown = summary.apply_resolutions(overview, resolutions.snapshot(), settings)
+        current = next((t for p in shown.projects if p.table_id == table_id
+                        for t in (*p.todos, *p.adhoc_todos) if t.record_id == record_id), None)
+        at = current.handoff_at_ms if current is not None else None
+        repeat, warning = at is not None, ""
+        if not repeat:
+            try:
+                warning = resolutions.transition(
+                    table_id, record_id, todo.reasons, todo.checked_at_ms, "processing",
+                    self.deps.reports, post_key=todo.post_key, handoff=want)
+            except feishu.FeishuError as exc:
+                return self._send_json(400, {"error": f"没存上：{exc.msg}", "hint": exc.hint})
+            except Exception as exc:                            # noqa: BLE001
+                return self._send_json(500, {"error": f"没存上：{type(exc).__name__}: {exc}"})
+            at = (resolutions.snapshot().get(key) or {}).get("handoff")
+        return self._send_json(200, {"ok": True, "state": "processing", "text": text,
+                                     "repeat": repeat, "handoff_at_ms": at,
+                                     "work_stats": self._work_stats(), "warning": warning})
+
     def _queue_action(self):
         """把选中的行勾上「排队刷新」。**面板对业务表数据唯一的写路径。**
 
@@ -3196,6 +3286,7 @@ def _project_json(p: summary.ProjectSnapshot) -> dict:
         "table_url": p.table_url, "error": p.error,
         "health": p.health, "total_rows": p.total_rows,
         "refresh_text": p.refresh_text, "refresh_custom": p.refresh_custom,
+        "negatives_accumulate": p.negatives_accumulate,
         "archived_rows": p.archived_rows, "queued_rows": p.queued_rows,
         "due_rows": p.due_rows, "due_yuan": round(p.due_yuan, 2),
         "estimate_blocked": p.estimate_blocked,
@@ -3226,6 +3317,7 @@ def _todo_json(t: summary.TodoRow) -> dict:
         "checked_at_ms": t.checked_at_ms, "queued": t.queued,
         "digest": t.digest, "negative_digest": t.negative_digest,
         "work_state": t.work_state, "working_at_ms": t.working_at_ms,
+        "handoff_at_ms": t.handoff_at_ms,
         "resolved_at_ms": t.resolved_at_ms,
     }
 

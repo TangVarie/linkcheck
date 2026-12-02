@@ -740,6 +740,12 @@ tr.resolvedNote button.link{margin-left:8px}
 .drawer-snapshot{font-size:var(--sm);line-height:1.75;overflow-wrap:anywhere;color:var(--t2)}
 .drawer-snapshot div{padding:8px 0;border-top:1px solid var(--hl)}
 .drawer-snapshot div:first-child{padding-top:0;border-top:0}
+/* 抽屉里的「转交评论区」：两个下拉 + 一个按钮排一行，下面是说明、转交单和复制按钮。 */
+.handoff-form{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.handoff-form .field-label{display:flex;flex-direction:column;gap:4px;font-size:var(--mi);font-weight:600;
+  color:var(--t3)}
+.handoff-note{margin:8px 0;font-size:var(--mi);line-height:1.7;color:var(--t3)}
+.drawer-handoff .daily-text{margin-bottom:8px}
 /* 抽屉占满整屏宽时左边沿外面没有地方了：把手收进来，内容让出位置。 */
 @media (max-width:480px){
   .drawer{border-radius:0}
@@ -1479,11 +1485,22 @@ _SCRIPT = r"""
     tr.querySelectorAll(".seg button").forEach(function(b){
       b.setAttribute("aria-pressed", b.classList.contains(on) ? "true" : "false");
     });
+    // 转交只跟着「正在处理」：退回待处理或点了已处理，「已转交」标记和拼过的转交单一起收掉。
+    if (state !== "processing") {
+      delete tr.dataset.handoff; delete handoffTexts[tr.dataset.tbl + "/" + tr.dataset.rec];
+      var handed = tr.querySelector(".chip.handoff"); if (handed) handed.remove();
+    }
     // 抽屉正开着这一行：点了「已处理」这一行就收进已处理记录了，抽屉跟着关；否则照新状态重画。
     if (tr === drawerRow) { if (state === "resolved") closeDrawer(); else fillDrawer(tr); }
   }
   // ---- 行详情抽屉：点「详情」或点这一行，在右侧看完整信息；Esc 或「关闭」收起。 ----
   var drawer = document.getElementById("rowDrawer"), drawerRow = null;
+  // 转交评论区：handoffTexts 是这一页里拼过的转交单（表/行 → 文字），关了抽屉再打开还在；
+  // accumulating 是负面评论攒着的表（开了最新评论或展开楼中楼），这类表的验收要人看。
+  var handoffTexts = {}, accumulating = {};
+  var HANDOFF_CHIP = '<span class="chip handoff" title="已转交评论区，等对方处理完回来验收">已转交</span>';
+  try { JSON.parse((workbench && workbench.dataset.accumulating) || "[]").forEach(function(id){ accumulating[id] = true; }); }
+  catch (e) {}
   function cellText(tr, selector){ var el = tr.querySelector(selector); return el ? el.textContent.trim() : ""; }
   // 内容没变就不重写：后台同步每次都会重画抽屉，重写会把焦点和选中的文字弄丢。
   var drawerHtml = {};
@@ -1512,10 +1529,91 @@ _SCRIPT = r"""
     setHtml("drawerActs", (seg ? seg.outerHTML : "") +
       (row ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(row.getAttribute("href")) + '">去飞书这一行</a>' : "") +
       (post ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(post.getAttribute("href")) + '">查看帖子</a>' : ""));
+    fillHandoff(tr);
   }
+  // 「转交评论区」那一节：只给带「有负面」的行（转交出去之后负面消了、还挂着别的问题的行
+  // 也留着，好看到是哪天转交的）。面板不发消息：点了只是拼一段转交单给人复制，这一行进入
+  // 「正在处理」。验收不另造，还是点「已处理」。
+  function fillHandoff(tr){
+    var box = document.getElementById("drawerHandoff");
+    if (!box) return;
+    var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
+    var negative = reasons.indexOf("有负面") >= 0;
+    var at = tr.dataset.workState === "processing" ? Number(tr.dataset.handoff || 0) : 0;
+    box.hidden = !(workbench && workbench.dataset.resolvable === "true" && (negative || at));
+    if (box.hidden) return;
+    var button = document.getElementById("handoffBtn");
+    if (button) { button.hidden = !negative;
+      if (!tr.dataset.busy) button.textContent = at ? "重拼转交单" : "转交评论区"; }
+    var note = at ? "已于 " + chinaTime(at, true) + " 转交评论区。下一轮巡查后回来验收：机器看不到负面了这一行会自己收起，" +
+      "还挂着就看一眼，处理好了点「已处理」。" :
+      "点了会生成一段转交单，这一行进入「正在处理」。面板不发消息，转交单自己复制发给负责评论区的同事。";
+    if (accumulating[tr.dataset.tbl]) note += "这张表开了「最新评论」或「展开楼中楼」，负面评论是攒着的，" +
+      "不会自己收起：这类表的验收需要人看，去帖子评论区确认过再点「已处理」。";
+    var noteBox = document.getElementById("handoffNote");
+    if (noteBox && noteBox.textContent !== note) noteBox.textContent = note;
+    var text = handoffTexts[tr.dataset.tbl + "/" + tr.dataset.rec] || "";
+    var area = document.getElementById("handoffText"), copy = document.getElementById("handoffCopy");
+    if (area) { if (area.value !== text) area.value = text; area.hidden = !text; }
+    if (copy) copy.hidden = !text;
+  }
+  var handoffBtn = document.getElementById("handoffBtn"), handoffCopy = document.getElementById("handoffCopy");
+  if (handoffBtn) handoffBtn.addEventListener("click", function(){
+    var tr = drawerRow;
+    if (!tr || tr.dataset.busy) return;
+    var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
+    var want = document.getElementById("handoffWant"), cause = document.getElementById("handoffCause");
+    var key = tr.dataset.tbl + "/" + tr.dataset.rec;
+    tr.dataset.busy = "true"; handoffBtn.disabled = true; handoffBtn.textContent = "保存中…";
+    setText("drawerError", "");
+    overviewEpoch++; reportEpoch++;
+    fetch("/api/handoff", {method: "POST",
+      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+      body: JSON.stringify({table_id: tr.dataset.tbl, record_id: tr.dataset.rec, reasons: reasons,
+        checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null,
+        want: want ? want.value : "control", cause: cause ? cause.value : "negative"})})
+      .then(function(r){ return r.json().then(function(j){
+        if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+        return j; }); })
+      .then(function(j){
+        overviewEpoch++; reportEpoch++;
+        handoffTexts[key] = String(j.text || "");
+        if (j.handoff_at_ms) tr.dataset.handoff = String(j.handoff_at_ms);
+        var cell = tr.querySelector("td.reasons");
+        if (cell && !cell.querySelector(".handoff")) cell.insertAdjacentHTML("beforeend", HANDOFF_CHIP);
+        updateRowState(tr, "processing");
+        if (j.work_stats) { workStats = j.work_stats; renderWorkStats(); }
+        persistentWarning = j.warning ? String(j.warning) : "";
+        if (qOut) qOut.textContent = persistentWarning || (j.repeat ? "转交单重新拼好了，在详情里。" :
+          "已转交评论区，这一行进入正在处理。转交单在详情里，复制发给负责评论区的同事。");
+        // 正筛着「待处理」的话这一行马上会被滤掉、抽屉跟着关，转交单还没来得及复制：切回「全部」。
+        var all = workbench ? workbench.querySelector("button[data-work-filter=all]") : null;
+        if (workFilter === "pending" && all) all.click(); else applyWorkFilter();
+        recount(); sync();
+        refreshWork(); loadReports(); loadTrend(true);
+      }).catch(function(err){
+        setText("drawerError", errText(err));
+        if (err.status === 409) refreshWork();
+      }).then(function(){
+        delete tr.dataset.busy; handoffBtn.disabled = false;
+        if (tr === drawerRow) fillDrawer(tr);
+      });
+  });
+  if (handoffCopy) handoffCopy.addEventListener("click", function(){
+    var area = document.getElementById("handoffText");
+    if (!area || !area.value) return;
+    function manual(){ area.focus(); area.select(); setText("drawerError", "请复制已选中的转交单。"); }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { manual(); return; }
+    navigator.clipboard.writeText(area.value).then(function(){ handoffCopy.textContent = "已复制";
+      setTimeout(function(){ handoffCopy.textContent = "复制转交单"; }, 1800);
+    }).catch(manual);
+  });
   function openDrawer(tr){
     if (!drawer) return;
     if (drawerRow) drawerRow.classList.remove("in-drawer");
+    // 换了一行：两个下拉回到默认，免得带着上一行选的去转交这一行。
+    if (drawerRow !== tr) ["handoffWant", "handoffCause"].forEach(function(id){
+      var pick = document.getElementById(id); if (pick) pick.selectedIndex = 0; });
     drawerRow = tr; tr.classList.add("in-drawer");
     setText("drawerError", "");
     fillDrawer(tr); drawer.hidden = false;
@@ -1562,6 +1660,7 @@ _SCRIPT = r"""
       ' 排队刷新" class="todoPick' + (!main || t.archived || t.adhoc ? ' solo' : '') + '"></td>';
     var diagnostic = t.diagnosis || "", digest = t.digest || "";
     var on = state === "processing" ? "processing" : "pending";
+    var handed = state === "processing" && t.handoff_at_ms ? Number(t.handoff_at_ms) : 0;
     function segment(cls, label, title){
       return '<button type="button" class="' + cls + '" aria-pressed="' + (cls === on ? "true" : "false") +
         '" title="' + title + '">' + label + '</button>';
@@ -1572,7 +1671,8 @@ _SCRIPT = r"""
       segment("resolve", "已处理", "标记这篇帖子的问题已处理") + '</span>' : '';
     return '<tr data-rec="' + attr(t.record_id) + '" data-app="' + attr(t.app_token) +
       '" data-tbl="' + attr(t.table_id) + '" data-project="' + attr(t.project) +
-      '" data-key="' + attr(t.key) + '"' + (t.archived ? ' data-old="1"' : '') + ' data-work-state="' + attr(state) +
+      '" data-key="' + attr(t.key) + '"' + (t.archived ? ' data-old="1"' : '') +
+      (handed ? ' data-handoff="' + handed + '"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
       '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
       '<td class="which" title="' + attr(t.label || t.record_id) + '"><span class="todo-title">' +
@@ -1581,7 +1681,8 @@ _SCRIPT = r"""
       (url ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(url) + '">查看帖子</a>' : '—') +
       '</span></div></td>' +
       '<td class="reasons">' + (t.reasons || []).map(reasonChip).join('') +
-      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : '')) + '</td>' +
+      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : '')) +
+      (handed ? HANDOFF_CHIP : '') + '</td>' +
       '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary">' +
       esc(diagnostic.slice(0, 48) || '诊断与评论摘要') + '</span>' +
       '<button type="button" class="link detail" title="在右侧打开这一行的完整信息">详情</button>' +
@@ -1668,6 +1769,8 @@ _SCRIPT = r"""
     if (!archived && t.key) tr.dataset.key = t.key;
     tr.dataset.checked = t.checked_at_ms == null ? "" : String(t.checked_at_ms);
     tr.dataset.reasons = JSON.stringify(t.reasons || []);
+    if (t.handoff_at_ms && t.work_state === "processing") tr.dataset.handoff = String(t.handoff_at_ms);
+    else delete tr.dataset.handoff;
     updateRowState(tr, t.work_state || "pending");
     var when = tr.querySelector("td.when");
     if (when) when.innerHTML = chinaTime(t.checked_at_ms, true) + (t.queued ? ' <span class="chip">排队中</span>' : '');
@@ -1681,7 +1784,8 @@ _SCRIPT = r"""
     if (post && (!post.querySelector("a") || post.querySelector("a").getAttribute("href") !== postUrl))
       post.innerHTML = postUrl ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(postUrl) + '">查看帖子</a>' : '—';
     if (cells[offset + 1]) cells[offset + 1].innerHTML = (t.reasons || []).map(reasonChip).join('') +
-      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : ''));
+      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : '')) +
+      (tr.dataset.handoff ? HANDOFF_CHIP : '');
     if (cells[offset + 3]) cells[offset + 3].textContent = t.comment_count == null ? "—" : t.comment_count;
     var d = tr.querySelector(".diagnostic-body"), detail = t.diagnosis || "", digest = t.digest || "";
     if (d) { var nextDetail = detail + (digest ? "\n" + digest : ""); if (d.textContent !== nextDetail) d.textContent = nextDetail;
@@ -1733,6 +1837,8 @@ _SCRIPT = r"""
   function applyOverview(j){
     if (j.error) throw new Error(j.error);
     updateOverviewSummary(j);
+    (j.projects || []).forEach(function(p){
+      if (p.negatives_accumulate) accumulating[p.table_id] = true; else delete accumulating[p.table_id]; });
     if (j.work_stats) workStats = j.work_stats;
     if (typeof j.todos_hidden === "number") {
       var todoCount = String((j.todos || []).length) + (j.todos_hidden ? "+" : "");
@@ -2023,6 +2129,10 @@ _SCRIPT = r"""
       if (r.operations) evidence.push(r.label + " · 本期运营操作（含存量）：已处理 " + (r.operations.resolved || 0) +
         " " + (r.operations_unit || "行") + "；标为正在处理 " + (r.operations.processing || 0) + " " +
         (r.operations_unit || "行") + "；退回待处理 " + (r.operations.pending || 0) + " " + (r.operations_unit || "行"));
+      if (r.handoff && (r.handoff.sent || r.handoff.accepted_earlier)) evidence.push(r.label +
+        " · 转交评论区：本期转交 " + (r.handoff.sent || 0) + " 篇，其中已验收 " + (r.handoff.accepted || 0) +
+        " 篇（含巡查已看不到负面、自动收起的 " + (r.handoff.accepted_auto || 0) + " 篇）；此前转交、本期验收 " +
+        (r.handoff.accepted_earlier || 0) + " 篇");
       (r.limitations || []).forEach(function(s){ limitations.push(r.label + "：" + s); });
     });
     var ids = {checked:"metricChecked", pending:"metricPending",
@@ -3203,6 +3313,20 @@ _DRAWER = (
     "<div><dt>最近检查</dt><dd id=drawerWhen></dd></div></dl>"
     "<div class=drawer-acts id=drawerActs></div>"
     "<span class=work-error id=drawerError role=status></span>"
+    # 转交评论区：只在带「有负面」的行上露出来（脚本里 fillHandoff）。面板不发消息，
+    # 这里只拼一段字给人复制；点了这一行进入「正在处理」。
+    "<div class=drawer-handoff id=drawerHandoff hidden><h4>转交评论区</h4>"
+    "<div class=handoff-form>"
+    "<label class=field-label for=handoffWant>期望动作<select id=handoffWant>"
+    "<option value=control>控评</option><option value=follow>补承接评</option></select></label>"
+    "<label class=field-label for=handoffCause>命中原因<select id=handoffCause>"
+    "<option value=negative>负面词</option><option value=competitor>竞品词</option>"
+    "<option value=both>两种都有</option></select></label>"
+    "<button type=button class=sm id=handoffBtn>转交评论区</button></div>"
+    "<div class=handoff-note id=handoffNote></div>"
+    "<label class=sr-only for=handoffText>转交单</label>"
+    "<textarea id=handoffText class=daily-text readonly hidden></textarea>"
+    "<button type=button class='sm primary' id=handoffCopy hidden>复制转交单</button></div>"
     "<h4>诊断信息</h4><div class=drawer-body id=drawerBody></div>"
     "<div id=drawerSnapshotBox hidden><h4>负面评论快照</h4>"
     "<div class=drawer-snapshot id=drawerSnapshot></div></div>"
@@ -3360,6 +3484,11 @@ def _post_link(url: str) -> str:
             f"rel='noopener noreferrer'>{_e(_clip(shown, 24))}</a>")
 
 
+# 转交评论区之后行上的标记。脚本里（HANDOFF_CHIP）是同一段。
+_HANDOFF_CHIP = ("<span class='chip handoff' title='已转交评论区，等对方处理完回来验收'>"
+                 "已转交</span>")
+
+
 def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
               resolvable: bool) -> str:
     """一行待办。主列表和归档折叠区共用。
@@ -3386,6 +3515,10 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
     checked = "" if todo.checked_at_ms is None else str(todo.checked_at_ms)
     state = getattr(todo, "work_state", "pending")
     working = state == "processing"
+    # 点「转交评论区」进来的「正在处理」：行上多一个「已转交」标记，转交的时刻放在
+    # data-handoff 里（详情抽屉里写「已于……转交」）。和脚本里 rowHtml / upsertTodo 一样。
+    handed = getattr(todo, "handoff_at_ms", None) if working else None
+    handoff_chip = _HANDOFF_CHIP if handed else ""
     # 三段切换：当前状态那一段 aria-pressed=true（样式高亮）。主列表里只有待处理 /
     # 正在处理两种行；点「已处理」的行收进下方「已处理记录」。
     def segment(cls: str, label: str, on: bool, title: str) -> str:
@@ -3412,12 +3545,14 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"data-tbl='{_e(todo.table_id)}'{key} data-find='{_e(_find_text(todo))}' "
         f"data-reasons='{_e(json.dumps(todo.reasons, ensure_ascii=False))}' "
         f"data-checked='{checked}' data-project='{_e(todo.project)}'"
-        f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'>"
+        f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'"
+        f"{f' data-handoff={int(handed)}' if handed else ''}>"
         f"{pick}"
         f"<td class=which title='{_e(todo.label)}'><span class=todo-title>{_e(_clip(todo.label))}</span>"
         f"<div class=todo-meta><span class=persona>{_e(todo.persona) or '—'}</span>"
         f"<span class=post>{_post_link(todo.post_url)}</span></div></td>"
-        f"<td class=reasons>{_chips(todo.reasons, _REASON_CLASS)}{_scope_chip(todo) if main else ''}</td>"
+        f"<td class=reasons>{_chips(todo.reasons, _REASON_CLASS)}{_scope_chip(todo) if main else ''}"
+        f"{handoff_chip}</td>"
         f"<td class=diagnosis>{diagnosis}</td>"
         f"<td class='nowrap right comments num'>{_e(todo.comment_count) if todo.comment_count is not None else '—'}</td>"
         # 「排队中」= 勾了、cron 还没来接。这是面板上唯一能分开「同样的错」
@@ -4042,8 +4177,11 @@ def _workbench(projects, *, resolvable: bool, reports=None) -> str:
     options = "".join(f"<option value='{_e(p.table_id)}'>{_e(p.label)}</option>"
                       for p in projects)
     initial = _e(json.dumps(reports or [], ensure_ascii=False))
+    # 负面评论攒着的表（negatives.accumulates）：转交评论区之后的验收要人看，抽屉里说一句。
+    accumulating = _e(json.dumps([p.table_id for p in projects
+                                  if getattr(p, "negatives_accumulate", False)]))
     return f"""<section class=workbench id=s-work data-resolvable={'true' if resolvable else 'false'}
-  data-reports='{initial}'>
+  data-reports='{initial}' data-accumulating='{accumulating}'>
   <div class=work-head>
     <h2>待办工作台</h2>
     <span class='searchbox work-find'>{_icon('search')}<input id=filter type=search
