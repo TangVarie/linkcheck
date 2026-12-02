@@ -6,8 +6,10 @@
 
 只用面板已经给这位用户看的那份待办（summary.TodoRow）来拼，手里没有别的东西，也就
 不会比面板多露出什么。评论原文再收一道：转交单是要被贴出面板的，所以跟着
-PANEL_SHOW_DIGEST——关着（默认）只写条数和命中词；开着才带评论正文，而且只带正文和
-命中词（昵称、IP 属地、赞数在 summary.negative_digest_comments 里就去掉了）。
+PANEL_SHOW_DIGEST——关着（默认）只写条数和命中词，评论里的字一个都不带；开着才带
+评论正文和命中词。IP 属地、赞数不带；昵称按快照那一格的格式剥掉
+（summary.negative_digest_comments：第一个「冒号加空格」之前、不超过 24 个字的那一段），
+昵称本身带「: 」或者超过 24 个字的剥不干净，会跟着正文出去。
 """
 
 from __future__ import annotations
@@ -20,8 +22,10 @@ from .config import Settings
 # 期望动作、命中原因：页面上各一个下拉，传回来的是代号；留痕里记的也是代号。
 WANTS = {"control": "控评（补新评论把负面压下去）", "follow": "补承接评"}
 # 负面词和竞品词在表里是同一份词表（「负面词」那一列），机器分不出命中的是哪一种
-# （见 analyze.format_negative_digest），所以由转交的人选，不替人猜。
-CAUSES = {"negative": "负面词", "competitor": "竞品词", "both": "负面词和竞品词"}
+# （见 analyze.format_negative_digest），所以由转交的人选，不替人猜：人没选就是
+# unsure，转交单上照实写「没区分」，不拿「负面词」当默认冒充人判断过。
+CAUSES = {"unsure": "负面词或竞品词，没区分", "negative": "负面词", "competitor": "竞品词",
+          "both": "负面词和竞品词"}
 PLATFORMS = {"xhs": "小红书", "douyin": "抖音"}
 # 标题只带开头这么多字（和待办列表上「哪一条」那一栏一样长），不把整段文案带出去。
 TITLE_CHARS = 24

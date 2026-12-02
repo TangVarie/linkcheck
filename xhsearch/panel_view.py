@@ -1545,11 +1545,17 @@ _SCRIPT = r"""
     var button = document.getElementById("handoffBtn");
     if (button) { button.hidden = !negative;
       if (!tr.dataset.busy) button.textContent = at ? "重拼转交单" : "转交评论区"; }
-    var note = at ? "已于 " + chinaTime(at, true) + " 转交评论区。下一轮巡查后回来验收：机器看不到负面了这一行会自己收起，" +
-      "还挂着就看一眼，处理好了点「已处理」。" :
+    var note = at ? "已于 " + chinaTime(at, true) + " 转交评论区。" :
       "点了会生成一段转交单，这一行进入「正在处理」。面板不发消息，转交单自己复制发给负责评论区的同事。";
-    if (accumulating[tr.dataset.tbl]) note += "这张表开了「最新评论」或「展开楼中楼」，负面评论是攒着的，" +
-      "不会自己收起：这类表的验收需要人看，去帖子评论区确认过再点「已处理」。";
+    // 怎么验收，三种行三句话，只说对这一行成立的那一句：攒负面的表机器不会自己收起；
+    // 老帖和没勾巡查的行（勾选框带 solo 的那些）没有「下一轮巡查」；其余的等下一轮。
+    if (accumulating[tr.dataset.tbl]) note += "这张表的负面评论是攒着的（开了「最新评论」或「展开楼中楼」），" +
+      "不会自己收起：这类表的验收需要人看，对方处理完后去帖子评论区确认，再点「已处理」。";
+    else if (tr.querySelector(".todoPick.solo")) note += "这一行机器不会自动再查（老帖，或没勾「是否巡查」）：" +
+      "对方处理完后，自己打开帖子看一眼，或者单独勾「排队刷新」查一次，再回来验收。" +
+      "没勾巡查的行超过 24 小时没再查会从待办里消失，那不等于验收过。";
+    else if (at) note += "下一轮巡查后回来验收：机器看不到负面了这一行会自己收起，" +
+      "还挂着就看一眼，处理好了点「已处理」。";
     var noteBox = document.getElementById("handoffNote");
     if (noteBox && noteBox.textContent !== note) noteBox.textContent = note;
     var text = handoffTexts[tr.dataset.tbl + "/" + tr.dataset.rec] || "";
@@ -1571,7 +1577,7 @@ _SCRIPT = r"""
       headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
       body: JSON.stringify({table_id: tr.dataset.tbl, record_id: tr.dataset.rec, reasons: reasons,
         checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null,
-        want: want ? want.value : "control", cause: cause ? cause.value : "negative"})})
+        want: want ? want.value : "control", cause: cause ? cause.value : "unsure"})})
       .then(function(r){ return r.json().then(function(j){
         if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
         return j; }); })
@@ -2131,8 +2137,8 @@ _SCRIPT = r"""
         (r.operations_unit || "行") + "；退回待处理 " + (r.operations.pending || 0) + " " + (r.operations_unit || "行"));
       if (r.handoff && (r.handoff.sent || r.handoff.accepted_earlier)) evidence.push(r.label +
         " · 转交评论区：本期转交 " + (r.handoff.sent || 0) + " 篇，其中已验收 " + (r.handoff.accepted || 0) +
-        " 篇（含巡查已看不到负面、自动收起的 " + (r.handoff.accepted_auto || 0) + " 篇）；此前转交、本期验收 " +
-        (r.handoff.accepted_earlier || 0) + " 篇");
+        " 篇（含不再挂着问题、自动收起的 " + (r.handoff.accepted_auto || 0) + " 篇）；此前转交、本期验收 " +
+        (r.handoff.accepted_earlier || 0) + " 篇（含自动收起的 " + (r.handoff.accepted_earlier_auto || 0) + " 篇）");
       (r.limitations || []).forEach(function(s){ limitations.push(r.label + "：" + s); });
     });
     var ids = {checked:"metricChecked", pending:"metricPending",
@@ -3319,7 +3325,9 @@ _DRAWER = (
     "<div class=handoff-form>"
     "<label class=field-label for=handoffWant>期望动作<select id=handoffWant>"
     "<option value=control>控评</option><option value=follow>补承接评</option></select></label>"
+    # 第一项（默认）是「没区分」：机器分不出负面词和竞品词，人没选就照实写，不替人猜。
     "<label class=field-label for=handoffCause>命中原因<select id=handoffCause>"
+    "<option value=unsure>负面词或竞品词（没区分）</option>"
     "<option value=negative>负面词</option><option value=competitor>竞品词</option>"
     "<option value=both>两种都有</option></select></label>"
     "<button type=button class=sm id=handoffBtn>转交评论区</button></div>"

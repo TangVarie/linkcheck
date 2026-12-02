@@ -1873,13 +1873,14 @@ class Resolutions:
 
         def change(current):
             data = self._pruned(current, at, room=1)
-            data.pop(key, None)
+            replaced = data.pop(key, None)
             _note_reopened(data, key, None)
             data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
             if state == "processing":
                 data[key]["state"] = state
-                if handoff:
-                    data[key]["handoff"] = at
+                handed = at if handoff else _kept_handoff(replaced, post_key)
+                if handed is not None:
+                    data[key]["handoff"] = handed
             if post_key:
                 data[key]["post_key"] = post_key
             return data
@@ -1894,7 +1895,8 @@ class Resolutions:
 
         handoff：这一下「正在处理」是点「转交评论区」进来的，值是期望动作的代号
         （handoff.WANTS）。记录里多记一个转交的时刻，留痕的那条状态事件带上 handoff——
-        不另开事件类型：没升级的那一方读到它，照常当一条「正在处理」。"""
+        不另开事件类型：没升级的那一方读到它，照常当一条「正在处理」。已转交的行上再记
+        一次普通的「正在处理」，转交的时刻原样留着（_kept_handoff）。"""
         if handoff and state != "processing":
             raise ValueError("转交只和「正在处理」一起记")
         with self._transition_lock:
@@ -1934,8 +1936,9 @@ class Resolutions:
                     data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
                     if state == "processing":
                         data[key]["state"] = state
-                        if handoff:
-                            data[key]["handoff"] = at
+                        handed = at if handoff else _kept_handoff(undone, post_key)
+                        if handed is not None:
+                            data[key]["handoff"] = handed
                     if post_key:
                         data[key]["post_key"] = post_key
                 return data
@@ -2087,6 +2090,20 @@ class Resolutions:
                 self._data = value
                 self._version += 1
                 self._loaded_at, self._failed_at = self._clock(), None
+
+
+def _kept_handoff(entry: Any, post_key: str) -> Optional[int]:
+    """被换掉的旧记录是同一篇帖子的「正在处理」、而且转交过：返回当时转交的时刻。
+
+    已转交的行上再点一次普通的「正在处理」（这一行多了个原因、显示回了待处理；或者另一个
+    标签页还没同步到转交），记录整条重写，但转交没有被撤回——时刻原样带到新记录上，
+    行上的「已转交」和日报里的这次转交都还在。换了链接（帖子键变了）的不带。"""
+    if (isinstance(entry, dict) and entry.get("state") == "processing"
+            and str(entry.get("post_key") or "") == post_key):
+        handed = entry.get("handoff")
+        if isinstance(handed, int) and not isinstance(handed, bool):
+            return handed
+    return None
 
 
 def _was_negative_resolution(entry: Any, found: str) -> bool:
@@ -2899,7 +2916,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             record_id = str(payload.get("record_id") or "")
             if not (_ID_RE.match(table_id) and _ID_RE.match(record_id)):
                 raise ValueError("table_id / record_id 不对")
-            want, cause = payload.get("want", "control"), payload.get("cause", "negative")
+            want, cause = payload.get("want", "control"), payload.get("cause", "unsure")
             if (not isinstance(want, str) or want not in handoff_mod.WANTS
                     or not isinstance(cause, str) or cause not in handoff_mod.CAUSES):
                 raise ValueError("want / cause 不认识")

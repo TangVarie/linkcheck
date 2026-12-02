@@ -725,13 +725,22 @@ def _day(ms: int) -> str:
 
 
 def _handoff_line(handoff: dict) -> str:
-    """「时段内转交评论区 N 篇，其中 M 篇已验收。」一篇都没有就是空串，不写「转交 0 篇」。"""
+    """「时段内转交评论区 N 篇，其中 M 篇已验收。」一篇都没有就是空串，不写「转交 0 篇」。
+
+    已验收里有面板自动收起的（这一行不再挂着问题，没有人点过「已处理」）就在括号里
+    单说：自动收起不一定是负面被压下去了（没勾巡查的行过了 24 小时也会收起），
+    不能和人点的验收混成一个数。"""
+    def auto(count) -> str:
+        return f"（{count} 篇是不再挂着问题、自动收起的，没人点「已处理」）" if count else ""
+
     parts = []
     if handoff.get("sent"):
         parts.append(f"时段内转交评论区 {handoff['sent']} 篇，"
-                     f"其中 {handoff.get('accepted') or 0} 篇已验收")
+                     f"其中 {handoff.get('accepted') or 0} 篇已验收"
+                     + auto(handoff.get("accepted_auto")))
     if handoff.get("accepted_earlier"):
-        parts.append(f"此前转交、时段内验收 {handoff['accepted_earlier']} 篇")
+        parts.append(f"此前转交评论区、时段内验收 {handoff['accepted_earlier']} 篇"
+                     + auto(handoff.get("accepted_earlier_auto")))
     return "；".join(parts) + "。" if parts else ""
 
 
@@ -956,9 +965,15 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     aliases = {str(s["post_alias"]): str(s.get("post_key"))
                for s in scans if s.get("post_alias") and s.get("post_key")}
     # 转交评论区（面板上的按钮）：留痕里是一条带 handoff 的「正在处理」。一篇帖子按时间
-    # 走一遍：转交之后有人点了「已处理」，或者问题消失、「正在处理」被面板自动收掉
-    # （auto 的待处理）= 已验收；转交之后被人退回待处理、验收之后状态又被改了 = 这次
-    # 转交不算了。handoffs：帖子 → {at 转交时刻, done 验收时刻, auto 是不是自动收掉的}。
+    # 走一遍，handoffs：帖子 → {at 转交时刻, done 验收时刻, auto 是不是自动收掉的}。
+    #   带 handoff 的正在处理 = 开一次转交；
+    #   已处理 = 验收。验收过又点一次的（复开后再验收、同一篇登记了两行各点一次），
+    #     验收时刻跟到最后这一次；
+    #   面板自动收掉「正在处理」（auto 的待处理）= 还没验收的算验收，验收过的不动；
+    #   不带 handoff 的正在处理 = 还是这次转交，回到没验收；
+    #   人手退回待处理 = 这次转交不算了。只有这一种会把转交从计数里拿掉。
+    # 验收落在本期开始之前的转交已经结清：这篇帖子之后再有什么状态（几周后又出负面、
+    # 监控的人自己处理掉）都不算到它头上，除非再转交一次。
     handoffs: dict[str, dict] = {}
     for event in sorted(selected, key=lambda e: (e["at"], event_key(e))):
         if event.get("type") == "status" and event.get("state") in STATES:
@@ -969,15 +984,19 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             else:
                 post = f"row:{event.get('record_id') or ''}"
                 legacy_statuses[str(event.get("record_id") or "")] = event
+            handed = handoffs.get(post)
             if event["state"] == "processing" and event.get("handoff"):
                 handoffs[post] = {"at": event["at"], "done": None, "auto": False}
-            elif post in handoffs:
-                if handoffs[post]["done"] is None and (
-                        event["state"] == "resolved"
-                        or (event["state"] == "pending" and event.get("auto"))):
-                    handoffs[post].update(done=event["at"], auto=bool(event.get("auto")))
-                else:
-                    del handoffs[post]
+            elif handed is None or (handed["done"] is not None and handed["done"] < start):
+                pass
+            elif event["state"] == "resolved":
+                handed.update(done=event["at"], auto=False)
+            elif event["state"] == "processing":
+                handed.update(done=None, auto=False)
+            elif not event.get("auto"):
+                del handoffs[post]
+            elif handed["done"] is None:
+                handed.update(done=event["at"], auto=True)
     post_states = dict.fromkeys(STATES, 0)
     comment_states = dict.fromkeys(STATES, 0)
     state_for = {}
@@ -994,14 +1013,17 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     # 验收之后本期又扫到负面的不算已验收（和上面「已处理之后又检出就回到待处理」同一条）。
     accepted = {post: h for post, h in handoffs.items()
                 if h["done"] is not None and latest_negative.get(post, 0) <= h["done"]}
+    earlier = [h for h in accepted.values() if h["at"] < start <= h["done"]]
     handoff = {
         # 本期转交出去的帖子（转交后又退回待处理的不算），其中截至截止时已验收的；
-        # accepted_auto = 已验收里问题消失、面板自动收掉的；accepted_earlier = 此前各期
-        # 转交、本期才验收的（转交到验收常常跨过 16 点，不单列就永远看不到）。
+        # accepted_auto = 已验收里这一行不再挂着问题、面板自动收掉的（没有人点已处理）；
+        # accepted_earlier = 此前各期转交、本期才验收的（转交到验收常常跨过 16 点，
+        # 不单列就永远看不到），accepted_earlier_auto = 其中自动收掉的。
         "sent": sum(h["at"] >= start for h in handoffs.values()),
         "accepted": sum(h["at"] >= start for h in accepted.values()),
         "accepted_auto": sum(h["at"] >= start and h["auto"] for h in accepted.values()),
-        "accepted_earlier": sum(h["at"] < start <= h["done"] for h in accepted.values()),
+        "accepted_earlier": len(earlier),
+        "accepted_earlier_auto": sum(h["auto"] for h in earlier),
     }
     hours: Counter[int] = Counter()
     keywords: Counter[str] = Counter()

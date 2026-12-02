@@ -1,8 +1,9 @@
 """面板上的「转交评论区」：转交单内容、状态变化、留痕事件、日报计数、界面契约。
 
 全部离线、全是合成的例子。这个文件里最要紧的几条不变量：评论原文不比面板多露出
-一个字（PANEL_SHOW_DIGEST 关着时转交单里没有评论正文，昵称和 IP 属地什么时候都
-没有）；面板不发消息、不写业务表；验收不另造，还是「已处理」那一套。
+一个字（PANEL_SHOW_DIGEST 关着时转交单里没有评论正文、昵称、IP 属地；开着时 IP 属地
+和赞数也不带，昵称按快照的格式剥掉）；面板不发消息、不写业务表；验收不另造，还是
+「已处理」那一套。
 """
 
 import copy
@@ -70,6 +71,7 @@ class TestTicket(unittest.TestCase):
         self.assertIn("命中原因：竞品词（命中词：踩雷、退款）", text)
         self.assertIn("期望动作：补承接评", text)
         self.assertIn("命中原因：负面词和竞品词", ticket(cause="both"))
+        self.assertIn("命中原因：负面词或竞品词，没区分（命中词：踩雷、退款）", ticket(cause="unsure"))
         for bad in ({"want": "delete"}, {"cause": "guess"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 ticket(**bad)
@@ -198,6 +200,12 @@ class TestHandoffAction(HandoffCase):
                          "留痕里只有状态，没有评论正文")
         d._plan(events)                     # 留痕认这条事件（还是一条「正在处理」）
 
+    def test_a_request_without_a_cause_says_it_was_not_told_apart(self):
+        """人没选命中原因：转交单照实写「没区分」，不拿「负面词」当默认。"""
+        text = self.post()[1]["text"]
+        self.assertIn("命中原因：负面词或竞品词，没区分（命中词：踩雷、退款）", text)
+        self.assertEqual(next(iter(handoff.CAUSES)), "unsure", "页面下拉的第一项就是它")
+
     def test_asking_again_only_rebuilds_the_ticket(self):
         first = self.post()[1]
         self.clock[0] += 600
@@ -275,6 +283,49 @@ class TestHandoffAction(HandoffCase):
         status, body = self.post(reasons=["有负面", "刷新失败"], checked_at_ms=later)
         self.assertEqual((status, body["repeat"], body["handoff_at_ms"]), (200, False, later))
 
+    def test_marking_processing_again_keeps_the_handoff(self):
+        """已转交的行多了一个原因、显示回了待处理，监控的人顺手点了「正在处理」：
+        记录整条重写，但转交没有被撤回——「已转交」和转交的时刻都还在。"""
+        self.post()
+        self.clock[0] += 3600
+        later = TS + HOUR
+        self.source = overview(todo(reasons=["有负面", "刷新失败"], checked_at_ms=later))
+        self.assertEqual(self.post("_resolve_action", state="processing",
+                                   reasons=["有负面", "刷新失败"], checked_at_ms=later)[0], 200)
+        entry = self.store.value["tblA/r"]
+        self.assertEqual((entry["state"], entry["handoff"], entry["at"]),
+                         ("processing", TS, later))
+        self.assertEqual(entry["reasons"], ["有负面", "刷新失败"])
+        shown = summary.apply_resolutions(self.source, self.resolutions.snapshot(), Settings())
+        row = shown.projects[0].todos[0]
+        self.assertEqual((row.work_state, row.handoff_at_ms), ("processing", TS))
+        events = [call.args[0][0] for call in self.reports.record_events.call_args_list]
+        self.assertEqual([e.get("handoff") for e in events], ["control", None],
+                         "留痕里第二条是普通的正在处理，不重复记一次转交")
+        status, again = self.post(reasons=["有负面", "刷新失败"], checked_at_ms=later)
+        self.assertEqual((status, again["repeat"], again["handoff_at_ms"]), (200, True, TS))
+
+    def test_another_tab_marking_processing_keeps_the_handoff(self):
+        """另一个标签页还没同步到转交，在同一行上点了「正在处理」。"""
+        self.post()
+        self.clock[0] += 5
+        self.assertEqual(self.post("_resolve_action", state="processing")[0], 200)
+        self.assertEqual(self.store.value["tblA/r"]["handoff"], TS)
+
+    def test_the_handoff_is_not_carried_onto_another_post_or_another_state(self):
+        mark = self.resolutions.mark
+        mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS, post_key="xhs:a",
+             handoff=True)
+        mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS + 1, post_key="xhs:a")
+        self.assertEqual(self.store.value["tblA/r"]["handoff"], TS, "没接留痕的那条路也一样")
+        mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS + 2, post_key="xhs:b")
+        self.assertNotIn("handoff", self.store.value["tblA/r"], "换了链接是另一篇帖子")
+        mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS + 3, post_key="xhs:b",
+             handoff=True)
+        mark("tblA", "r", ["有负面"], TS, state="resolved", at_ms=TS + 4, post_key="xhs:b")
+        mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS + 5, post_key="xhs:b")
+        self.assertNotIn("handoff", self.store.value["tblA/r"], "验收过的转交不会被带回来")
+
     def test_journal_failure_does_not_block_the_handoff(self):
         self.reports.record_events.side_effect = RuntimeError("journal unavailable")
         status, body = self.post()
@@ -348,7 +399,7 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         r = report([seen(START + 1000), marked("processing", START + 2000),
                     marked("resolved", START + 3000)])
         self.assertEqual(r["handoff"], {"sent": 0, "accepted": 0, "accepted_auto": 0,
-                                        "accepted_earlier": 0})
+                                        "accepted_earlier": 0, "accepted_earlier_auto": 0})
         self.assertNotIn("转交评论区", r["text"], "一条都没有就不写「转交 0 篇」")
 
     def test_sent_and_accepted_are_counted_per_post(self):
@@ -375,8 +426,9 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         ]
         r = report(events)
         self.assertEqual(r["handoff"], {"sent": 4, "accepted": 2, "accepted_auto": 1,
-                                        "accepted_earlier": 1})
-        self.assertIn("时段内转交评论区 4 篇，其中 2 篇已验收；此前转交、时段内验收 1 篇。", r["text"])
+                                        "accepted_earlier": 1, "accepted_earlier_auto": 0})
+        self.assertIn("时段内转交评论区 4 篇，其中 2 篇已验收（1 篇是不再挂着问题、自动收起的，"
+                      "没人点「已处理」）；此前转交评论区、时段内验收 1 篇。", r["text"])
         self.assertEqual(r["operations"]["processing"], 6, "转交也是一次「标为正在处理」")
 
     def test_acceptance_after_the_cutoff_belongs_to_the_next_period(self):
@@ -384,12 +436,88 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         self.assertEqual(report(events)["handoff"]["accepted"], 0)
         later = d.window_for_date("2026-10-29")
         self.assertEqual(report(events, *later)["handoff"],
-                         {"sent": 0, "accepted": 0, "accepted_auto": 0, "accepted_earlier": 1})
+                         {"sent": 0, "accepted": 0, "accepted_auto": 0, "accepted_earlier": 1,
+                          "accepted_earlier_auto": 0})
 
     def test_undoing_the_acceptance_takes_the_handoff_out_of_the_count(self):
         r = report([handed(START + 2000), marked("resolved", START + 3000),
                     marked("pending", START + 4000)])
         self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (0, 0))
+
+    def test_accepting_again_after_a_reopen_is_still_this_handoff(self):
+        """没攒负面的表最常见的一条路：转交 → 已处理 → 下一轮负面还在第一页，这一行自动
+        复开 → 再点一次已处理。还是这一次转交，验收按最后一次算。"""
+        events = [seen(START + 1000), handed(START + 2000), marked("resolved", START + 3000),
+                  seen(START + 2 * HOUR)]
+        r = report(events)
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 0))
+        r = report(events + [marked("resolved", START + 3 * HOUR)])
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 1))
+        self.assertIn("时段内转交评论区 1 篇，其中 1 篇已验收。", r["text"])
+
+    def test_one_post_registered_on_two_rows_counts_once(self):
+        """同一篇帖子在表里登记了两行：两行都转交、都点了已处理，算一篇。"""
+        events = [seen(START + 1000, "xhs:p", "r1"), seen(START + 1000, "xhs:p", "r2"),
+                  handed(START + 2000, "xhs:p", "r1"), handed(START + 2100, "xhs:p", "r2"),
+                  marked("resolved", START + 3 * HOUR, "xhs:p", "r1")]
+        r = report(events)
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 1))
+        r = report(events + [marked("resolved", START + 3 * HOUR + 5000, "xhs:p", "r2")])
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 1))
+
+    def test_a_plain_processing_mark_does_not_erase_the_handoff(self):
+        """转交之后同一篇再来一条不带 handoff 的「正在处理」（多了个原因后重点了一下、
+        另一个标签页点的、同帖另一行别人标的）：还是这次转交，只是回到没验收。"""
+        events = [seen(START + 1000), handed(START + 2000), marked("processing", START + 2500)]
+        r = report(events)
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 0))
+        r = report(events + [marked("resolved", START + 3 * HOUR)])
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 1))
+        # 验收之后又标回正在处理：这次转交还在，回到没验收；面板再自动收掉才又算验收。
+        again = events + [marked("resolved", START + HOUR), marked("processing", START + 2 * HOUR)]
+        r = report(again)
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 0))
+        r = report(again + [marked("pending", START + 3 * HOUR, auto=True)])
+        self.assertEqual((r["handoff"]["accepted"], r["handoff"]["accepted_auto"]), (1, 1))
+
+    def test_an_automatic_close_after_a_person_accepted_changes_nothing(self):
+        """同帖两行：一行有人点了已处理，另一行的「正在处理」后来被面板自动收掉——
+        验收还是人点的那一次，不改记成自动收起。"""
+        r = report([handed(START + 2000, "xhs:p", "r1"), marked("processing", START + 2100, "xhs:p", "r2"),
+                    marked("resolved", START + HOUR, "xhs:p", "r1"),
+                    marked("pending", START + 2 * HOUR, "xhs:p", "r2", auto=True)])
+        self.assertEqual(r["handoff"], {"sent": 1, "accepted": 1, "accepted_auto": 0,
+                                        "accepted_earlier": 0, "accepted_earlier_auto": 0})
+
+    def test_a_handoff_settled_in_an_earlier_period_is_closed(self):
+        """验收落在更早周期的转交已经结清：这篇帖子以后再出负面、监控的人自己处理掉，
+        不能每次都写成「此前转交评论区、时段内验收」。再转交一次才重新算。"""
+        old = [handed(START - 5 * HOUR), marked("resolved", START - 4 * HOUR)]
+        for later in ([marked("resolved", START + HOUR)],
+                      [marked("processing", START + HOUR), marked("resolved", START + 2 * HOUR)],
+                      [marked("processing", START + HOUR),
+                       marked("pending", START + 2 * HOUR, auto=True)]):
+            with self.subTest(later=[e["state"] for e in later]):
+                r = report(old + [seen(START + 1000)] + later)
+                self.assertEqual(set(r["handoff"].values()), {0})
+                self.assertNotIn("转交评论区", r["text"])
+        r = report(old + [handed(START + HOUR), marked("resolved", START + 2 * HOUR)])
+        self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"],
+                          r["handoff"]["accepted_earlier"]), (1, 1, 0))
+
+    def test_an_automatic_close_is_not_passed_off_as_a_persons_acceptance(self):
+        """自动收起不一定是负面被压下去了：没勾巡查、临时查出负面的行，转交之后超过
+        24 小时没再查，会自己从待办里消失、「正在处理」被面板收掉——没人处理也没人
+        看过。汇报里要单说，不能和人点的验收混成一个数。"""
+        r = report([handed(START - 2 * HOUR), marked("pending", START + HOUR, auto=True)])
+        self.assertEqual(r["handoff"], {"sent": 0, "accepted": 0, "accepted_auto": 0,
+                                        "accepted_earlier": 1, "accepted_earlier_auto": 1})
+        self.assertIn("此前转交评论区、时段内验收 1 篇（1 篇是不再挂着问题、自动收起的，"
+                      "没人点「已处理」）。", r["text"])
+        r = report([handed(START + 1000), marked("pending", START + HOUR, auto=True),
+                    handed(START + 1000, "xhs:b", "b"), marked("resolved", START + HOUR, "xhs:b", "b")])
+        self.assertIn("时段内转交评论区 2 篇，其中 2 篇已验收（1 篇是不再挂着问题、自动收起的，"
+                      "没人点「已处理」）。", r["text"])
 
     def test_a_shortlink_alias_is_recognised_as_the_same_post(self):
         scan = {**seen(START + 1000), "post_alias": "xhs:url:abc"}
@@ -422,7 +550,7 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         shown = d.present_report(live, snapshot, START + 5 * HOUR)
         self.assertEqual(shown["display_mode"], "snapshot")
         self.assertEqual(shown["text"].split("\n")[-1],
-                         "时段内转交评论区 1 篇，其中 0 篇已验收；此前转交、时段内验收 1 篇。")
+                         "时段内转交评论区 1 篇，其中 0 篇已验收；此前转交评论区、时段内验收 1 篇。")
 
 
 class TestHandoffReachesTheReport(HandoffCase):
@@ -468,7 +596,47 @@ class TestHandoffReachesTheReport(HandoffCase):
         self.assertEqual(self.resolutions.reconcile(overview()), 1)
         shown = self.today()
         self.assertEqual(shown["handoff"], {"sent": 1, "accepted": 1, "accepted_auto": 1,
-                                            "accepted_earlier": 0})
+                                            "accepted_earlier": 0, "accepted_earlier_auto": 0})
+        self.assertIn("时段内转交评论区 1 篇，其中 1 篇已验收（1 篇是不再挂着问题、自动收起的，"
+                      "没人点「已处理」）。", shown["text"])
+
+    def test_accepting_twice_around_a_reopen_keeps_the_handoff_in_the_report(self):
+        """转交 → 已处理 → 下一轮巡查负面还在（这一行自动复开）→ 再点一次已处理。"""
+        self.post()
+        self.clock[0] += 1800
+        self.assertEqual(self.post("_resolve_action", state="resolved")[0], 200)
+        self.clock[0] += 1800
+        later = int(self.clock[0] * 1000)
+        self.journal.append([seen(later, "xhs:65a1b2c3d4e5f60718293a4b", "r")])
+        self.source = overview(todo(checked_at_ms=later))
+        shown = self.today()
+        self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 0))
+        self.clock[0] += 600
+        self.assertEqual(self.post("_resolve_action", state="resolved", checked_at_ms=later)[0], 200)
+        shown = self.today()
+        self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 1))
+        self.assertIn("时段内转交评论区 1 篇，其中 1 篇已验收。", shown["text"])
+
+    def test_a_new_reason_then_processing_again_keeps_the_mark_and_the_count(self):
+        """转交 → 下一轮这一行多了一个原因（显示回待处理）→ 点「正在处理」→ 已处理：
+        行上的「已转交」和日报里的这次转交从头到尾都在。"""
+        self.post()
+        self.clock[0] += 1800
+        later = int(self.clock[0] * 1000)
+        more = {"reasons": ["有负面", "刷新失败"], "checked_at_ms": later}
+        self.source = overview(todo(**more))
+        self.assertEqual(self.post("_resolve_action", state="processing", **more)[0], 200)
+        row = summary.apply_resolutions(self.source, self.resolutions.snapshot(),
+                                        Settings()).projects[0].todos[0]
+        self.assertEqual((row.work_state, row.handoff_at_ms), ("processing", TS))
+        self.assertIn(panel_view._HANDOFF_CHIP,
+                      panel_view._todo_row(row, 8, False, main=True, resolvable=True))
+        shown = self.today()
+        self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 0))
+        self.clock[0] += 1800
+        self.assertEqual(self.post("_resolve_action", state="resolved", **more)[0], 200)
+        shown = self.today()
+        self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 1))
 
 
 class TestHandoffInThePage(unittest.TestCase):
@@ -533,7 +701,7 @@ class TestHandoffSectionInTheDrawer(unittest.TestCase):
     """执行抽屉里那一节的实际渲染函数：什么行露出来、对攒负面的表怎么说。"""
 
     def render(self, *, reasons=("有负面",), state="pending", handoff="", table="tblPlain",
-               resolvable="true", text=""):
+               resolvable="true", text="", solo=False):
         script = panel_view._SCRIPT
         start = script.index("  function fillHandoff(tr){")
         function = script[start:script.index("  var handoffBtn = document.getElementById", start)]
@@ -546,9 +714,10 @@ var workbench = {dataset:{resolvable:RESOLVABLE}};
 var accumulating = {tblKeep:true}, handoffTexts = TEXTS;
 function chinaTime(){ return '10/28 14:00'; }
 FUNCTION
-fillHandoff({dataset:ROW});
+fillHandoff({dataset:ROW, querySelector:function(selector){
+  return SOLO && selector === ".todoPick.solo" ? {} : null; }});
 process.stdout.write(JSON.stringify(nodes));
-""".replace("RESOLVABLE", json.dumps(resolvable)).replace(
+""".replace("RESOLVABLE", json.dumps(resolvable)).replace("SOLO", json.dumps(solo)).replace(
             "TEXTS", json.dumps({f"{table}/r": text} if text else {}, ensure_ascii=False)).replace(
             "ROW", json.dumps(row, ensure_ascii=False)).replace("FUNCTION", function)
         result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
@@ -578,8 +747,27 @@ process.stdout.write(JSON.stringify(nodes));
         for state, mark in (("pending", ""), ("processing", "1793167200000")):
             keeping = self.render(table="tblKeep", state=state, handoff=mark)
             self.assertIn("这类表的验收需要人看", keeping["handoffNote"]["textContent"])
+            self.assertNotIn("这一行会自己收起", keeping["handoffNote"]["textContent"],
+                             "不能前半句说会自己收起、后半句说不会")
             plain = self.render(state=state, handoff=mark)
             self.assertNotIn("需要人看", plain["handoffNote"]["textContent"])
+        self.assertIn("已于 10/28 14:00 转交评论区。这张表的负面评论是攒着的",
+                      keeping["handoffNote"]["textContent"])
+
+    def test_rows_the_machine_never_rechecks_are_not_told_to_wait_for_the_next_round(self):
+        """老帖（不自动查）和没勾巡查的行没有「下一轮巡查」：说明换一句。"""
+        for state, mark in (("pending", ""), ("processing", "1793167200000")):
+            note = self.render(state=state, handoff=mark, solo=True)["handoffNote"]["textContent"]
+            self.assertIn("这一行机器不会自动再查", note)
+            self.assertIn("单独勾「排队刷新」查一次", note)
+            self.assertNotIn("下一轮巡查", note)
+            self.assertNotIn("这一行会自己收起", note)
+        self.assertIn("已于 10/28 14:00 转交评论区。这一行机器不会自动再查", note)
+        both = self.render(table="tblKeep", solo=True)["handoffNote"]["textContent"]
+        self.assertIn("这类表的验收需要人看", both)
+        self.assertNotIn("排队刷新", both, "攒负面的表本来就要人去评论区看，不用再查一次")
+        self.assertIn("下一轮巡查后回来验收",
+                      self.render(state="processing", handoff="1793167200000")["handoffNote"]["textContent"])
 
     def test_a_handed_off_row_keeps_the_note_after_the_negative_is_gone(self):
         """负面消了、还挂着别的问题的行：留着「已于……转交」，但不再给转交按钮。"""
