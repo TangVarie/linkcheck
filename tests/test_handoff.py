@@ -686,6 +686,30 @@ class TestHandoffReachesTheReport(HandoffCase):
         self.assertEqual((shown["handoff"]["accepted_earlier"], scan_reads), (1, 2))
         self.assertIn("此前转交评论区、时段内验收 1 篇。", shown["text"])
 
+    def test_a_post_handed_off_again_first_thing_reads_nothing_back(self):
+        """老问题帖最常见的走法：上一期转交、验收过（验收之后还又扫到过负面），这一期第一条
+        状态就是重新转交。旧转交被新转交整个替换，上一期的扫描读不读结果一样：不多读，
+        数和把上一期的扫描也摆出来算的相同。新转交之后再验收也一样。"""
+        post = "xhs:65a1b2c3d4e5f60718293a4b"
+        events = [handed(END - 3 * HOUR, post, "r"), marked("resolved", END - 2 * HOUR, post, "r"),
+                  seen(END - HOUR, post, "r"), handed(END + HOUR, post, "r")]
+        self.journal.append(events)
+        self.clock[0] = (END + 3 * HOUR) / 1000
+        scans = {"field_name": d.COL_KIND, "operator": "is", "value": ["scan"]}
+        for accepted, more in ((0, []), (1, [marked("resolved", END + 2 * HOUR, post, "r")])):
+            with self.subTest(accepted=accepted):
+                self.journal.append(more)
+                events += more
+                self.table.searches.clear()
+                self.clock[0] += 120                # 过了日报那 60 秒的缓存
+                shown = self.reports.get(self.source, date="2026-10-29")["reports"][0]
+                self.assertEqual(sum(scans in spec["conditions"] for spec in self.table.searches),
+                                 1, "只读本期的扫描")
+                self.assertEqual(shown["handoff"], report(events, *NEXT)["handoff"])
+                self.assertEqual(shown["handoff"], {
+                    "sent": 1, "accepted": accepted, "accepted_auto": 0,
+                    "accepted_earlier": 0, "accepted_earlier_auto": 0})
+
     def test_a_new_reason_then_processing_again_keeps_the_mark_and_the_count(self):
         """转交 → 下一轮这一行多了一个原因（显示回待处理）→ 点「正在处理」→ 已处理：
         行上的「已转交」和日报里的这次转交从头到尾都在。"""

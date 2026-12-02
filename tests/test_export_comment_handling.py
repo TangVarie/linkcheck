@@ -17,6 +17,8 @@ from tools import export_comment_handling as ex
 from xhsearch import daily_report
 from xhsearch.config import Settings
 
+from tests.test_daily_report import FakeTable as JournalTable, FakeWorkspace
+
 BJ = daily_report.SHANGHAI
 H = ex.HOUR_MS
 
@@ -176,12 +178,12 @@ class FakeTable:
 
 class TestRunWritesSpreadsheets(unittest.TestCase):
 
-    def _run(self, tables, events, **kwargs):
+    def _run(self, tables, events, journal=None, **kwargs):
         with tempfile.TemporaryDirectory() as tmp, \
                 contextlib.redirect_stdout(io.StringIO()) as printed:
             out_dir = pathlib.Path(tmp) / "out"
-            code = ex.run(tables, Settings(), FakeJournal(events), FakeStore(), out_dir,
-                          now_ms=at(5, 12), **kwargs)
+            code = ex.run(tables, Settings(), journal or FakeJournal(events), FakeStore(),
+                          out_dir, now_ms=at(5, 12), **kwargs)
             files = {}
             for path in out_dir.glob("*.csv"):
                 raw = path.read_bytes()
@@ -220,6 +222,25 @@ class TestRunWritesSpreadsheets(unittest.TestCase):
                                 since_ms=since, until_ms=until)
         self.assertEqual([r["评论ID"] for r in files["评论明细.csv"]], ["c2"],
                          "11-01 首次扫到的那条，11-02 之后再扫到也不算进这一段")
+
+    def test_scans_from_before_the_window_stay_out_of_the_export(self):
+        """走真的 Journal。留痕清理滞后，100 天以外的旧扫描还没删；这篇帖子那时候转交过、
+        验收过，窗口里又点了一次「已处理」——read_window 为了给日报判那次验收结清没有，
+        会把那一期的扫描也读回来。窗口外的旧评论不进导出，也不把还在的那条评论的发现
+        时间拉回到窗口之前。"""
+        now = at(5, 12)
+        old = now - (daily_report.RETENTION_DAYS + 10) * ex.DAY_MS
+        table = JournalTable()
+        journal = daily_report.Journal(FakeWorkspace(), lambda *_: table, "base",
+                                       log=lambda _: None, wall=lambda: now / 1000)
+        journal.append([status(old, "processing", handoff="control"),
+                        status(old + H, "resolved"),
+                        scan(old + 2 * H, hits=[C1, ("c0", "早就过期的一条", "过敏", None)])])
+        journal.append([scan(at(1, 10), hits=[C1]), status(at(1, 15), "resolved")])
+        _, files, _ = self._run([("项目A", FakeTable("tbl1"))], [], journal=journal)
+        self.assertEqual([(r["评论ID"], r["首次扫到（发现时间）"], r["标已处理（处置时间）"])
+                          for r in files["评论明细.csv"]],
+                         [("c1", "2026-11-01 10:00", "2026-11-01 15:00")])
 
     def test_one_broken_table_does_not_stop_the_rest(self):
         events = [scan(at(1, 10), hits=[C1])]

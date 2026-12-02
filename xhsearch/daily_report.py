@@ -710,16 +710,22 @@ def _plan(events: list[dict]) -> list[dict]:
 def _acceptance_periods(events: list[dict], start_ms: int) -> list[int]:
     """读 start_ms 起的这一期时，还要回头读扫描的那几期（各自的起点毫秒）。
 
-    本期有状态变化、此前又转交过的帖子：那次转交之后、本期之前每点一次「已处理」（或
-    退回、被自动收掉），它所在的那一期。aggregate 靠那一期的扫描判这次验收结清没有；
-    没有这种帖子就一期也不多读。"""
+    此前转交过、本期在任何新转交之前又出现验收（点了「已处理」，或被面板自动收掉）的
+    帖子：那次转交之后、本期之前每点一次「已处理」（或退回、被自动收掉），它所在的那
+    一期。aggregate 靠那一期的扫描判这次验收结清没有。本期还没验收就重新转交的（老问题
+    帖最常见的走法）不用读：旧转交被新转交整个替换，读不读结果一样。没有要读的帖子就
+    一期也不多读。"""
     marked: dict[tuple, set[int]] = {}       # 帖子 → 最近一次转交之后验收过的那几期
     wanted: set[int] = set()
     for event in sorted((e for e in events if e.get("type") == "status"), key=lambda e: e["at"]):
         post = (event.get("table_id"), event.get("post_key") or event.get("record_id"))
+        state = event.get("state")
         if event["at"] >= start_ms:
-            wanted |= marked.pop(post, set())
-        elif event.get("state") != "processing":
+            if state == "processing" and event.get("handoff"):
+                marked.pop(post, None)
+            elif state == "resolved" or (state == "pending" and event.get("auto")):
+                wanted |= marked.pop(post, set())
+        elif state != "processing":
             if post in marked:
                 marked[post].add(last_close_ms(event["at"]))
         elif event.get("handoff"):
