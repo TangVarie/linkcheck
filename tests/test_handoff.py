@@ -490,6 +490,26 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         self.assertEqual(r["handoff"], {"sent": 1, "accepted": 1, "accepted_auto": 0,
                                         "accepted_earlier": 0, "accepted_earlier_auto": 0})
 
+    def test_an_automatic_close_after_a_reopened_acceptance_counts(self):
+        """同帖两行：r1 转交、r2 点了已处理，之后又扫到负面（那次验收复开了），r1 的
+        「正在处理」再被面板自动收掉——算这一次自动收起的验收。验收之后没再扫到负面、
+        或复开后又有人点了已处理的，验收还是人点的那一次。"""
+        start = [seen(START + 1000, "xhs:p", "r1"), handed(START + 2000, "xhs:p", "r1"),
+                 marked("resolved", START + HOUR, "xhs:p", "r2")]
+        closed = marked("pending", START + 4 * HOUR, "xhs:p", "r1", auto=True)
+        timelines = {
+            "复开后自动收起": (start + [seen(START + 2 * HOUR, "xhs:p", "r2"), closed], 1),
+            "验收后没再扫到负面": (start + [closed], 0),
+            "复开后又有人点了已处理": (start + [seen(START + 2 * HOUR, "xhs:p", "r2"),
+                                     marked("resolved", START + 3 * HOUR, "xhs:p", "r2"),
+                                     closed], 0),
+        }
+        for name, (events, auto) in timelines.items():
+            with self.subTest(name):
+                self.assertEqual(report(events)["handoff"], {
+                    "sent": 1, "accepted": 1, "accepted_auto": auto,
+                    "accepted_earlier": 0, "accepted_earlier_auto": 0})
+
     def test_a_handoff_settled_in_an_earlier_period_is_closed(self):
         """验收落在更早周期的转交已经结清：这篇帖子以后再出负面、监控的人自己处理掉，
         不能每次都写成「此前转交评论区、时段内验收」。再转交一次才重新算。"""
@@ -723,6 +743,25 @@ class TestHandoffReachesTheReport(HandoffCase):
                                             "accepted_earlier": 0, "accepted_earlier_auto": 0})
         self.assertIn("时段内转交评论区 1 篇，其中 1 篇已验收（1 篇是不再挂着问题、自动收起的，"
                       "没人点「已处理」）。", shown["text"])
+
+    def test_an_automatic_close_after_a_reopened_acceptance_on_the_other_row(self):
+        """同一篇帖子登记了两行：r 转交，r2 点已处理 → 下一轮又扫到负面（验收复开）→
+        再下一轮负面没了，面板把两行都收掉。r 那条自动收起算验收（自动）。"""
+        post = "xhs:65a1b2c3d4e5f60718293a4b"
+        self.source = overview(todo(), todo("r2"))
+        self.post()
+        self.clock[0] += 600
+        self.assertEqual(self.post("_resolve_action", state="resolved", record_id="r2")[0], 200)
+        self.clock[0] += 600
+        self.journal.append([seen(int(self.clock[0] * 1000), post, "r2")])
+        shown = self.today()
+        self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 0))
+        self.clock[0] += 600
+        self.journal.append([{**seen(int(self.clock[0] * 1000), post, "r2"), "hits": []}])
+        self.assertEqual(self.resolutions.reconcile(overview()), 2)
+        shown = self.today()
+        self.assertEqual(shown["handoff"], {"sent": 1, "accepted": 1, "accepted_auto": 1,
+                                            "accepted_earlier": 0, "accepted_earlier_auto": 0})
 
     def test_accepting_twice_around_a_reopen_keeps_the_handoff_in_the_report(self):
         """转交 → 已处理 → 下一轮巡查负面还在（这一行自动复开）→ 再点一次已处理。"""

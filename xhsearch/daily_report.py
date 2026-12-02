@@ -1023,6 +1023,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     #   已处理 = 验收。验收过又点一次的（复开后再验收、同一篇登记了两行各点一次），
     #     验收时刻跟到最后这一次；
     #   面板自动收掉「正在处理」（auto 的待处理）= 还没验收的算验收，验收过的不动；
+    #     验收之后又扫到过负面（那次验收复开了）的，按还没验收算；
     #   不带 handoff 的正在处理 = 还是这次转交，回到没验收；
     #   人手退回待处理 = 这次转交不算了。只有这一种会把转交从计数里拿掉。
     # 验收到它所在那一期结算时还成立的转交就结清了（那一期的日报已经把它报成已验收）：
@@ -1065,7 +1066,8 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
                 handed.update(done=None, auto=False)
             elif not event.get("auto"):
                 del handoffs[post]
-            elif handed["done"] is None:
+            elif handed["done"] is None or any(handed["done"] < seen <= event["at"]
+                                               for seen in negative_at.get(post, ())):
                 handed.update(done=event["at"], auto=True)
     post_states = dict.fromkeys(STATES, 0)
     comment_states = dict.fromkeys(STATES, 0)
