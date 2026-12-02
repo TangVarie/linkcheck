@@ -528,7 +528,8 @@ class Journal:
                 self.append([{"type": "coverage", "at": at_ms, "table_id": table_id}])
 
     def read_window(self, start_ms: int, end_ms: int, table_id: str = "") -> list[dict]:
-        """扫描按窗口读，状态读到截止时的全部历史；调用方只应公开 aggregate 结果。
+        """扫描按窗口读（外加判转交验收要用的更早几期，见下），状态读到截止时的全部历史；
+        调用方只应公开 aggregate 结果。
 
         run 留痕前后各多读一天：往前，识别跨窗口未完成的批次；往后，一轮在截止
         前开跑、截止后收尾的，要看得到它的 run_end（aggregate 只拿截止前的事实
@@ -539,6 +540,11 @@ class Journal:
         events = self._read_kind("scan", start_ms, end_ms, table_id)
         for kind in HISTORY_KINDS:
             events.extend(self._read_history(kind, end_ms, table_id))
+        # 转交的验收结清没有，aggregate 要看验收那一期的扫描：用得上的那几期也读回来，
+        # 只要扫描（那几期自己的缺口不算到本期头上）。
+        for begun in _acceptance_periods(events, start_ms):
+            events.extend(e for e in self._read_kind(
+                "scan", begun, min(begun + DAY_MS, start_ms), table_id) if e["type"] == "scan")
         for kind in ("run_start", "run_end", "gap"):
             events.extend(self._read_kind(kind, start_ms - 86_400_000,
                                           end_ms + 86_400_000, table_id))
@@ -699,6 +705,26 @@ def _plan(events: list[dict]) -> list[dict]:
                                 COL_PARTS: len(parts), COL_DATA: part,
                             }} for i, part in enumerate(parts)]})
     return planned
+
+
+def _acceptance_periods(events: list[dict], start_ms: int) -> list[int]:
+    """读 start_ms 起的这一期时，还要回头读扫描的那几期（各自的起点毫秒）。
+
+    本期有状态变化、此前又转交过的帖子：那次转交之后、本期之前每点一次「已处理」（或
+    退回、被自动收掉），它所在的那一期。aggregate 靠那一期的扫描判这次验收结清没有；
+    没有这种帖子就一期也不多读。"""
+    marked: dict[tuple, set[int]] = {}       # 帖子 → 最近一次转交之后验收过的那几期
+    wanted: set[int] = set()
+    for event in sorted((e for e in events if e.get("type") == "status"), key=lambda e: e["at"]):
+        post = (event.get("table_id"), event.get("post_key") or event.get("record_id"))
+        if event["at"] >= start_ms:
+            wanted |= marked.pop(post, set())
+        elif event.get("state") != "processing":
+            if post in marked:
+                marked[post].add(last_close_ms(event["at"]))
+        elif event.get("handoff"):
+            marked[post] = set()
+    return sorted(wanted)
 
 
 def _history_id(event: dict) -> str:
@@ -972,8 +998,23 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     #   面板自动收掉「正在处理」（auto 的待处理）= 还没验收的算验收，验收过的不动；
     #   不带 handoff 的正在处理 = 还是这次转交，回到没验收；
     #   人手退回待处理 = 这次转交不算了。只有这一种会把转交从计数里拿掉。
-    # 验收落在本期开始之前的转交已经结清：这篇帖子之后再有什么状态（几周后又出负面、
-    # 监控的人自己处理掉）都不算到它头上，除非再转交一次。
+    # 验收到它所在那一期结算时还成立的转交就结清了（那一期的日报已经把它报成已验收）：
+    # 这篇帖子之后再有什么状态（几周后又出负面、监控的人自己处理掉）都不算到它头上，
+    # 除非再转交一次。验收之后、那一期结算之前又扫到负面的，那一期报的是没验收，这次
+    # 转交还开着：之后的「已处理」算它的验收，落在哪一期报在哪一期。每次转交只报一次。
+    # 所以这里要看本期**之前**的扫描（read_window 按需多读回来的那几期），不能只看 scans；
+    # 那一期的扫描没读到的，按结清算。
+    negative_at: dict[str, list[int]] = defaultdict(list)
+    for scan in (e for e in selected if e.get("type") == "scan"):
+        if any(isinstance(hit, dict) for hit in scan.get("hits") or []):
+            negative_at[str(scan.get("post_key")
+                            or f"row:{scan.get('record_id', '')}")].append(scan["at"])
+
+    def settled(post: str, done: int, at: int) -> bool:
+        """done 那次验收所在的一期已经结算（at 在那之后），而且到结算都没再扫到负面。"""
+        close = last_close_ms(done) + DAY_MS
+        return at >= close and not any(done < seen < close for seen in negative_at.get(post, ()))
+
     handoffs: dict[str, dict] = {}
     for event in sorted(selected, key=lambda e: (e["at"], event_key(e))):
         if event.get("type") == "status" and event.get("state") in STATES:
@@ -987,7 +1028,8 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             handed = handoffs.get(post)
             if event["state"] == "processing" and event.get("handoff"):
                 handoffs[post] = {"at": event["at"], "done": None, "auto": False}
-            elif handed is None or (handed["done"] is not None and handed["done"] < start):
+            elif handed is None or (handed["done"] is not None
+                                    and settled(post, handed["done"], event["at"])):
                 pass
             elif event["state"] == "resolved":
                 handed.update(done=event["at"], auto=False)

@@ -27,6 +27,7 @@ NOW = datetime(2026, 10, 28, 14, tzinfo=TZ)
 TS = int(NOW.timestamp() * 1000)
 HOUR = 3_600_000
 START, END = d.window_for_date("2026-10-28")
+NEXT, THIRD = d.window_for_date("2026-10-29"), d.window_for_date("2026-10-30")   # 之后两期
 LINK = "https://www.xiaohongshu.com/explore/65a1b2c3d4e5f60718293a4b"
 # 表里「负面评论快照」那一格的样子（analyze.format_negative_digest）：带昵称、赞数、IP 属地。
 DIGEST = "1. [命中「踩雷」 · 3赞 · 某省] 路人甲: 用了两天就踩雷\n2. [命中「退款」] 路人乙: 想退款了"
@@ -505,6 +506,51 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"],
                           r["handoff"]["accepted_earlier"]), (1, 1, 0))
 
+    def test_an_acceptance_reopened_before_its_period_closed_leaves_the_handoff_open(self):
+        """13:00 转交、14:00 点已处理、15:00 又扫到负面、16:00 结算、17:00 再点已处理：
+        第一期报的是没验收，这次转交还开着，17:00 那次验收报在第二期——不能因为 14:00
+        那次早于第二期的起点就当它结清了，两期都数不到。验收之后同一期里又标回「正在
+        处理」的一样。再点得晚，落在哪一期报在哪一期；报过一次之后各期不再报。"""
+        for reopened in (seen(END - HOUR), marked("processing", END - HOUR)):
+            with self.subTest(reopened=reopened["type"]):
+                events = [handed(END - 3 * HOUR), marked("resolved", END - 2 * HOUR), reopened]
+                again = events + [marked("resolved", END + HOUR)]
+                first = report(again)["handoff"]
+                self.assertEqual((first["sent"], first["accepted"]), (1, 0))
+                second = report(again, *NEXT)
+                self.assertEqual(second["handoff"], {
+                    "sent": 0, "accepted": 0, "accepted_auto": 0,
+                    "accepted_earlier": 1, "accepted_earlier_auto": 0})
+                self.assertIn("此前转交评论区、时段内验收 1 篇。", second["text"])
+                self.assertEqual(set(report(again, *THIRD)["handoff"].values()), {0})
+                late = events + [marked("resolved", THIRD[0] + HOUR)]
+                self.assertEqual(report(late, *NEXT)["handoff"]["accepted_earlier"], 0)
+                self.assertEqual(report(late, *THIRD)["handoff"]["accepted_earlier"], 1)
+
+    def test_a_negative_after_the_close_does_not_reopen_a_settled_handoff(self):
+        """验收之后到那一期结算都没再扫到负面：那一期已经报了已验收，结清。下一期（哪怕
+        正好 16:00）又扫到负面、监控的人自己点掉，不算到这次转交头上。"""
+        for again in (END, END + HOUR):
+            with self.subTest(after_the_close_ms=again - END):
+                events = [handed(END - 3 * HOUR), marked("resolved", END - 2 * HOUR),
+                          seen(again), marked("resolved", again + HOUR)]
+                first = report(events)["handoff"]
+                self.assertEqual((first["sent"], first["accepted"]), (1, 1))
+                second = report(events, *NEXT)
+                self.assertEqual(set(second["handoff"].values()), {0})
+                self.assertNotIn("转交评论区", second["text"])
+
+    def test_a_first_acceptance_two_periods_later_still_counts(self):
+        """转交之后隔了一整期才第一次验收（中间那一期还扫到过负面）：照旧报在验收那一期。"""
+        events = [seen(START + 1000), handed(START + 2000), seen(END + HOUR),
+                  marked("resolved", THIRD[0] + HOUR)]
+        first = report(events)["handoff"]
+        self.assertEqual((first["sent"], first["accepted"]), (1, 0))
+        self.assertEqual(set(report(events, *NEXT)["handoff"].values()), {0})
+        self.assertEqual(report(events, *THIRD)["handoff"], {
+            "sent": 0, "accepted": 0, "accepted_auto": 0,
+            "accepted_earlier": 1, "accepted_earlier_auto": 0})
+
     def test_an_automatic_close_is_not_passed_off_as_a_persons_acceptance(self):
         """自动收起不一定是负面被压下去了：没勾巡查、临时查出负面的行，转交之后超过
         24 小时没再查，会自己从待办里消失、「正在处理」被面板收掉——没人处理也没人
@@ -616,6 +662,29 @@ class TestHandoffReachesTheReport(HandoffCase):
         shown = self.today()
         self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 1))
         self.assertIn("时段内转交评论区 1 篇，其中 1 篇已验收。", shown["text"])
+
+    def test_the_next_period_reads_back_the_scan_that_reopened_the_acceptance(self):
+        """复开验收的那次扫描留痕在上一期。看下一期的日报时要把那一期的扫描读回来，
+        不然 17:00 那次验收照样数不到；这一期没人动过这篇帖子时不多读。"""
+        post = "xhs:65a1b2c3d4e5f60718293a4b"
+        self.journal.append([handed(END - 3 * HOUR, post, "r"),
+                             marked("resolved", END - 2 * HOUR, post, "r"),
+                             seen(END - HOUR, post, "r")])
+        self.clock[0] = (END + 2 * HOUR) / 1000
+
+        def next_period():
+            self.table.searches.clear()
+            self.clock[0] += 120                # 过了日报那 60 秒的缓存
+            shown = self.reports.get(self.source, date="2026-10-29")["reports"][0]
+            scans = {"field_name": d.COL_KIND, "operator": "is", "value": ["scan"]}
+            return shown, sum(scans in spec["conditions"] for spec in self.table.searches)
+
+        shown, scan_reads = next_period()
+        self.assertEqual((shown["handoff"]["accepted_earlier"], scan_reads), (0, 1))
+        self.journal.append([marked("resolved", END + HOUR, post, "r")])
+        shown, scan_reads = next_period()
+        self.assertEqual((shown["handoff"]["accepted_earlier"], scan_reads), (1, 2))
+        self.assertIn("此前转交评论区、时段内验收 1 篇。", shown["text"])
 
     def test_a_new_reason_then_processing_again_keeps_the_mark_and_the_count(self):
         """转交 → 下一轮这一行多了一个原因（显示回待处理）→ 点「正在处理」→ 已处理：
