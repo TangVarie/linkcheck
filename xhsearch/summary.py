@@ -89,6 +89,9 @@ class TodoRow:
     # 「正在处理」是在面板上点「转交评论区」进来的：转交的时刻（毫秒）。没转交过是 None。
     handoff_at_ms: Optional[int] = None
     post_key: str = ""
+    # 短链已经展开成作品 ID 的行：展开之前按链接文字算的那个帖子键（rows.post_aliases）。
+    # 面板记处理状态留痕时带上，日报才认得出展开前后点的是同一篇。别的行是空的。
+    post_alias: str = ""
 
     @property
     def key(self) -> str:
@@ -607,6 +610,7 @@ def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
     post_key = _post_key(row)
     return TodoRow(
         post_key=post_key,
+        post_alias=next(iter(rows_mod.post_aliases(row) - {post_key}), ""),
         archived=archived,
         adhoc=adhoc,
         recent=recent,

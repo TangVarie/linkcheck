@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
 
-from xhsearch import daily_report as d, handoff, panel, panel_view, summary
+from xhsearch import daily_report as d, handoff, panel, panel_view, rows, summary
 from xhsearch.config import Settings
 
 from tests.test_daily_report import FakeTable as JournalTable, FakeWorkspace
@@ -570,6 +570,39 @@ class TestHandoffInTheDailyReport(unittest.TestCase):
         r = report([scan, handed(START + 2000, "xhs:url:abc"), marked("resolved", START + 3000)])
         self.assertEqual((r["handoff"]["sent"], r["handoff"]["accepted"]), (1, 1))
 
+    def test_a_status_event_carries_the_alias_when_the_expanding_scan_is_out_of_reach(self):
+        """别名只出现在后来那条状态事件上（展开短链的那次扫描在更早的一期、这一期不读它，
+        或者已经超期清掉）：按链接键转交、按作品 ID 验收，认得回同一篇，只报一次。"""
+        link = "douyin:url:abc"
+        events = [handed(START + 2000, link),
+                  marked("resolved", END + HOUR, "douyin:1", post_alias=link)]
+        first = report(events)["handoff"]
+        self.assertEqual((first["sent"], first["accepted"]), (1, 0))
+        second = report(events, *NEXT)
+        self.assertEqual(second["handoff"], {"sent": 0, "accepted": 0, "accepted_auto": 0,
+                                             "accepted_earlier": 1, "accepted_earlier_auto": 0})
+        self.assertIn("此前转交评论区、时段内验收 1 篇。", second["text"])
+        self.assertEqual(set(report(events, *THIRD)["handoff"].values()), {0})
+        # 面板自动收掉时补的那条也带着两个键，一样认得回。
+        closed = [events[0], marked("pending", END + HOUR, "douyin:1", auto=True, post_alias=link)]
+        self.assertEqual(report(closed, *NEXT)["handoff"], {
+            "sent": 0, "accepted": 0, "accepted_auto": 0,
+            "accepted_earlier": 1, "accepted_earlier_auto": 1})
+        # 带的是别的链接键：不是这一篇，不往上套。
+        other = [handed(START + 2000, "douyin:url:other"), events[1]]
+        self.assertEqual(set(report(other, *NEXT)["handoff"].values()), {0})
+
+    def test_status_events_without_an_alias_read_as_before(self):
+        """旧留痕的状态事件不带别名：两个键对不上就是两篇（换了链接的行走的也是这条），
+        旧帖的转交不套到新帖的验收上；本期扫描带着的那层对照照旧认。"""
+        link = "douyin:url:abc"
+        old = [handed(START + 2000, link), marked("resolved", END + HOUR, "douyin:1")]
+        first = report(old)["handoff"]
+        self.assertEqual((first["sent"], first["accepted"]), (1, 0))
+        self.assertEqual(set(report(old, *NEXT)["handoff"].values()), {0})
+        scan = {**seen(END + 1000, "douyin:1"), "post_alias": link}
+        self.assertEqual(report(old + [scan], *NEXT)["handoff"]["accepted_earlier"], 1)
+
     def test_the_copied_report_carries_the_line(self):
         events = [{"type": "coverage", "at": START - 86_400_000, "table_id": "tblA"},
                   {"type": "run_start", "at": START + 1, "table_id": "tblA", "run_id": "n",
@@ -730,6 +763,134 @@ class TestHandoffReachesTheReport(HandoffCase):
         self.assertEqual(self.post("_resolve_action", state="resolved", **more)[0], 200)
         shown = self.today()
         self.assertEqual((shown["handoff"]["sent"], shown["handoff"]["accepted"]), (1, 1))
+
+
+SHORT = "https://v.douyin.com/abc123/"                  # 合成的抖音短链
+AWEME = "7301234567890123456"
+BY_ID = f"douyin:{AWEME}"
+
+
+def shortlink_row(checked, *, expanded):
+    """走面板真正的读表路径读一行贴着短链的负面行。expanded：巡检已经把短链展开、
+    把「作品ID」写回了表里。"""
+    settings = Settings()
+    f = settings.fields
+    cells = {f.link: SHORT, f.negative_status: settings.negative_status.found,
+             f.negative_digest: DIGEST, f.last_updated: checked}
+    if expanded:
+        cells[f.resolved_id] = rows.format_resolved_id(AWEME, SHORT)
+    table = FakeTable(healthy_meta(settings), [{"record_id": "r", "fields": cells}],
+                      table_id="tblA")
+    return panel.collect([("项目甲", table)], settings, {},
+                         now=datetime.fromtimestamp(checked / 1000 + 60, TZ))
+
+
+class TestShortlinkHandoffReachesTheReport(HandoffCase):
+    """贴着短链的行：转交那一刻面板只认得链接那个键；巡检把短链展开、「作品ID」写回表
+    之后，同一行的帖子键变成作品 ID。按链接键转交、按作品 ID 验收的是同一篇——展开那次
+    扫描落在上一期、下一期不读它，靠面板记状态时带上的链接键认回来。
+    读表、点按钮、留痕读写全走真的那条路。"""
+
+    def setUp(self):
+        super().setUp()
+        self.table = JournalTable()
+        self.journal = d.Journal(FakeWorkspace(), lambda *_: self.table, "base",
+                                 log=lambda _: None, wall=lambda: self.clock[0])
+        self.reports = panel.DailyReports(self.projects, journal=self.journal,
+                                          wall=lambda: self.clock[0])
+        self.reports.resolutions = self.resolutions
+        self.resolutions.journaling = True
+        self.deps.reports = self.reports
+        self.first = START + 2 * HOUR                   # 第一次巡检：短链没展开成，查出负面
+        self.source = shortlink_row(self.first, expanded=False)
+        self.by_link = self.source.projects[0].todos[0].post_key
+        self.journal.append([{"type": "coverage", "at": START - 86_400_000, "table_id": "tblA"},
+                             seen(self.first, self.by_link, "r")])
+        self.clock[0] = (START + 3 * HOUR) / 1000
+        self.assertEqual(self.post(checked_at_ms=self.first)[0], 200)      # 按链接键转交
+
+    def expand(self, at):
+        """巡检这一轮把短链展开了，负面还在：扫描留痕记作品 ID、带着链接键，「作品ID」写回表。"""
+        self.journal.append([{**seen(at, BY_ID, "r"), "post_alias": self.by_link}])
+        self.source = shortlink_row(at, expanded=True)
+
+    def accept(self, at, checked):
+        self.clock[0] = at / 1000
+        self.assertEqual(self.post("_resolve_action", state="resolved",
+                                   checked_at_ms=checked)[0], 200)
+
+    def statuses(self):
+        stored = [e for row in self.table.rows if row["fields"][d.COL_KIND] == "status"
+                  for e in json.loads(row["fields"][d.COL_DATA])]
+        return [(e["state"], e["post_key"], e.get("post_alias"))
+                for e in sorted(stored, key=lambda e: e["at"])]
+
+    def counts(self, *days):
+        """各期日报的（本期转交, 其中已验收, 此前转交本期验收, 其中自动收起）。"""
+        out = []
+        for day in days:
+            self.clock[0] += 120                        # 过了日报那 60 秒的缓存
+            self.table.searches.clear()
+            h = self.reports.get(self.source, date=day)["reports"][0]["handoff"]
+            out.append((h["sent"], h["accepted"], h["accepted_earlier"],
+                        h["accepted_earlier_auto"]))
+        return out
+
+    def test_handed_off_by_the_link_and_accepted_by_the_id_after_the_close(self):
+        """评审里的那条：16:00 之前短链展开成作品 ID，16:00 之后在作品 ID 下点了已处理。
+        第一期 1 篇转交、0 篇验收，第二期「此前转交、本期验收」1 篇，之后不再报。"""
+        self.assertEqual(self.source.projects[0].todos[0].post_alias, "", "这时只认得链接键")
+        self.expand(END - 2 * HOUR)
+        row = self.source.projects[0].todos[0]
+        self.assertEqual((row.post_key, row.post_alias), (BY_ID, self.by_link))
+        self.accept(END + HOUR, END - 2 * HOUR)
+        self.assertEqual(self.statuses(), [("processing", self.by_link, None),
+                                           ("resolved", BY_ID, self.by_link)])
+        self.assertEqual(self.counts("2026-10-28", "2026-10-29"), [(1, 0, 0, 0), (0, 0, 1, 0)])
+        shown = self.reports.get(self.source, date="2026-10-29")["reports"][0]
+        self.assertIn("此前转交评论区、时段内验收 1 篇。", shown["text"])
+        self.clock[0] = (THIRD[0] + HOUR) / 1000
+        self.assertEqual(self.counts("2026-10-30"), [(0, 0, 0, 0)])
+        self.projects._bitable.assert_not_called()      # 业务表一个字没写
+
+    def test_the_record_the_panel_drops_after_the_expansion_is_reported_once(self):
+        """实际里面板重读表时，那条按链接键记的「正在处理」对不上新的帖子键，被面板收掉
+        （和换了链接同一条路），留痕补一条自动的待处理。这一条也带着两个键：收掉之后又
+        扫到负面的不算验收过，再下一期有人点了已处理才报，而且只报这一次。"""
+        self.expand(END - 2 * HOUR)
+        self.clock[0] = (END + HOUR) / 1000             # 16:00 之后面板才重读表
+        self.assertEqual(self.resolutions.reconcile(self.source), 1)
+        self.clock[0] += 60
+        self.reports.get(self.source, date="2026-10-29")                  # 待补写的留痕写进去
+        self.assertEqual(self.statuses()[-1], ("pending", BY_ID, self.by_link))
+        again = END + 3 * HOUR                          # 这一期又扫到负面
+        self.journal.append([seen(again, BY_ID, "r")])
+        self.source = shortlink_row(again, expanded=True)
+        self.accept(NEXT[1] + HOUR, again)
+        self.assertEqual(self.counts("2026-10-28", "2026-10-29", "2026-10-30"),
+                         [(1, 0, 0, 0), (0, 0, 0, 0), (0, 0, 1, 0)])
+
+    def test_the_record_dropped_and_accepted_in_one_period_counts_as_a_persons_acceptance(self):
+        self.expand(END - 2 * HOUR)
+        self.clock[0] = (END + HOUR) / 1000
+        self.assertEqual(self.resolutions.reconcile(self.source), 1)
+        self.accept(END + 2 * HOUR, END - 2 * HOUR)
+        self.assertEqual(self.counts("2026-10-28", "2026-10-29"), [(1, 0, 0, 0), (0, 0, 1, 0)])
+
+    def test_an_acceptance_reopened_by_the_expanding_scan_is_read_back_across_the_keys(self):
+        """按链接键转交、按链接键点了已处理，之后展开短链的那次扫描又看到负面（第一期报的
+        是没验收）；下一期按作品 ID 再点已处理。判上一次验收结清没有，要把上一期的扫描读
+        回来——帖子按同一层别名认，不然这次验收两期都数不到。"""
+        self.accept(START + 4 * HOUR, self.first)
+        self.expand(END - 2 * HOUR)
+        self.accept(END + HOUR, END - 2 * HOUR)
+        self.assertEqual(self.statuses(), [("processing", self.by_link, None),
+                                           ("resolved", self.by_link, None),
+                                           ("resolved", BY_ID, self.by_link)])
+        self.assertEqual(self.counts("2026-10-28", "2026-10-29"), [(1, 0, 0, 0), (0, 0, 1, 0)])
+        scans = {"field_name": d.COL_KIND, "operator": "is", "value": ["scan"]}
+        self.assertEqual(sum(scans in spec["conditions"] for spec in self.table.searches), 2,
+                         "本期的扫描，加上一次验收所在那一期的")
 
 
 class TestHandoffInThePage(unittest.TestCase):

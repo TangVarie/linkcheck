@@ -714,11 +714,14 @@ def _acceptance_periods(events: list[dict], start_ms: int) -> list[int]:
     帖子：那次转交之后、本期之前每点一次「已处理」（或退回、被自动收掉），它所在的那
     一期。aggregate 靠那一期的扫描判这次验收结清没有。本期还没验收就重新转交的（老问题
     帖最常见的走法）不用读：旧转交被新转交整个替换，读不读结果一样。没有要读的帖子就
-    一期也不多读。"""
+    一期也不多读。帖子按 aggregate 同一层别名认（_post_aliases）：按链接键转交、展开
+    之后按作品 ID 验收的是同一篇。"""
     marked: dict[tuple, set[int]] = {}       # 帖子 → 最近一次转交之后验收过的那几期
     wanted: set[int] = set()
+    aliases = _post_aliases(events)
     for event in sorted((e for e in events if e.get("type") == "status"), key=lambda e: e["at"]):
-        post = (event.get("table_id"), event.get("post_key") or event.get("record_id"))
+        key = event.get("post_key") or event.get("record_id")
+        post = (event.get("table_id"), aliases.get((event.get("table_id"), str(key)), key))
         state = event.get("state")
         if event["at"] >= start_ms:
             if state == "processing" and event.get("handoff"):
@@ -731,6 +734,19 @@ def _acceptance_periods(events: list[dict], start_ms: int) -> list[int]:
         elif event.get("handoff"):
             marked[post] = set()
     return sorted(wanted)
+
+
+def _post_aliases(events) -> dict[tuple, str]:
+    """（项目表, 展开之前按链接文字算的帖子键）→ 展开后的帖子键。
+
+    短链展开那一轮的扫描事件带这层对照（runner）；面板记处理状态时，这一行已经同时认得
+    两个键的也带（Resolutions.transition / reconcile）。状态是读到截止时的全部历史，
+    所以对照不随周期丢：展开那次扫描落在更早一期、没读回来，验收那条状态自己带着。
+    按时刻先后取，同一个链接键以最后一次为准。"""
+    carrying = sorted((e for e in events if e.get("type") in ("scan", "status")
+                       and e.get("post_alias") and e.get("post_key")),
+                      key=lambda e: (e["at"], event_key(e)))
+    return {(e.get("table_id"), str(e["post_alias"])): str(e["post_key"]) for e in carrying}
 
 
 def _history_id(event: dict) -> str:
@@ -994,8 +1010,11 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     # 链接（「作品ID」没写进表之前），点出来的状态带的是链接那个键。扫描事件
     # 把那个键记在 post_alias 里，这里认回同一篇。换了链接的行没有这层别名，
     # 旧帖的状态照旧不会套到新帖上。
-    aliases = {str(s["post_alias"]): str(s.get("post_key"))
-               for s in scans if s.get("post_alias") and s.get("post_key")}
+    # 展开那次扫描可能落在更早的一期（本期不读它）：面板在这一行同时认得两个键之后记的
+    # 状态事件自己也带 post_alias，状态又是读全部历史的，这层对照跨期还在——按链接键
+    # 转交、下一期按作品 ID 验收，认得出是同一篇。旧留痕的状态不带，照旧只靠本期的扫描。
+    aliases = {alias: post for (_table, alias), post in _post_aliases(
+        [*scans, *(e for e in selected if e.get("type") == "status")]).items()}
     # 转交评论区（面板上的按钮）：留痕里是一条带 handoff 的「正在处理」。一篇帖子按时间
     # 走一遍，handoffs：帖子 → {at 转交时刻, done 验收时刻, auto 是不是自动收掉的}。
     #   带 handoff 的正在处理 = 开一次转交；

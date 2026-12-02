@@ -1811,6 +1811,8 @@ class Resolutions:
             return 0
         stamps = {key: current[key].get("at") for key in edits}
         now = int(self._wall() * 1000)
+        rows = {summary.resolution_key(p.table_id, t.record_id): t
+                for p in overview.projects for t in (*p.todos, *p.adhoc_todos)}
 
         def change(stored):
             data = dict(stored) if isinstance(stored, dict) else {}
@@ -1836,6 +1838,13 @@ class Resolutions:
                          "state": "pending", "auto": True}
                 if entry.get("post_key"):
                     event["post_key"] = entry["post_key"]
+                    # 这一行还在待办里、短链已经展开成作品 ID：留痕记作品 ID、带上链接那个键
+                    # （transition 里同一个做法）。记录是展开之前按链接键点的也一样——
+                    # 日报靠这层对照认出它和之后在作品 ID 下点的是同一篇。
+                    row = rows.get(key)
+                    if (row is not None and row.post_alias
+                            and entry["post_key"] in (row.post_key, row.post_alias)):
+                        event["post_key"], event["post_alias"] = row.post_key, row.post_alias
                 events.append(event)
             if events:
                 self._enqueue(data, events)
@@ -1890,8 +1899,13 @@ class Resolutions:
 
     def transition(self, table_id: str, record_id: str, reasons: list,
                    seen: Optional[int], state: str, reports=None, *, post_key: str = "",
-                   handoff: str = "") -> str:
+                   handoff: str = "", post_alias: str = "") -> str:
         """同一个转换串行保存显示状态和日报留痕，共用时间戳，保持并发顺序。
+
+        post_alias：这一行的短链已经展开成作品 ID 时，展开之前按链接文字算的那个帖子键
+        （TodoRow.post_alias）。只进留痕的那条状态事件，和扫描事件的 post_alias 同一个
+        意思：展开之前点的状态带的是它，日报靠这层对照认回同一篇（比如按链接键转交、
+        展开之后按作品 ID 验收）。没有就不带，事件和以前一样。
 
         handoff：这一下「正在处理」是点「转交评论区」进来的，值是期望动作的代号
         （handoff.WANTS）。记录里多记一个转交的时刻，留痕的那条状态事件带上 handoff——
@@ -1920,6 +1934,8 @@ class Resolutions:
                      "record_id": record_id, "state": state}
             if post_key:
                 event["post_key"] = post_key
+                if post_alias and post_alias != post_key:
+                    event["post_alias"] = post_alias
             if handoff:
                 event["handoff"] = handoff
 
@@ -2885,7 +2901,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         try:
             warning = resolutions.transition(table_id, record_id, reasons, seen, state,
                                               self.deps.reports,
-                                              post_key=todo.post_key if todo else "")
+                                              post_key=todo.post_key if todo else "",
+                                              post_alias=todo.post_alias if todo else "")
         except feishu.FeishuError as exc:
             return self._send_json(400, {"error": f"没存上：{exc.msg}", "hint": exc.hint})
         except Exception as exc:                                # noqa: BLE001
@@ -2955,7 +2972,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             try:
                 warning = resolutions.transition(
                     table_id, record_id, todo.reasons, todo.checked_at_ms, "processing",
-                    self.deps.reports, post_key=todo.post_key, handoff=want)
+                    self.deps.reports, post_key=todo.post_key, handoff=want,
+                    post_alias=todo.post_alias)
             except feishu.FeishuError as exc:
                 return self._send_json(400, {"error": f"没存上：{exc.msg}", "hint": exc.hint})
             except Exception as exc:                            # noqa: BLE001
