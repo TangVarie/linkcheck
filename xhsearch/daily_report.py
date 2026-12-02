@@ -528,7 +528,8 @@ class Journal:
                 self.append([{"type": "coverage", "at": at_ms, "table_id": table_id}])
 
     def read_window(self, start_ms: int, end_ms: int, table_id: str = "") -> list[dict]:
-        """扫描按窗口读，状态读到截止时的全部历史；调用方只应公开 aggregate 结果。
+        """扫描按窗口读（外加判转交验收要用的更早几期，见下），状态读到截止时的全部历史；
+        调用方只应公开 aggregate 结果。
 
         run 留痕前后各多读一天：往前，识别跨窗口未完成的批次；往后，一轮在截止
         前开跑、截止后收尾的，要看得到它的 run_end（aggregate 只拿截止前的事实
@@ -539,6 +540,11 @@ class Journal:
         events = self._read_kind("scan", start_ms, end_ms, table_id)
         for kind in HISTORY_KINDS:
             events.extend(self._read_history(kind, end_ms, table_id))
+        # 转交的验收结清没有，aggregate 要看验收那一期的扫描：用得上的那几期也读回来，
+        # 只要扫描（那几期自己的缺口不算到本期头上）。
+        for begun in _acceptance_periods(events, start_ms):
+            events.extend(e for e in self._read_kind(
+                "scan", begun, min(begun + DAY_MS, start_ms), table_id) if e["type"] == "scan")
         for kind in ("run_start", "run_end", "gap"):
             events.extend(self._read_kind(kind, start_ms - 86_400_000,
                                           end_ms + 86_400_000, table_id))
@@ -701,6 +707,48 @@ def _plan(events: list[dict]) -> list[dict]:
     return planned
 
 
+def _acceptance_periods(events: list[dict], start_ms: int) -> list[int]:
+    """读 start_ms 起的这一期时，还要回头读扫描的那几期（各自的起点毫秒）。
+
+    此前转交过、本期在任何新转交之前又出现验收（点了「已处理」，或被面板自动收掉）的
+    帖子：那次转交之后、本期之前每点一次「已处理」（或退回、被自动收掉），它所在的那
+    一期。aggregate 靠那一期的扫描判这次验收结清没有。本期还没验收就重新转交的（老问题
+    帖最常见的走法）不用读：旧转交被新转交整个替换，读不读结果一样。没有要读的帖子就
+    一期也不多读。帖子按 aggregate 同一层别名认（_post_aliases）：按链接键转交、展开
+    之后按作品 ID 验收的是同一篇。"""
+    marked: dict[tuple, set[int]] = {}       # 帖子 → 最近一次转交之后验收过的那几期
+    wanted: set[int] = set()
+    aliases = _post_aliases(events)
+    for event in sorted((e for e in events if e.get("type") == "status"), key=lambda e: e["at"]):
+        key = event.get("post_key") or event.get("record_id")
+        post = (event.get("table_id"), aliases.get((event.get("table_id"), str(key)), key))
+        state = event.get("state")
+        if event["at"] >= start_ms:
+            if state == "processing" and event.get("handoff"):
+                marked.pop(post, None)
+            elif state == "resolved" or (state == "pending" and event.get("auto")):
+                wanted |= marked.pop(post, set())
+        elif state != "processing":
+            if post in marked:
+                marked[post].add(last_close_ms(event["at"]))
+        elif event.get("handoff"):
+            marked[post] = set()
+    return sorted(wanted)
+
+
+def _post_aliases(events) -> dict[tuple, str]:
+    """（项目表, 展开之前按链接文字算的帖子键）→ 展开后的帖子键。
+
+    短链展开那一轮的扫描事件带这层对照（runner）；面板记处理状态时，这一行已经同时认得
+    两个键的也带（Resolutions.transition / reconcile）。状态是读到截止时的全部历史，
+    所以对照不随周期丢：展开那次扫描落在更早一期、没读回来，验收那条状态自己带着。
+    按时刻先后取，同一个链接键以最后一次为准。"""
+    carrying = sorted((e for e in events if e.get("type") in ("scan", "status")
+                       and e.get("post_alias") and e.get("post_key")),
+                      key=lambda e: (e["at"], event_key(e)))
+    return {(e.get("table_id"), str(e["post_alias"])): str(e["post_key"]) for e in carrying}
+
+
 def _history_id(event: dict) -> str:
     """内存里历史事件的身份。坏分片报的 gap 每次读的时刻可能不同，按分片认。"""
     if event.get("type") == "gap" and event.get("chunk"):
@@ -722,6 +770,26 @@ def _state_counts(states: dict) -> str:
 
 def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, SHANGHAI).strftime("%m月%d日")
+
+
+def _handoff_line(handoff: dict) -> str:
+    """「时段内转交评论区 N 篇，其中 M 篇已验收。」一篇都没有就是空串，不写「转交 0 篇」。
+
+    已验收里有面板自动收起的（这一行不再挂着问题，没有人点过「已处理」）就在括号里
+    单说：自动收起不一定是负面被压下去了（没勾巡查的行过了 24 小时也会收起），
+    不能和人点的验收混成一个数。"""
+    def auto(count) -> str:
+        return f"（{count} 篇是不再挂着问题、自动收起的，没人点「已处理」）" if count else ""
+
+    parts = []
+    if handoff.get("sent"):
+        parts.append(f"时段内转交评论区 {handoff['sent']} 篇，"
+                     f"其中 {handoff.get('accepted') or 0} 篇已验收"
+                     + auto(handoff.get("accepted_auto")))
+    if handoff.get("accepted_earlier"):
+        parts.append(f"此前转交评论区、时段内验收 {handoff['accepted_earlier']} 篇"
+                     + auto(handoff.get("accepted_earlier_auto")))
+    return "；".join(parts) + "。" if parts else ""
 
 
 def _current_negative_line(snapshot: dict) -> str:
@@ -836,6 +904,9 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
     operations = report.get("operations") or {}
     if operations.get("resolved"):
         lines.append(f"时段内完成处理操作 {operations['resolved']} {report.get('operations_unit', '行')}（含存量问题）。")
+    handed = _handoff_line(report.get("handoff") or {})
+    if handed:
+        lines.append(handed)
     shown["text"] = "\n".join(lines)
     return shown
 
@@ -897,6 +968,16 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
         limitations.append("本期没有留痕到任何巡检批次：可能确实没有到期的帖子，也可能是留痕一直"
                            "写不进去；空白统计不能视为实际为零，请对照运行日志。")
 
+    # 贴着短链的行有两个帖子键：展开之前按链接文字算的，和展开之后的作品 ID。展开那一轮
+    # 的扫描事件记作品 ID、把链接那个键带在 post_alias 里；面板在这一行同时认得两个键
+    # 之后记的状态事件也带。这里把链接键下记的东西——状态和扫描都是——认回作品 ID 那
+    # 一篇：按链接键转交、按作品 ID 验收是同一篇；展开没成的那一轮记在链接键下的负面，
+    # 也是这一篇的负面。对照取读到的全部扫描和状态（状态是全部历史；扫描除了本期，还有
+    # read_window 为判验收读回来的更早几期），所以带别名的那一条落在更早一期也认得。
+    # 旧留痕的状态不带别名，只靠读到的扫描；换了链接的行没有这层别名，旧帖的状态照旧
+    # 不会套到新帖上。
+    aliases = {alias: post for (_table, alias), post in _post_aliases(selected).items()}
+
     post_records: dict[str, set[str]] = defaultdict(set)
     latest_negative: dict[str, int] = {}
     comments: dict[tuple[str, str], dict] = {}
@@ -904,6 +985,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     unchecked = set()
     for scan in scans:
         post = str(scan.get("post_key") or f"row:{scan.get('record_id', '')}")
+        post = aliases.get(post, post)
         post_estimated |= bool(scan.get("post_key_estimated")) or not bool(scan.get("post_key"))
         post_records[post].add(str(scan.get("record_id") or ""))
         if not scan.get("negative_checked"):
@@ -935,19 +1017,58 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     operations = {state: len({str(e.get("post_key") if operations_unit == "篇"
                                  else e.get("record_id")) for e in operation_events
                              if e["state"] == state}) for state in STATES}
-    # 短链这一轮现场展开了：扫描事件记的是展开后的作品 ID，面板那一刻还只认得
-    # 链接（「作品ID」没写进表之前），点出来的状态带的是链接那个键。扫描事件
-    # 把那个键记在 post_alias 里，这里认回同一篇。换了链接的行没有这层别名，
-    # 旧帖的状态照旧不会套到新帖上。
-    aliases = {str(s["post_alias"]): str(s.get("post_key"))
-               for s in scans if s.get("post_alias") and s.get("post_key")}
+    # 转交评论区（面板上的按钮）：留痕里是一条带 handoff 的「正在处理」。一篇帖子按时间
+    # 走一遍，handoffs：帖子 → {at 转交时刻, done 验收时刻, auto 是不是自动收掉的}。
+    #   带 handoff 的正在处理 = 开一次转交；
+    #   已处理 = 验收。验收过又点一次的（复开后再验收、同一篇登记了两行各点一次），
+    #     验收时刻跟到最后这一次；
+    #   面板自动收掉「正在处理」（auto 的待处理）= 还没验收的算验收，验收过的不动；
+    #     验收之后又扫到过负面（那次验收复开了）的，按还没验收算；
+    #   不带 handoff 的正在处理 = 还是这次转交，回到没验收；
+    #   人手退回待处理 = 这次转交不算了。只有这一种会把转交从计数里拿掉。
+    # 验收到它所在那一期结算时还成立的转交就结清了（那一期的日报已经把它报成已验收）：
+    # 这篇帖子之后再有什么状态（几周后又出负面、监控的人自己处理掉）都不算到它头上，
+    # 除非再转交一次。验收之后、那一期结算之前又扫到负面的，那一期报的是没验收，这次
+    # 转交还开着：之后的「已处理」算它的验收，落在哪一期报在哪一期。每次转交只报一次。
+    # 所以这里要看本期**之前**的扫描（read_window 按需多读回来的那几期），不能只看 scans；
+    # 那一期的扫描没读到的，按结清算。帖子和上面一样过一遍别名：复开那次验收的扫描可能
+    # 记在链接键下（那一轮短链没展开成），转交和验收已经认到作品 ID 上了。
+    negative_at: dict[str, list[int]] = defaultdict(list)
+    for scan in (e for e in selected if e.get("type") == "scan"):
+        if any(isinstance(hit, dict) for hit in scan.get("hits") or []):
+            post = str(scan.get("post_key") or f"row:{scan.get('record_id', '')}")
+            negative_at[aliases.get(post, post)].append(scan["at"])
+
+    def settled(post: str, done: int, at: int) -> bool:
+        """done 那次验收所在的一期已经结算（at 在那之后），而且到结算都没再扫到负面。"""
+        close = last_close_ms(done) + DAY_MS
+        return at >= close and not any(done < seen < close for seen in negative_at.get(post, ()))
+
+    handoffs: dict[str, dict] = {}
     for event in sorted(selected, key=lambda e: (e["at"], event_key(e))):
         if event.get("type") == "status" and event.get("state") in STATES:
             if event.get("post_key"):
                 key = str(event["post_key"])
-                post_statuses[aliases.get(key, key)] = event
+                post = aliases.get(key, key)
+                post_statuses[post] = event
             else:
+                post = f"row:{event.get('record_id') or ''}"
                 legacy_statuses[str(event.get("record_id") or "")] = event
+            handed = handoffs.get(post)
+            if event["state"] == "processing" and event.get("handoff"):
+                handoffs[post] = {"at": event["at"], "done": None, "auto": False}
+            elif handed is None or (handed["done"] is not None
+                                    and settled(post, handed["done"], event["at"])):
+                pass
+            elif event["state"] == "resolved":
+                handed.update(done=event["at"], auto=False)
+            elif event["state"] == "processing":
+                handed.update(done=None, auto=False)
+            elif not event.get("auto"):
+                del handoffs[post]
+            elif handed["done"] is None or any(handed["done"] < seen <= event["at"]
+                                               for seen in negative_at.get(post, ())):
+                handed.update(done=event["at"], auto=True)
     post_states = dict.fromkeys(STATES, 0)
     comment_states = dict.fromkeys(STATES, 0)
     state_for = {}
@@ -961,6 +1082,21 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             state = "pending"
         state_for[post] = state
         post_states[state] += 1
+    # 验收之后本期又扫到负面的不算已验收（和上面「已处理之后又检出就回到待处理」同一条）。
+    accepted = {post: h for post, h in handoffs.items()
+                if h["done"] is not None and latest_negative.get(post, 0) <= h["done"]}
+    earlier = [h for h in accepted.values() if h["at"] < start <= h["done"]]
+    handoff = {
+        # 本期转交出去的帖子（转交后又退回待处理的不算），其中截至截止时已验收的；
+        # accepted_auto = 已验收里这一行不再挂着问题、面板自动收掉的（没有人点已处理）；
+        # accepted_earlier = 此前各期转交、本期才验收的（转交到验收常常跨过 16 点，
+        # 不单列就永远看不到），accepted_earlier_auto = 其中自动收掉的。
+        "sent": sum(h["at"] >= start for h in handoffs.values()),
+        "accepted": sum(h["at"] >= start for h in accepted.values()),
+        "accepted_auto": sum(h["at"] >= start and h["auto"] for h in accepted.values()),
+        "accepted_earlier": len(earlier),
+        "accepted_earlier_auto": sum(h["auto"] for h in earlier),
+    }
     hours: Counter[int] = Counter()
     keywords: Counter[str] = Counter()
     for comment in comments.values():
@@ -990,6 +1126,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
         "comment_count_estimated": estimated, "post_count_estimated": post_estimated,
         "post_states": post_states, "comment_states": comment_states,
         "operations": operations, "operations_unit": operations_unit,
+        "handoff": handoff,
         "peak": peak, "keywords": [{"word": w, "count": n}
                                  for w, n in sorted(keywords.items(), key=lambda p: (-p[1], p[0]))[:12]],
         "competitors": "待人工复核填写", "limitations": limitations,
@@ -1009,6 +1146,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
              f"标为正在处理 {operations['processing']} {operations_unit}、"
              f"退回待处理 {operations['pending']} {operations_unit}"
              f"（同一{operations_unit}可有状态流转，不重复推算存量评论条数）。")
+    body += _handoff_line(handoff)
     if peak:
         body += f"检出较集中的时段：{_stamp(peak['start_ms'])}—{_stamp(peak['end_ms'])}（{peak['count']} 条）。"
     else:

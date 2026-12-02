@@ -437,7 +437,10 @@ def export_table(label: str, table, settings: Settings, journal, store, *,
     """一张表 → 这张表的评论记录（已按时间段筛过、补好帖子信息）。"""
     table_id = table.table_id
     start = now_ms - (daily_report.RETENTION_DAYS + 1) * DAY_MS
-    events = journal.read_window(start, now_ms + 1, table_id)
+    # read_window 为日报判转交验收，会把窗口起点之前的几期扫描也读回来。留痕清理滞后时
+    # 那是早该过期的旧评论：不进导出，也不拿来改一条评论的发现时间。
+    events = [e for e in journal.read_window(start, now_ms + 1, table_id)
+              if e.get("type") != "scan" or (_ms(e.get("at")) or 0) >= start]
     try:
         ledger = store.get_json(negatives.store_key(table_id), {})
     except Exception as exc:  # noqa: BLE001 —— 逐条记录只是补充，读不到照样导
