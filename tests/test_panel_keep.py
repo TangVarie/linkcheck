@@ -6,6 +6,9 @@
 
 import copy
 import json
+import re
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -14,7 +17,7 @@ import urllib.request
 from datetime import timedelta
 from unittest import mock
 
-from xhsearch import keep, panel, panel_view, summary
+from xhsearch import keep, panel, panel_view, rows, summary
 from xhsearch.config import Settings
 
 from tests.test_panel import GOOD_PASSWORD, NOW, FakeTable, healthy_meta
@@ -222,6 +225,50 @@ class TestAdd(KeepServerTest):
         self.assertEqual(code, 200)
         self.assertIn("xhs:" + "b" * 24, self.store.value)
 
+    def test_the_drawer_request_previews_then_adds_by_row(self):
+        """详情抽屉里「继续查这一篇」发的就是这两次：先 preview（什么都不写），确认了再加。
+        没勾巡查的行抽屉里不给按钮；真发过来也加不进去。"""
+        code, body = self._post({"table_id": "tblA", "record_id": "recA", "preview": True})
+        self.assertEqual(code, 200)
+        self.assertIn("每 72 小时", body["confirm"])
+        self.assertEqual(self.store.writes, 0)
+        code, body = self._post({"table_id": "tblA", "record_id": "recA"})
+        self.assertEqual((code, body.get("added")), (200, True))
+        self.assertEqual(list(self.store.value), ["xhs:" + "a" * 24])
+        writes = self.store.writes
+        code, _ = self._post({"table_id": "tblA", "record_id": "recU", "preview": True})
+        self.assertNotEqual(code, 200)
+        self.assertEqual(self.store.writes, writes)
+
+    def test_a_row_the_panel_cannot_name_gets_its_own_answer(self):
+        """链接那一格空着、或者不是小红书 / 抖音的行：抽屉里不给「继续查这一篇」，真按行发过来
+        也加不进去，回的是这一行的链接认不出，不是叫人去贴链接的那句。贴链接那条路的话不变。"""
+        f = Settings().fields
+        odd = [rec("recE", "d", **{f.link: ""}),
+               rec("recX", "d", **{f.link: "https://example.com/p/1"})]
+        self.table_a._records.extend(odd)
+        try:
+            self.cache.refresh()
+            for record_id in ("recE", "recX"):
+                for preview in (True, False):
+                    code, body = self._post({"table_id": "tblA", "record_id": record_id,
+                                             "preview": preview})
+                    self.assertEqual((code, body.get("error")),
+                                     (404, "这一行的链接认不出是小红书或抖音的哪一篇，加不了"))
+            code, body = self._post({"table_id": "tblA", "record_id": "recNope"})
+            self.assertEqual(code, 404)
+            self.assertTrue(body["error"].startswith("面板在管的表里没有这条链接。"))
+            code, body = self._post({"link": "https://example.com/p/1"})
+            self.assertEqual((code, body["error"]), (400, "认不出是小红书或抖音的链接"))
+            code, body = self._post({"link": link("d")})
+            self.assertEqual(code, 404)
+            self.assertTrue(body["error"].startswith("面板在管的表里没有这条链接。短链请贴"))
+        finally:
+            for row in odd:
+                self.table_a._records.remove(row)
+            self.cache.refresh()
+        self.assertEqual(self.store.writes, 0)
+
     def test_bad_input_is_refused(self):
         for payload in ({"table_id": "tbl/A", "record_id": "recA"},
                         {"table_id": "tblA"},
@@ -340,6 +387,58 @@ class TestWiring(KeepServerTest):
         self.assertIn("id=s-keep", page)
         self.assertIn("id=keepLink", page)
         self.assertNotIn("要先配 FEISHU_REGISTRY", page)
+
+    def _overview(self):
+        req = urllib.request.Request(f"http://localhost:{self.port}/api/overview",
+                                     headers={"Cookie": self._auth()["Cookie"]})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode())
+
+    def test_the_overview_says_whether_the_drawer_may_offer_the_buttons(self):
+        """后台同步（/api/overview）带 keep_on：抽屉里那两个按钮跟着它，名单读不到时收起来。
+        待办上带 kept / kept_key（「停止继续查」要）和 keep_ok（认得出是哪一篇，「继续查这一篇」要）。"""
+        overview = self._overview
+        settings = Settings()
+        found = {settings.fields.negative_status: settings.negative_status.found}
+        extra = [rec("recK", "c", **found),                                  # 有负面、在名单上
+                 rec("recO", "d", **found),                                  # 有负面、不在名单上
+                 rec("recE", "d", **{settings.fields.link: ""}, **found)]    # 有负面、链接空着
+        self.table_a._records.extend(extra)
+        self.store.value = {"xhs:" + "c" * 24: {"at": NOW_MS, "aka": []}}
+        try:
+            self.cache.refresh()
+            body = overview()
+        finally:
+            for row in extra:
+                self.table_a._records.remove(row)
+            self.store.value = {}
+            self.cache.refresh()
+        self.assertIs(body["keep_on"], True)
+        todos = {t["record_id"]: t for t in body["todos"] + body["archived_todos"]}
+        self.assertEqual(sorted(todos), ["recE", "recK", "recO"])
+        pick = lambda t: (t["kept"], t["archived"], t["kept_key"], t["keep_ok"])
+        self.assertEqual(pick(todos["recK"]), (True, False, "xhs:" + "c" * 24, True))
+        self.assertEqual(pick(todos["recO"]), (False, True, "", True))
+        self.assertEqual(pick(todos["recE"]), (False, True, "", False))
+        broken = mock.patch.object(keep, "parse_value",
+                                   return_value=keep.unreadable("网络挂了"))
+        with broken:
+            self.cache.refresh()
+            self.assertIs(overview()["keep_on"], False)
+        self.cache.refresh()
+        self.assertIs(overview()["keep_on"], True)
+
+    def test_the_overview_says_off_without_the_registry(self):
+        """没接注册表：handler 上没有 Keeping（keeping=None），或者有、但没配 FEISHU_REGISTRY
+        （Keeping.enabled 是 False）。名单读得到也不给按钮，keep_on 是 False。"""
+        bare = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0)
+        unconfigured = panel.Keeping(panel.Projects(bare, Settings(), log=lambda *a: None),
+                                     log=lambda *a: None)
+        self.assertFalse(unconfigured.enabled)
+        for keeping in (None, unconfigured):
+            with mock.patch.object(self.server.deps, "keeping", keeping):
+                self.assertIs(self._overview()["keep_on"], False, keeping)
+        self.assertIs(self._overview()["keep_on"], True)
 
     def test_serve_hands_a_keeping_to_the_server(self):
         """serve() 得把 Keeping 交给 build_server，不然 /api/keep 一律「面板没接上」。"""
@@ -518,6 +617,14 @@ class TestJson(unittest.TestCase):
         todo = panel._todo_json(project.todos[0])
         self.assertTrue(todo["kept"])
         self.assertFalse(todo["archived"])
+        self.assertEqual(todo["kept_key"], "xhs:" + "a" * 24)
+        self.assertIs(todo["keep_ok"], True)
+        plain = panel.collect(
+            [("A", FakeTable(healthy_meta(), [rec("recA", "a", **{
+                f.negative_status: settings.negative_status.found})]))],
+            settings, {"tikhub": "k"}, now=NOW, kept=keep.Book())
+        old = panel._todo_json(plain.projects[0].todos[0])
+        self.assertEqual((old["archived"], old["kept_key"]), (True, ""))
 
 
 class TestView(unittest.TestCase):
@@ -612,6 +719,405 @@ class TestView(unittest.TestCase):
         self.assertRegex(page, r"老帖继续查</span><span class=cnt>20/20</span>")
         self.assertLess(page.index("id=s-todo"), page.index("id=s-keep"))
         self.assertLess(page.index("id=s-keep"), page.index("id=s-proj"))
+
+
+KEY_A, KEY_C = "xhs:" + "a" * 24, "xhs:" + "c" * 24
+# 贴短链加进名单的那一篇：名单上记的是链接摘要（加的时候还没展开），这一行后来「作品ID」记上了，
+# 帖子键成了 'xhs:' + 'f'*24。「停止继续查」要发名单上那个键，不是这一行自己的帖子键。
+SHORT = "http://xhslink.com/a/DrAwEr"
+KEY_S = next(k for k in rows.post_aliases(rows.Row(record_id="", link_cell=SHORT)) if ":url:" in k)
+
+
+def drawer_overview(book, *, error=""):
+    """详情抽屉那几处用的一张表：每种行各一行（全是编的）。"""
+    settings = Settings()
+    f = settings.fields
+    found = {f.negative_status: settings.negative_status.found}
+    records = [
+        rec("recA", "a", **found),                                      # 名单上、过了线
+        rec("recO", "b", **found),                                      # 老帖、不在名单上
+        rec("recU", "e", monitoring=False, checked_hours=1, **found),   # 没勾巡查、刚查过
+        rec("recY", "c", days=10, checked_hours=1, **found),            # 名单上、还没满 30 天
+        rec("recE", "d", **{f.link: ""}, **found),                      # 老帖、链接那一格空着
+        rec("recX", "d", **{f.link: "https://example.com/p/1"}, **found),  # 老帖、不是小红书 / 抖音
+        rec("recS", "f", **{f.link: SHORT, f.resolved_id: rows.format_resolved_id("f" * 24, SHORT)},
+            **found),                                                   # 名单上（短链摘要）、过了线
+    ]
+    overview = panel.collect([("项目甲", FakeTable(healthy_meta(), records))],
+                             settings, {"tikhub": "k"}, now=NOW, kept=book)
+    overview.keep_error = error
+    return overview
+
+
+def drawer_book():
+    return keep.parse(json.dumps({KEY_A: {"at": NOW_MS, "aka": []},
+                                  KEY_C: {"at": NOW_MS, "aka": []},
+                                  KEY_S: {"at": NOW_MS, "aka": []}}))
+
+
+def drawer_todo(overview, record_id):
+    project = overview.projects[0]
+    return next(t for t in (*project.todos, *project.adhoc_todos) if t.record_id == record_id)
+
+
+# 每种行在抽屉里该带的标记（data-old / data-keep-ok / data-keep-key）和该给的按钮。
+DRAWER_ROWS = {
+    "recA": ({"keep-ok": "1", "keep-key": KEY_A}, "停止继续查"),
+    "recO": ({"old": "1", "keep-ok": "1"}, "继续查这一篇"),
+    "recU": ({"keep-ok": "1"}, ""),
+    "recY": ({"keep-ok": "1"}, ""),         # 还没满 30 天：抽屉里不给「停止继续查」
+    "recE": ({"old": "1"}, ""),             # 认不出是哪一篇：不给「继续查这一篇」
+    "recX": ({"old": "1"}, ""),
+    "recS": ({"keep-ok": "1", "keep-key": KEY_S}, "停止继续查"),   # 名单上的键，不是帖子键
+}
+
+
+def keep_marks(html):
+    """一行 <tr> 上「老帖继续查」看的那几个属性（服务端出的和脚本拼的引号不一样，都认）。"""
+    head = html[:html.index(">")]
+    return {m.group(1): next(v for v in m.groups()[1:] if v is not None)
+            for m in re.finditer(r"data-(old|keep-ok|keep-key)=(?:'([^']*)'|\"([^\"]*)\"|([^\s>]*))",
+                                 head)}
+
+
+class TestFollowUps(unittest.TestCase):
+    """老帖继续查的几处小跟进：详情抽屉里的两个按钮、老帖折叠区的提示、项目卡上的行数。"""
+
+    def page(self, overview, keep_enabled=True):
+        cfg = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32)
+        return panel_view.overview_page(overview=overview, error="", fetched_at=0.0,
+                                        config=cfg, resolvable=True, keep_enabled=keep_enabled)
+
+    # —— 抽屉：哪一行带什么 ——
+
+    def test_rows_carry_what_the_drawer_needs(self):
+        overview = drawer_overview(drawer_book())
+        kept, old, adhoc, young, empty, other = (
+            drawer_todo(overview, r) for r in ("recA", "recO", "recU", "recY", "recE", "recX"))
+        self.assertEqual((kept.kept, kept.archived, kept.kept_key), (True, False, KEY_A))
+        self.assertEqual((old.archived, old.kept_key), (True, ""))
+        self.assertEqual((adhoc.adhoc, adhoc.archived, adhoc.kept_key), (True, False, ""))
+        self.assertEqual((young.kept, young.archived, young.kept_key), (False, False, KEY_C))
+        self.assertEqual((empty.archived, empty.post_key), (True, "row:recE"))
+        self.assertTrue(other.archived and other.post_key.startswith("None:url:"))
+        self.assertEqual([t.keepable for t in (kept, old, adhoc, young, empty, other)],
+                         [True, True, True, True, False, False])
+        short = drawer_todo(overview, "recS")
+        self.assertEqual((short.kept, short.archived, short.keepable), (True, False, True))
+        self.assertEqual((short.kept_key, short.post_key), (KEY_S, "xhs:" + "f" * 24))
+        for record_id, (marks, _) in DRAWER_ROWS.items():
+            todo = drawer_todo(overview, record_id)
+            html = panel_view._todo_row(todo, 8.0, False, main=not todo.archived, resolvable=True)
+            self.assertEqual(keep_marks(html), marks, record_id)
+
+    def test_the_drawer_is_on_only_when_the_list_is_usable(self):
+        overview = drawer_overview(drawer_book())
+        self.assertTrue(panel_view.keep_usable(overview, True))
+        self.assertFalse(panel_view.keep_usable(overview, False))
+        self.assertFalse(panel_view.keep_usable(None, True))
+        on = "id=rowDrawer data-keep=on"
+        self.assertIn(on, self.page(overview))
+        self.assertNotIn(on, self.page(overview, keep_enabled=False))
+        broken = drawer_overview(keep.unreadable("x"), error="x")
+        self.assertFalse(panel_view.keep_usable(broken, True))
+        self.assertNotIn(on, self.page(broken))
+        self.assertEqual(panel_view._drawer(False), panel_view._DRAWER)
+
+    def test_the_script_draws_the_rows_the_same_way(self):
+        """没有 Node 时的兜底（有 Node 的话 TestDrawerButtonsInTheScript 真跑这几段）。"""
+        script = panel_view._SCRIPT
+        self.assertIn("(t.keep_ok ? ' data-keep-ok=\"1\"' : '')", script)
+        self.assertIn("(t.kept && t.kept_key ? ' data-keep-key=\"' + attr(t.kept_key)", script)
+        self.assertIn("if (t.keep_ok) tr.dataset.keepOk = \"1\"; else delete tr.dataset.keepOk;", script)
+        self.assertIn("if (t.kept && t.kept_key) tr.dataset.keepKey = t.kept_key; "
+                      "else delete tr.dataset.keepKey;", script)
+        self.assertIn("if (t.archived) tr.dataset.old = \"1\"; else delete tr.dataset.old;", script)
+        self.assertIn("if (tr.dataset.old && tr.dataset.keepOk) return", script)
+        self.assertIn("keepButton(tr));", script)
+        self.assertIn('if (j.keep_on) drawer.dataset.keep = "on"; else delete drawer.dataset.keep;',
+                      script)
+        self.assertIn('document.querySelectorAll(".keep-hint").forEach(function(p){ '
+                      'p.hidden = !j.keep_on; });', script)
+
+    # —— 老帖折叠区的提示 ——
+
+    HINT = ("还在进负面、要接着盯的，可以放进<a href='#s-keep'>「老帖继续查」</a>："
+            "点开那一行的「详情」，再点「继续查这一篇」；或者把链接贴到那一栏。")
+
+    def test_the_fold_points_to_the_list_and_follows_whether_it_is_usable(self):
+        overview = drawer_overview(drawer_book())
+        folded = overview.archived_todos()
+        self.assertEqual(sorted(t.record_id for t in folded), ["recE", "recO", "recX"])
+        fold = lambda keep=None: panel_view._fold(folded, 8.0, False, resolvable=True, keep=keep)
+        self.assertIn("<p class='fold-why keep-hint'>" + self.HINT + "</p>", fold(True))
+        self.assertIn("<p class='fold-why keep-hint' hidden>" + self.HINT + "</p>", fold(False))
+        self.assertNotIn("keep-hint", fold())
+        self.assertNotIn("继续查这一篇", fold())
+        # 整页：名单读得到 → 摆出来；读不到 → 画了但藏着（后台同步按 keep_on 打开）；没接注册表 → 不画。
+        self.assertIn("<p class='fold-why keep-hint'>" + self.HINT, self.page(overview))
+        broken = self.page(drawer_overview(keep.unreadable("x"), error="x"))
+        self.assertIn("<p class='fold-why keep-hint' hidden>" + self.HINT, broken)
+        self.assertNotIn("<p class='fold-why keep-hint'>", broken)
+        self.assertNotIn("fold-why keep-hint", self.page(overview, keep_enabled=False))
+
+    # —— 项目卡 ——
+
+    def test_the_project_card_counts_the_kept_rows(self):
+        project = drawer_overview(drawer_book()).projects[0]
+        self.assertEqual((project.archived_rows, project.kept_rows), (3, 2))
+        card = panel_view._project_card(project, 8.0)
+        self.assertIn("其中老帖 3 行（不再自动查），另有老帖 2 行在继续查</span>", card)
+        plain = drawer_overview(keep.Book()).projects[0]
+        self.assertEqual((plain.archived_rows, plain.kept_rows), (5, 0))
+        card = panel_view._project_card(plain, 8.0)
+        self.assertIn("其中老帖 5 行（不再自动查）</span>", card)
+        self.assertNotIn("继续查", card)
+
+
+def run_node(program):
+    result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
+                            text=True, check=True)
+    return json.loads(result.stdout)
+
+
+def script_function(name):
+    """_SCRIPT 里的一个顶层函数（两格缩进的 `function name(` 到它的 `  }`）。"""
+    script = panel_view._SCRIPT
+    start = script.index(f"  function {name}(")
+    return script[start:script.index("\n  }\n", start) + 4]
+
+
+def script_slice(start_marker, end_marker):
+    """_SCRIPT 里从 start_marker 那一行起、到 end_marker 之前的一段（原样拿来跑）。"""
+    script = panel_view._SCRIPT
+    start = script.index(start_marker)
+    return script[start:script.index(end_marker, start)]
+
+
+@unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+class TestDrawerButtonsInTheScript(unittest.TestCase):
+    """执行抽屉里那两个按钮的实际脚本：画哪个（keepButton），点了发什么、说什么
+    （「老帖继续查」那一段，和贴链接那条路同一套 postKeep / 确认的话）。"""
+
+    def button(self, *, keep="on", **dataset):
+        program = """
+var drawer = {dataset: DRAWER};
+function attr(v){ return String(v).replace(/"/g, "&quot;"); }
+FUNCTION
+process.stdout.write(JSON.stringify(keepButton({dataset: ROW})));
+""".replace("DRAWER", json.dumps({"keep": keep} if keep else {})).replace(
+            "ROW", json.dumps(dataset)).replace("FUNCTION", script_function("keepButton"))
+        return run_node(program)
+
+    def test_which_button(self):
+        old = {"old": "1", "keepOk": "1", "tbl": "tblA", "rec": "recO"}
+        add = self.button(**old)
+        self.assertIn(">继续查这一篇</button>", add)
+        self.assertIn('data-keep-add="1" data-tbl="tblA" data-rec="recO"', add)
+        stop = self.button(keepKey=KEY_A, keepOk="1", tbl="tblA", rec="recA")
+        self.assertIn('data-keep-stop="' + KEY_A + '">停止继续查</button>', stop)
+        self.assertEqual(self.button(old="1", tbl="tblA", rec="recE"), "",
+                         "认不出是哪一篇的老帖（没有 data-keep-ok）不给「继续查这一篇」")
+        self.assertEqual(self.button(keepOk="1", tbl="tblA", rec="recU"), "",
+                         "没勾巡查 / 还没满 30 天的行（没有 data-old）什么都不给")
+        self.assertEqual(self.button(tbl="tblA", rec="recN"), "")
+        for keep_state in ("", "off"):          # 没接注册表 / 名单读不到：抽屉上没有 data-keep=on
+            self.assertEqual(self.button(keep=keep_state, **old), "")
+            self.assertEqual(self.button(keep=keep_state, keepKey=KEY_A), "")
+
+    def test_server_rows_and_script_rows_get_the_same_buttons(self):
+        """同一行，服务端出的（_todo_row）和后台同步时脚本拼的（rowHtml，吃 /api/overview 的
+        _todo_json）带一样的标记；抽屉照这些标记给按钮：只有过了线在名单上的给「停止继续查」，
+        只有认得出是哪一篇的老帖给「继续查这一篇」。"""
+        overview = drawer_overview(drawer_book())
+        todos = {r: drawer_todo(overview, r) for r in DRAWER_ROWS}
+        program = """
+function attr(v){ return String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;"); }
+function esc(v){ return String(v); }
+function safeUrl(v){ return v || ""; }
+function findText(t){ return ""; }
+function reasonChip(r){ return r; }
+function chinaTime(){ return ""; }
+var workbench = null, KEPT_CHIP = "", HANDOFF_CHIP = "", drawer = {dataset: {keep: "on"}};
+ROWHTML
+KEEPBUTTON
+var todos = TODOS, out = {};
+Object.keys(todos).forEach(function(id){
+  var html = rowHtml(todos[id], !todos[id].archived), dataset = {};
+  html.slice(0, html.indexOf(">")).replace(/data-([a-z-]+)="([^"]*)"/g, function(_, k, v){
+    dataset[k.replace(/-([a-z])/g, function(_, c){ return c.toUpperCase(); })] = v; });
+  out[id] = {html: html, button: keepButton({dataset: dataset})};
+});
+process.stdout.write(JSON.stringify(out));
+""".replace("ROWHTML", script_function("rowHtml")).replace(
+            "KEEPBUTTON", script_function("keepButton")).replace(
+            "TODOS", json.dumps({r: panel._todo_json(t) for r, t in todos.items()},
+                                ensure_ascii=False))
+        out = run_node(program)
+        for record_id, (marks, label) in DRAWER_ROWS.items():
+            todo = todos[record_id]
+            server = panel_view._todo_row(todo, 8.0, False, main=not todo.archived, resolvable=True)
+            self.assertEqual(keep_marks(out[record_id]["html"]), marks, record_id)
+            self.assertEqual(keep_marks(server), marks, record_id)
+            button = out[record_id]["button"]
+            if label:
+                self.assertIn(">" + label + "</button>", button, record_id)
+            else:
+                self.assertEqual(button, "", record_id)
+
+    def test_a_synced_row_follows_the_payload(self):
+        """后台同步改一行（upsertTodo 那几句）：过了线、加进或停掉名单、链接改了，标记跟着变。"""
+        program = """
+var tr = {dataset: {old: "1", keepOk: "1", keepKey: "stale"}}, seen = [];
+function apply(t){
+SLICE
+  seen.push(JSON.parse(JSON.stringify(tr.dataset)));
+}
+PAYLOADS.forEach(apply);
+process.stdout.write(JSON.stringify(seen));
+""".replace("SLICE", script_slice("    // 抽屉里「继续查这一篇 / 停止继续查」看这几个",
+                                     "    if (t.handoff_at_ms")).replace(
+            "PAYLOADS", json.dumps([
+                {"archived": False, "kept": False, "kept_key": KEY_C, "keep_ok": True},
+                {"archived": False, "kept": True, "kept_key": KEY_C, "keep_ok": True},
+                {"archived": True, "kept": False, "kept_key": "", "keep_ok": False},
+            ]))
+        self.assertEqual(run_node(program), [
+            {"keepOk": "1"},                         # 还没满 30 天就在名单上：没有 keepKey
+            {"keepOk": "1", "keepKey": KEY_C},       # 过了线：有了
+            {"old": "1"},                            # 停掉了、链接认不出：老帖，不给加
+        ])
+
+    def test_the_overview_flag_follows_keep_on(self):
+        """后台同步（applyOverview 里那一段）：keep_on 变 false，开着的抽屉里那一行不再给按钮，
+        老帖折叠区那句提示藏起来；变回 true 都回来；没带 keep_on 不动。"""
+        program = """
+var drawer = {dataset: {keep: "on"}}, hints = [{hidden: false}, {hidden: false}];
+var document = {querySelectorAll: function(sel){ return sel === ".keep-hint" ? hints : []; }};
+function attr(v){ return String(v).replace(/"/g, "&quot;"); }
+KEEPBUTTON
+var open = {dataset: {old: "1", keepOk: "1", tbl: "tblA", rec: "recO"}}, seen = [];
+function applyOverview(j){
+SLICE
+  seen.push({button: keepButton(open), keep: drawer ? (drawer.dataset.keep || "") : null,
+             hidden: hints.map(function(h){ return h.hidden; })});
+}
+[{keep_on: false}, {keep_on: true}, {}].forEach(applyOverview);
+drawer = null;
+applyOverview({keep_on: false});
+process.stdout.write(JSON.stringify(seen));
+""".replace("KEEPBUTTON", script_function("keepButton")).replace(
+            "SLICE", script_slice("    // 名单这会儿读不读得到", "    (j.projects || [])"))
+        off, on, unchanged, no_drawer = run_node(program)
+        self.assertEqual(off, {"button": "", "keep": "", "hidden": [True, True]})
+        self.assertIn(">继续查这一篇</button>", on["button"])
+        self.assertEqual((on["keep"], on["hidden"]), ("on", [False, False]))
+        # 没带 keep_on 的那一趟紧跟在「开」后面：还是开着（不当成 false 收起来）。
+        self.assertEqual(unchanged, on)
+        self.assertEqual((no_drawer["button"], no_drawer["hidden"]), ("", [True, True]))
+
+    def click(self, dataset, responses, *, confirm=True, link=None, in_drawer=True):
+        """点一个按钮：in_drawer 是在详情抽屉里点的，否则是在「老帖继续查」那一栏里点的（link 给了
+        就是在那一栏贴链接点「继续查」）。返回发出去的请求体、确认框里的话、抽屉里 / 那一栏里写的
+        那句、重没重载。"""
+        script = panel_view._SCRIPT
+        start = script.index("  // ---- 老帖继续查（见 xhsearch/keep.py）----")
+        block = script[start:script.index("  // ---- SocialDataX 备用通道开关", start)]
+        program = """
+var nodes = {keepStatus: {textContent: ""}, drawerError: {textContent: ""}};
+var LINK = LINKTEXT, IN_DRAWER = INDRAWER, clicks = [];
+if (LINK !== null) {
+  nodes.keepLink = {value: LINK, addEventListener: function(){}};
+  nodes.btnKeep = {disabled: false, addEventListener: function(type, fn){ clicks.push(fn); }};
+}
+var handlers = [], sent = [], asked = [], reloaded = false, replies = REPLIES;
+var document = {getElementById: function(id){ return nodes[id] || null; },
+                addEventListener: function(type, fn){ handlers.push(fn); }};
+var location = {reload: function(){ reloaded = true; }};
+function confirm(text){ asked.push(text); return CONFIRM; }
+function alert(text){ asked.push("alert:" + text); }
+var token = "t";
+function errText(err){ return String((err && err.message) || err); }
+function fetch(url, options){
+  sent.push(JSON.parse(options.body));
+  var reply = replies.shift();
+  return Promise.resolve({ok: reply.status === 200, status: reply.status,
+                          json: function(){ return Promise.resolve(reply.body); }});
+}
+BLOCK
+var button = {dataset: DATASET, disabled: false, closest: function(selector){
+  if (selector === "#rowDrawer") return IN_DRAWER ? {} : null;
+  if (selector === "button[data-keep-add]") return this.dataset.keepAdd ? this : null;
+  if (selector === "button[data-keep-stop]") return this.dataset.keepStop ? this : null;
+  return null; }};
+if (LINK !== null) { clicks.forEach(function(fn){ fn(); }); button = nodes.btnKeep; }
+else handlers.forEach(function(fn){ fn({target: button}); });
+setTimeout(function(){
+  process.stdout.write(JSON.stringify({sent: sent, asked: asked, said: nodes.drawerError.textContent,
+    status: nodes.keepStatus.textContent, reloaded: reloaded, disabled: button.disabled}));
+}, 20);
+""".replace("REPLIES", json.dumps(responses, ensure_ascii=False)).replace(
+            "CONFIRM", json.dumps(confirm)).replace("LINKTEXT", json.dumps(link)).replace(
+            "INDRAWER", json.dumps(in_drawer)).replace(
+            "DATASET", json.dumps(dataset)).replace("BLOCK", block)
+        return run_node(program)
+
+    ADD = {"keepAdd": "1", "tbl": "tblA", "rec": "recO"}
+
+    def test_add_previews_confirms_then_adds(self):
+        out = self.click(self.ADD, [{"status": 200, "body": {"ok": True, "confirm": "项目甲 · 每 72 小时"}},
+                                    {"status": 200, "body": {"ok": True, "added": True}}])
+        self.assertEqual(out["sent"], [{"preview": True, "table_id": "tblA", "record_id": "recO"},
+                                       {"table_id": "tblA", "record_id": "recO"}])
+        self.assertEqual(out["asked"], ["继续查这一篇？\n\n项目甲 · 每 72 小时"])
+        self.assertEqual(out["said"], "加上了，页面重载中…")
+        self.assertEqual(out["status"], "", "抽屉里点的，话写在抽屉里")
+        self.assertTrue(out["reloaded"])
+
+    def test_the_link_box_still_goes_the_same_way(self):
+        out = self.click({}, [{"status": 200, "body": {"ok": True, "confirm": "x"}},
+                              {"status": 200, "body": {"ok": True, "already": True}}],
+                         link=" " + link("a") + " ")
+        self.assertEqual(out["sent"], [{"preview": True, "link": link("a")}, {"link": link("a")}])
+        self.assertEqual(out["asked"], ["继续查这一篇？\n\nx"])
+        self.assertEqual((out["status"], out["said"]), ("早就在名单上了，页面重载中…", ""))
+        self.assertTrue(out["reloaded"])
+
+    def test_cancel_writes_nothing(self):
+        out = self.click(self.ADD, [{"status": 200, "body": {"ok": True, "confirm": "x"}}],
+                         confirm=False)
+        self.assertEqual(len(out["sent"]), 1)
+        self.assertEqual((out["said"], out["reloaded"], out["disabled"]), ("", False, False))
+
+    def test_a_full_list_says_so_from_the_server(self):
+        """名单满了不预先藏按钮：和贴链接一样，加的时候服务端回「最多继续查 20 篇」。"""
+        full = "最多继续查 20 篇（现在 20 篇），先停掉不用再查的"
+        out = self.click(self.ADD, [{"status": 200, "body": {"ok": True, "confirm": "x"}},
+                                    {"status": 409, "body": {"error": full}}])
+        self.assertEqual(out["said"], "没加上：" + full)
+        self.assertFalse(out["reloaded"])
+        self.assertFalse(out["disabled"], "没加上的话按钮还能再点")
+
+    def test_stop_uses_the_same_confirm_as_the_list(self):
+        key = "xhs:" + "a" * 24
+        out = self.click({"keepStop": key}, [{"status": 200, "body": {"ok": True}}])
+        self.assertEqual(out["sent"], [{"stop": key}])
+        self.assertEqual(out["asked"], ["停止继续查这一篇？\n\n从下一轮起机器不再查它"
+                                        "（已经开跑的那一轮可能还会查一次）。"])
+        self.assertEqual(out["said"], "停了，页面重载中…")
+        self.assertTrue(out["reloaded"])
+
+    def test_a_stop_from_the_list_answers_in_the_list(self):
+        """「老帖继续查」那一栏里点的「停止」（不在抽屉里）：没停成的话写在那一栏的状态行，
+        不写到抽屉的报错行；抽屉里点的反过来。"""
+        error = "写「面板设置」失败（RuntimeError），名单没改，稍后再试"
+        failed = [{"status": 500, "body": {"error": error}}]
+        out = self.click({"keepStop": KEY_A}, failed, in_drawer=False)
+        self.assertEqual(out["sent"], [{"stop": KEY_A}])
+        self.assertEqual((out["status"], out["said"]), ("没停成：" + error, ""))
+        self.assertEqual((out["reloaded"], out["disabled"]), (False, False))
+        out = self.click({"keepStop": KEY_A}, failed, in_drawer=True)
+        self.assertEqual((out["status"], out["said"]), ("", "没停成：" + error))
 
 
 if __name__ == "__main__":

@@ -583,6 +583,53 @@ class TestKeepInSnapshot(unittest.TestCase):
         self.assertFalse(young.todos[0].archived)
         self.assertEqual(young.kept_rows, 0)
 
+    def test_the_todo_carries_the_list_key_for_the_drawer(self):
+        """详情抽屉里「停止继续查」要名单上那一条的键（TodoRow.kept_key）：在名单上就填，
+        过没过线都填；不在名单上是空串。填的是名单上记的那个键，不是这一行自己的帖子键。"""
+        from xhsearch import rows
+        settings = Settings()
+        found = settings.negative_status.found
+        on = snapshot([self.old(negative_status=found)], kept=self.book(self.KEY))
+        self.assertEqual(on.todos[0].kept_key, self.KEY)
+        young = snapshot([self.old(days=10, checked=1, negative_status=found)],
+                         kept=self.book(self.KEY))
+        self.assertEqual(young.todos[0].kept_key, self.KEY)
+        self.assertFalse(young.todos[0].kept)
+        for plain in (snapshot([self.old(negative_status=found)]),
+                      snapshot([self.old(negative_status=found)],
+                               kept=self.book("xhs:" + "b" * 24))):
+            self.assertEqual(plain.todos[0].kept_key, "")
+            self.assertTrue(plain.todos[0].archived)
+        # 名单上记的是短链摘要（加的时候还没展开），这一行的「作品ID」已经记了：给名单上那个键。
+        short = "http://xhslink.com/a/KeEpMe"
+        digest = next(k for k in rows.post_aliases(rows.Row(record_id="", link_cell=short))
+                      if ":url:" in k)
+        resolved = snapshot([self.old(link=short, negative_status=found, extra={
+                                settings.fields.resolved_id: rows.format_resolved_id("c" * 24, short)})],
+                            kept=self.book(digest))
+        todo = resolved.todos[0]
+        self.assertEqual(todo.post_key, "xhs:" + "c" * 24)
+        self.assertEqual(todo.kept_key, digest)
+        self.assertTrue(todo.kept)
+
+    def test_a_row_without_a_post_cannot_be_kept(self):
+        """链接那一格空着、或者认不出平台的行：TodoRow.keepable 是 False（详情抽屉里不给「继续查
+        这一篇」）；find_record 找得到这一行、认不出是哪一篇（keys 空），面板据此回自己那句 404。
+        快照里没有的行还是 None。"""
+        found = Settings().negative_status.found
+        snap = snapshot([self.old("recA", negative_status=found),
+                         self.old("recE", link="", negative_status=found),
+                         self.old("recX", link="https://example.com/p/1", negative_status=found)])
+        overview = summary.Overview(projects=[snap], generated_at=NOW)
+        todos = {t.record_id: t for t in snap.todos}
+        self.assertEqual([todos[r].keepable for r in ("recA", "recE", "recX")],
+                         [True, False, False])
+        self.assertEqual(summary.find_record(overview, snap.table_id, "recA").keys, {self.KEY})
+        for record_id in ("recE", "recX"):
+            none = summary.find_record(overview, snap.table_id, record_id)
+            self.assertEqual((none.keys, none.matches), (set(), []), record_id)
+        self.assertIsNone(summary.find_record(overview, snap.table_id, "recNope"))
+
     def test_a_kept_row_goes_stale_after_two_intervals(self):
         stuck = snapshot([self.old(checked=145)], kept=self.book(self.KEY))
         self.assertEqual(stuck.stale_rows, 1)
