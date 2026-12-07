@@ -2767,7 +2767,7 @@ _SCRIPT = r"""
   if (btnCreate) btnCreate.addEventListener("click", function(){
     var name = document.getElementById("addLabel").value.trim();
     if (!name) { say("先填个项目名", ""); return; }
-    if (!confirm("新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，按标准业务表的结构建齐（业务列 + 巡查列，五十多列），建完按配置给人和群开权限。")) return;
+    if (!confirm("新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，按标准业务表的结构建齐（业务列 + 巡查列，六十多列），建完按配置给人和群开权限。")) return;
     btnCreate.disabled = true;
     say("建表中…", "muted");
     post("create", {name: name, template: "full"}).then(function(j){
@@ -4152,7 +4152,7 @@ def _projects_section(config) -> str:
   </div>
   <div class=muted>体检不花钱。也可以 <button type=button id=btnCreate>直接新建一张</button>
     —— 连类型带选项一次建齐，一次飞书都不用点。按标准业务表建：素人编号、文案、
-    配图、截图、蓝词、笔记状态……照西屋表的结构和顺序，五十多列。表要统一，
+    配图、截图、蓝词、笔记状态……照西屋表的结构和顺序，六十多列。表要统一，
     接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>
