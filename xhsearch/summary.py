@@ -898,8 +898,8 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
         reasons.append(settings.tags.risk)
     if settings.tags.throttled and settings.tags.throttled in tags:
         reasons.append(settings.tags.throttled)
-    # 「链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」（熔断轮也会把已失效改写成
-    # 刷新失败）：帖子没被确认活过来——只有一次成功取数机器才摘这个标签。原因里留着
+    # 「链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」：帖子没被确认活过来——
+    # 只有一次成功取数机器才摘这个标签。原因里留着
     # 「已失效」，和标签说的一致；不留的话，点过「正在处理」「已处理」（含转交执行）的
     # 记录会被当成问题消掉了划掉，日报多记一次自动收起。
     if (refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)

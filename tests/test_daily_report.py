@@ -334,8 +334,8 @@ def closed(at, run_id, *, tripped=None, gone=0, attempted=0, scope="", began=Tru
 
 
 class TestBreakerInTheReport(unittest.TestCase):
-    """日报带一句「上述时段有没有熔断轮」（2026-12-07 会议要的）。熔断那一轮机器不写失效、
-    也不写爆贴升档，监控的人看到这一句就知道要盯。不靠 Railway 日志判：那只留最近几百行。"""
+    """日报带一句「上述时段有没有熔断轮」（2026-12-07 会议要的）。熔断那一轮机器不写爆贴升档，
+    第一次取不到的也不写失效，监控的人看到这一句就知道要盯。不靠 Railway 日志判：那只留最近几百行。"""
 
     def line(self, events, *, snapshot=None, now=END + HOUR, journal_error=""):
         shown = d.present_report(report([COVERED, scan(), *events]), snapshot, now,
@@ -355,8 +355,43 @@ class TestBreakerInTheReport(unittest.TestCase):
                          (2, START + 5 * HOUR, 14, 40, 3, 0))
         self.assertEqual(self.line(events),
                          f"上述时段有 2 轮巡检熔断（最近一次 {d._stamp(START + 5 * HOUR)}，"
-                         "那一轮 14/40 行取不到）：机器按上游故障处理，那一轮没写失效、也没写爆贴"
-                         "升档，1 小时后自动复查，复查还取不到的才进「链接失效」。")
+                         "那一轮第一次看的 14/40 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；"
+                         "之前已经取不到过一次的照常进「链接失效」。")
+
+    def test_a_tripped_round_still_convicts_second_looks_and_the_line_says_so(self):
+        """熔断只拦第一次取不到的（runner._void_gone_writes 跳过第二次看的行）：同一轮里
+        之前已经取不到过一次的照常打「链接失效」，这一句不能说那一轮整轮没写失效。
+        用 test_runner 混着第一次、第二次的那批行真跑一轮，再按 cli 记的收尾写日报。"""
+        from tests import test_runner as tr
+        case = tr.RunnerTest()
+        case.setUp()
+        rows = []
+        for i in range(12):
+            row = tr.xhs_row(f"second{i}")
+            row.consecutive_failures = 1
+            rows.append(row)
+        rows += [tr.xhs_row(f"first{i}") for i in range(12)]
+        ran = case.run_with(lambda *a, **k: tr.err(200, 1003, "未找到对应内容"), rows)
+        traffic = case.settings.fields.traffic_status
+        dead = {o.record_id for o in ran.outcomes if "链接失效" in o.fields.get(traffic, [])}
+        self.assertTrue(ran.breaker_tripped)
+        self.assertEqual(dead, {f"second{i}" for i in range(12)}, "熔断轮里第二次看的照常判失效")
+
+        journal = mock.Mock()
+        with redirect_stdout(io.StringIO()):
+            cli._journal_report(journal, SimpleNamespace(table_id="tbl1"), ran, "mixed",
+                                mode="queue")
+        end = next(e for call in journal.append.call_args_list for e in call.args[0]
+                   if e["type"] == "run_end")
+        began = START + HOUR
+        line = self.line([{"type": "run_start", "at": began, "table_id": "tbl1",
+                           "run_id": "mixed", "mode": "queue"}, {**end, "at": began + 60_000}])
+        self.assertNotIn("那一轮没写失效", line)
+        self.assertEqual(line, f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(began)}，那一轮第一次看的"
+                               " 12/12 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，第一次取不到的"
+                               "也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；之前已经取不"
+                               "到过一次的照常进「链接失效」。")
 
     def test_a_round_belongs_to_the_period_it_started_in(self):
         events = [*closed(START - 30_000, "before", tripped=True, gone=9, attempted=10),
@@ -406,7 +441,7 @@ class TestBreakerInTheReport(unittest.TestCase):
         calm = closed(START + HOUR, "a", tripped=False)
         tripped = closed(START + HOUR, "c", tripped=True, gone=5, attempted=20)
         self.assertTrue(self.line([*tripped, *lost]).endswith(
-            "复查还取不到的才进「链接失效」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
+            "之前已经取不到过一次的照常进「链接失效」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
         # 一轮还在跑（实时预览）、别的都读不出来。
         running = {"type": "run_start", "at": START + 4 * HOUR, "table_id": "tbl1",
                    "run_id": "now", "mode": "queue"}
@@ -433,7 +468,7 @@ class TestBreakerInTheReport(unittest.TestCase):
 
     def test_a_cross_table_trip_says_so(self):
         events = closed(START + HOUR, "x", tripped=True, gone=2, attempted=3, scope="cross")
-        self.assertIn("，那一轮是几个项目一起取不到触发的，本项目 2/3 行取不到）",
+        self.assertIn("，那一轮是几个项目一起取不到触发的，本项目第一次看的 2/3 行取不到）",
                       self.line(events))
 
 

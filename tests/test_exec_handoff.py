@@ -303,6 +303,48 @@ class TestBatchWrite(ExecCase):
         self.assertEqual(len(old), 480, "一条都没挤掉")
         self.assertEqual(sum(k.startswith("tblA/") for k in self.store.value), 20)
 
+    def replace_the_oldest(self, others):
+        """存着的记录里最早的一条是 r1 转交执行的记录，r1 多了个原因、显示回了待处理；
+        和一行新的 r2 一起再拼一次名单。返回 (接口的回复, r1 当时转交的时刻)。"""
+        old = TS - 2 * DAY
+        self.fill(others)
+        self.store.value["tblA/r1"] = {"reasons": ["已失效"], "seen": old, "at": old,
+                                       "state": "processing", "post_key": "xhs:r1post",
+                                       "exec_handoff": old}
+        self.source = overview(todo("r1", reasons=["已失效", "刷新失败"], refresh_status="刷新失败"),
+                               todo("r2", reasons=["风控中"], refresh_status="正常"))
+        status, body = self.post(self.rows("r1", "r2"))
+        self.assertEqual((status, body["repeat"]), (200, ["r1"]))
+        return body, old
+
+    def assert_the_handoff_was_carried(self, body, old):
+        entry = self.store.value["tblA/r1"]
+        self.assertEqual((entry["state"], entry.get("exec_handoff"), entry["reasons"]),
+                         ("processing", old, ["已失效", "刷新失败"]), "转交的时刻原样带过去")
+        self.assertEqual(body["exec_handoff_at_ms"], {"r1": old, "r2": TS + 1})
+        events = self.reports.record_events.call_args.args[0]
+        self.assertEqual([(e["record_id"], e.get("exec_handoff")) for e in events],
+                         [("r1", None), ("r2", "risk")], "r1 不再记一次转交")
+
+    def test_a_full_store_keeps_the_handoff_it_is_replacing(self):
+        """记录攒满 500 条，最早的一条正好是这一批要换掉的：先收掉最早的再换，旧记录没了，
+        转交的时刻带不过去，再拼一次名单就又记一次转交。换完也不超过条数上限。"""
+        body, old = self.replace_the_oldest(panel.Resolutions.MAX_ENTRIES - 1)
+        self.assert_the_handoff_was_carried(body, old)
+        self.assertEqual(len(self.store.value), panel.Resolutions.MAX_ENTRIES)
+        self.assertNotIn("tblOld/rec0000", self.store.value, "挤掉的是别人最早点的那条")
+
+    def test_a_store_at_the_char_limit_keeps_the_handoff_it_is_replacing(self):
+        """按字数收也一样：不收这一批要换掉的那条，换完也不超过字数上限。"""
+        self.fill(20)
+        cap = len(json.dumps(self.store.value, ensure_ascii=False)) + 200
+        self.store.value.clear()
+        with mock.patch.object(panel.Resolutions, "ENTRIES_MAX_CHARS", cap):
+            body, old = self.replace_the_oldest(20)
+        self.assert_the_handoff_was_carried(body, old)
+        self.assertLessEqual(len(json.dumps(self.store.value, ensure_ascii=False)), cap)
+        self.assertLess(sum(k.startswith("tblOld/") for k in self.store.value), 20)
+
     def test_fifty_events_fit_in_the_outbox_while_the_journal_is_down(self):
         self.reports.record_events.side_effect = RuntimeError("journal unavailable")
         self.source = overview(*(todo(f"r{i:02d}", post_key=f"douyin:{7300000000000000000 + i}")
@@ -322,8 +364,8 @@ class TestBatchWrite(ExecCase):
 
 
 class TestARefreshFailureKeepsTheRecord(ExecCase):
-    """已转交执行的失效行赶上一轮「刷新失败」（熔断轮也会把已失效改写成刷新失败）：
-    「链接失效」标签还在，帖子没被确认活过来。记录不能被当成问题消了收掉。"""
+    """已转交执行的失效行赶上一轮「刷新失败」：「链接失效」标签还在，帖子没被确认活过来。
+    记录不能被当成问题消了收掉。"""
 
     def collect(self, *, tags, status):
         settings = Settings()

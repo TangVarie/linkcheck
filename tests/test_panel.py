@@ -3433,6 +3433,25 @@ class TestResolutions(unittest.TestCase):
         self.assertIn(f"t/r{panel.Resolutions.MAX_ENTRIES - 1}", store.value,
                       "撤销一条，最早点的那条不能跟着没")
 
+    def test_undoing_the_oldest_record_of_an_overfull_store_still_reopens_its_negatives(self):
+        """存着的记录超了上限（比如之前整批转交执行一次写多了一条），撤销的正好是最早那条
+        带「有负面」的「已处理」：先收掉最早的再撤销，撤销那一笔就记不上，攒着的负面评论
+        还当处理过。"""
+        oldest = f"r{panel.Resolutions.MAX_ENTRIES}"
+        for via in ("unmark", "transition"):
+            with self.subTest(via=via):
+                store = self._Store({f"t/r{i}": {"reasons": ["有负面"], "at": TS - i}
+                                     for i in range(panel.Resolutions.MAX_ENTRIES + 1)})
+                res, _ = self._make(store)
+                if via == "unmark":
+                    res.unmark("t", oldest)
+                else:
+                    res.transition("t", oldest, ["有负面"], TS, "pending", mock.Mock())
+                self.assertIn(f"t/{oldest}", store.value.get(negatives.REOPENED_KEY, {}))
+                entries = [k for k in store.value if not k.startswith("__")]
+                self.assertEqual(len(entries), panel.Resolutions.MAX_ENTRIES)
+                self.assertNotIn(f"t/{oldest}", entries)
+
     def test_an_older_commit_cannot_overwrite_a_newer_one_in_memory(self):
         """先写进飞书的请求晚一步换内存，会把后一个请求的结果盖回旧的。"""
         import threading

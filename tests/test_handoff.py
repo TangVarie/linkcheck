@@ -313,6 +313,33 @@ class TestHandoffAction(HandoffCase):
         self.assertEqual(self.post("_resolve_action", state="processing")[0], 200)
         self.assertEqual(self.store.value["tblA/r"]["handoff"], TS)
 
+    def test_a_full_store_keeps_the_handoff_of_the_oldest_record(self):
+        """记录攒满 500 条，最早的一条正好是转交过的这一行：再点「正在处理」时先收掉最早的
+        再重写，旧记录没了，两种转交的时刻都带不过去。没接留痕的那条路（mark）也一样。
+        重写的是已有的一条，不用给它腾位置，别人的记录一条不挤。"""
+        old = TS - 2 * 24 * HOUR
+        post_key = todo().post_key
+        for via in ("transition", "mark"):
+            with self.subTest(via=via):
+                self.store.value = {f"tblOld/rec{i:04d}": {"reasons": ["有负面"], "seen": old,
+                                                           "at": old + 1 + i}
+                                    for i in range(panel.Resolutions.MAX_ENTRIES - 1)}
+                self.store.value["tblA/r"] = {"reasons": ["有负面"], "seen": old, "at": old,
+                                              "state": "processing", "post_key": post_key,
+                                              "handoff": old, "exec_handoff": old}
+                reasons = ["有负面", "刷新失败"]
+                if via == "transition":
+                    self.resolutions.transition("tblA", "r", reasons, TS, "processing",
+                                                self.reports, post_key=post_key)
+                else:
+                    self.resolutions.mark("tblA", "r", reasons, TS, state="processing",
+                                          post_key=post_key)
+                entry = self.store.value["tblA/r"]
+                self.assertEqual((entry["reasons"], entry.get("handoff"), entry.get("exec_handoff")),
+                                 (reasons, old, old))
+                self.assertEqual(len(self.store.value), panel.Resolutions.MAX_ENTRIES)
+                self.assertIn("tblOld/rec0000", self.store.value)
+
     def test_the_handoff_is_not_carried_onto_another_post_or_another_state(self):
         mark = self.resolutions.mark
         mark("tblA", "r", ["有负面"], TS, state="processing", at_ms=TS, post_key="xhs:a",

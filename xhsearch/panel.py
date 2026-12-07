@@ -54,7 +54,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Collection, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
@@ -2118,7 +2118,7 @@ class Resolutions:
         at = int(self._wall() * 1000) if at_ms is None else at_ms
 
         def change(current):
-            data = self._pruned(current, at, room=1)
+            data = self._pruned(current, at, room=1, keep=(key,))
             replaced = data.pop(key, None)
             _note_reopened(data, key, None)
             data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
@@ -2166,7 +2166,7 @@ class Resolutions:
                 event["handoff"] = handoff
 
             def change(current):
-                data = self._pruned(current, at, room=int(state != "pending"))
+                data = self._pruned(current, at, room=int(state != "pending"), keep=(key,))
                 self._enqueue(data, [event])
                 undone = data.pop(key, None)
                 if state == "pending":
@@ -2223,9 +2223,7 @@ class Resolutions:
             reserve = len(json.dumps({k: v[0] for k, v in fresh.items()}, ensure_ascii=False))
 
             def change(current):
-                existing = current if isinstance(current, dict) else {}
-                data = self._pruned(current, first, room=sum(k not in existing for k in fresh),
-                                    reserve=reserve)
+                data = self._pruned(current, first, room=len(fresh), reserve=reserve, keep=fresh)
                 if reports is not None:
                     self._enqueue(data, events)
                 for key, (entry, post_key, post_alias) in fresh.items():
@@ -2336,7 +2334,7 @@ class Resolutions:
         at = int(self._wall() * 1000)
 
         def change(current):
-            data = self._pruned(current, at)
+            data = self._pruned(current, at, keep=(key,))
             if _was_negative_resolution(data.pop(key, None), self._found_label()):
                 _note_reopened(data, key, at)
             return data
@@ -2350,10 +2348,12 @@ class Resolutions:
             or Settings().negative_status.found
 
     def _pruned(self, current: Any, now_ms: int, *, room: int = 0,
-                reserve: Optional[int] = None) -> dict:
+                reserve: Optional[int] = None, keep: Collection[str] = ()) -> dict:
         """去掉过期的、坏掉的；超过上限丢最早点的。room = 给马上要加的那条留几个位置
         （只有 mark 要留：撤销本来就是删，留了位置会白白多挤掉一条别人的）。
-        reserve = 给它们预留多少字；不给就按一条一千字（一条记录实际两百来字）。"""
+        reserve = 给它们预留多少字；不给就按一条一千字（一条记录实际两百来字）。
+        keep = 调用方接着要拿出来换掉（或删掉）的那几条：不挤掉、不占条数（换上去的算在
+        room 里），字数照算。旧记录上的转交时刻、撤销那一笔都要从它读，挤掉了就丢了。"""
         if not isinstance(current, dict):
             return {}
         since = now_ms - self.KEEP_DAYS * 86_400_000
@@ -2361,10 +2361,12 @@ class Resolutions:
                 if isinstance(v, dict) and isinstance(v.get("at"), int)
                 and v["at"] >= since]
         kept.sort(key=lambda kv: kv[1]["at"])
+        held = [kv for kv in kept if kv[0] in keep]
+        kept = [kv for kv in kept if kv[0] not in keep]
         limit = self.MAX_ENTRIES - room
         kept = kept[-limit:] if limit > 0 else []
         # 超字数也丢最早点的：那一行如果还挂着问题会重新出现（多看一眼，不是少看）。
-        size = len(json.dumps(dict(kept), ensure_ascii=False))
+        size = len(json.dumps(dict(held + kept), ensure_ascii=False))
         budget = self.ENTRIES_MAX_CHARS - (room * 1000 if reserve is None else reserve)
         trimmed = 0
         while kept and size > budget:
@@ -2374,7 +2376,7 @@ class Resolutions:
         if trimmed:
             self.log(f"⚠ 「已解决」记录快到飞书单格字数上限，先收掉最早的 {trimmed} 条"
                      "（那几行要是还有问题会重新出现）")
-        data = dict(kept)
+        data = dict(held + kept)
         if isinstance(current.get(self.OUTBOX), list) and current[self.OUTBOX]:
             data[self.OUTBOX] = list(current[self.OUTBOX])
         if isinstance(current.get(self.DROPPED), dict) and current[self.DROPPED]:

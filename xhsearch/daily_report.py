@@ -939,12 +939,14 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
     if rounds:
         sample = ""
         if breaker.get("gone") is not None and breaker.get("attempted"):
+            # 样本只算第一次看的行（runner._apply_circuit_breaker），第二次看的不在里面。
             share = f"{breaker['gone']}/{breaker['attempted']} 行取不到"
-            sample = (f"，那一轮是几个项目一起取不到触发的，本项目 {share}"
-                      if breaker.get("cross") else f"，那一轮 {share}")
+            sample = (f"，那一轮是几个项目一起取不到触发的，本项目第一次看的 {share}"
+                      if breaker.get("cross") else f"，那一轮第一次看的 {share}")
         line = (f"上述时段有 {rounds} 轮巡检熔断（最近一次 {_stamp(breaker['last_ms'])}{sample}）："
-                f"机器按上游故障处理，那一轮没写失效、也没写爆贴升档，{recheck_hours:g} 小时后"
-                "自动复查，复查还取不到的才进「链接失效」")
+                "机器按上游故障处理，那一轮没写爆贴升档，第一次取不到的也没写失效，"
+                f"{recheck_hours:g} 小时后自动复查，复查还取不到的才进「链接失效」；"
+                "之前已经取不到过一次的照常进「链接失效」")
     elif unknown or unclosed or unread:
         line = (f"上述时段记下的 {breaker['recorded']} 轮巡检没有熔断"
                 if breaker.get("recorded") else "")
