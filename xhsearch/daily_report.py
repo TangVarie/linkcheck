@@ -932,7 +932,9 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
         return "巡检记录没读到，有没有熔断待核实。"
     if not breaker.get("started"):
         return "这个项目还没有巡检记录，有没有熔断待核实。"
-    if breaker.get("quiet"):
+    # 开跑那批读不出来、收尾读得到的那一轮也算 quiet：收尾记着的照写（熔断了就写熔断），
+    # 没读到的那半句接在后面。一批都没记到、也没有读不出的批次，才是真没记到。
+    if breaker.get("quiet") and not (breaker.get("rounds") or breaker.get("unread")):
         return "上述时段没有记到巡检批次，有没有熔断待核实。"
     rounds, unknown, unclosed = breaker["rounds"], breaker["unknown"], breaker["unclosed"]
     unread = breaker.get("unread", 0)

@@ -3228,6 +3228,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             streak=channels_mod.failing_streak(runs),
             resolvable=bool(resolutions and resolutions.enabled),
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
+            risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()))
 
     def _outages(self, balances) -> list:

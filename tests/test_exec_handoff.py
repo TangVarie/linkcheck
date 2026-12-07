@@ -6,6 +6,7 @@
 """
 
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -598,20 +599,52 @@ class TestExecInThePage(unittest.TestCase):
         self.assertIn('" · 转交执行：本期转交 "', script, "统计说明里也列出来")
         self.assertNotIn("open.feishu.cn", script)
 
-    @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
-    def test_the_count_only_takes_dead_link_and_risk_rows(self):
+    def execable(self, risk, reasons):
+        """页面脚本里的 execable，按钮上的 data-risk 是 risk。"""
         script = panel_view._SCRIPT
         start = script.index("  function reasonsOf(tr)")
         function = script[start:script.index("  function sync()", start)]
-        program = function + """
-var rows = [["已失效"], ["风控中", "有负面"], ["疑似受限"], ["有负面"], ["刷新失败"]].map(function(r){
-  return {dataset: {reasons: JSON.stringify(r)}}; });
+        program = (f"var btnExec = {{dataset: {{risk: {json.dumps(risk)}}}}};\n" + function + """
+var rows = REASONS.map(function(r){ return {dataset: {reasons: JSON.stringify(r)}}; });
 rows.push({dataset: {reasons: "not json"}});
 process.stdout.write(JSON.stringify(rows.map(execable)));
-"""
+""").replace("REASONS", json.dumps(reasons, ensure_ascii=False))
         result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
                                 text=True, check=True)
-        self.assertEqual(json.loads(result.stdout), [True, True, False, False, False, False])
+        return json.loads(result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+    def test_the_count_only_takes_dead_link_and_risk_rows(self):
+        self.assertEqual(
+            self.execable("风控中", [["已失效"], ["风控中", "有负面"], ["疑似受限"], ["有负面"],
+                                     ["刷新失败"]]),
+            [True, True, False, False, False, False])
+
+    @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+    def test_the_count_takes_the_configured_risk_tag(self):
+        """风控标签改了名：页面按配置里的名字认，和服务端 exec_kinds 一样；关掉了就不认。"""
+        settings = Settings()
+        settings.tags.risk = "风控标记"
+        reasons = [["风控标记"], ["风控中"], ["已失效"]]
+        expected = [bool(handoff.exec_kinds(todo(reasons=r), settings)) for r in reasons]
+        self.assertEqual(expected, [True, False, True])
+        self.assertEqual(self.execable("风控标记", reasons), [*expected, False])
+        self.assertEqual(self.execable("", [["风控中"], ["已失效"]]), [False, True, False])
+
+
+class TestExecPageGetsTheRiskTag(ExecCase):
+    def test_the_served_page_puts_the_configured_risk_tag_on_the_button(self):
+        self.deps.settings.tags.risk = "风控标记"
+        self.deps.config = panel.PanelConfig.from_env({
+            "PANEL_PASSWORD": "a-long-enough-password", "FEISHU_DOMAIN": "https://x.feishu.cn"})
+        self.deps.render_page = panel_view.overview_page
+        self.deps.logs = self.deps.balances = self.deps.standby = self.deps.keeping = None
+        self.handler._view = lambda: (self.source, "", NOW.timestamp())
+        self.handler._outages = lambda balances: []
+        self.handler._session_token = lambda: ""
+        page = self.handler._page()
+        button = re.search(r"<button[^>]*id=btnExec[^>]*>", page).group(0)
+        self.assertIn("data-risk='风控标记'", button)
 
 
 if __name__ == "__main__":

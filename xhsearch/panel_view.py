@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from . import keep as keep_mod, panel_fonts, summary
+from .config import Tags
 
 _STYLE = """
 /* BYWOOD 设计系统 v6.3 · 界面轨「管理后台」（scenarios/03-dashboard.md、CRAFT-UI.md §八–§十一、CRAFT.md §十二）
@@ -1181,11 +1182,12 @@ _SCRIPT = r"""
       return x.checked && visible(rowsOf(x)); }).map(rowsOf);
   }
   // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里链接失效 / 风控中的（服务端再核一遍）。
+  // 风控标签按按钮上的 data-risk 认（配置里的名字，和服务端 handoff.exec_kinds 同一个）。
   var btnExec = document.getElementById("btnExec"), execN = document.getElementById("execN");
   function reasonsOf(tr){ try { return JSON.parse(tr.dataset.reasons || "[]"); } catch (e) { return []; } }
   function execable(tr){
-    var reasons = reasonsOf(tr);
-    return reasons.indexOf("已失效") >= 0 || reasons.indexOf("风控中") >= 0;
+    var reasons = reasonsOf(tr), risk = btnExec ? btnExec.dataset.risk : "";
+    return reasons.indexOf("已失效") >= 0 || (!!risk && reasons.indexOf(risk) >= 0);
   }
   function sync(){
     var rows = pickedRows(), n = rows.length, m = rows.filter(execable).length;
@@ -3711,9 +3713,14 @@ _HANDOFF_CHIP = ("<span class='chip handoff' title='已转交评论区，等对�
 _EXEC_CHIP = ("<span class='chip exec-handoff' title='已转交执行（链接失效 / 风控中），"
               "等链接恢复、补发或摘标签后验收'>已转交执行</span>")
 # 排队条上的「转交执行」和下面放名单的那一块。只在处理状态存得下的面板上有（同「已处理」）。
-_EXEC_BUTTON = ("<button type=button id=btnExec disabled title='勾着的行里链接失效、风控中的那几行"
-                "拼成一段名单，这些行进入「正在处理」。面板不发消息、不花钱，名单自己复制发给执行的同事'>"
-                "转交执行（<span id=execN>0</span>）</button>")
+# data-risk 是配置里的风控标签名：脚本按它数能转交的行，和服务端 handoff.exec_kinds 一致。
+def _exec_button(risk_tag: str) -> str:
+    return (f"<button type=button id=btnExec data-risk='{_e(risk_tag)}' disabled "
+            "title='勾着的行里链接失效、风控中的那几行"
+            "拼成一段名单，这些行进入「正在处理」。面板不发消息、不花钱，名单自己复制发给执行的同事'>"
+            "转交执行（<span id=execN>0</span>）</button>")
+
+
 _EXEC_BOX = ("<div class=exec-box id=execBox hidden><label class=sr-only for=execText>转交执行的名单</label>"
              "<textarea id=execText class=daily-text readonly></textarea>"
              "<button type=button class='sm primary' id=execCopy>复制名单</button></div>")
@@ -3904,7 +3911,8 @@ def _resolved_list(rows, offset_hours: float) -> str:
 
 def _todo_table(todos, offset_hours: float, show_digest: bool,
                 project_order=(), *, folded=(), resolved=(),
-                resolvable: bool = False, keep: Optional[bool] = None) -> str:
+                resolvable: bool = False, keep: Optional[bool] = None,
+                risk_tag: str = Tags.risk) -> str:
     """待办：**每个项目一个 tab**，页内按严重度排序。
 
     原来是所有项目拉平成一张长表。跨表视角是这个面板存在的理由，但表一多
@@ -3926,7 +3934,7 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
                 "刷新失败 / 卡住了 / 需重新整理 —— 一条都没有。</div></div>"
                 "<div class=queuebar id=queueBar hidden><button type=button class=primary id=btnQueue disabled>"
                 "排队刷新（<span id=pickN>0</span>）</button>"
-                + (_EXEC_BUTTON if resolvable else "") +
+                + (_exec_button(risk_tag) if resolvable else "") +
                 "<span id=queueOut class=muted></span></div>"
                 + (_EXEC_BOX if resolvable else "") +
                 "<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
@@ -3987,7 +3995,7 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
     # 「新」标记、筛选、勾选计数都不用知道有几页。
     return (f"""<div class=queuebar id=queueBar>
   <button type=button class=primary id=btnQueue disabled>排队刷新（<span id=pickN>0</span>）</button>
-  {_EXEC_BUTTON if resolvable else ''}
+  {_exec_button(risk_tag) if resolvable else ''}
   <span class=queue-help>只处理当前项目已勾选行，后台 cron 五分钟内接手。</span>
   <span id=queueOut class=muted role=status aria-live=polite></span>
 </div>
@@ -4649,8 +4657,10 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   balances=None, balance_error: str = "", runway=None,
                   outages=None, offset_hours: float = 8.0,
                   resolvable: bool = False, reports=None,
-                  standby=None, streak=None, keep_enabled: bool = False) -> str:
+                  standby=None, streak=None, keep_enabled: bool = False,
+                  risk_tag: str = Tags.risk) -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
+    # risk_tag = 配置里的风控标签名（Settings.tags.risk），「转交执行」按它数行。
     if overview is None:
         # 四态里的「骨架加载」。给骨架而不是一句「正在取数」，是因为这一屏
         # 要读完整张表，第一次可能要好几秒——一个空盒子看着像坏了。
@@ -4819,7 +4829,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     <div class=todo-panel>{_todo_table(todos, offset_hours, config.show_digest,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
-                 resolvable=resolvable, keep=keep_on if keep_enabled else None)}</div>
+                 resolvable=resolvable, keep=keep_on if keep_enabled else None,
+                 risk_tag=risk_tag)}</div>
 
     {_keep_section(overview, offset_hours, keep_enabled)}
 

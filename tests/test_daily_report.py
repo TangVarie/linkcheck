@@ -457,6 +457,31 @@ class TestBreakerInTheReport(unittest.TestCase):
         # 缺的是扫描那一批：扫描不带熔断，这一句照旧。
         self.assertEqual(self.line([*calm, {**lost[0], "kind": "scan"}]), "上述时段没有熔断轮。")
 
+    def test_a_trip_is_still_written_when_its_start_batch_is_unreadable(self):
+        """开跑那批读不出来、收尾那批记着熔断：这一期一条开跑都没读到（quiet），可熔断是
+        确定的，照样写出来，后面带上「没读到」那半句，不能整句换成「没有记到巡检批次」。"""
+        def read(tripped):
+            table = FakeTable()
+            journal = d.Journal(FakeWorkspace(), lambda *_: table, "base", log=lambda _: None)
+            began, end = closed(START + 2 * HOUR, "b", tripped=tripped, gone=9, attempted=10)
+            journal.append([began])
+            table.rows[-1]["fields"][d.COL_PARTS] = 2           # 开跑那批缺一片
+            journal.append([end])
+            return journal.read_window(START, END, "tbl1")
+        events = read(True)
+        breaker = report([COVERED, scan(), *events])["breaker"]
+        self.assertEqual((breaker["quiet"], breaker["rounds"], breaker["unread"]), (True, 1, 1))
+        self.assertEqual(self.line(events),
+                         f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(START + 2 * HOUR + 60_000)}，"
+                         "那一轮第一次看的 9/10 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；"
+                         "之前已经取不到过一次的照常进「链接失效」；"
+                         "另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        # 收尾记的是没熔断：那一轮照实说没熔断，开跑那批没读到也带上，不说「没有记到巡检批次」。
+        self.assertEqual(self.line(read(False)),
+                         "上述时段记下的 1 轮巡检没有熔断；"
+                         "另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+
     def test_unreadable_or_missing_records_are_unknown(self):
         live = {"available": True, "window_checked_posts": 1, "negative_posts": 0,
                 "post_states": dict.fromkeys(d.STATES, 0)}
