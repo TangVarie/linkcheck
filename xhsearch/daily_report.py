@@ -510,9 +510,10 @@ class Journal:
                 if whole is not None:
                     whole[key] = parsed
             except (ValueError, TypeError):
+                # kind：读不出来的是哪一种（日报的熔断那一句要知道缺的是不是巡检批次）。
                 gap = {"type": "gap", "at": max(start_ms or 0, group["at"]),
                        "end": max(start_ms or 0, group["at"], group["last"]),
-                       "table_id": group["project"], "chunk": key,
+                       "table_id": group["project"], "chunk": key, "kind": kind,
                        "reason": "留痕分片缺失或内容损坏，统计可能不全"}
                 if kind in HISTORY_KINDS:
                     # 状态是累积的：坏掉的那批之后的每一期都受影响，不只它自己那一期。
@@ -934,6 +935,7 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
     if breaker.get("quiet"):
         return "上述时段没有记到巡检批次，有没有熔断待核实。"
     rounds, unknown, unclosed = breaker["rounds"], breaker["unknown"], breaker["unclosed"]
+    unread = breaker.get("unread", 0)
     if rounds:
         sample = ""
         if breaker.get("gone") is not None and breaker.get("attempted"):
@@ -943,7 +945,7 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
         line = (f"上述时段有 {rounds} 轮巡检熔断（最近一次 {_stamp(breaker['last_ms'])}{sample}）："
                 f"机器按上游故障处理，那一轮没写失效、也没写爆贴升档，{recheck_hours:g} 小时后"
                 "自动复查，复查还取不到的才进「链接失效」")
-    elif unknown or unclosed:
+    elif unknown or unclosed or unread:
         line = (f"上述时段记下的 {breaker['recorded']} 轮巡检没有熔断"
                 if breaker.get("recorded") else "")
     else:
@@ -955,6 +957,9 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
         tails.append(f"{unclosed} 轮没收尾，熔断情况不明")
     if tails:
         line += ("；另有 " if line else "上述时段有 ") + "；".join(tails)
+    if unread:
+        line += ("；部分巡检记录没读到，熔断情况不明" if line
+                 else "上述时段部分巡检记录没读到，有没有熔断待核实")
     if breaker.get("since_ms"):
         line += f"（{_stamp(breaker['since_ms'])} 之前没有巡检记录）"
     return line + "。"
@@ -1299,7 +1304,11 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
                "recorded": 0, "unknown": 0, "unknown_last_ms": None,
                "unclosed": len(unclosed), "quiet": quiet,
                "since_ms": started if started is not None and started > start else None,
-               "started": started is not None}
+               "started": started is not None,
+               # 开跑 / 收尾（和开跑失败记的缺口）那几批读不出来，读回来只有一个不带 run_id
+               # 的缺口，里面可能就有熔断的一轮：有这种缺口落在本期，就不能说「没有熔断」。
+               "unread": sum(bool(e.get("chunk"))
+                             and e.get("kind") in ("run_start", "run_end", "gap") for e in gaps)}
     ended: dict[str, dict] = {}
     for e in runs:
         if e["type"] == "run_end":
