@@ -57,6 +57,9 @@ class TodoRow:
     # 发布超过归档天数、但在「老帖继续查」名单上（面板上点的，见 keep.py）：机器照最后一档
     # 接着查。它不算已归档，留在主列表里，「全选」也带它。
     kept: bool = False
+    # 这一行的帖子在名单上时，名单上那一条的键（KeptRow.key，过没过线都填）。只给详情抽屉的
+    # 「停止继续查」用（只在 kept 的行上给），不参与任何判定。不在名单上是空串。
+    kept_key: str = ""
     # 没勾「是否巡查」、但最近 ADHOC_WINDOW_HOURS 小时里被查过（多半是有人勾了
     # 「排队刷新」临时查一下）的行。进主列表，但「全选」不带它：
     # 没勾巡查是运营说了「这行别管了」，全选重刷等于替人改了主意。
@@ -104,6 +107,12 @@ class TodoRow:
         后者已经看过不代表前者也看过。
         """
         return f"{self.table_id}:{self.record_id}:{','.join(sorted(self.reasons))}"
+
+    @property
+    def keepable(self) -> bool:
+        """认得出是小红书 / 抖音的哪一篇：「老帖继续查」按这一行加得进去（和 find_record 一个口径）。
+        链接那一格是空的（`row:rec…`）、认不出平台（`None:url:…`）的不算。"""
+        return keep_mod.valid_key(self.post_key) or keep_mod.valid_key(self.post_alias)
 
 
 @dataclass
@@ -502,12 +511,14 @@ def build_snapshot(
             snap.archived_rows += 1
         if past_line and row.keep_watching:
             snap.kept_rows += 1
+        kept_key = ""
         if row.keep_watching:
             snap.kept.append(_kept_row(
                 row, cells, settings, kept, now=now, age=age, past_line=past_line,
                 project=label, app_token=app_token, table_id=table_id,
                 feishu_base=feishu_base, route=route, label_column=label_column,
                 clean=clean, api_keys=api_keys))
+            kept_key = snap.kept[-1].key
         # 帖龄算不出来 = 那一格是空的或者是脏的，两种都不巡查（见 Row.refresh_interval_hours）。
         # `row.monitoring` 在表里没有「是否巡查」列时默认 True，于是这个数
         # 和这张卡上别的数一个口径（那种表另有一条体检提示在说这件事）。
@@ -579,7 +590,7 @@ def build_snapshot(
                 project=label, app_token=app_token, table_id=table_id,
                 feishu_base=feishu_base, route=route, label_column=label_column,
                 show_digest=show_digest, clean=clean, archived=archived,
-                kept=past_line and row.keep_watching,
+                kept=past_line and row.keep_watching, kept_key=kept_key,
                 recent=_checked_recently(row, now)))
 
     snap.due_rows = len(due)
@@ -754,13 +765,14 @@ def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
                app_token: str, table_id: str, feishu_base: str, route: str,
                label_column: str, show_digest: bool, clean,
                archived: bool = False, adhoc: bool = False,
-               recent: bool = False, kept: bool = False) -> TodoRow:
+               recent: bool = False, kept: bool = False, kept_key: str = "") -> TodoRow:
     f = settings.fields
     return TodoRow(
         post_key=_post_key(row),
         post_alias=_post_alias(row),
         archived=archived,
         kept=kept,
+        kept_key=kept_key,
         adhoc=adhoc,
         recent=recent,
         record_id=row.record_id,
@@ -1054,7 +1066,8 @@ class PostMatch:
 
 @dataclass
 class FoundPost:
-    """find_posts 的结果。matches 空、unmonitored 不空 = 只在没勾「是否巡查」的行里。"""
+    """find_posts 的结果。matches 空、unmonitored 不空 = 只在没勾「是否巡查」的行里；
+    keys 空 = find_record 找到了那一行，但认不出是哪一篇。"""
 
     keys: set
     matches: list[PostMatch] = field(default_factory=list)
@@ -1104,15 +1117,15 @@ def find_posts(overview: Overview, text: str) -> Optional[FoundPost]:
 
 
 def find_record(overview: Overview, table_id: str, record_id: str) -> Optional[FoundPost]:
-    """面板快照里这一行（在管的）是哪一篇，连同这一篇在别的项目里的行。不在快照里、
-    或者认不出是哪一篇（链接认不出平台）→ None。"""
+    """面板快照里这一行（在管的）是哪一篇，连同这一篇在别的项目里的行。不在快照里 → None；
+    在，但认不出是哪一篇（链接那一格是空的、认不出平台）→ keys 是空的 FoundPost。"""
     for project in overview.projects:
         if project.table_id != table_id:
             continue
         for row in project.report_rows or []:
             if row.record_id == record_id and not row.adhoc:
                 keys = {k for k in (row.post_key, row.post_alias) if keep_mod.valid_key(k)}
-                return _posts_with(overview, keys) if keys else None
+                return _posts_with(overview, keys) if keys else FoundPost(keys=set())
     return None
 
 

@@ -2748,6 +2748,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": "认不出是小红书或抖音的链接"})
         else:
             found = summary.find_record(overview, table_id, record_id)
+            if found is not None and not found.keys:
+                return self._send_json(404, {
+                    "error": "这一行的链接认不出是小红书或抖音的哪一篇，加不了"})
         if found is None or not found.matches:
             if found is not None and found.unmonitored:
                 where = "」「".join(found.unmonitored)
@@ -3456,6 +3459,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             "revision": self.deps.resolutions._version if self.deps.resolutions else 0,
             "todos_hidden": (overview.todos_dropped + overview.todos_dropped_by()
                               if overview else 0),
+            # 详情抽屉里给不给「继续查这一篇 / 停止继续查」（见 panel_view.keep_usable）。
+            "keep_on": panel_view.keep_usable(
+                overview, bool(self.deps.keeping and self.deps.keeping.enabled)),
         }
 
     def _work_stats(self) -> list[dict]:
@@ -3572,7 +3578,8 @@ def _todo_json(t: summary.TodoRow) -> dict:
         "link_cell": t.link_cell, "reasons": t.reasons,
         "label": t.label, "persona": t.persona, "post_url": t.post_url,
         "post_key": t.post_key,
-        "archived": t.archived, "kept": t.kept, "adhoc": t.adhoc, "recent": t.recent,
+        "archived": t.archived, "kept": t.kept, "kept_key": t.kept_key,
+        "keep_ok": t.keepable, "adhoc": t.adhoc, "recent": t.recent,
         "refresh_status": t.refresh_status, "diagnosis": t.diagnosis,
         "comment_count": t.comment_count, "traffic_tags": t.traffic_tags,
         "seed_keywords": t.seed_keywords, "negative_keywords": t.negative_keywords,

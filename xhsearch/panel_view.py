@@ -1530,8 +1530,23 @@ _SCRIPT = r"""
     var seg = tr.querySelector(".seg"), row = tr.querySelector("a.act"), post = tr.querySelector(".post a");
     setHtml("drawerActs", (seg ? seg.outerHTML : "") +
       (row ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(row.getAttribute("href")) + '">去飞书这一行</a>' : "") +
-      (post ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(post.getAttribute("href")) + '">查看帖子</a>' : ""));
+      (post ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(post.getAttribute("href")) + '">查看帖子</a>' : "") +
+      keepButton(tr));
     fillHandoff(tr);
+  }
+  // 「老帖继续查」的两个按钮。点了由底下「老帖继续查」那段脚本接（data-keep-add / data-keep-stop），
+  // 提示和确认的话和那一栏一样。不再自动查的老帖（data-old，只有勾着「是否巡查」的行才会是）、
+  // 认得出是小红书 / 抖音哪一篇的（data-keep-ok）给「继续查这一篇」；过了归档线、在名单上的
+  // （data-keep-key，只有 kept 的行带）给「停止继续查」。还没满 30 天就在名单上的不给：在「老帖
+  // 继续查」那一栏里停。没接注册表、名单读不到时抽屉上没有 data-keep=on（见 panel_view.keep_usable），
+  // 两个都不给。名单满了不在这里拦：和贴链接那条路一样，加的时候服务端说「最多继续查 20 篇」。
+  function keepButton(tr){
+    if (!drawer || drawer.dataset.keep !== "on") return "";
+    if (tr.dataset.keepKey) return '<button type="button" class="link" data-keep-stop="' +
+      attr(tr.dataset.keepKey) + '">停止继续查</button>';
+    if (tr.dataset.old && tr.dataset.keepOk) return '<button type="button" class="link" data-keep-add="1" data-tbl="' +
+      attr(tr.dataset.tbl) + '" data-rec="' + attr(tr.dataset.rec) + '">继续查这一篇</button>';
+    return "";
   }
   // 「转交评论区」那一节：只给带「有负面」的行（转交出去之后负面消了、还挂着别的问题的行
   // 也留着，好看到是哪天转交的）。面板不发消息：点了只是拼一段转交单给人复制，这一行进入
@@ -1680,6 +1695,8 @@ _SCRIPT = r"""
     return '<tr data-rec="' + attr(t.record_id) + '" data-app="' + attr(t.app_token) +
       '" data-tbl="' + attr(t.table_id) + '" data-project="' + attr(t.project) +
       '" data-key="' + attr(t.key) + '"' + (t.archived ? ' data-old="1"' : '') +
+      (t.keep_ok ? ' data-keep-ok="1"' : '') +
+      (t.kept && t.kept_key ? ' data-keep-key="' + attr(t.kept_key) + '"' : '') +
       (handed ? ' data-handoff="' + handed + '"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
       '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
@@ -1777,6 +1794,10 @@ _SCRIPT = r"""
     if (!archived && t.key) tr.dataset.key = t.key;
     tr.dataset.checked = t.checked_at_ms == null ? "" : String(t.checked_at_ms);
     tr.dataset.reasons = JSON.stringify(t.reasons || []);
+    // 抽屉里「继续查这一篇 / 停止继续查」看这几个（keepButton）：过了归档线、加进或停掉名单，跟着变。
+    if (t.archived) tr.dataset.old = "1"; else delete tr.dataset.old;
+    if (t.keep_ok) tr.dataset.keepOk = "1"; else delete tr.dataset.keepOk;
+    if (t.kept && t.kept_key) tr.dataset.keepKey = t.kept_key; else delete tr.dataset.keepKey;
     if (t.handoff_at_ms && t.work_state === "processing") tr.dataset.handoff = String(t.handoff_at_ms);
     else delete tr.dataset.handoff;
     updateRowState(tr, t.work_state || "pending");
@@ -1845,6 +1866,12 @@ _SCRIPT = r"""
   function applyOverview(j){
     if (j.error) throw new Error(j.error);
     updateOverviewSummary(j);
+    // 名单这会儿读不读得到：抽屉里那两个按钮（keepButton）和老帖折叠区那句提示（.keep-hint）
+    // 跟着它。下面重画行时抽屉会跟着重画。
+    if (typeof j.keep_on === "boolean") {
+      if (drawer) { if (j.keep_on) drawer.dataset.keep = "on"; else delete drawer.dataset.keep; }
+      document.querySelectorAll(".keep-hint").forEach(function(p){ p.hidden = !j.keep_on; });
+    }
     (j.projects || []).forEach(function(p){
       if (p.negatives_accumulate) accumulating[p.table_id] = true; else delete accumulating[p.table_id]; });
     if (j.work_stats) workStats = j.work_stats;
@@ -3035,7 +3062,9 @@ _SCRIPT = r"""
   (function(){
     var input = document.getElementById("keepLink"), btn = document.getElementById("btnKeep");
     var status = document.getElementById("keepStatus");
-    function sayKeep(msg){ if (status) status.textContent = msg; else if (msg) alert(msg); }
+    // box：话写在哪。详情抽屉里点的写在抽屉里（底下这一栏的状态行被抽屉挡着），见 boxOf。
+    function sayKeep(msg, box){ box = box || status; if (box) box.textContent = msg; else if (msg) alert(msg); }
+    function boxOf(b){ return b.closest("#rowDrawer") ? document.getElementById("drawerError") : null; }
     function postKeep(body){
       return fetch("/api/keep", {method: "POST",
         headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
@@ -3045,28 +3074,39 @@ _SCRIPT = r"""
           return j;
         }); });
     }
+    // 加一篇：target 是 {link} 或 {table_id, record_id}（详情抽屉里点的）。先预览、确认了再加。
+    function addKeep(target, button, box){
+      var ask = {preview: true}; for (var k in target) ask[k] = target[k];
+      button.disabled = true; sayKeep("在对…", box);
+      postKeep(ask).then(function(j){
+        if (!confirm("继续查这一篇？\n\n" + (j.confirm || ""))) { button.disabled = false; sayKeep("", box); return null; }
+        return postKeep(target).then(function(k){
+          sayKeep((k.already ? "早就在名单上了" : "加上了") + "，页面重载中…", box);
+          location.reload();
+        });
+      }).catch(function(err){ button.disabled = false; sayKeep("没加上：" + errText(err), box); });
+    }
     if (btn && input) {
       btn.addEventListener("click", function(){
         var link = input.value.trim();
         if (!link) { sayKeep("先贴一条帖子链接"); return; }
-        btn.disabled = true; sayKeep("在对…");
-        postKeep({link: link, preview: true}).then(function(j){
-          if (!confirm("继续查这一篇？\n\n" + (j.confirm || ""))) { btn.disabled = false; sayKeep(""); return null; }
-          return postKeep({link: link}).then(function(k){
-            sayKeep((k.already ? "早就在名单上了" : "加上了") + "，页面重载中…");
-            location.reload();
-          });
-        }).catch(function(err){ btn.disabled = false; sayKeep("没加上：" + errText(err)); });
+        addKeep({link: link}, btn);
       });
       input.addEventListener("keydown", function(e){ if (e.key === "Enter") btn.click(); });
     }
     document.addEventListener("click", function(e){
+      var b = e.target.closest ? e.target.closest("button[data-keep-add]") : null;
+      if (!b || b.disabled) return;
+      addKeep({table_id: b.dataset.tbl, record_id: b.dataset.rec}, b, boxOf(b));
+    });
+    document.addEventListener("click", function(e){
       var b = e.target.closest ? e.target.closest("button[data-keep-stop]") : null;
       if (!b) return;
       if (!confirm("停止继续查这一篇？\n\n从下一轮起机器不再查它（已经开跑的那一轮可能还会查一次）。")) return;
+      var box = boxOf(b);
       b.disabled = true;
-      postKeep({stop: b.dataset.keepStop}).then(function(){ sayKeep("停了，页面重载中…"); location.reload(); })
-        .catch(function(err){ b.disabled = false; sayKeep("没停成：" + errText(err)); });
+      postKeep({stop: b.dataset.keepStop}).then(function(){ sayKeep("停了，页面重载中…", box); location.reload(); })
+        .catch(function(err){ b.disabled = false; sayKeep("没停成：" + errText(err), box); });
     });
   })();
 
@@ -3387,6 +3427,20 @@ _DRAWER = (
     "</aside>")
 
 
+def keep_usable(overview, enabled: bool) -> bool:
+    """「老帖继续查」此刻点得了：接了注册表（enabled），名单也读得到。详情抽屉里那两个按钮
+    （继续查这一篇 / 停止继续查）和老帖折叠区那句提示只在这时出现（提示在名单读不到时藏着，
+    没接注册表时不画）；读不到名单时待办里的行暂时按老帖显示，给按钮会把名单上的帖子也当成
+    不在名单上。"""
+    return bool(enabled and overview is not None and not overview.keep_error)
+
+
+def _drawer(keep: bool) -> str:
+    """抽屉骨架。keep = keep_usable：抽屉上带 data-keep=on，脚本才画那两个按钮（keepButton）。
+    后台同步按 /api/overview 的 keep_on 改它。"""
+    return _DRAWER.replace("id=rowDrawer", "id=rowDrawer data-keep=on", 1) if keep else _DRAWER
+
+
 # 面板自带的两份字体（BW Display 标题、Archivo 数字），同源从 /fonts/ 来，见 panel_fonts。
 # 读不到文件时是空串：字体栈退回系统字，页面照样出。
 _FONT_FACES = panel_fonts.font_face_css()
@@ -3602,6 +3656,8 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"data-reasons='{_e(json.dumps(todo.reasons, ensure_ascii=False))}' "
         f"data-checked='{checked}' data-project='{_e(todo.project)}'"
         f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'"
+        # 详情抽屉里「继续查这一篇 / 停止继续查」看的（脚本 keepButton）。
+        f"{_keep_attrs(todo)}"
         f"{f' data-handoff={int(handed)}' if handed else ''}>"
         f"{pick}"
         f"<td class=which title='{_e(todo.label)}'><span class=todo-title>{_e(_clip(todo.label))}</span>"
@@ -3621,6 +3677,14 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         "</tr>")
 
 
+def _keep_attrs(todo) -> str:
+    """data-keep-ok：认得出是哪一篇（TodoRow.keepable），「继续查这一篇」加得进去；
+    data-keep-key：过了归档线、在名单上（kept）的那一条的键，「停止继续查」用——还没满 30 天
+    就在名单上的不带。和脚本里 rowHtml / upsertTodo 一样。"""
+    ok = " data-keep-ok=1" if todo.keepable else ""
+    return ok + (f" data-keep-key='{_e(todo.kept_key)}'" if todo.kept and todo.kept_key else "")
+
+
 # 项目行后半截的骨架：进度条（三段）、三个数、最近检查时间。
 _TAB_PROGRESS = ("<span class=pbar hidden aria-hidden=true><i class=p-pending></i>"
                  "<i class=p-processing></i><i class=p-resolved></i></span>"
@@ -3630,7 +3694,8 @@ _TODO_COLUMNS = ("<th>帖子 / 素人</th><th>为什么</th>"
                  "<th>诊断信息</th><th class=right>评论数</th><th>最近检查</th><th>处理</th>")
 
 
-def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool) -> str:
+def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool,
+          keep: Optional[bool] = None) -> str:
     """这个项目里已归档、24 小时内没人查过、还挂着问题的行。**默认收起。**
 
     收起是因为它们大多数时候的正确处置是「取消巡查」，不是「重新刷新」——
@@ -3651,6 +3716,12 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool) ->
     rows = "".join(_todo_row(t, offset_hours, show_digest, main=False,
                              resolvable=resolvable) for t in todos)
     done = "处理完了点「已处理」收起来；" if resolvable else ""
+    # 指向「老帖继续查」的一句。keep 是 None = 没接注册表，不提；否则是 keep_usable：名单这会儿
+    # 读不到就先藏着（hidden），后台同步按 /api/overview 的 keep_on 开关（脚本里 .keep-hint）。
+    keep_hint = ("" if keep is None else
+                 f"<p class='fold-why keep-hint'{'' if keep else ' hidden'}>还在进负面、要接着盯的，可以放进"
+                 "<a href='#s-keep'>「老帖继续查」</a>：点开那一行的「详情」，再点「继续查这一篇」；"
+                 "或者把链接贴到那一栏。</p>")
     return (
         "<details class=fold>"
         f"<summary>{_icon('inbox')}<span class=fold-t>还有 <b class=foldN>{len(todos)}</b> "
@@ -3664,6 +3735,7 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool) ->
         "「排队刷新」会<b>绕过「不再自动查」这条线</b>、照样花钱，所以这里没有全选，"
         "上面的全选也不会带上它们。"
         "刷过的 24 小时内会回到上面的列表。</p>"
+        f"{keep_hint}"
         "<div class='tablewrap todo-wrap'><table class='todos fold-t'><thead><tr>"
         f"<th><span class=sr-only>选择</span></th>{_TODO_COLUMNS}</tr>"
         f"</thead><tbody>{rows}</tbody></table></div></details>")
@@ -3707,7 +3779,7 @@ def _resolved_list(rows, offset_hours: float) -> str:
 
 def _todo_table(todos, offset_hours: float, show_digest: bool,
                 project_order=(), *, folded=(), resolved=(),
-                resolvable: bool = False) -> str:
+                resolvable: bool = False, keep: Optional[bool] = None) -> str:
     """待办：**每个项目一个 tab**，页内按严重度排序。
 
     原来是所有项目拉平成一张长表。跨表视角是这个面板存在的理由，但表一多
@@ -3782,7 +3854,7 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
             f"<div class=tabpanel id='todos-{tid}' role=tabpanel data-tab='{tid}' "
             f"aria-labelledby='tab-{tid}' "
             f"data-project='{_e(label)}'{'' if first else ' hidden'}>"
-            f"{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable)}</div>")
+            f"{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable, keep=keep)}</div>")
     # #todos 包住所有 tab 页：脚本里「所有待办行」仍然是 `#todos tbody tr`，
     # 「新」标记、筛选、勾选计数都不用知道有几页。
     return (f"""<div class=queuebar id=queueBar>
@@ -3853,7 +3925,7 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
   <details class=project-detail{' open' if problems else ''}>
     <summary>费用、巡检与字段详情<span class=detail-link><span class=d-open>查看</span><span class=d-close>收起</span></span></summary>
     <div class=rows>
-      <div><span class=lbl>在管</span><span>{p.total_rows} 行，其中老帖 {p.archived_rows} 行（不再自动查）</span></div>
+      <div><span class=lbl>在管</span><span>{p.total_rows} 行，其中老帖 {p.archived_rows} 行（不再自动查）{f'，另有老帖 {p.kept_rows} 行在继续查' if p.kept_rows else ''}</span></div>
       <div><span class=lbl>到期待刷</span><span>{due_text}</span></div>
       <div><span class=lbl>排队中</span><span>{p.queued_rows} 行</span></div>
       <div><span class=lbl>卡住了</span><span>{p.stale_rows} 行
@@ -4478,6 +4550,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
         return _shell("监控面板", inner, csrf=csrf, theme_in_body=False)
 
     todos = overview.todos()
+    keep_on = keep_usable(overview, keep_enabled)
     # 每张表内部按 max_todos 截掉的 + 跨表拉平之后再截掉的。两个都要算，
     # 否则「要人管 200 行」在一次大面积事故里会被当成精确值。
     todos_hidden = overview.todos_dropped + overview.todos_dropped_by()
@@ -4614,7 +4687,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     <div class=todo-panel>{_todo_table(todos, offset_hours, config.show_digest,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
-                 resolvable=resolvable)}</div>
+                 resolvable=resolvable, keep=keep_on if keep_enabled else None)}</div>
 
     {_keep_section(overview, offset_hours, keep_enabled)}
 
@@ -4631,7 +4704,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_runs_section(runs or [], log_error, offset_hours)}
   </div>
 </div>
-</div>{_DRAWER}"""
+</div>{_drawer(keep_on)}"""
     return _shell("监控面板", inner, csrf=csrf, theme_in_body=False)
 
 
