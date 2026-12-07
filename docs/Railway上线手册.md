@@ -528,6 +528,42 @@ Railway 按「资源 × 分钟」计费，**内存通常是账单里最大的一
 改判定逻辑记得跑一遍 `python3 -m unittest discover -s tests -t .`——
 792 个测试全离线，一秒跑完，能挡掉绝大部分改坏的情况。
 
+### 6.5 只改文档的合并不重新部署（Watch Paths，2026-12-07 设）
+
+两个服务（巡查 `linkcheck`、面板 `courageous-harmony`）在 Railway 的
+Settings → Watch Paths 里填了同样的 13 行（工程用 Railway 的接口设的，只在 Railway 上，
+仓库里没有对应文件）：
+
+```
+**
+!/docs/
+!/docs/**
+!/tests/
+!/tests/**
+!/tools/
+!/tools/**
+!/.github/
+!/.github/**
+!/.claude/
+!/.claude/**
+!/README.md
+!/.env.example
+```
+
+- **意思**：合并只改了 `docs/`、`tests/`、`tools/`、`.github/`、`.claude/`、根目录的
+  `README.md` 和 `.env.example` 时，两个服务都不重新部署。改到别处（`cli.py`、`xhsearch/`、
+  `requirements.txt`、`.python-version`、`railpack.json` 等）照常部署。
+  GitHub 上那次合并的 commit status 会写「No deployment needed - watched paths not modified」。
+- **为什么能排除这几处**：两个服务构建和运行时都不读它们（只 import `xhsearch/` 和标准库，
+  字体从 `xhsearch/fonts/` 读）。**以后要是让服务读 `docs/` 或跑 `tools/` 里的脚本，先把对应那两行删掉。**
+- **只管 GitHub 推送触发的部署**：巡查服务每 5 分钟的定时照常跑，不受影响。
+- **不要改成仓库里的 `railway.json`**：Railway 已经把这种写法（Config as Code）标成弃用，
+  2027-01-01 起不再读；新服务也不能用。两个服务共用根目录，一份 `railway.json` 还会把两个服务
+  不同的启动命令一起盖掉。
+- **怎么撤**：两个服务的 Settings → Watch Paths 里把这 13 行删空，然后各在 Cmd+K 里点一次
+  **Deploy Latest Commit**（Redeploy 用的还是原来那次的提交，拿不到被跳过的新提交）。
+- **配了以后**：空提交不会触发部署；要强制上最新提交，用 Cmd+K 的 Deploy Latest Commit。
+
 ---
 
 ## 附：出问题时按这个顺序查
