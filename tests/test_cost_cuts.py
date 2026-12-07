@@ -1113,3 +1113,108 @@ class TestBlindRowsAreNotPatrolled(unittest.TestCase):
             settings=self.settings, now=NOW)
         self.assertEqual(snap.missing_publish_time_rows, 1)
         self.assertEqual(snap.due_rows, 0, "面板的到期数要和 sweep 一个口径")
+
+
+class TestKeepInLoadRows(unittest.TestCase):
+    """sweep 按「老帖继续查」名单挑满归档天数的行（需求方 2026-12-07 提的）。全是编的数据。"""
+
+    NOTE = "a" * 24
+    OTHER = "b" * 24
+    SHORT = "https://v.douyin.com/AbCdEfG/"
+    AWEME = "7" * 19
+
+    def setUp(self):
+        from xhsearch import keep
+        self.keep = keep
+        self.settings = Settings()
+        self.filters = []
+
+    def table(self, records):
+        filters = self.filters
+
+        class _Table:
+            def search(self, field_names, *, filter_spec=None, max_records=None):
+                filters.append(filter_spec)
+                return records
+
+            def batch_get(self, record_ids):
+                return [r for r in records if r["record_id"] in record_ids]
+        return _Table()
+
+    def record(self, record_id, *, note=None, link=None, checked_hours_ago, age_days=40.0,
+               **cells):
+        f = self.settings.fields
+        fields = {f.link: link or "https://www.xiaohongshu.com/explore/" + (note or self.NOTE),
+                  f.publish_time: ms(NOW - timedelta(days=age_days)),
+                  f.last_updated: ms(NOW - timedelta(hours=checked_hours_ago)),
+                  f.monitoring: True}
+        fields.update(cells)
+        return {"record_id": record_id, "fields": fields}
+
+    def book(self, *keys):
+        return self.keep.parse(json.dumps({k: {"at": i, "aka": []} for i, k in enumerate(keys)}))
+
+    def test_kept_due_old_row_is_picked(self):
+        book = self.book("xhs:" + self.NOTE)
+        picked = runner.load_rows(self.table([self.record("old", checked_hours_ago=73)]),
+                                  self.settings, now=NOW, kept=book)
+        self.assertEqual([r.record_id for r in picked], ["old"])
+        self.assertTrue(picked[0].keep_watching)
+        fresh = runner.load_rows(self.table([self.record("old", checked_hours_ago=10)]),
+                                 self.settings, now=NOW, kept=book)
+        self.assertEqual(fresh, [])
+        plain = runner.load_rows(self.table([self.record("old", checked_hours_ago=73)]),
+                                 self.settings, now=NOW)
+        self.assertEqual(plain, [], "没有名单：老帖照旧不查")
+        unreadable = runner.load_rows(self.table([self.record("old", checked_hours_ago=73)]),
+                                      self.settings, now=NOW, kept=self.keep.unreadable("x"))
+        self.assertEqual(unreadable, [], "读不到名单：一篇都不多查")
+
+    def test_kept_old_sibling_rides_along_unkept_does_not(self):
+        book = self.book("xhs:" + self.NOTE)
+        picked = runner.load_rows(self.table([
+            self.record("due", checked_hours_ago=9, age_days=1),
+            self.record("old", checked_hours_ago=1),
+        ]), self.settings, now=NOW, kept=book)
+        self.assertEqual([r.record_id for r in picked], ["due", "old"])
+        self.assertEqual([r.ride_along for r in picked], [False, True])
+        other = runner.load_rows(self.table([
+            self.record("due", note=self.OTHER, checked_hours_ago=9, age_days=1),
+            self.record("old", note=self.OTHER, checked_hours_ago=1),
+        ]), self.settings, now=NOW, kept=book)
+        self.assertEqual([r.record_id for r in other], ["due"])
+
+    def test_queue_and_single_rows_ignore_the_list_and_monitoring_still_filters(self):
+        book = self.book("xhs:" + self.NOTE)
+        f = self.settings.fields
+        records = [self.record("old", checked_hours_ago=73, **{f.queued: True})]
+        queued = runner.load_rows(self.table(records), self.settings, now=NOW,
+                                  only_queued=True, kept=book)
+        self.assertFalse(queued[0].keep_watching)
+        single = runner.load_rows(self.table(records), self.settings, now=NOW,
+                                  only_record_ids=["old"], only_due=False, kept=book)
+        self.assertFalse(single[0].keep_watching)
+        self.filters.clear()
+        runner.load_rows(self.table(records), self.settings, now=NOW, kept=book)
+        self.assertEqual(self.filters[-1]["conditions"],
+                         [{"field_name": f.monitoring, "operator": "is", "value": ["true"]}])
+
+    def test_mark_under_the_short_link_still_matches_after_the_id_is_written(self):
+        f = self.settings.fields
+        before = rows.Row(record_id="", link_cell=self.SHORT)
+        alias = next(k for k in rows.post_aliases(before) if ":url:" in k)
+        record = self.record("dy", link=self.SHORT, checked_hours_ago=73, **{
+            f.resolved_id: rows.format_resolved_id(self.AWEME, self.SHORT)})
+        picked = runner.load_rows(self.table([record]), self.settings, now=NOW,
+                                  kept=self.book(alias))
+        self.assertEqual([r.record_id for r in picked], ["dy"])
+        self.assertEqual(rows.post_key(picked[0]), "douyin:" + self.AWEME)
+
+    def test_seen_rows_carry_the_mark(self):
+        seen = []
+        runner.load_rows(self.table([self.record("old", checked_hours_ago=10),
+                                     self.record("x", note=self.OTHER, checked_hours_ago=10)]),
+                         self.settings, now=NOW, seen=seen,
+                         kept=self.book("xhs:" + self.NOTE))
+        self.assertEqual([(r.record_id, r.keep_watching) for r in seen],
+                         [("old", True), ("x", False)])

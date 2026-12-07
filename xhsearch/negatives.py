@@ -42,6 +42,8 @@ from .config import DigestFormat, Settings
 KEY_PREFIX = "negatives."
 # 记录留多久（天）：处理过的（防止同一条再冒回来）和没处理的都是。
 # 默认 30 天归档、归档后不再自动刷，留 45 天够盖住。
+# 「老帖继续查」名单上的老帖（keep.py，2026-12-07 起）过了线还在查，可能超过 45 天：
+# 一条处理过的负面掉出第一页又冒回来时会当成新的、再提醒一次——宁可多提醒，不漏。
 KEEP_DAYS = 45
 DAY_MS = 86_400_000
 CONTENT_CHARS = 60

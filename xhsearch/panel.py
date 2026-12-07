@@ -57,9 +57,9 @@ from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
-from . import (channels as channels_mod, feishu, handoff as handoff_mod, negatives,
-               panel_fonts, panel_settings, panel_view, provision, railway, readout, registry,
-               report_ai as report_ai_mod, schema, standby as standby_mod, summary,
+from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as keep_mod,
+               negatives, panel_fonts, panel_settings, panel_view, provision, railway, readout,
+               registry, report_ai as report_ai_mod, schema, standby as standby_mod, summary,
                tablespec, trial as trial_mod)
 
 tablespec_BadTarget = tablespec.BadTarget
@@ -338,6 +338,7 @@ def collect(
     settings_for: Optional[Callable[[str], Settings]] = None,
     label_column: str = "",
     disabled_tables: Iterable[str] = (),
+    kept: Optional[keep_mod.Book] = None,
 ) -> summary.Overview:
     """把每张表读一遍、聚合成 Overview。**只读，不花钱。**
 
@@ -352,6 +353,9 @@ def collect(
     `providers._redact` 在写进表之前已经脱过一次，但那只脱了当时那家的 Key，
     而且是**写入时**的行为——表里可能还留着更早版本写下的值。
     这里是送上公网页面前的最后一次机会，成本只是几次字符串替换。
+
+    `kept` 是「老帖继续查」名单（cli 每次取数读一次「面板设置」里那一格）。名单上的老帖
+    和 cron 一样不算已归档；名单本身整理成 Overview.keep 给那一栏用。
     """
     now = now or datetime.now(timezone.utc)
     projects: list[summary.ProjectSnapshot] = []
@@ -366,15 +370,19 @@ def collect(
         snap = _collect_one(
             label, table, per_table, api_keys,
             show_digest=show_digest, feishu_base=feishu_base, now=now,
-            scrub=scrub, label_column=label_column, seen_calls=seen_calls)
+            scrub=scrub, label_column=label_column, seen_calls=seen_calls, kept=kept)
         snap.refresh_text = per_table.refresh.describe()
+        snap.archive_days = per_table.refresh.archive_after_days
+        snap.kept_interval_hours = per_table.refresh.kept_interval_hours()
         snap.refresh_custom = (
             per_table.refresh.tiers != settings.refresh.tiers
             or per_table.refresh.archive_after_days != settings.refresh.archive_after_days)
         snap.negatives_accumulate = negatives.accumulates(per_table)
         projects.append(snap)
     return summary.Overview(projects=projects, generated_at=now,
-                            disabled_tables=[t for t in disabled_tables if t])
+                            disabled_tables=[t for t in disabled_tables if t],
+                            keep=summary.keep_list(projects, kept),
+                            keep_error=kept.error if kept is not None else "")
 
 
 def _collect_one(label, table, settings, api_keys, *,
@@ -382,6 +390,7 @@ def _collect_one(label, table, settings, api_keys, *,
                  scrub: Optional[Callable[[str], str]] = None,
                  seen_calls: Optional[set] = None,
                  label_column: str = "",
+                 kept: Optional[keep_mod.Book] = None,
                  ) -> summary.ProjectSnapshot:
     route = getattr(table, "route", "base")
     blank = summary.ProjectSnapshot(
@@ -453,7 +462,9 @@ def _collect_one(label, table, settings, api_keys, *,
         scrub=scrub, route=route, label_column=picked, seen_calls=seen_calls,
         # 待办全留着，截断放到出页面那一步——先按「已解决」拿掉再截（summary.for_display）。
         # 「已解决」记录的收拾（Resolutions.reconcile）也要靠这份没截过的全集。
-        truncate=False)
+        truncate=False, kept=kept)
+    # 没勾「是否巡查」的行是哪几篇：贴链接加「老帖继续查」时要说「这一篇在这儿，但没勾」。
+    snap.unmonitored_keys = summary.post_keys_of(unmonitored, settings)
     snap.report_checked_available = f.last_updated in known and f.refresh_status in known
     snap.report_negative_available = f.negative_status in known
     snap.adhoc_todos = summary.adhoc_todos(
@@ -1212,8 +1223,14 @@ class Projects:
                 {"field_name": f.monitoring, "operator": "is", "value": ["true"]}]}
         records = table.search(wanted, filter_spec=filter_spec)
         shift = summary.preview_tier_shift(records, old, new)
+        # 「老帖继续查」名单上的老帖也算进去（cron 真会照最后一档查它们）。读不到就不算，
+        # 和没有名单时一样——这里只是估个数，不因此多查或少查。
+        try:
+            kept: Optional[keep_mod.Book] = keep_mod.parse(self._store().read_one(keep_mod.KEY))
+        except Exception:                                       # noqa: BLE001
+            kept = None
         before, after = summary.preview_cost(records, old, new,
-                                             keys=self.config.api_keys or None)
+                                             keys=self.config.api_keys or None, kept=kept)
         return {"describe": shift.describe(), "changed": shift.changed,
                 "up": shift.up, "down_blocked": shift.down_blocked,
                 "examples": shift.examples, "problems": override.problems,
@@ -1690,6 +1707,62 @@ class Standby:
     def channels(self):
         """按开关算出来的通道顺序——「哪条通道下线了」要按 cron 真正会走的那几家算。"""
         return standby_mod.apply(self.settings.channels, self.keys, self.state().enabled)
+
+
+class Keeping:
+    """「老帖继续查」名单的写入口（名单是什么、存在哪，见 keep.py）。
+
+    读不在这里：cli 的 produce 每次取数现读一遍那一格（read_one 不走缓存），
+    页面上的名单、待办上的「老帖·继续查」都跟着那一份。这里只管加和停。
+    写走 update_json（读-改-写整段在锁里），上限在 `change` 里查：两个人同时点，
+    后一个看到的是前一个写完的那份，过不了 20 篇。
+    **不写业务表、不发付费请求**——只写「面板设置」那一格，cron 下一轮开跑时读到它。
+    """
+
+    def __init__(self, projects: "Projects", *, log: Callable[[str], None] = print,
+                 wall: Callable[[], float] = time.time):
+        self.projects = projects
+        self.log = log
+        self._wall = wall
+
+    @property
+    def enabled(self) -> bool:
+        return self.projects.enabled
+
+    def why_disabled(self) -> str:
+        return self.projects.why_disabled()
+
+    def add(self, key: str, aka: Iterable[str]) -> tuple[bool, int, int]:
+        """加一篇 →（是不是早就在名单上, 哪天点的（毫秒）, 名单上现在几篇）。
+        满了抛 keep.Full；键不对抛 ValueError；写飞书失败照原样抛。"""
+        now_ms = int(self._wall() * 1000)
+        aka = list(aka)
+        seen: dict = {}
+
+        def change(current):
+            value, existed = keep_mod.add(current, key, aka, now_ms)
+            seen["existed"] = existed
+            return value
+
+        value = self.projects._store().update_json(keep_mod.KEY, change, {})
+        wanted = {key, *aka}
+        at_ms = now_ms
+        for stored, item in value.items():
+            if {stored, *item.get("aka", [])} & wanted:
+                at_ms = item.get("at", now_ms)
+                break
+        existed = bool(seen.get("existed"))
+        # 日志只打篇数和键的尾巴：整条链接、作品 ID 不进 Railway 日志。
+        self.log(f"📌 老帖继续查：{'已在名单上' if existed else '加了一篇'}（…{key[-6:]}），"
+                 f"名单上 {len(value)} 篇")
+        return existed, at_ms, len(value)
+
+    def stop(self, key: str) -> int:
+        """停掉一篇 → 名单上还剩几篇。没有这一篇也不报错。"""
+        value = self.projects._store().update_json(
+            keep_mod.KEY, lambda current: keep_mod.remove(current, key), {})
+        self.log(f"📌 老帖继续查：停了一篇（…{key[-6:]}），名单上 {len(value)} 篇")
+        return len(value)
 
 
 class Resolutions:
@@ -2312,6 +2385,8 @@ class _Deps:
     trial: Optional["trial_mod.Trial"] = None
     # 「SocialDataX 备用通道」开关（见 standby.py）。None = 只测渲染的用例。
     standby: Optional[Standby] = None
+    # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
+    keeping: Optional[Keeping] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[[str], str] = lambda message: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -2538,6 +2613,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._handoff_action()
         if path == "/api/standby":
             return self._standby_action()
+        if path == "/api/keep":
+            return self._keep_action()
         if path == "/api/refresh":
             # 只是让缓存立刻重取一遍飞书数据和 Railway 日志。
             # **不发任何付费请求。**
@@ -2573,6 +2650,94 @@ class PanelHandler(BaseHTTPRequestHandler):
                                                   f"{exc}），开关没改，稍后再试"})
         return self._send_json(200, {"enabled": state.enabled,
                                      "changed_at_ms": state.changed_at_ms})
+
+    def _keep_action(self):
+        """「老帖继续查」：预览 / 加一篇 / 停一篇。**不发任何付费请求、不写业务表**——
+        只写「面板设置」keep.posts 那一格，cron 下一轮 sweep 开跑时读到它。
+
+        * `{"link": 文本, "preview": true}`：只说对上了哪几行，什么都不写；
+        * `{"link": 文本}` 或 `{"table_id", "record_id"}`：加；
+        * `{"stop": 帖子键}`：停。
+        认链接只拿面板手里那份快照对（summary.find_posts），短链不展开。
+        """
+        keeping = self.deps.keeping
+        if keeping is None:
+            return self._send_json(400, {"error": "面板没接上「老帖继续查」"})
+        if not keeping.enabled:
+            return self._send_json(400, {"error": keeping.why_disabled()})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("要一个 JSON 对象")
+        except (ValueError, TypeError) as exc:
+            return self._send_json(400, {"error": f"请求体不对：{exc}"})
+
+        if "stop" in payload:
+            key = payload.get("stop")
+            if not keep_mod.valid_key(key):
+                return self._send_json(400, {"error": "要停的是哪一篇没说清楚"})
+            try:
+                total = keeping.stop(key)
+            except feishu.FeishuError as exc:
+                return self._send_json(400, {"error": exc.msg})
+            except Exception as exc:                            # noqa: BLE001
+                return self._send_json(500, {"error": f"写「面板设置」失败（{type(exc).__name__}），"
+                                                      "名单没改，稍后再试"})
+            self.deps.cache.refresh()
+            return self._send_json(200, {"ok": True, "stopped": key, "total": total,
+                                         "max": keep_mod.MAX_POSTS})
+
+        link = payload.get("link")
+        table_id, record_id = payload.get("table_id"), payload.get("record_id")
+        if link is not None:
+            if not isinstance(link, str) or not link.strip():
+                return self._send_json(400, {"error": "贴一条帖子链接"})
+            if len(link) > 2000:
+                return self._send_json(400, {"error": "太长了，贴一条帖子链接就行"})
+        elif not (isinstance(table_id, str) and _ID_RE.fullmatch(table_id)
+                  and isinstance(record_id, str) and _ID_RE.fullmatch(record_id)):
+            return self._send_json(400, {"error": "要 link，或者 table_id + record_id"})
+        overview, _, _ = self.deps.cache.view()
+        if overview is None:
+            return self._send_json(409, {"error": "监控数据还未就绪"})
+        if link is not None:
+            found = summary.find_posts(overview, link)
+            if found is None:
+                return self._send_json(400, {"error": "认不出是小红书或抖音的链接"})
+        else:
+            found = summary.find_record(overview, table_id, record_id)
+        if found is None or not found.matches:
+            if found is not None and found.unmonitored:
+                where = "」「".join(found.unmonitored)
+                return self._send_json(409, {
+                    "error": f"这一篇在「{where}」里，但没勾「是否巡查」：先在飞书里勾上再来"})
+            return self._send_json(404, {
+                "error": "面板在管的表里没有这条链接。短链请贴表里那一格原样的链接，"
+                         "或贴带作品 ID 的完整链接；刚加的行等一分钟或点「重新取数」再试"})
+        key, aka = found.key_and_aka()
+        if payload.get("preview"):
+            return self._send_json(200, {
+                "ok": True, "preview": True, "key": key,
+                "matches": [{"project": m.project, "label": m.label,
+                             "past_line": m.past_line, "archive_days": m.archive_days,
+                             "interval_hours": m.interval_hours} for m in found.matches],
+                "confirm": _keep_confirm_text(found)})
+        try:
+            existed, at_ms, total = keeping.add(key, aka)
+        except keep_mod.Full as exc:
+            return self._send_json(409, {"error": f"{exc}，先停掉不用再查的"})
+        except feishu.FeishuError as exc:
+            return self._send_json(400, {"error": exc.msg})
+        except Exception as exc:                                # noqa: BLE001
+            return self._send_json(500, {"error": f"写「面板设置」失败（{type(exc).__name__}），"
+                                                  "名单没改，稍后再试"})
+        self.deps.cache.refresh()
+        return self._send_json(200, {"ok": True, ("already" if existed else "added"): True,
+                                     "key": key, "at_ms": at_ms, "total": total,
+                                     "max": keep_mod.MAX_POSTS})
 
     def _report_ai_action(self):
         """按需生成单项目日报草稿。AI 调用是 POST + CSRF，不进入任何轮询。"""
@@ -2813,6 +2978,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             standby=sb.view() if sb is not None else None,
             streak=channels_mod.failing_streak(runs),
             resolvable=bool(resolutions and resolutions.enabled),
+            keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             csrf=csrf_token(self.deps.config, self._session_token()))
 
     def _outages(self, balances) -> list:
@@ -3319,6 +3485,23 @@ def _run_json(run) -> dict:
     }
 
 
+def _keep_confirm_text(found: summary.FoundPost) -> str:
+    """「继续查」确认框里那一段：对上了哪几行、什么时候起查、大概花多少。
+    价钱是默认档位下的参考数（docs/运营手册.md §3.4）；加上之后名单里按这一篇的真实情况算。"""
+    lines = []
+    for m in found.matches:
+        state = (f"已满 {m.archive_days} 天，下一轮起接着查" if m.past_line
+                 else f"还没满 {m.archive_days} 天，照常查，满了接着查")
+        lines.append(f"「{m.project}」{m.label or m.record_id}（{state}）")
+    first = found.matches[0]
+    if first.interval_hours:
+        rule = f"满 {first.archive_days} 天后照这个项目最后一档（每 {first.interval_hours:g} 小时）接着查"
+    else:
+        rule = "这个项目没有分层刷新的档位，满了也不会查"
+    return ("\n".join(lines) + "\n" + rule +
+            "；默认档位下小红书一篇约 ¥0.7/月，开了最新评论约 ¥1.4；抖音约 ¥0.15")
+
+
 def _project_json(p: summary.ProjectSnapshot) -> dict:
     return {
         "label": p.label, "table_id": p.table_id, "app_token": p.app_token,
@@ -3326,7 +3509,8 @@ def _project_json(p: summary.ProjectSnapshot) -> dict:
         "health": p.health, "total_rows": p.total_rows,
         "refresh_text": p.refresh_text, "refresh_custom": p.refresh_custom,
         "negatives_accumulate": p.negatives_accumulate,
-        "archived_rows": p.archived_rows, "queued_rows": p.queued_rows,
+        "archived_rows": p.archived_rows, "kept_rows": p.kept_rows,
+        "queued_rows": p.queued_rows,
         "due_rows": p.due_rows, "due_yuan": round(p.due_yuan, 2),
         "estimate_blocked": p.estimate_blocked,
         "stale_rows": p.stale_rows, "never_checked_rows": p.never_checked_rows,
@@ -3349,7 +3533,7 @@ def _todo_json(t: summary.TodoRow) -> dict:
         "link_cell": t.link_cell, "reasons": t.reasons,
         "label": t.label, "persona": t.persona, "post_url": t.post_url,
         "post_key": t.post_key,
-        "archived": t.archived, "adhoc": t.adhoc, "recent": t.recent,
+        "archived": t.archived, "kept": t.kept, "adhoc": t.adhoc, "recent": t.recent,
         "refresh_status": t.refresh_status, "diagnosis": t.diagnosis,
         "comment_count": t.comment_count, "traffic_tags": t.traffic_tags,
         "seed_keywords": t.seed_keywords, "negative_keywords": t.negative_keywords,
@@ -3381,6 +3565,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  report_drafts: Optional["report_ai_mod.ReportDrafts"] = None,
                  trial: Optional["trial_mod.Trial"] = None,
                  standby: Optional[Standby] = None,
+                 keeping: Optional[Keeping] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -3388,7 +3573,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         config=config, cache=cache, settings=settings, logs=logs,
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
-        trial=trial, standby=standby,
+        trial=trial, standby=standby, keeping=keeping,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
@@ -3453,7 +3638,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           settings=resolved, resolutions=resolutions, reports=reports,
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
-                          standby=Standby(projects, resolved, config.api_keys))
+                          standby=Standby(projects, resolved, config.api_keys),
+                          keeping=Keeping(projects))
     cache.start()
     # 日志和余额也先在后台取一趟：第一个打开面板的人不用等 Railway 和两家余额接口。
     if logs.enabled:

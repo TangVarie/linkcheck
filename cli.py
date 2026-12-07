@@ -32,7 +32,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from xhsearch import (daily_report, feishu, negatives as negatives_mod, panel_settings,
+from xhsearch import (daily_report, feishu, keep, negatives as negatives_mod, panel_settings,
                       providers, rows as rows_mod, runlock, runner, schema, standby,
                       tablespec)
 from xhsearch.config import Budget, Channels, Settings
@@ -227,17 +227,26 @@ def _daily_journal():
     return daily_report.Journal(workspace, workspace.table, registry_table.app_token)
 
 
-def _negative_ledger(settings: Settings):
-    """开了最新评论的表要攒负面评论（xhsearch/negatives.py），存在注册表 base 的
-    「面板设置」里。没配注册表就攒不了：照老办法只看这一轮的命中，说一声。"""
+def _panel_store(*, log=print) -> "panel_settings.SettingsStore | None":
+    """注册表 base 里那张「面板设置」表（xhsearch/panel_settings.py）。没配 FEISHU_REGISTRY
+    返回 None；FEISHU_REGISTRY 写得看不懂照旧直接退出（_registry_table）。"""
     if not os.environ.get("FEISHU_REGISTRY", "").strip():
-        print("⚠ 未配置 FEISHU_REGISTRY：开了「最新评论门槛」「楼中楼展开条数」的表攒不了负面评论，"
-              "「负面状态」只按这一轮看到的写")
         return None
     app_id, app_secret = _env("FEISHU_APP_ID"), _env("FEISHU_APP_SECRET")
     registry_table = _registry_table(app_id, app_secret)
     workspace = feishu.Workspace(app_id=app_id, app_secret=app_secret)
-    store = panel_settings.SettingsStore(workspace, workspace.table, registry_table.app_token)
+    return panel_settings.SettingsStore(workspace, workspace.table, registry_table.app_token,
+                                        log=log)
+
+
+def _negative_ledger(settings: Settings):
+    """开了最新评论的表要攒负面评论（xhsearch/negatives.py），存在注册表 base 的
+    「面板设置」里。没配注册表就攒不了：照老办法只看这一轮的命中，说一声。"""
+    store = _panel_store()
+    if store is None:
+        print("⚠ 未配置 FEISHU_REGISTRY：开了「最新评论门槛」「楼中楼展开条数」的表攒不了负面评论，"
+              "「负面状态」只按这一轮看到的写")
+        return None
     return negatives_mod.Ledger(store, settings)
 
 
@@ -247,15 +256,39 @@ def _read_standby_cell() -> str | None:
     只读这一个键（带筛选条件去读）：「面板设置」里还存着试跑的账本分段，整张表拉回来
     是几十万字，每五分钟一轮不值。读不到就抛，由 standby.resolve 按「关」处理。
     """
-    if not os.environ.get("FEISHU_REGISTRY", "").strip():
+    store = _panel_store(log=lambda _message: None)
+    if store is None:
         raise LookupError("没配 FEISHU_REGISTRY，面板上的开关没地方存；"
                           f"要常开就设 {standby.ENV}=on")
-    app_id, app_secret = _env("FEISHU_APP_ID"), _env("FEISHU_APP_SECRET")
-    registry_table = _registry_table(app_id, app_secret)
-    workspace = feishu.Workspace(app_id=app_id, app_secret=app_secret)
-    store = panel_settings.SettingsStore(workspace, workspace.table, registry_table.app_token,
-                                         log=lambda _message: None)
     return store.read_one(standby.KEY)
+
+
+def _read_keep(*, quiet: bool = False, store=None) -> keep.Book:
+    """「老帖继续查」名单（面板上点的，见 xhsearch/keep.py）。只读这一个键。
+
+    没配 FEISHU_REGISTRY = 没有名单，空的、不说话。读不到 = 这一轮**一篇都不多查**：
+    返回带着原因的空名单，日志里说一句（quiet=True 不说：面板每分钟取一次数，
+    每次都说一遍只会把日志淹掉）。`store` 给面板用：启动时建好一份，每次取数复用。
+    """
+    try:
+        if store is None:
+            store = _panel_store(log=lambda _message: None)
+        if store is None:
+            return keep.Book()
+        book = keep.parse(store.read_one(keep.KEY))
+    except Exception as exc:                                    # noqa: BLE001
+        if not quiet:
+            print(f"⚠ 读不到「老帖继续查」名单（{type(exc).__name__}: {exc}）："
+                  "这一轮满归档天数的帖子一篇都不查（不多花钱），下一轮再读")
+        return keep.unreadable(f"{type(exc).__name__}: {exc}")
+    if not quiet:
+        line = f"⚙ 老帖继续查：名单上 {len(book.entries)} 篇（上限 {keep.MAX_POSTS}）"
+        if book.over_cap:
+            line += f"；超出上限 {len(book.over_cap)} 篇没算"
+        if book.dropped:
+            line += f"；{book.dropped} 条坏了没认"
+        print(line)
+    return book
 
 
 def _apply_standby(settings: Settings, api_keys: dict[str, str]):
@@ -694,7 +727,8 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
                    watch: runner.ContractWatch | None = None,
                    estimate_seen: set | None = None,
                    before_scan=None,
-                   negatives=None):
+                   negatives=None,
+                   kept: "keep.Book | None" = None):
     """在一张表上执行 mode 的**刷新阶段**（读表 + 打上游），不写回。
 
     返回（退出码, 找到的 record_id, 待刷行数, 预估元, 待写回材料）。
@@ -704,6 +738,8 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
 
     quiet_missing：多表 row 模式下，某张表没有目标行属于正常（行在别的
     表里），静默跳过；缺不缺由调用方汇总所有表之后统一报。
+
+    kept：「老帖继续查」名单（_read_keep 每轮读一次、各表共用）。只有 sweep / estimate 传。
     """
     print(f"读表（模式：{mode}）…")
     # 字段元数据读一次、处处共用：读侧过滤 search 请求的列（请求不存在的
@@ -754,6 +790,7 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
         now=now,
         known_fields=known_fields,
         seen=seen_rows,
+        kept=kept,
     )
     if mode == "estimate":
         # 三个最容易悄悄多花钱的形态，在在管的全部行上数一遍（读表不花钱）。
@@ -771,6 +808,15 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
             print(f"⚠ 有 {blind} 行的「{settings.fields.publish_time}」是空的、"
                   "链接里也解不出发布时刻（短链）：算不出帖龄，不巡查。"
                   "把发布时间补上，下一轮就开始查。")
+        # 满归档天数、在「老帖继续查」名单上的行（面板上点的）：这一轮照最后一档查。
+        held = [r for r in seen_rows
+                if r.keep_watching and r.past_archive_line(settings, now)]
+        if held:
+            due_held = sum(1 for r in row_list if r.keep_watching and not r.ride_along
+                           and r.past_archive_line(settings, now))
+            print(f"📌 老帖继续查：这张表 {len(held)} 行"
+                  f"（满 {settings.refresh.archive_after_days} 天后每 "
+                  f"{settings.refresh.kept_interval_hours()} 小时查），这一轮到期 {due_held} 行")
     found = {r.record_id for r in row_list}
     if mode == "queue" and not row_list and known_fields is not None \
             and settings.fields.queued not in known_fields:
@@ -967,6 +1013,9 @@ def _waste_report(rows: list, settings: Settings, now: datetime) -> list[str]:
                  f"其中 {inferred} 行按链接 ID 推了保守帖龄、照常分层归档；"
                  f"{blind} 行连 ID 也解不出（短链），不巡查——补上发布时间才开始查")
     lines.append(f"  · 已失效、还没归档：{len(gone)} 行（退避复查，越查越慢）")
+    kept = sum(1 for r in rows if r.keep_watching and r.past_archive_line(settings, now))
+    lines.append(f"  · 满 {settings.refresh.archive_after_days} 天还在「老帖继续查」名单上：{kept} 行"
+                 f"（照最后一档每 {settings.refresh.kept_interval_hours()} 小时查，面板上点的）")
     return lines
 
 
@@ -1179,6 +1228,8 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     if standby_state is not None:
         # 每一轮都打：「TikHub 出事那几轮为什么没降级」第一个要查的就是这一行。
         print(f"⚙ SocialDataX 备用通道：{standby_state.describe()}")
+    # 「老帖继续查」名单每轮只读一次，各表共用同一份。queue 和点名刷几行不看到期，不读。
+    kept = _read_keep() if mode in ("sweep", "estimate") else None
 
     # 软截止是整次运行的预算，不是每张表各领一份——在这里算一次绝对
     # 截止点传给每张表共享，五张表就不会把时限放大成五倍。
@@ -1300,7 +1351,7 @@ def _run_locked(mode: str, record_ids: list[str] | None,
                     mode, record_ids, per_table, api_keys, table, now,
                     quiet_missing=multi, deadline=deadline, disabled=disabled,
                     budget=budget, stop=stop, share=share, watch=watch,
-                    estimate_seen=estimate_seen, **journal_kwargs)
+                    estimate_seen=estimate_seen, kept=kept, **journal_kwargs)
             except feishu.FeishuError as exc:
                 # 一张表的表级故障（权限被收回、表被删）不该拖垮其余表的巡查。
                 print(f"❌ 这张表读写失败（表级错误）：{exc}；继续处理其余表")
@@ -1572,6 +1623,10 @@ def cmd_serve(selected: list[str] | None = None) -> int:
         print("⚠ 注册表里还没有可用的表。面板照常启动——"
               "到「项目」页上加第一张")
 
+    # 「老帖继续查」名单存在「面板设置」里：启动时建好那张表的读写，每次取数只读那一个键
+    # （不走缓存：面板上刚点的，下一次取数就看得到）。没配注册表就没有名单。
+    keep_store = _panel_store(log=lambda _message: None)
+
     def produce():
         return panel.collect(
             resolve_tables(), settings, api_keys,
@@ -1581,7 +1636,8 @@ def cmd_serve(selected: list[str] | None = None) -> int:
             settings_for=settings_for,
             label_column=config.label_column,
             # resolve_tables() 刚刷新过这份清单，这里读到的就是这一趟的。
-            disabled_tables=list(_REGISTRY_DISABLED))
+            disabled_tables=list(_REGISTRY_DISABLED),
+            kept=_read_keep(quiet=True, store=keep_store) if keep_store is not None else None)
 
     return panel.serve(config, produce, settings)
 

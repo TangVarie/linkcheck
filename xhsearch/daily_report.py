@@ -901,6 +901,12 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
         if not window.get("coverage_complete"):
             lines.append("该时段记录覆盖不完整。")
     lines.insert(2, "巡检按发布时间分批进行：新帖高频检查，历史帖分批复查。")
+    kept = snapshot.get("kept_posts") if mode == "snapshot" else None
+    if kept and snapshot.get("archive_days") and snapshot.get("kept_interval_hours"):
+        # 面板上点了「老帖继续查」的（见 keep.py）。只说现有表快照里此刻在查的篇数；
+        # 往期（巡检记录）不知道当时名单上有几篇，不写。
+        lines.insert(3, f"另有 {kept} 篇发布满 {snapshot['archive_days']} 天的帖子按要求继续检查"
+                        f"（每 {snapshot['kept_interval_hours']:g} 小时一次）。")
     operations = report.get("operations") or {}
     if operations.get("resolved"):
         lines.append(f"时段内完成处理操作 {operations['resolved']} {report.get('operations_unit', '行')}（含存量问题）。")

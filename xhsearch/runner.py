@@ -26,7 +26,7 @@ from . import analyze, feishu, protocol, providers, shortlink, tags, transport
 from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
-                   format_resolved_id, share_key)
+                   format_resolved_id, mark_kept, share_key)
 from .rows import post_aliases as rows_post_aliases
 from .rows import post_key as rows_post_key
 # 状态常量定义在 rows.py（选行也要认它），这里原样再导出，调用方照旧写 runner.STATUS_*。
@@ -2219,6 +2219,7 @@ def load_rows(
     max_records: Optional[int] = None,
     known_fields: Optional[set[str]] = None,
     seen: Optional[list[Row]] = None,
+    kept: Optional[Any] = None,
 ) -> list[Row]:
     """从表里读出待刷新的行。
 
@@ -2236,6 +2237,10 @@ def load_rows(
     known_fields 传入表里实际存在的列名时，search 只请求存在的列——
     按名字请求不存在的列（比如还没建的「点赞数」）会让整个 search 直接
     报 1254045，一行都读不到，写侧的列过滤根本轮不到出场。
+
+    kept 是「老帖继续查」名单（keep.Book）：sweep / estimate 按它给行置 keep_watching
+    （rows.mark_kept），名单上的老帖过了归档线照最后一档到期。queue 和点名刷几行不看它——
+    那两种本来就不看到期。None = 没读名单，一行都不算。
     """
     f = settings.fields
     now = now or datetime.now(timezone.utc)
@@ -2289,6 +2294,8 @@ def load_rows(
         if wanted and record_id not in wanted:
             continue
         row = row_from_record(record, settings)
+        if kept is not None and not wanted and not only_queued:
+            mark_kept(row, kept)
         if seen is not None:
             seen.append(row)
         # 手动触发时无视分层节流——人明确要求刷新，就该刷。

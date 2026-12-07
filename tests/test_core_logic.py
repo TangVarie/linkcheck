@@ -3,6 +3,7 @@
 跑法：python3 -m unittest discover -s tests -v
 """
 
+import dataclasses
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1515,6 +1516,127 @@ class TestRefreshTiering(unittest.TestCase):
     def test_unknown_publish_time_is_not_patrolled(self):
         """发布时间空着、链接里也解不出：不巡查（Ziao 2026-10-16 拍板）。"""
         self.assertFalse(rows.Row(record_id="r", link_cell="x").is_due(self.settings, self.now))
+
+
+class TestKeepWatching(unittest.TestCase):
+    """「老帖继续查」名单上的行（keep_watching，需求方 2026-12-07 提的）：过了归档线照
+    最后一档查，不缩到评估窗口，已失效照常退避。全是编的数据。"""
+
+    def setUp(self):
+        self.settings = Settings()
+        self.now = datetime(2026, 8, 21, 12, 0, tzinfo=UTC)
+
+    def _row(self, age_days, updated_hours_ago=None, *, kept=True, **extra):
+        published = self.now - timedelta(days=age_days)
+        updated = (None if updated_hours_ago is None
+                   else int((self.now - timedelta(hours=updated_hours_ago)).timestamp() * 1000))
+        return rows.Row(record_id="recA", link_cell="https://www.xiaohongshu.com/explore/" + "a" * 24,
+                        publish_time_ms=int(published.timestamp() * 1000),
+                        last_updated_ms=updated, keep_watching=kept, **extra)
+
+    def _settings(self, *, tiers=None, archive=None):
+        refresh = dataclasses.replace(
+            self.settings.refresh,
+            tiers=list(tiers if tiers is not None else self.settings.refresh.tiers),
+            archive_after_days=archive if archive is not None
+            else self.settings.refresh.archive_after_days)
+        return dataclasses.replace(self.settings, refresh=refresh)
+
+    def test_kept_forty_day_post_uses_the_last_tier(self):
+        self.assertEqual(self._row(40, 73).refresh_interval_hours(self.settings, self.now), 72)
+        self.assertTrue(self._row(40, 73).is_due(self.settings, self.now))
+        self.assertFalse(self._row(40, 71).is_due(self.settings, self.now))
+        self.assertTrue(self._row(40).is_due(self.settings, self.now))
+
+    def test_last_check_past_the_line_is_not_the_eight_hour_tier(self):
+        """上次检查在帖龄约 37 天时：按「上次检查那一刻的帖龄」定档会拿到 None、
+        兜底成最快一档（8 小时）。名单上的行直接照最后一档。"""
+        row = self._row(40, 3 * 24)
+        self.assertEqual(row.refresh_interval_hours(self.settings, self.now), 72)
+        self.assertFalse(self._row(40, 9).is_due(self.settings, self.now))
+
+    def test_not_kept_is_still_archived(self):
+        row = self._row(40, 9999, kept=False)
+        self.assertIsNone(row.refresh_interval_hours(self.settings, self.now))
+        self.assertFalse(row.is_due(self.settings, self.now))
+
+    def test_kept_before_the_line_is_the_same_as_not_kept(self):
+        for hours in (9, 30, 80):
+            kept, plain = self._row(20, hours), self._row(20, hours, kept=False)
+            self.assertEqual(kept.refresh_interval_hours(self.settings, self.now),
+                             plain.refresh_interval_hours(self.settings, self.now))
+            self.assertEqual(kept.is_due(self.settings, self.now),
+                             plain.is_due(self.settings, self.now))
+        evaluating = dict(current_tags=["评估中"], eval_baseline_count=30,
+                          eval_baseline_ms=int((self.now - timedelta(hours=5)).timestamp() * 1000))
+        self.assertEqual(self._row(20, 25, **evaluating).refresh_interval_hours(
+            self.settings, self.now), 24)
+
+    def test_per_table_last_tier_and_archive_days(self):
+        fast = self._settings(tiers=[(2, 8), (7, 24), (30, 48)])
+        self.assertEqual(self._row(40, 49).refresh_interval_hours(fast, self.now), 48)
+        self.assertEqual(fast.refresh.kept_interval_hours(), 48)
+        longer = self._settings(archive=60)
+        self.assertEqual(self._row(45, 73).refresh_interval_hours(longer, self.now),
+                         self._row(45, 73, kept=False).refresh_interval_hours(longer, self.now))
+        self.assertEqual(self._row(70, 73).refresh_interval_hours(longer, self.now), 72)
+        self.assertIsNone(self._row(70, 73, kept=False).refresh_interval_hours(longer, self.now))
+
+    def test_no_tiers_means_never(self):
+        bare = self._settings(tiers=[])
+        self.assertIsNone(bare.refresh.kept_interval_hours())
+        self.assertIsNone(self._row(40, 999).refresh_interval_hours(bare, self.now))
+        self.assertEqual(self.settings.refresh.kept_interval_hours(), 72)
+        self.assertNotIn("继续查", self.settings.refresh.describe())
+
+    def test_evaluating_past_the_line_stays_at_the_last_tier(self):
+        row = self._row(40, 25, current_tags=["评估中"], eval_baseline_count=30,
+                        eval_baseline_ms=int((self.now - timedelta(hours=25)).timestamp() * 1000))
+        self.assertTrue(row.in_eval_window(self.settings))
+        self.assertEqual(row.refresh_interval_hours(self.settings, self.now), 72)
+
+    def test_dead_kept_post_backs_off(self):
+        def gone(failures):
+            return self._row(40, 1, refresh_status=rows.STATUS_GONE,
+                             consecutive_failures=failures)
+        self.assertEqual(gone(3).refresh_interval_hours(self.settings, self.now), 144)
+        self.assertEqual(gone(4).refresh_interval_hours(self.settings, self.now), 288)
+        self.assertEqual(self._row(40, 1, refresh_status=rows.STATUS_OK)
+                         .refresh_interval_hours(self.settings, self.now), 72)
+
+    def test_blank_publish_time_with_a_short_link_is_never_checked(self):
+        row = rows.Row(record_id="recA", link_cell="https://xhslink.com/a/AbCdEf",
+                       keep_watching=True)
+        self.assertIsNone(row.refresh_interval_hours(self.settings, self.now))
+        self.assertFalse(row.is_due(self.settings, self.now))
+
+    def test_breaker_strike_holds_then_rechecks(self):
+        def struck(hours_ago):
+            return self._row(40, hours_ago, refresh_status=rows.STATUS_FAILED,
+                             consecutive_failures=1)
+        self.assertTrue(struck(0.5).in_breaker_hold(self.settings, self.now))
+        self.assertFalse(struck(0.5).is_due(self.settings, self.now))
+        self.assertFalse(struck(2).in_breaker_hold(self.settings, self.now))
+        self.assertTrue(struck(2).is_due(self.settings, self.now))
+
+    def test_overdue_is_finite_and_sorts_above_archived(self):
+        kept = self._row(40, 80).overdue_hours(self.settings, self.now)
+        plain = self._row(40, 80, kept=False).overdue_hours(self.settings, self.now)
+        self.assertAlmostEqual(kept, 8.0)
+        self.assertEqual(plain, float("-inf"))
+        self.assertGreater(kept, plain)
+
+    def test_mark_kept_reads_the_list_by_post(self):
+        from xhsearch import keep
+        book = keep.parse(json.dumps({"xhs:" + "a" * 24: {"at": 1, "aka": []}}))
+        row = self._row(40, 80, kept=False)
+        rows.mark_kept(row, book)
+        self.assertTrue(row.keep_watching)
+        other = rows.Row(record_id="recB", link_cell="https://www.xiaohongshu.com/explore/" + "b" * 24)
+        rows.mark_kept(other, book)
+        self.assertFalse(other.keep_watching)
+        rows.mark_kept(row, keep.unreadable("读不到"))
+        self.assertFalse(row.keep_watching)
 
 
 class TestUnknownAgeIsNotPatrolled(unittest.TestCase):

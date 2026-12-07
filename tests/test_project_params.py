@@ -2,6 +2,7 @@
 开了最新评论的项目负面评论攒到点「已处理」为止、改参数前后的花费估算。"""
 
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -9,8 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import cli
-from xhsearch import (analyze, negatives, panel, protocol, provision, providers, registry,
-                      rows, runner, summary)
+from xhsearch import (analyze, keep, negatives, panel, protocol, provision, providers,
+                      registry, rows, runner, summary)
 from xhsearch.config import Settings
 from xhsearch.rows import Row
 
@@ -501,6 +502,38 @@ class TestForecast(unittest.TestCase):
         self.assertEqual(rows.forecast([row], on, NOW, keys={"tikhub": "k"}).refreshes, 0,
                          "下一次是 72 小时后、发布 33 天，已经归档了")
 
+    def test_kept_old_post_keeps_stepping_at_the_last_tier(self):
+        """「老帖继续查」名单上的老帖（需求方 2026-12-07 提的）：过了归档线照最后一档往后推。"""
+        on = Settings()
+        price = providers._tikhub_yuan("xhs", "comments")
+        kept = self.rows(on, days_old=40)
+        kept[0].keep_watching = True
+        plain = rows.forecast(kept, on, NOW, keys={"tikhub": "k"})
+        # 1 小时前刚查过：第 71、143、…、719 小时，共 10 次。
+        self.assertEqual(plain.refreshes, 10)
+        self.assertAlmostEqual(plain.yuan, 10 * price)
+        latest = Settings()
+        latest.latest_comments_over = 5
+        busy = self.rows(latest, days_old=40, count=30)
+        busy[0].keep_watching = True
+        self.assertAlmostEqual(rows.forecast(busy, latest, NOW, keys={"tikhub": "k"}).yuan,
+                               20 * price)
+        untouched = self.rows(on, days_old=40)
+        self.assertEqual((rows.forecast(untouched, on, NOW, keys={"tikhub": "k"}).refreshes,
+                          rows.forecast(untouched, on, NOW, keys={"tikhub": "k"}).yuan), (0, 0))
+
+    def test_kept_dead_post_still_backs_off(self):
+        on = Settings()
+        f = on.fields
+        published = int((NOW - timedelta(days=40)).timestamp() * 1000)
+        row = runner.row_from_record({"record_id": "rec1", "fields": {
+            f.link: LINK, f.publish_time: published, f.last_updated: NOW_MS - HOUR_MS,
+            f.refresh_status: runner.STATUS_GONE, f.consecutive_failures: 2,
+            f.monitoring: True}}, on)
+        row.keep_watching = True
+        # 72 → 144 → 288 小时：第 71、215、503 小时，下一次在 30 天以外。
+        self.assertEqual(rows.forecast([row], on, NOW, keys={"tikhub": "k"}).refreshes, 3)
+
     def test_next_round_estimate_skips_the_latest_page_for_small_posts(self):
         on = Settings()
         on.latest_comments_over = 5
@@ -511,6 +544,93 @@ class TestForecast(unittest.TestCase):
         self.assertAlmostEqual(rows.estimate_yuan(small, on, NOW, keys={"tikhub": "k"},
                                                   worst_case=True), 2 * price,
                                "预算预留按悲观口径，最新那一页也留出钱")
+
+
+KEPT_NOTE = "a" * 24
+KEPT_KEY = "xhs:" + KEPT_NOTE
+
+
+def kept_record(settings, now, *, days_old=40):
+    """一行发布 40 天、1 小时前刚查过的小红书帖子（编的）。"""
+    f = settings.fields
+    return {"record_id": "recA", "fields": {
+        f.link: "https://www.xiaohongshu.com/explore/" + KEPT_NOTE,
+        f.publish_time: int((now - timedelta(days=days_old)).timestamp() * 1000),
+        f.last_updated: int((now - timedelta(hours=1)).timestamp() * 1000),
+        f.comment_count: 3, f.monitoring: True}}
+
+
+def kept_book():
+    return keep.parse(json.dumps({KEPT_KEY: {"at": 1, "aka": []}}))
+
+
+class TestPreviewWithKeepList(unittest.TestCase):
+    """「先算给我看」把「老帖继续查」名单上的老帖算进去（需求方 2026-12-07 提的）：
+    cron 真会照最后一档查它们，估花费不能当它们不存在。全是编的数据。"""
+
+    def change(self, **values):
+        old = Settings()
+        new = registry.apply_overrides(
+            old, registry.Entry(record_id="recP", label="项目A", thresholds=values))
+        return old, new
+
+    def test_a_faster_last_tier_costs_more_for_a_kept_post(self):
+        old, new = self.change(**{registry.COL_INTERVAL_LATE: 24})
+        records = [kept_record(old, NOW)]
+        keys = {"tikhub": "k"}
+        plain = summary.preview_cost(records, old, new, keys=keys, now=NOW)
+        self.assertEqual([f.yuan for f in plain], [0, 0], "不按名单算：老帖一分不花")
+        before, after = summary.preview_cost(records, old, new, keys=keys, now=NOW,
+                                             kept=kept_book())
+        price = providers._tikhub_yuan("xhs", "comments")
+        # 1 小时前刚查过：72 小时一次是 10 次，24 小时一次是 30 次。
+        self.assertEqual((before.refreshes, after.refreshes), (10, 30))
+        self.assertAlmostEqual(before.yuan, 10 * price)
+        self.assertAlmostEqual(after.yuan, 30 * price)
+        self.assertIn("改之后", summary.describe_forecast(before, after))
+
+    def test_a_later_archive_line_changes_nothing_for_a_kept_post(self):
+        old, new = self.change(**{registry.COL_ARCHIVE_DAYS: 60})
+        records = [kept_record(old, NOW)]
+        plain = summary.preview_cost(records, old, new, keys={"tikhub": "k"}, now=NOW)
+        self.assertGreater(plain[1].yuan, plain[0].yuan, "不按名单算会多报")
+        before, after = summary.preview_cost(records, old, new, keys={"tikhub": "k"}, now=NOW,
+                                             kept=kept_book())
+        self.assertEqual(before.refreshes, after.refreshes)
+        self.assertAlmostEqual(before.yuan, after.yuan)
+
+    def projects(self):
+        p = panel.Projects(panel.PanelConfig(password="p", secret="s", registry_target="x",
+                                             app_id="a", app_secret="s"),
+                           Settings(), log=lambda _: None)
+        p.list = lambda: [registry.Entry(record_id="recP", label="项目A", app_token="app",
+                                         table_id="tblA", thresholds={})]
+        return p
+
+    def preview(self, store):
+        p = self.projects()
+        settings = Settings()
+        f = settings.fields
+        table = mock.Mock()
+        table.fields_meta.return_value = {c: {} for c in (*f.must_read(), f.resolved_id)}
+        table.search.return_value = [kept_record(settings, datetime.now(timezone.utc))]
+        with mock.patch.object(p, "_bitable", return_value=table), \
+                mock.patch.object(p, "_store", return_value=store):
+            return p.preview_thresholds("recP", {registry.COL_INTERVAL_LATE: 24})["cost"]
+
+    def test_the_panel_preview_reads_the_list(self):
+        store = mock.Mock()
+        store.read_one.return_value = json.dumps({KEPT_KEY: {"at": 1, "aka": []}})
+        cost = self.preview(store)
+        store.read_one.assert_called_once_with(keep.KEY)
+        self.assertGreater(cost["before"]["yuan"], 0)
+        self.assertGreater(cost["after"]["yuan"], cost["before"]["yuan"])
+
+    def test_an_unreadable_list_is_left_out_not_an_error(self):
+        store = mock.Mock()
+        store.read_one.side_effect = RuntimeError("飞书挂了")
+        cost = self.preview(store)
+        self.assertEqual((cost["before"]["yuan"], cost["after"]["yuan"]), (0, 0))
 
 
 class TestPanelSave(unittest.TestCase):

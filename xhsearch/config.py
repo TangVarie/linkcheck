@@ -619,6 +619,12 @@ class RefreshTiers:
         """最慢的那一档间隔。已失效的行从这里起步退避（见 rows.Row.gone_backoff_hours）。"""
         return max((hours for _days, hours in self.tiers), default=None)
 
+    def kept_interval_hours(self) -> int | None:
+        """「老帖继续查」名单上的帖子满归档天数之后按几小时查：最后一档（默认 8–30 天那一档，
+        72 小时）。这张表在注册表里改过「8天起间隔小时」就是改过的那个数（apply_overrides
+        改的正是这一档）。一档都没配 = None，不查（见 rows.Row.refresh_interval_hours）。"""
+        return self.tiers[-1][1] if self.tiers else None
+
     def describe(self) -> str:
         """给人看的刷新节奏：「0–2 天每 8 小时 · 3–7 天每 24 小时 · 8 天起每 72 小时 ·
         满 30 天归档」。面板项目卡和改参数的回执都用它——运营要能一眼核对

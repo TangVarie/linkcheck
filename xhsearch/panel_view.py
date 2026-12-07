@@ -20,7 +20,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from . import panel_fonts, summary
+from . import keep as keep_mod, panel_fonts, summary
 
 _STYLE = """
 /* BYWOOD 设计系统 v6.3 · 界面轨「管理后台」（scenarios/03-dashboard.md、CRAFT-UI.md §八–§十一、CRAFT.md §十二）
@@ -1499,6 +1499,8 @@ _SCRIPT = r"""
   // accumulating 是负面评论攒着的表（开了最新评论或展开楼中楼），这类表的验收要人看。
   var handoffTexts = {}, accumulating = {};
   var HANDOFF_CHIP = '<span class="chip handoff" title="已转交评论区，等对方处理完回来验收">已转交</span>';
+  // 在「老帖继续查」名单上的老帖（_scope_chip 里是同一段）。
+  var KEPT_CHIP = '<span class="chip" title="发布超过设定天数，在「老帖继续查」名单上：照这个项目最后一档自动查">老帖·继续查</span>';
   try { JSON.parse((workbench && workbench.dataset.accumulating) || "[]").forEach(function(id){ accumulating[id] = true; }); }
   catch (e) {}
   function cellText(tr, selector){ var el = tr.querySelector(selector); return el ? el.textContent.trim() : ""; }
@@ -1687,7 +1689,7 @@ _SCRIPT = r"""
       (url ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(url) + '">查看帖子</a>' : '—') +
       '</span></div></td>' +
       '<td class="reasons">' + (t.reasons || []).map(reasonChip).join('') +
-      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : '')) +
+      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (handed ? HANDOFF_CHIP : '') + '</td>' +
       '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary">' +
       esc(diagnostic.slice(0, 48) || '诊断与评论摘要') + '</span>' +
@@ -1790,7 +1792,7 @@ _SCRIPT = r"""
     if (post && (!post.querySelector("a") || post.querySelector("a").getAttribute("href") !== postUrl))
       post.innerHTML = postUrl ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(postUrl) + '">查看帖子</a>' : '—';
     if (cells[offset + 1]) cells[offset + 1].innerHTML = (t.reasons || []).map(reasonChip).join('') +
-      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : '')) +
+      (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (tr.dataset.handoff ? HANDOFF_CHIP : '');
     if (cells[offset + 3]) cells[offset + 3].textContent = t.comment_count == null ? "—" : t.comment_count;
     var d = tr.querySelector(".diagnostic-body"), detail = t.diagnosis || "", digest = t.digest || "";
@@ -3027,6 +3029,47 @@ _SCRIPT = r"""
     });
   }
 
+  // ---- 老帖继续查（见 xhsearch/keep.py）----
+  // 先预览（只拿面板手里那份快照对，不写、不发请求），确认了再加；「停止」直接停。
+  // 写的只是「面板设置」里一格，不发付费请求；改完重载。
+  (function(){
+    var input = document.getElementById("keepLink"), btn = document.getElementById("btnKeep");
+    var status = document.getElementById("keepStatus");
+    function sayKeep(msg){ if (status) status.textContent = msg; else if (msg) alert(msg); }
+    function postKeep(body){
+      return fetch("/api/keep", {method: "POST",
+        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify(body)})
+        .then(function(r){ return r.json().then(function(j){
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          return j;
+        }); });
+    }
+    if (btn && input) {
+      btn.addEventListener("click", function(){
+        var link = input.value.trim();
+        if (!link) { sayKeep("先贴一条帖子链接"); return; }
+        btn.disabled = true; sayKeep("在对…");
+        postKeep({link: link, preview: true}).then(function(j){
+          if (!confirm("继续查这一篇？\n\n" + (j.confirm || ""))) { btn.disabled = false; sayKeep(""); return null; }
+          return postKeep({link: link}).then(function(k){
+            sayKeep((k.already ? "早就在名单上了" : "加上了") + "，页面重载中…");
+            location.reload();
+          });
+        }).catch(function(err){ btn.disabled = false; sayKeep("没加上：" + errText(err)); });
+      });
+      input.addEventListener("keydown", function(e){ if (e.key === "Enter") btn.click(); });
+    }
+    document.addEventListener("click", function(e){
+      var b = e.target.closest ? e.target.closest("button[data-keep-stop]") : null;
+      if (!b) return;
+      if (!confirm("停止继续查这一篇？\n\n从下一轮起机器不再查它（已经开跑的那一轮可能还会查一次）。")) return;
+      b.disabled = true;
+      postKeep({stop: b.dataset.keepStop}).then(function(){ sayKeep("停了，页面重载中…"); location.reload(); })
+        .catch(function(err){ b.disabled = false; sayKeep("没停成：" + errText(err)); });
+    });
+  })();
+
   // ---- SocialDataX 备用通道开关（见 xhsearch/standby.py）----
   // 按钮可能在三处：余额区的开关卡、顶部「全部刷新失败」那条带子、「发不出请求了」那条带子。
   // 写的只是「面板设置」里一格，不发付费请求；改完重载，三处和卡片上的状态一起换。
@@ -3467,13 +3510,18 @@ def _worst_class(todos) -> str:
 
 
 def _scope_chip(todo) -> str:
-    """主列表里「全选带不上」的那两种行的标记：已归档 / 没勾巡查。"""
+    """主列表里「全选带不上」的那两种行的标记：已归档 / 没勾巡查。
+    在「老帖继续查」名单上的老帖也标一下（它照常进「全选」）。"""
     if todo.adhoc:
         return ("<span class='chip o' title='没勾「是否巡查」，"
                 "最近 24 小时有人勾「排队刷新」临时查过一次'>未巡查</span>")
     if todo.archived:
         return ("<span class='chip o' title='发布超过设定天数（默认 30 天），机器不再自动查，"
                 "问题还没处理；最近 24 小时有人勾「排队刷新」单独查过一次'>老帖·不自动查</span>")
+    if getattr(todo, "kept", False):
+        # 在「老帖继续查」名单上：机器照最后一档在查，「全选」带它（不是 solo）。
+        return ("<span class=chip title='发布超过设定天数，在「老帖继续查」名单上："
+                "照这个项目最后一档自动查'>老帖·继续查</span>")
     return ""
 
 
@@ -3863,6 +3911,124 @@ class Loading(str):
     不带「失败」，也不接「暂时没有可解析的运行记录」那段排查提示。"""
 
 
+def _keep_count(overview) -> str:
+    """侧栏「老帖继续查」后面那个 `N/20`。超出上限的（有人手改了那一格）不算。
+    名单读不到时是 `?/20`：此刻不知道上面有几篇，不能装成 0。"""
+    if overview is None:
+        return ""
+    if overview.keep_error:
+        return f"?/{keep_mod.MAX_POSTS}"
+    counted = [p for p in overview.keep if p.state != summary.KEEP_OVER_CAP]
+    return f"{len(counted)}/{keep_mod.MAX_POSTS}"
+
+
+def _safe_href(url: str) -> str:
+    """只放行 http(s)，别的（`javascript:` 之类）一律当没有。"""
+    url = (url or "").strip()
+    return url if url.lower().startswith(("http://", "https://")) else ""
+
+
+def _keep_state_text(post, archive_days: dict) -> str:
+    """名单上一篇的状态那一格。"""
+    row = next((r for r in post.rows if r.state == post.state), None)
+    hours = row.interval_hours if row is not None else None
+    if post.state == summary.KEEP_ON:
+        return f"在查 · 每 {hours:g} 小时" if hours else "在查"
+    if post.state == summary.KEEP_GONE:
+        return (f"已失效 · 越查越慢（现在每 {hours:g} 小时）" if hours
+                else "已失效 · 越查越慢")
+    if post.state == summary.KEEP_WAITING:
+        days = archive_days.get(row.table_id, 30) if row is not None else 30
+        return f"还没满 {days} 天 · 照常查，满了接着查"
+    if post.state == summary.KEEP_BLIND:
+        return "发布时间空着，算不出帖龄 · 不查"
+    if post.state == summary.KEEP_OFF:
+        where = "、".join(post.off_projects)
+        return "没勾「是否巡查」· 不查" + (f"（{where}）" if where else "")
+    if post.state == summary.KEEP_MISSING:
+        return "在管的表里找不到了 · 不查"
+    return "超出上限 · 不查"
+
+
+def _keep_row(post, archive_days: dict, offset_hours: float, enabled: bool) -> str:
+    title = post.label or ("…" + post.key[-6:])
+    places = []
+    for r in post.rows:
+        href = _safe_href(r.record_url)
+        name = f"「{_e(r.project)}」"
+        places.append(f"<a href='{_e(href)}' target=_blank rel='noopener noreferrer' "
+                      f"title='去飞书这一行'>{name}</a>" if href else name)
+        if _safe_href(r.post_url) and len(places) == 1:
+            places.append(_post_link(r.post_url))
+    where = (" ".join(places) if places
+             else "<span class=muted>" + ("、".join(_e(p) for p in post.off_projects)
+                                         or "—") + "</span>")
+    live = [r for r in post.rows if r.state in (summary.KEEP_ON, summary.KEEP_GONE,
+                                                summary.KEEP_WAITING)]
+    checked = max((r.last_checked_ms for r in post.rows if r.last_checked_ms), default=None)
+    if live:
+        dues = [r.next_due_ms for r in live if r.next_due_ms]
+        nxt = _stamp(min(dues), offset_hours) if len(dues) == len(live) else "下一轮"
+    else:
+        nxt = "—"
+    negative = ("<span class='chip a'>有负面</span>" if any(r.negative for r in post.rows)
+                else "<span class=muted>—</span>")
+    stop = (f"<button type=button class='sm ghost' data-keep-stop='{_e(post.key)}'>停止</button>"
+            if enabled else "")
+    return (f"<tr><td><div title='{_e(post.label)}'>{_e(_clip(title))}</div>"
+            f"<div class=muted>{where}</div></td>"
+            f"<td class=nowrap>{_e(_stamp(post.since_ms, offset_hours))}</td>"
+            f"<td>{_e(_keep_state_text(post, archive_days))}</td>"
+            f"<td class=nowrap>{_e(_stamp(checked, offset_hours))}</td>"
+            f"<td class=nowrap>{_e(nxt)}</td>"
+            f"<td>{negative}</td>"
+            f"<td class='right num'>¥{post.extra_yuan_30d:.2f}</td>"
+            f"<td class=nowrap>{stop}</td></tr>")
+
+
+def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
+    """「老帖继续查」那一栏（anchor s-keep）。名单是什么、存在哪，见 keep.py。
+
+    贴链接加、点「停止」停，都只写「面板设置」那一格（panel.Keeping），不发付费请求、
+    不写业务表。名单读不到时页面照老帖显示（cron 那头读不到也是一篇都不多查）。
+    """
+    rule = ("发布满归档天数（默认 30 天）后照这个项目最后一档（默认每 72 小时）接着查，"
+            f"最多 {keep_mod.MAX_POSTS} 篇。要先勾「是否巡查」；失效的帖子照常越查越慢；"
+            "停止从下一轮起生效")
+    posts = list(overview.keep or [])
+    head = f"<h2 id=s-keep>老帖继续查 <span class=n>{_e(_keep_count(overview))}</span></h2>"
+    note = ""
+    if overview.keep_error:
+        note = (f"<div class=note>{_icon('alert-triangle')}<span>名单读不到，"
+                "这会儿页面按老帖显示；cron 读不到时满归档天数的帖子一篇都不多查</span></div>")
+    if not enabled:
+        body = (f"<div class=empty>{_icon('inbox')}要先配 FEISHU_REGISTRY："
+                "名单存在注册表 base 的「面板设置」里，没有它就没地方存。</div>")
+        return f"{head}<p class=sub>{_e(rule)}</p>{note}{body}"
+    box = ("<div class=addbox><div class=row>"
+           "<label class=sr-only for=keepLink>帖子链接</label>"
+           "<input type=text id=keepLink maxlength=2000 "
+           "placeholder='贴帖子链接、作品 ID，或带短链的分享文字（短链请贴表里那一格原样的）'>"
+           "<button type=button id=btnKeep>继续查</button></div>"
+           "<div class=muted id=keepStatus role=status aria-live=polite></div></div>")
+    if not posts:
+        # 读不到时只有顶上那句：名单里有什么此刻不知道，不能说「空的」。
+        empty = ("" if overview.keep_error
+                 else f"<div class=empty>{_icon('inbox')}名单是空的。</div>")
+        return f"{head}<p class=sub>{_e(rule)}</p>{note}{box}{empty}"
+    archive_days = {p.table_id: p.archive_days for p in overview.projects}
+    counted = [p for p in posts if p.state != summary.KEEP_OVER_CAP]
+    extra = sum(p.extra_yuan_30d for p in counted)
+    total = (f"<p class=muted>名单上 {len(counted)} 篇 / 上限 {keep_mod.MAX_POSTS} · "
+             f"接下来 30 天约多花 ¥{extra:.2f}</p>")
+    table_head = ("<tr><th>哪一篇</th><th>哪天点的</th><th>状态</th><th>上次检查</th>"
+                  "<th>下次检查</th><th>负面</th><th class=right>30 天多花</th><th></th></tr>")
+    rows = "".join(_keep_row(p, archive_days, offset_hours, enabled) for p in posts)
+    return (f"{head}<p class=sub>{_e(rule)}</p>{note}{box}"
+            f"<div class=tablewrap><table><thead>{table_head}</thead>"
+            f"<tbody>{rows}</tbody></table></div>{total}")
+
+
 def _runs_section(runs, log_error: str, offset_hours: float) -> str:
     if isinstance(log_error, Loading):
         return (f"<h2 id=s-runs>运行历史</h2><div class=empty>{_icon('inbox')}"
@@ -4080,7 +4246,7 @@ def _outage_note(outages, standby=None) -> str:
             f"<div><b>{_e(o.label)} 发不出请求了</b>（{money}）。{what}</div>")
     fix = ("<div class=muted style='margin-top:8px'>"
            "去对应后台充值即可恢复；充值后受影响的行会按各自节奏自动刷回来，"
-           "但<b>发布超过 30 天的老帖不再自动查</b>，要手动勾「排队刷新」。"
+           "但<b>发布超过 30 天的老帖不再自动查</b>（「老帖继续查」名单上的除外），要手动勾「排队刷新」。"
            "</div>")
     if (standby is not None and standby.relevant and not standby.state.enabled
             and any(o.stopped for o in outages)):
@@ -4279,7 +4445,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   balances=None, balance_error: str = "", runway=None,
                   outages=None, offset_hours: float = 8.0,
                   resolvable: bool = False, reports=None,
-                  standby=None, streak=None) -> str:
+                  standby=None, streak=None, keep_enabled: bool = False) -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
     if overview is None:
         # 四态里的「骨架加载」。给骨架而不是一句「正在取数」，是因为这一屏
@@ -4401,6 +4567,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
         # 侧栏那个数字和 KPI 走同一个口径：截断了就带 `+`，不装成精确值。
         todos=f"{len(todos)}" + ("+" if todos_hidden else ""),
         projects=len(projects), runs=len(runs or []),
+        keep=_keep_count(overview),
         # 余额整块读失败时 `_balance_section` 仍然渲染一个 id=s-balance 的
         # 错误区块——侧栏这边也得有入口，否则「余额出事了」这个信息恰好在
         # 它最该出现的时候从导航里消失。
@@ -4449,6 +4616,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                  folded=overview.archived_todos(), resolved=overview.resolved,
                  resolvable=resolvable)}</div>
 
+    {_keep_section(overview, offset_hours, keep_enabled)}
+
     <h2 id=s-proj>各项目 <span class=n>{len(projects)}</span></h2>
     {empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
 
@@ -4467,7 +4636,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
 
 
 def _sidebar_nav(*, todos, projects: int, runs: int,
-                 balances: bool) -> str:
+                 balances: bool, keep: str = "") -> str:
     """侧栏导航。导航项高 40、图标 16 + 文字 14，激活 = 主浅调底 + 主色字 + 左缘 2px 主色条。
 
     带上每一项的条数：侧栏在这个面板里不只是跳转，它是**第二处**告诉你
@@ -4476,6 +4645,7 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     operational = [
         ("s-work", "list-todo", "待办工作台", ""),
         ("s-todo", "alert-circle", "要人管的行", str(todos)),   # 可能带 `+`
+        ("s-keep", "history", "老帖继续查", keep),              # `N/20`
         ("s-proj", "layout-grid", "各项目", str(projects)),
     ]
     system = [("s-manage", "folder", "加表 / 改配置", ""),

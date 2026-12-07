@@ -157,6 +157,9 @@ class Row:
     # 要不要维护」是两件事（见 load_rows）。读回来只为了在日志里说清
     # 「这一批里有 N 行没开巡查」，让这种主动取数在运行历史里看得见。
     monitoring: bool = True
+    # 在「老帖继续查」名单上（面板上点的，存在「面板设置」keep.posts，见 keep.py）。
+    # 不从表里读：只由 mark_kept 置位。满归档天数之后照最后一档接着查，见 refresh_interval_hours。
+    keep_watching: bool = False
     # 「蓝词字段」的现值（人工填的 + 机器此前回填的）。回填只追加表里还没有
     # 的词，所以得先知道有哪些；空着 = 还没抓到过，每轮都要扫。
     blue_words: list[str] = field(default_factory=list)
@@ -357,15 +360,23 @@ class Row:
         而这种行永远跨不过归档线——一直按 8 小时刷、一直花钱，没有尽头。
         补上发布时间，下一轮就开始查；「排队刷新」和手动刷一行不看到期，照常管用。
         面板项目卡「没填发布时间」数的就是这些行。
+
+        **「老帖继续查」名单上的行**（keep_watching，需求方 2026-12-07 提的）过了归档线
+        不归档，照最后一档（kept_interval_hours，默认 72 小时）接着查。评估中那 24 小时的窗口
+        在线外不缩（每篇每月不到 1 块的承诺按 72 小时算）；已失效照常退避 72 → 144 → 288 小时。
         """
         published = _utc(self.schedule_publish_ms(settings, now))
         if published is None:
             return None  # 帖龄算不出来：不自动巡查
-        age_now = self.schedule_age_days(settings, now)
-        if age_now is not None and settings.refresh.interval_hours_for_age(age_now) is None:
+        past_line = self.past_archive_line(settings, now)
+        if past_line and not self.keep_watching:
             return None  # 已归档
         updated = _utc(self.last_updated_ms)
-        if updated is None:
+        if past_line:
+            # 满归档天数、在「老帖继续查」名单上：照最后一档。不能走下面按上次检查定档那一套——
+            # 上次检查也在线外时那里拿到 None、兜底成最快一档（8 小时，贵 9 倍）。
+            interval = settings.refresh.kept_interval_hours()
+        elif updated is None:
             # 从没刷过：按最快的那一档（is_due 对从没刷过的行本来就判到期）。
             interval = settings.refresh.fastest_interval_hours()
         else:
@@ -376,7 +387,7 @@ class Row:
             # 把那个时间戳纠正回来。
             if interval is None:
                 interval = settings.refresh.fastest_interval_hours()
-        if interval is not None and self.in_eval_window(settings):
+        if interval is not None and not past_line and self.in_eval_window(settings):
             # 评估中的增长判据要每个窗口看一次：发布 8 天以后的档位是 72 小时，
             # 凑不出 24 小时的窗口。判出无水花（或升了爆贴）就回到分层节奏。
             interval = min(interval, settings.thresholds.eval_window_hours)
@@ -384,6 +395,11 @@ class Row:
         if interval is not None and backoff is not None:
             interval = max(interval, backoff)
         return interval
+
+    def past_archive_line(self, settings: Settings, now: Optional[datetime] = None) -> bool:
+        """此刻已经过了这张表的归档线（帖龄算得出来、而且没有哪一档管它）。"""
+        age = self.schedule_age_days(settings, now)
+        return age is not None and settings.refresh.interval_hours_for_age(age) is None
 
     def in_eval_window(self, settings: Settings) -> bool:
         """这一行是不是正在走「评估中」的增长判据：记过基线、现在还是评估中。
@@ -551,6 +567,13 @@ def post_aliases(row: "Row") -> set[str]:
         keys.add(f"{link.platform}:url:" + hashlib.sha256(
             (link.url or row.link_cell).encode("utf-8")).hexdigest())
     return keys
+
+
+def mark_kept(row: "Row", book: Any) -> None:
+    """按「老帖继续查」名单（keep.Book，或任何带 `match` 的东西）给这一行置 keep_watching。
+    cron 选行和面板快照都走这一个函数，两边认的是同一批行。
+    名单是空的（包括读不到）就一行都不算。"""
+    row.keep_watching = bool(book) and book.match(post_aliases(row)) is not None
 
 
 def id_form(arguments: dict[str, Any], content_id: str,
@@ -760,6 +783,7 @@ def forecast(rows: list[Row], settings: Settings, now: Optional[datetime] = None
     就停（和 Row.is_due 同一套档位）。已失效的行按退避节奏算。评估中那 24 小时
     的窗口不重放（要看基线历史），所以评估中的帖子会略报少一点。
     「最新」那一页按表里现在的评论数判发不发；同一篇登记两行只算一次。
+    「老帖继续查」名单上的行（keep_watching）过了归档线不停，照最后一档接着往后推。
     """
     now = now or datetime.now(timezone.utc)
     seen = set() if seen is None else seen
@@ -792,6 +816,9 @@ def forecast(rows: list[Row], settings: Settings, now: Optional[datetime] = None
         while at <= horizon:
             tier = settings.refresh.interval_hours_for_age(
                 (at - published).total_seconds() / 86400)
+            if tier is None and row.keep_watching:
+                # 在「老帖继续查」名单上：过了归档线照最后一档接着查（已失效的照样退避）。
+                tier = settings.refresh.kept_interval_hours()
             if tier is None:
                 break                       # 过了归档线（已失效的行也一样，归档了就不再看）
             step = tier

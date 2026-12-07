@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from . import analyze, feishu, links, rows as rows_mod, runner
+from . import analyze, feishu, keep as keep_mod, links, rows as rows_mod, runner
 from .config import Settings
 
 # 「卡住了」的判据：超过它应有刷新间隔的这么多倍还没被刷到。
@@ -54,6 +54,9 @@ class TodoRow:
     # 面板默认**不把它们混进主待办列表**（除非刚查过，见 recent）：批量勾选会
     # 绕过归档线，而面板恰好把跨表的老旧失效行摆在一屏、天然鼓励全选。
     archived: bool = False
+    # 发布超过归档天数、但在「老帖继续查」名单上（面板上点的，见 keep.py）：机器照最后一档
+    # 接着查。它不算已归档，留在主列表里，「全选」也带它。
+    kept: bool = False
     # 没勾「是否巡查」、但最近 ADHOC_WINDOW_HOURS 小时里被查过（多半是有人勾了
     # 「排队刷新」临时查一下）的行。进主列表，但「全选」不带它：
     # 没勾巡查是运营说了「这行别管了」，全选重刷等于替人改了主意。
@@ -128,6 +131,17 @@ class ProjectSnapshot:
 
     total_rows: int = 0
     archived_rows: int = 0
+    # 发布超过归档天数、在「老帖继续查」名单上的行（不算进 archived_rows）。
+    kept_rows: int = 0
+    # 这张表的归档天数和「老帖继续查」的间隔（RefreshTiers.kept_interval_hours），
+    # 按这张表自己的参数算（build_snapshot 填）。面板那一栏和日报那句话用。
+    archive_days: int = 30
+    kept_interval_hours: Optional[int] = None
+    # 名单上的帖子在这张表里对得上的在管行（不管过没过线），见 KeptRow。
+    kept: list["KeptRow"] = field(default_factory=list)
+    # 没勾「是否巡查」的行的帖子键（rows.post_aliases），_collect_one 填。贴链接加「老帖继续查」
+    # 时用它说「这一篇在这个项目里，但没勾是否巡查」；名单上的帖子只剩这种行时显示「没勾」。
+    unmonitored_keys: set = field(default_factory=set)
     queued_rows: int = 0
     due_rows: int = 0
     due_yuan: float = 0.0
@@ -214,11 +228,67 @@ class ReportRow:
     adhoc: bool = False
     # 和 TodoRow.post_alias 同一个东西：短链已经展开的行，展开之前按链接文字算的帖子键。
     post_alias: str = ""
+    # 此刻已经过了这张表的归档线（Row.past_archive_line）。贴链接加「老帖继续查」时说给人听。
+    past_line: bool = False
     # 日报 AI 归纳「仍有负面的帖子」用：这一行的内容标题，和「负面评论快照」里
     # 解析出来的 (评论正文, 命中词)。昵称、IP、赞数在解析时就丢掉，见
     # negative_digest_comments。只有 negative_found 的行才填评论。
     label: str = ""
     negative_comments: list = field(default_factory=list)
+
+
+# ---------- 「老帖继续查」（见 keep.py）----------
+#
+# 名单上一篇帖子此刻的状态。一行一个（KeptRow.state），一篇取最「在查」的那个（KeptPost）。
+KEEP_ON = "on"              # 过了归档线，照最后一档在查
+KEEP_GONE = "gone"          # 过了归档线，已失效：照常越查越慢
+KEEP_WAITING = "waiting"    # 还没满归档天数：照常查，满了接着查
+KEEP_BLIND = "blind"        # 「发布时间」空着、链接里也解不出：算不出帖龄，不查
+KEEP_OFF = "off"            # 只在没勾「是否巡查」的行里：不查
+KEEP_MISSING = "missing"    # 在管的表里找不到了（行删了、链接换了、项目停用了）：不查
+KEEP_OVER_CAP = "over_cap"  # 超出上限（有人手改了那一格）：不算数，不查
+# 一篇登记在几行里时，按这个顺序取第一个出现的。
+KEEP_ORDER = (KEEP_ON, KEEP_GONE, KEEP_WAITING, KEEP_BLIND, KEEP_OFF, KEEP_MISSING,
+              KEEP_OVER_CAP)
+
+
+@dataclass
+class KeptRow:
+    """名单上的帖子在某张表里对得上的一行（在管的行，build_snapshot 填）。"""
+
+    key: str                         # 名单上那一条的键
+    since_ms: int                    # 哪天点的
+    project: str
+    table_id: str
+    record_id: str
+    record_url: str = ""
+    post_url: str = ""
+    label: str = ""
+    state: str = KEEP_ON
+    # 这一行现在按几小时查（Row.refresh_interval_hours，含已失效的退避）。None = 不查。
+    interval_hours: Optional[float] = None
+    last_checked_ms: Optional[int] = None
+    # 下一次到期：最近检查 + 间隔。从没查过 = None（下一轮就查）。
+    next_due_ms: Optional[int] = None
+    negative: bool = False
+    # 因为在名单上、接下来 30 天多花的钱（rows.forecast 在名单上减不在名单上）。
+    extra_yuan_30d: float = 0.0
+
+
+@dataclass
+class KeptPost:
+    """名单上的一篇（summary.keep_list）：它在各个项目里对得上的行合在一起。"""
+
+    key: str
+    since_ms: int
+    state: str
+    rows: list[KeptRow] = field(default_factory=list)
+    label: str = ""
+    # state 是 off 时：这一篇在哪几个项目里，但没勾「是否巡查」。
+    off_projects: list[str] = field(default_factory=list)
+    # 同一张表里的几行跟着一起刷（runner 的同篇顺带），只付一次钱，取最贵的那一行；
+    # 不同的表各查各的（到期时刻对不上，碰巧同一轮到期才省一次），按表相加。
+    extra_yuan_30d: float = 0.0
 
 
 # 「哪一条」优先去这些列里找。第一个命中的就用，所以顺序 = 优先级。
@@ -382,6 +452,7 @@ def build_snapshot(
     label_column: str = "",
     seen_calls: Optional[set] = None,
     truncate: bool = True,
+    kept: Optional[Any] = None,
 ) -> ProjectSnapshot:
     """把一张表读回来的 records 聚合成一个项目快照。
 
@@ -391,6 +462,9 @@ def build_snapshot(
 
     records 应该是**在管的行**（`是否巡查` 勾着的）。取消勾选就是运营
     明确说了「这行别管了」，把它算进任何一个数字都是在制造噪声。
+
+    kept：「老帖继续查」名单（keep.Book）。和 cron 一样按它给行置 keep_watching
+    （rows.mark_kept）：名单上的老帖不算已归档、到期和花费照最后一档算。
     """
     now = now or datetime.now(timezone.utc)
     clean = scrub or (lambda text: text)
@@ -400,6 +474,8 @@ def build_snapshot(
         table_url=table_url(feishu_base, app_token, table_id, route=route),
         health=list(health or []),
         report_rows=[],
+        archive_days=settings.refresh.archive_after_days,
+        kept_interval_hours=settings.refresh.kept_interval_hours(),
     )
 
     due: list[rows_mod.Row] = []
@@ -407,14 +483,26 @@ def build_snapshot(
     for record in records:
         cells = record.get("fields") or {}
         row = runner.row_from_record(record, settings)
+        if kept is not None:
+            rows_mod.mark_kept(row, kept)
         snap.total_rows += 1
 
         # 和 cron 同一个口径：「发布时间」空着时按链接 ID 推的保守帖龄（见
         # Row.schedule_publish_ms），算不出来的才是真空转。
         age = row.schedule_age_days(settings, now)
-        archived = age is not None and settings.refresh.interval_hours_for_age(age) is None
+        past_line = row.past_archive_line(settings, now)
+        # 在「老帖继续查」名单上的老帖不算已归档：cron 照最后一档在查它。
+        archived = past_line and not row.keep_watching
         if archived:
             snap.archived_rows += 1
+        if past_line and row.keep_watching:
+            snap.kept_rows += 1
+        if row.keep_watching:
+            snap.kept.append(_kept_row(
+                row, cells, settings, kept, now=now, age=age, past_line=past_line,
+                project=label, app_token=app_token, table_id=table_id,
+                feishu_base=feishu_base, route=route, label_column=label_column,
+                clean=clean, api_keys=api_keys))
         # 帖龄算不出来 = 那一格是空的或者是脏的，两种都不巡查（见 Row.refresh_interval_hours）。
         # `row.monitoring` 在表里没有「是否巡查」列时默认 True，于是这个数
         # 和这张卡上别的数一个口径（那种表另有一条体检提示在说这件事）。
@@ -474,7 +562,8 @@ def build_snapshot(
             row, settings, refresh_status=refresh_status,
             negative_status=negative_status, stale=stale)
         snap.report_rows.append(_report_row(row, cells, settings, reasons=reasons,
-                                            label_column=label_column, clean=clean))
+                                            label_column=label_column, clean=clean,
+                                            past_line=past_line))
         if reasons:
             # **全部收进来，排完序再截断**（见函数末尾）。在这里按飞书返回的
             # 记录顺序截，一次大面积事故就能用低优先级的「卡住了」占满前
@@ -485,6 +574,7 @@ def build_snapshot(
                 project=label, app_token=app_token, table_id=table_id,
                 feishu_base=feishu_base, route=route, label_column=label_column,
                 show_digest=show_digest, clean=clean, archived=archived,
+                kept=past_line and row.keep_watching,
                 recent=_checked_recently(row, now)))
 
     snap.due_rows = len(due)
@@ -573,7 +663,7 @@ def negative_digest_comments(text: str, settings: Settings) -> list[tuple[str, s
 
 def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                 reasons: list[str], adhoc: bool = False, label_column: str = "",
-                clean=None) -> ReportRow:
+                clean=None, past_line: bool = False) -> ReportRow:
     f = settings.fields
     negative = feishu.read_text(cells.get(f.negative_status)) == settings.negative_status.found
     digest = feishu.read_text(cells.get(f.negative_digest)) if negative else ""
@@ -584,7 +674,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         successfully_checked=feishu.read_text(cells.get(f.refresh_status)) == runner.STATUS_OK,
         negative_found=negative, negative_digest_count=count,
         negative_count_lower_bound=lower, reasons=list(reasons), adhoc=adhoc,
-        post_alias=_post_alias(row),
+        post_alias=_post_alias(row), past_line=past_line,
         label=clean(row_label(row, cells, settings, label_column)),
         negative_comments=[(clean(text), word) for text, word
                            in negative_digest_comments(digest, settings)])
@@ -610,17 +700,54 @@ def build_report_rows(records: list[dict], settings: Settings, *,
     return out
 
 
+def _kept_row(row: rows_mod.Row, cells: dict, settings: Settings, book: Any, *,
+              now: datetime, age: Optional[float], past_line: bool, project: str,
+              app_token: str, table_id: str, feishu_base: str, route: str,
+              label_column: str, clean, api_keys: Optional[dict]) -> KeptRow:
+    """名单上的帖子在这张表里的一行：此刻在不在查、多久查一次、多花多少。"""
+    entry = book.match(rows_mod.post_aliases(row))
+    if age is None:
+        state = KEEP_BLIND
+    elif not past_line:
+        state = KEEP_WAITING
+    elif row.refresh_status == runner.STATUS_GONE:
+        state = KEEP_GONE
+    else:
+        state = KEEP_ON
+    interval = row.refresh_interval_hours(settings, now)
+    next_due = (None if interval is None or row.last_updated_ms is None
+                else row.last_updated_ms + int(interval * 3_600_000))
+    # 多花的钱 = 在名单上推 30 天 − 不在名单上推 30 天（没满线的只差线外那几天）。
+    # 一行一行单独推，不和别的行共用「同一篇只算一次」的账。
+    keys = api_keys or None
+    extra = (rows_mod.forecast([row], settings, now, keys=keys).yuan
+             - rows_mod.forecast([replace(row, keep_watching=False)], settings, now,
+                                 keys=keys).yuan)
+    return KeptRow(
+        key=entry.key if entry else "", since_ms=entry.at_ms if entry else 0,
+        project=project, table_id=table_id, record_id=row.record_id,
+        record_url=record_url(feishu_base, app_token, table_id, row.record_id, route=route),
+        post_url=links.first_url(row.link_cell),
+        label=clean(row_label(row, cells, settings, label_column)),
+        state=state, interval_hours=interval, last_checked_ms=row.last_updated_ms,
+        next_due_ms=next_due,
+        negative=feishu.read_text(cells.get(settings.fields.negative_status))
+        == settings.negative_status.found,
+        extra_yuan_30d=max(0.0, extra))
+
+
 def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
                reasons: list[str], refresh_status: str, project: str,
                app_token: str, table_id: str, feishu_base: str, route: str,
                label_column: str, show_digest: bool, clean,
                archived: bool = False, adhoc: bool = False,
-               recent: bool = False) -> TodoRow:
+               recent: bool = False, kept: bool = False) -> TodoRow:
     f = settings.fields
     return TodoRow(
         post_key=_post_key(row),
         post_alias=_post_alias(row),
         archived=archived,
+        kept=kept,
         adhoc=adhoc,
         recent=recent,
         record_id=row.record_id,
@@ -754,6 +881,10 @@ class Overview:
     disabled_tables: list[str] = field(default_factory=list)
     # 点了「已解决」、此刻被收起来的行（apply_resolutions 填）。不在 projects 里。
     resolved: list[TodoRow] = field(default_factory=list)
+    # 「老帖继续查」名单，一篇一条（keep_list 填）。keep_error 非空 = 这一趟名单读不到
+    # （这时页面上的老帖按「不再自动查」显示；cron 读不到时也是一篇都不多查）。
+    keep: list[KeptPost] = field(default_factory=list)
+    keep_error: str = ""
 
     @property
     def total_rows(self) -> int:
@@ -838,6 +969,136 @@ class Overview:
         merged = [t for p in self.projects for t in p.adhoc_todos]
         merged.sort(key=_todo_sort_key)
         return merged[:limit]
+
+
+# ---------- 「老帖继续查」名单 ----------
+
+
+def post_keys_of(records: list[dict], settings: Settings) -> set:
+    """这些行的帖子键（每行连短链展开之前那个一起，rows.post_aliases）。"""
+    out: set = set()
+    for record in records:
+        out |= rows_mod.post_aliases(runner.row_from_record(record, settings))
+    return out
+
+
+def _keep_label(projects: list[ProjectSnapshot], keys: set) -> str:
+    """名单上这一篇在面板读到的行里叫什么（找不到就是空串）。"""
+    for project in projects:
+        for row in project.report_rows or []:
+            if {row.post_key, row.post_alias} & keys and row.label:
+                return row.label
+    return ""
+
+
+def keep_list(projects: list[ProjectSnapshot], kept: Optional[Any]) -> list[KeptPost]:
+    """名单上的每一篇此刻怎么样（面板「老帖继续查」那一栏）。**纯函数。**
+
+    一篇登记在几张表里就合成一条，状态取最「在查」的那一行（KEEP_ORDER）。在管的行里
+    一行都对不上的：只在没勾「是否巡查」的行里 = off，哪儿都没有 = missing——都不查，
+    但不自动删（一次读表失败不能把名单清掉），等人点「停止」。超出上限的单列在后面。
+    """
+    if kept is None:
+        return []
+    out: list[KeptPost] = []
+    for entry in kept.entries:
+        rows = [r for p in projects for r in p.kept if r.key == entry.key]
+        if rows:
+            per_table: dict = {}
+            for r in rows:
+                per_table[r.table_id] = max(per_table.get(r.table_id, 0.0), r.extra_yuan_30d)
+            out.append(KeptPost(
+                key=entry.key, since_ms=entry.at_ms, rows=rows, label=rows[0].label,
+                state=min((r.state for r in rows), key=KEEP_ORDER.index),
+                extra_yuan_30d=sum(per_table.values())))
+            continue
+        off = [p.label for p in projects if p.unmonitored_keys & entry.keys()]
+        out.append(KeptPost(key=entry.key, since_ms=entry.at_ms,
+                            state=KEEP_OFF if off else KEEP_MISSING, off_projects=off,
+                            label=_keep_label(projects, entry.keys())))
+    for entry in kept.over_cap:
+        out.append(KeptPost(key=entry.key, since_ms=entry.at_ms, state=KEEP_OVER_CAP,
+                            label=_keep_label(projects, entry.keys())))
+    return out
+
+
+@dataclass
+class PostMatch:
+    """贴进来的链接在某个项目里对得上的一行（在管的行）。"""
+
+    project: str
+    table_id: str
+    record_id: str
+    label: str
+    post_key: str
+    keys: tuple
+    past_line: bool
+    archive_days: int
+    interval_hours: Optional[int]
+
+
+@dataclass
+class FoundPost:
+    """find_posts 的结果。matches 空、unmonitored 不空 = 只在没勾「是否巡查」的行里。"""
+
+    keys: set
+    matches: list[PostMatch] = field(default_factory=list)
+    unmonitored: list[str] = field(default_factory=list)
+
+    def key_and_aka(self) -> tuple[str, list[str]]:
+        """写进名单的键（第一行的帖子键）和别的认法（所有对上的行的键，去掉它）。"""
+        valid = sorted({k for m in self.matches for k in m.keys if keep_mod.valid_key(k)})
+        firsts = [m.post_key for m in self.matches if keep_mod.valid_key(m.post_key)]
+        key = firsts[0] if firsts else valid[0]
+        return key, [k for k in valid if k != key][:keep_mod.MAX_AKA]
+
+
+def _posts_with(overview: Overview, keys: set) -> FoundPost:
+    found = FoundPost(keys=set(keys))
+    for project in overview.projects:
+        hit = False
+        for row in project.report_rows or []:
+            if row.adhoc:
+                continue
+            mine = {row.post_key, row.post_alias} - {""}
+            if mine & keys:
+                hit = True
+                found.matches.append(PostMatch(
+                    project=project.label, table_id=project.table_id,
+                    record_id=row.record_id, label=row.label, post_key=row.post_key,
+                    keys=tuple(sorted(mine)), past_line=row.past_line,
+                    archive_days=project.archive_days,
+                    interval_hours=project.kept_interval_hours))
+        if not hit and keys & project.unmonitored_keys:
+            found.unmonitored.append(project.label)
+    return found
+
+
+def find_posts(overview: Overview, text: str) -> Optional[FoundPost]:
+    """贴进来的一段文字是面板在管的哪几行。**纯函数，不发请求。**
+
+    认不出是小红书或抖音的链接（或作品 ID）→ None：随便一段字算出来的键是
+    `None:url:…`，不能拿去对。短链**不展开**（展开要对外发请求，面板不发）：短链只对得上
+    表里那一格是同一条短链的行，或者巡检已经把它展开、记过「作品ID」的行（rows.post_aliases）。
+    """
+    text = (text or "").strip()
+    if links.parse(text).platform not in ("xhs", "douyin"):
+        return None
+    keys = rows_mod.post_aliases(rows_mod.Row(record_id="", link_cell=text))
+    return _posts_with(overview, {k for k in keys if keep_mod.valid_key(k)})
+
+
+def find_record(overview: Overview, table_id: str, record_id: str) -> Optional[FoundPost]:
+    """面板快照里这一行（在管的）是哪一篇，连同这一篇在别的项目里的行。不在快照里、
+    或者认不出是哪一篇（链接认不出平台）→ None。"""
+    for project in overview.projects:
+        if project.table_id != table_id:
+            continue
+        for row in project.report_rows or []:
+            if row.record_id == record_id and not row.adhoc:
+                keys = {k for k in (row.post_key, row.post_alias) if keep_mod.valid_key(k)}
+                return _posts_with(overview, keys) if keys else None
+    return None
 
 
 # ---------- 「已解决」 ----------
@@ -989,6 +1250,11 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                 "window_negative_comments_estimated": True,
                 "window_post_states": dict.fromkeys(states), "window_comment_states": dict.fromkeys(states),
                 "scope": "在管帖子（含不再自动查的老帖）及最近24小时临时检查帖子",
+                # 发布满归档天数、在「老帖继续查」名单上、此刻在查的帖子（篇）。
+                "kept_posts": len({r.key for r in project.kept
+                                   if r.state in (KEEP_ON, KEEP_GONE)}),
+                "kept_interval_hours": project.kept_interval_hours,
+                "archive_days": project.archive_days,
                 "error": project.error}
         if not available:
             out.append(item)
@@ -1159,13 +1425,23 @@ class TierShift:
 
 def preview_cost(records: list[dict], old: Settings, new: Settings, *,
                  keys: Optional[dict] = None, now: Optional[datetime] = None,
-                 days: int = 30) -> tuple["rows_mod.Forecast", "rows_mod.Forecast"]:
-    """改参数前后，这些行接下来 `days` 天各要花多少（rows.forecast）。**不发请求、不花钱。**"""
+                 days: int = 30, kept: Optional[Any] = None,
+                 ) -> tuple["rows_mod.Forecast", "rows_mod.Forecast"]:
+    """改参数前后，这些行接下来 `days` 天各要花多少（rows.forecast）。**不发请求、不花钱。**
+
+    `kept` 是「老帖继续查」名单（keep.Book）：改前改后都按它标（rows.mark_kept，和 cron、
+    面板快照同一个函数），名单上的老帖过了归档线照最后一档算。None = 不按名单算。"""
     now = now or datetime.now(timezone.utc)
-    before = rows_mod.forecast([runner.row_from_record(r, old) for r in records],
-                               old, now, days=days, keys=keys)
-    after = rows_mod.forecast([runner.row_from_record(r, new) for r in records],
-                              new, now, days=days, keys=keys)
+
+    def rows_for(settings: Settings) -> list:
+        out = [runner.row_from_record(r, settings) for r in records]
+        if kept is not None:
+            for row in out:
+                rows_mod.mark_kept(row, kept)
+        return out
+
+    before = rows_mod.forecast(rows_for(old), old, now, days=days, keys=keys)
+    after = rows_mod.forecast(rows_for(new), new, now, days=days, keys=keys)
     return before, after
 
 

@@ -1235,3 +1235,140 @@ class TestEvalUnready(unittest.TestCase):
         self.meta[self.settings.fields.eval_baseline_time] = {"type": 1}
         reason, _ = self._reason(self.meta)
         self.assertEqual(reason, "「评估基线时间」不是日期列")
+
+
+class TestReadKeep(unittest.TestCase):
+    """cron 每轮读一次「老帖继续查」名单（需求方 2026-12-07 提的）。全是编的数据。"""
+
+    KEY_A = "xhs:" + "a" * 24
+
+    class _Store:
+        def __init__(self, text=None, error=None):
+            self.text, self.error, self.reads = text, error, 0
+
+        def read_one(self, key):
+            self.reads += 1
+            if self.error:
+                raise self.error
+            return self.text
+
+    def _read(self, **kwargs):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            book = cli._read_keep(**kwargs)
+        return book, out.getvalue()
+
+    def test_no_registry_is_empty_and_silent(self):
+        import os
+        with mock.patch.dict(os.environ, {"FEISHU_REGISTRY": ""}):
+            book, said = self._read()
+        self.assertFalse(book)
+        self.assertEqual((book.error, said), ("", ""))
+
+    def test_a_failed_read_checks_nothing_extra_and_says_so(self):
+        from xhsearch import feishu
+        store = self._Store(error=feishu.FeishuError(-1, "网络挂了"))
+        book, said = self._read(store=store)
+        self.assertFalse(book)
+        self.assertIn("FeishuError", book.error)
+        self.assertIn("读不到「老帖继续查」名单", said)
+        self.assertIn("一篇都不查", said)
+        quiet, nothing = self._read(store=store, quiet=True)
+        self.assertTrue(quiet.error)
+        self.assertEqual(nothing, "")
+
+    def test_counts_over_cap_and_malformed_entries(self):
+        import json
+        value = {f"xhs:{i:024d}": {"at": i, "aka": []} for i in range(22)}
+        value["row:recX"] = {"at": 1, "aka": []}
+        book, said = self._read(store=self._Store(json.dumps(value)))
+        self.assertEqual(len(book.entries), 20)
+        self.assertIn("老帖继续查：名单上 20 篇（上限 20）", said)
+        self.assertIn("超出上限 2 篇没算", said)
+        self.assertIn("1 条坏了没认", said)
+
+    def test_sweep_reads_once_and_every_table_gets_the_same_list(self):
+        from types import SimpleNamespace
+        from xhsearch import keep
+        book = keep.parse('{"%s": {"at": 1, "aka": []}}' % self.KEY_A)
+        tables = [("甲", SimpleNamespace(table_id="tblA")), ("乙", SimpleNamespace(table_id="tblB"))]
+        for mode, reads in (("sweep", 1), ("estimate", 1), ("queue", 0)):
+            seen = []
+
+            def refreshed(*args, **kwargs):
+                seen.append(kwargs.get("kept"))
+                return 0, set(), 0, 0.0, None
+
+            with self.subTest(mode=mode), \
+                    mock.patch.object(cli, "_tables", return_value=tables), \
+                    mock.patch.object(cli, "_daily_journal", return_value=None), \
+                    mock.patch.object(cli, "_install_stop_handlers"), \
+                    mock.patch.object(cli, "_event_sink", return_value=(None, "")), \
+                    mock.patch.object(cli, "_read_keep", return_value=book) as read, \
+                    mock.patch.object(cli, "_refresh_table", side_effect=refreshed), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli._run_locked(mode, None, None, cli.Settings(), {"tikhub": "fake"})
+            self.assertEqual(read.call_count, reads)
+            expected = book if reads else None
+            self.assertEqual(len(seen), 2)
+            self.assertTrue(all(k is expected for k in seen), mode)
+
+    def test_serve_hands_the_list_to_every_collect(self):
+        """钉住 cmd_serve 的形状：produce 里的 panel.collect 必须带 kept=_read_keep(quiet=True, …)。
+        少了它，面板上的名单是空的、名单上的老帖显示成「老帖·不自动查」、日报不报，
+        cron 那头却照样在查、在花钱。"""
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(cli.cmd_serve).strip())
+        produce = next(n for n in ast.walk(tree)
+                       if isinstance(n, ast.FunctionDef) and n.name == "produce")
+        collect = next(n for n in ast.walk(produce)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                       and n.func.attr == "collect" and isinstance(n.func.value, ast.Name)
+                       and n.func.value.id == "panel")
+        kept = next((k.value for k in collect.keywords if k.arg == "kept"), None)
+        self.assertIsNotNone(kept, "panel.collect 没带 kept=")
+        reads = [n for n in ast.walk(kept) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Name) and n.func.id == "_read_keep"]
+        self.assertEqual(len(reads), 1, "kept= 得是现读的那一份")
+        quiet = {k.arg: k.value for k in reads[0].keywords}.get("quiet")
+        self.assertTrue(isinstance(quiet, ast.Constant) and quiet.value is True,
+                        "面板每分钟取一次数，得 quiet=True")
+
+
+class TestKeptRowsAreReported(unittest.TestCase):
+    """名单上的老帖在 estimate / sweep 的日志里有数。"""
+
+    NOW = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+
+    def _records(self, settings):
+        f = settings.fields
+        published = int((self.NOW - timedelta(days=40)).timestamp() * 1000)
+
+        def cells(note, hours):
+            return {f.link: "https://www.xiaohongshu.com/explore/" + note * 24,
+                    f.publish_time: published, f.monitoring: True,
+                    f.last_updated: int((self.NOW - timedelta(hours=hours)).timestamp() * 1000)}
+        return [{"record_id": "recA", "fields": cells("a", 80)},
+                {"record_id": "recB", "fields": cells("b", 10)},
+                {"record_id": "recC", "fields": cells("c", 80)}]
+
+    def test_per_table_line_and_waste_report(self):
+        import json
+        from xhsearch import keep
+        from xhsearch.config import Settings
+        settings = Settings()
+        book = keep.parse(json.dumps({"xhs:" + "a" * 24: {"at": 1, "aka": []},
+                                      "xhs:" + "b" * 24: {"at": 2, "aka": []}}))
+        table = TestBlindRowsAreCounted._Table(
+            TestBlindRowsAreCounted._meta(None, settings), self._records(settings))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._refresh_table("estimate", None, settings, {}, table, self.NOW, kept=book)
+        said = out.getvalue()
+        self.assertIn("老帖继续查：这张表 2 行（满 30 天后每 72 小时查），这一轮到期 1 行", said)
+        self.assertIn("满 30 天还在「老帖继续查」名单上：2 行（照最后一档每 72 小时查", said)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._refresh_table("estimate", None, settings, {}, table, self.NOW)
+        self.assertNotIn("这张表", out.getvalue())
