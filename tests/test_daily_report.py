@@ -293,6 +293,23 @@ class TestSnapshotTextMatchesTheMetrics(unittest.TestCase):
         self.assertIn("没有帖子在最近一次检查时看到负面评论。", text)
         self.assertNotIn("共 0 篇", text)
 
+    def test_kept_old_posts_get_one_line_in_the_current_period_only(self):
+        """「老帖继续查」名单（需求方 2026-12-07 提的）：当期快照里有在查的才写一句。"""
+        line = "另有 2 篇发布满 30 天的帖子按要求继续检查（每 72 小时一次）。"
+        kept = {"kept_posts": 2, "archive_days": 30, "kept_interval_hours": 72}
+        text = self.present(**kept)
+        self.assertIn(line, text)
+        self.assertLess(text.index("巡检按发布时间分批进行"), text.index(line))
+        self.assertNotIn("另有", self.present(**{**kept, "kept_posts": 0}))
+        self.assertNotIn("另有", self.present())
+        base = {"available": True, "monitoring_posts": 195, "window_checked_posts": 50,
+                "as_of_ms": self.AS_OF, **kept}
+        # 过去那一期（有扫描记录 = 按留痕写）：快照里带着名单的数也不写这一句。
+        past = d.present_report(report([scan()]), base, END + HOUR)
+        self.assertEqual(past["display_mode"], "journal")
+        self.assertTrue(past["text"])
+        self.assertNotIn("另有", past["text"])
+
     def test_unknown_current_state_is_not_written_as_zero(self):
         text = self.present(negative_posts=None,
                             post_states={"pending": None, "processing": None, "resolved": None})

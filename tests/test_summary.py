@@ -530,3 +530,242 @@ class TestQueuedMarker(unittest.TestCase):
     def test_an_unqueued_row_does_not(self):
         snap = snapshot([record(refresh_status="刷新失败")])
         self.assertFalse(snap.todos[0].queued)
+
+
+class TestKeepInSnapshot(unittest.TestCase):
+    """「老帖继续查」名单（需求方 2026-12-07 提的）在面板快照里：名单上的老帖不算已归档，
+    到期和花费照最后一档算。全是编的数据。"""
+
+    NOTE = "a" * 24
+    LINK = "https://www.xiaohongshu.com/explore/" + "a" * 24
+    KEY = "xhs:" + "a" * 24
+    DAY = 24
+
+    def book(self, *keys):
+        import json
+        from xhsearch import keep
+        return keep.parse(json.dumps({k: {"at": 1000 + i, "aka": []} for i, k in enumerate(keys)}))
+
+    def old(self, record_id="recA", *, days=40, checked=73, **kw):
+        return record(record_id, link=kw.pop("link", self.LINK),
+                      published_hours_ago=None if days is None else days * self.DAY,
+                      checked_hours_ago=checked, **kw)
+
+    def test_a_kept_old_row_is_not_archived(self):
+        settings = Settings()
+        rec = self.old(negative_status=settings.negative_status.found)
+        plain = snapshot([rec])
+        kept = snapshot([rec], kept=self.book(self.KEY))
+        self.assertEqual((plain.archived_rows, plain.kept_rows), (1, 0))
+        self.assertEqual((kept.archived_rows, kept.kept_rows), (0, 1))
+        todo = kept.todos[0]
+        self.assertTrue(todo.kept)
+        self.assertFalse(todo.archived)
+        self.assertFalse(plain.todos[0].kept)
+        self.assertTrue(plain.todos[0].archived)
+        overview = summary.Overview(projects=[kept], generated_at=NOW)
+        self.assertEqual([t.record_id for t in overview.todos()], ["recA"])
+        self.assertEqual(overview.archived_todos(), [])
+        self.assertEqual(kept.due_rows, 1)
+        self.assertGreater(kept.due_yuan, 0)
+        self.assertEqual((plain.due_rows, plain.due_yuan), (0, 0))
+        stats = summary.work_stats(overview, {}, settings)
+        self.assertEqual(stats[0]["old"], 0)
+        plain_stats = summary.work_stats(
+            summary.Overview(projects=[plain], generated_at=NOW), {}, settings)
+        self.assertEqual(plain_stats[0]["old"], 1)
+
+    def test_a_kept_row_not_yet_old_has_no_kept_chip(self):
+        """名单上、还没满 30 天的帖子：照常查，不标「老帖·继续查」。"""
+        young = snapshot([self.old(days=10, checked=1, negative_status=Settings().negative_status.found)],
+                         kept=self.book(self.KEY))
+        self.assertFalse(young.todos[0].kept)
+        self.assertFalse(young.todos[0].archived)
+        self.assertEqual(young.kept_rows, 0)
+
+    def test_a_kept_row_goes_stale_after_two_intervals(self):
+        stuck = snapshot([self.old(checked=145)], kept=self.book(self.KEY))
+        self.assertEqual(stuck.stale_rows, 1)
+        fine = snapshot([self.old(checked=100)], kept=self.book(self.KEY))
+        self.assertEqual(fine.stale_rows, 0)
+
+    def test_kept_row_states(self):
+        f = Settings().fields
+        short = "http://xhslink.com/a/KeEpMe"
+        records = [
+            self.old("on"),
+            self.old("wait", days=25, checked=1),
+            self.old("gone", link="https://www.xiaohongshu.com/explore/" + "b" * 24,
+                     refresh_status=runner.STATUS_GONE, extra={f.consecutive_failures: 2}),
+            self.old("blind", days=None, link=short),
+        ]
+        blind_key = next(k for k in rows_of(short) if ":url:" in k)
+        snap = snapshot(records, kept=self.book(self.KEY, "xhs:" + "b" * 24, blind_key))
+        states = {r.record_id: r for r in snap.kept}
+        self.assertEqual({k: v.state for k, v in states.items()},
+                         {"on": summary.KEEP_ON, "wait": summary.KEEP_WAITING,
+                          "gone": summary.KEEP_GONE, "blind": summary.KEEP_BLIND})
+        on = states["on"]
+        self.assertEqual(on.interval_hours, 72)
+        self.assertEqual(on.next_due_ms, on.last_checked_ms + 72 * 3_600_000)
+        self.assertEqual(on.key, self.KEY)
+        self.assertEqual(on.since_ms, 1000)
+        self.assertGreater(on.extra_yuan_30d, 0)
+        self.assertEqual(states["blind"].extra_yuan_30d, 0)
+        self.assertIsNone(states["blind"].next_due_ms)
+        self.assertGreater(states["wait"].extra_yuan_30d, 0, "满线以后那几天多花的")
+        self.assertLess(states["wait"].extra_yuan_30d, on.extra_yuan_30d)
+        self.assertEqual(snap.kept_rows, 2, "只数过了线的：on 和 gone")
+
+    def test_keep_list_merges_projects_and_reports_off_missing_over_cap(self):
+        import json
+        from xhsearch import keep
+        a = snapshot([self.old("recA")], kept=self.book(self.KEY))
+        b = summary.build_snapshot(
+            label="项目乙", app_token="bascnB", table_id="tblB",
+            records=[self.old("recB", checked=1)], settings=Settings(), now=NOW,
+            api_keys={"tikhub": "k"}, kept=self.book(self.KEY))
+        off_key, gone_key = "xhs:" + "c" * 24, "xhs:" + "d" * 24
+        a.unmonitored_keys = {off_key}
+        value = {f"xhs:{i:024d}": {"at": 5000 + i, "aka": []} for i in range(18)}
+        value.update({self.KEY: {"at": 1, "aka": []}, off_key: {"at": 2, "aka": []},
+                      gone_key: {"at": 3, "aka": []}})
+        book = keep.parse(json.dumps(value))
+        posts = summary.keep_list([a, b], book)
+        first = posts[0]
+        self.assertEqual(first.key, self.KEY)
+        self.assertEqual(first.state, summary.KEEP_ON)
+        self.assertEqual(sorted(r.project for r in first.rows), ["项目A", "项目乙"])
+        self.assertAlmostEqual(first.extra_yuan_30d, sum(r.extra_yuan_30d for r in first.rows),
+                               msg="两张表各查各的")
+        by_key = {p.key: p for p in posts}
+        self.assertEqual(by_key[off_key].state, summary.KEEP_OFF)
+        self.assertEqual(by_key[off_key].off_projects, ["项目A"])
+        self.assertEqual(by_key[gone_key].state, summary.KEEP_MISSING)
+        self.assertEqual(sum(p.state == summary.KEEP_OVER_CAP for p in posts), 1)
+        self.assertEqual(posts[-1].state, summary.KEEP_OVER_CAP)
+        self.assertEqual(summary.keep_list([a], None), [])
+
+    def test_a_post_in_two_tables_costs_once_per_table(self):
+        """同一篇登记在两张表：两边到期时刻对不上，各查各的，多花的钱按表相加；
+        同一张表里的几行跟着一起刷（同篇顺带），只算最贵的那一行。"""
+        book = self.book(self.KEY)
+        a = snapshot([self.old("recA"), self.old("recA2", checked=10)], kept=book)
+        b = summary.build_snapshot(
+            label="项目乙", app_token="bascnB", table_id="tblB",
+            records=[self.old("recB", checked=11)], settings=Settings(), now=NOW,
+            api_keys={"tikhub": "k"}, kept=book)
+        [one] = summary.keep_list([a], book)
+        self.assertEqual(len(one.rows), 2)
+        self.assertGreater(one.extra_yuan_30d, 0)
+        self.assertAlmostEqual(one.extra_yuan_30d, max(r.extra_yuan_30d for r in one.rows))
+        [both] = summary.keep_list([a, b], book)
+        self.assertEqual(len(both.rows), 3)
+        self.assertAlmostEqual(both.extra_yuan_30d,
+                               one.extra_yuan_30d + b.kept[0].extra_yuan_30d)
+        self.assertGreater(both.extra_yuan_30d, max(r.extra_yuan_30d for r in both.rows))
+
+    def test_find_posts(self):
+        a = snapshot([self.old("recA")])
+        b = summary.build_snapshot(
+            label="项目乙", app_token="bascnB", table_id="tblB",
+            records=[self.old("recB"), record("recS", link="http://xhslink.com/a/ShArE1",
+                                              published_hours_ago=None)],
+            settings=Settings(), now=NOW, api_keys={"tikhub": "k"})
+        b.unmonitored_keys = {"xhs:" + "e" * 24}
+        overview = summary.Overview(projects=[a, b], generated_at=NOW)
+        for text in (self.LINK, self.NOTE, "看看这篇 " + self.LINK + " 复制打开"):
+            found = summary.find_posts(overview, text)
+            self.assertEqual(sorted(m.record_id for m in found.matches), ["recA", "recB"], text)
+        key, aka = found.key_and_aka()
+        self.assertEqual(key, self.KEY)
+        share = summary.find_posts(overview, "分享一篇 http://xhslink.com/a/ShArE1 打开看看")
+        self.assertEqual([m.record_id for m in share.matches], ["recS"])
+        other = summary.find_posts(overview, "http://xhslink.com/a/OtHeR2")
+        self.assertEqual(other.matches, [])
+        self.assertIsNone(summary.find_posts(overview, "随便一段字"))
+        self.assertIsNone(summary.find_posts(overview, ""))
+        unticked = summary.find_posts(overview, "https://www.xiaohongshu.com/explore/" + "e" * 24)
+        self.assertEqual((unticked.matches, unticked.unmonitored), ([], ["项目乙"]))
+        self.assertEqual(summary.find_record(overview, "tblB", "recB").matches[0].project, "项目A")
+        self.assertIsNone(summary.find_record(overview, "tblB", "recNope"))
+
+    def test_snapshot_report_counts_posts_past_the_line_only(self):
+        f = Settings().fields
+        records = [self.old("on"), self.old("on2", checked=5),
+                   self.old("wait", days=25, link="https://www.xiaohongshu.com/explore/" + "b" * 24),
+                   self.old("gone", link="https://www.xiaohongshu.com/explore/" + "c" * 24,
+                            refresh_status=runner.STATUS_GONE,
+                            extra={f.consecutive_failures: 2})]
+        snap = snapshot(records, kept=self.book(self.KEY, "xhs:" + "b" * 24, "xhs:" + "c" * 24))
+        overview = summary.Overview(projects=[snap], generated_at=NOW)
+        report = summary.snapshot_report(overview, {}, Settings(), ms(NOW) - 86_400_000,
+                                         ms(NOW), ms(NOW))[0]
+        self.assertEqual(report["kept_posts"], 2, "on 两行是同一篇；wait 不算")
+        self.assertEqual((report["archive_days"], report["kept_interval_hours"]), (30, 72))
+
+    SHORT = "http://xhslink.com/a/LeArN1"
+
+    def short_row(self, record_id, note):
+        """表里那一格是短链、巡检已经把它展开成 `note`、记进了「作品ID」的一行。"""
+        from xhsearch import rows
+        f = Settings().fields
+        return self.old(record_id, link=self.SHORT, extra={
+            f.resolved_id: rows.format_resolved_id(note, self.SHORT)})
+
+    def url_book(self, aka=()):
+        import json
+        from xhsearch import keep
+        url_key = next(k for k in rows_of(self.SHORT) if ":url:" in k)
+        return url_key, keep.parse(json.dumps({url_key: {"at": 1, "aka": list(aka)}}))
+
+    def test_a_short_link_entry_learns_the_resolved_id(self):
+        """名单上只记着短链摘要，那一行后来展开成了作品 ID：这个 ID 要并进名单。"""
+        url_key, book = self.url_book()
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=book)
+        [row] = snap.kept
+        self.assertEqual((row.key, row.learned_key), (url_key, "xhs:" + "f" * 24))
+        [post] = summary.keep_list([snap], book)
+        self.assertEqual(post.learned_key, "xhs:" + "f" * 24)
+
+    def test_nothing_to_learn(self):
+        url_key, book = self.url_book()
+        unresolved = snapshot([self.old("recU", link=self.SHORT)], kept=book)
+        self.assertEqual(unresolved.kept[0].learned_key, "", "还没展开")
+        by_id = snapshot([self.old("recA")], kept=self.book(self.KEY))
+        self.assertEqual(by_id.kept[0].learned_key, "", "名单本来就按作品 ID 记")
+        _, merged = self.url_book(aka=["xhs:" + "f" * 24])
+        done = snapshot([self.short_row("recS", "f" * 24)], kept=merged)
+        self.assertEqual(done.kept[0].learned_key, "", "已经并过")
+        _, full = self.url_book(aka=[f"xhs:url:{i:064d}" for i in range(4)])
+        self.assertEqual(snapshot([self.short_row("recS", "f" * 24)], kept=full)
+                         .kept[0].learned_key, "", "aka 满了")
+
+    def test_a_foreign_id_is_never_learned(self):
+        """名单上已经记着一个作品 ID，这一行展开出来的是另一个；或者几行展开出来的不一样：都不并。"""
+        _, has_id = self.url_book(aka=["xhs:" + "b" * 24])
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=has_id)
+        self.assertEqual(snap.kept[0].learned_key, "")
+        self.assertEqual(summary.keep_list([snap], has_id)[0].learned_key, "")
+        _, book = self.url_book()
+        split = snapshot([self.short_row("recS", "f" * 24), self.short_row("recT", "e" * 24)],
+                         kept=book)
+        self.assertEqual(sorted(r.learned_key for r in split.kept),
+                         ["xhs:" + "e" * 24, "xhs:" + "f" * 24])
+        self.assertEqual(summary.keep_list([split], book)[0].learned_key, "", "说法不一")
+
+    def test_an_id_another_entry_holds_is_not_learned(self):
+        """同一篇点了两次：一条只记短链摘要（先点的），一条按作品 ID。不把 ID 并进先点的那条，
+        不然按 ID 那条的行都会被先点的那条认走，面板上显示「找不到了」。"""
+        import json
+        from xhsearch import keep
+        url_key = next(k for k in rows_of(self.SHORT) if ":url:" in k)
+        book = keep.parse(json.dumps({url_key: {"at": 1, "aka": []},
+                                      "xhs:" + "f" * 24: {"at": 2, "aka": []}}))
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=book)
+        self.assertEqual(snap.kept[0].learned_key, "")
+
+
+def rows_of(link):
+    from xhsearch import rows
+    return rows.post_aliases(rows.Row(record_id="", link_cell=link))

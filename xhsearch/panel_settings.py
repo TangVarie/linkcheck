@@ -20,6 +20,10 @@
   面板上点的「已解决」（见 panel.Resolutions、summary.apply_resolutions）。
 * `channels.standby`    → `{"enabled": true, "at": 毫秒}`：SocialDataX 备用通道开关
   （见 standby.py）。面板写，cron 每一轮开跑时只读这一个键。没有这一行 = 关。
+* `keep.posts`          → `{"xhs:<作品ID>": {"at": 毫秒, "aka": [别的认法…]}, …}`：
+  「老帖继续查」名单（见 keep.py，2026-12-07 起）。面板写（panel.Keeping），cron 每轮
+  sweep / estimate 开跑时只读这一个键，面板每次取数读一遍。没有这一行 = 名单是空的；
+  读不到 = 这一轮满归档天数的一篇都不多查。
 * `trial.search.*`      → 搜索可见试跑的账本、拿到过的页、租约和最近一份报告
   （见 trial.py）。账本比一个单元格装得下的大，所以是切成几段存的——那几段不是
   JSON，走下面的 `read_texts` / `write_text`（原样的文本）。
