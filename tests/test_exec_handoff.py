@@ -366,6 +366,33 @@ class TestARefreshFailureKeepsTheRecord(ExecCase):
                           back.projects[0].todos[0].exec_handoff_at_ms), ("processing", TS))
         self.assertEqual(self.reports.record_events.call_count, 1, "没补自动的待处理")
 
+    def test_handing_it_over_again_after_a_failed_round_is_not_a_second_handoff(self):
+        """转交过的行赶上一轮刷新失败，多了个原因、显示回了待处理（行上没有转交时刻），
+        第二天又勾上它拼一次名单：存着的记录里这次转交还在，不能再记一次新的转交——
+        日报会把转交挪到第二天那一期、再数一遍。这一行回到正在处理，转交时刻照旧，
+        留痕记一条普通的「正在处理」（日报认作还是那次转交）。"""
+        self.source = self.collect(tags=["链接失效"], status="已失效")
+        self.resolutions.journaling = True
+        self.assertEqual(self.post([{"record_id": "r1", "reasons": ["已失效"],
+                                     "checked_at_ms": TS}])[0], 200)
+        self.clock[0] += DAY / 1000
+        self.source = self.collect(tags=["链接失效"], status="刷新失败")
+        row = summary.apply_resolutions(self.source, self.resolutions.snapshot(),
+                                        Settings()).projects[0].todos[0]
+        self.assertEqual((row.work_state, row.exec_handoff_at_ms), ("pending", None))
+        status, body = self.post([{"record_id": "r1", "reasons": row.reasons,
+                                   "checked_at_ms": row.checked_at_ms}])
+        self.assertEqual((status, body["records"], body["repeat"], body["exec_handoff_at_ms"]),
+                         (200, ["r1"], ["r1"], {"r1": TS}))
+        events = [e for call in self.reports.record_events.call_args_list for e in call.args[0]]
+        self.assertEqual([(e["at"], e["state"], e.get("exec_handoff")) for e in events],
+                         [(TS, "processing", "gone"), (TS + DAY, "processing", None)])
+        row = summary.apply_resolutions(self.source, self.resolutions.snapshot(),
+                                        Settings()).projects[0].todos[0]
+        self.assertEqual((row.work_state, row.exec_handoff_at_ms), ("processing", TS))
+        self.assertEqual(report(events, *d.window_for_date("2026-10-29"))["exec_handoff"], ZERO,
+                         "第二天那一期没有新转交")
+
     def test_a_link_that_comes_back_closes_it_automatically(self):
         self.source = self.collect(tags=["链接失效"], status="已失效")
         self.resolutions.journaling = True

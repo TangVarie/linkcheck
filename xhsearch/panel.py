@@ -3408,7 +3408,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         和「转交评论区」同一套规矩：不发消息、不写业务表、不花钱；只认服务端快照里确有的行。
         一次只收一个项目。整批不因为一行不对就失败：不在待办里的、原因或最近检查对不上的那一行
         跳过、写明为什么；不是失效 / 风控的行不进名单，只报几行。已经转交过执行、还在处理中的行
-        照样进名单，不重复记。"""
+        照样进名单，不重复记（多了个原因、显示回了待处理的也是：按存着的记录认）。"""
         resolutions = self.deps.resolutions
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
@@ -3475,9 +3475,17 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "error": "勾的行里没有能转交执行的（链接失效 / 风控中）"
                          + (f"；{'；'.join(skipped)}" if skipped else ""),
                 "skipped": skipped, "other": other})
-        shown = summary.apply_resolutions(overview, resolutions.snapshot(), settings)
+        before = resolutions.snapshot()
+        shown = summary.apply_resolutions(overview, before, settings)
         handed = {t.record_id: t.exec_handoff_at_ms for p in shown.projects
                   if p.table_id == table_id for t in (*p.todos, *p.adhoc_todos)}
+        # 转交过没有，看存着的记录、不只看显示：转交过的行多了个原因（比如赶上一轮刷新失败），
+        # 显示回了待处理、行上没有转交时刻，记录里的转交还在。这种行重新标成正在处理
+        # （转交时刻由 transition_many 原样带过去），留痕只记一条普通的「正在处理」：
+        # 再记一次转交，日报会把这次转交挪到后一期、再数一遍。
+        kept = {t.record_id for t in picked if _kept_handoff(
+            before.get(summary.resolution_key(table_id, t.record_id)), t.post_key,
+            t.post_alias, "exec_handoff") is not None}
         fresh = [t for t in picked if handed.get(t.record_id) is None]
         warning = ""
         if fresh:
@@ -3485,7 +3493,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 warning = resolutions.transition_many(
                     [{"table_id": table_id, "record_id": t.record_id, "reasons": t.reasons,
                       "seen": t.checked_at_ms, "post_key": t.post_key, "post_alias": t.post_alias,
-                      "exec_handoff": handoff_mod.exec_kinds(t, settings)[0]} for t in fresh],
+                      "exec_handoff": ("" if t.record_id in kept
+                                       else handoff_mod.exec_kinds(t, settings)[0])}
+                     for t in fresh],
                     self.deps.reports)
             except feishu.FeishuError as exc:
                 return self._send_json(400, {"error": f"没存上：{exc.msg}", "hint": exc.hint})
@@ -3499,7 +3509,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         return self._send_json(200, {"ok": True, "state": "processing", "text": text,
                                      "records": [t.record_id for t in picked],
                                      "repeat": [t.record_id for t in picked
-                                                if handed.get(t.record_id) is not None],
+                                                if handed.get(t.record_id) is not None
+                                                or t.record_id in kept],
                                      "exec_handoff_at_ms": at, "skipped": skipped,
                                      "other": other, "work_stats": self._work_stats(),
                                      "warning": warning})
