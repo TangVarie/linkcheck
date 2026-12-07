@@ -254,6 +254,28 @@ class TestCloseFlags(unittest.TestCase):
         self.assertFalse(self.tick(closes, cache, [again])[0])
         self.assertEqual(cache.refreshes, 2, "两格都在了，不再取数")
 
+    def test_a_table_read_failure_on_the_retry_minute_keeps_retrying(self):
+        """五样那一格写失败，下一分钟又读不到表（限流时写失败和读失败常一起来）：那一格空着
+        不等于没有可记的，不能停；再下一分钟表读得到了就补上。"""
+        closes, cache = self.make(1), FakeCache()
+        update, failures = self.store.update_json, [RuntimeError("飞书限流")]
+
+        def flaky(key, change, default):
+            if key == panel_settings.KEY_CLOSE_FLAGS and failures:
+                raise failures.pop()
+            return update(key, change, default)
+
+        self.store.update_json = flaky
+        with self.assertRaises(RuntimeError):
+            self.tick(closes, cache, [flagged("tblA", {"link_dead": ["r1"]})])
+        self.clock[0] += 60
+        self.assertFalse(self.tick(closes, cache, [item("tblA", available=False)])[0])
+        self.assertNotEqual(closes._recorded, CLOSE_MS, "表没读成，不算记完")
+        self.assertTrue(closes.settling(CLOSE_MS, int(self.clock[0] * 1000)))
+        self.clock[0] += 60
+        self.assertTrue(self.tick(closes, cache, [flagged("tblA", {"link_dead": ["r1"]})])[0])
+        self.assertEqual(closes.get_flags("tblA", CLOSE_MS)["ids"]["link_dead"], ["r1"])
+
     def test_one_cell_kept_and_nothing_for_the_other_stops_retrying(self):
         stored = {"tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "negative": 10, "pending": 0,
                                            "processing": 3, "resolved": 7, "checked": 62}}}

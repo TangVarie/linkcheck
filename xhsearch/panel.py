@@ -1440,8 +1440,10 @@ class PeriodCloses:
             return False                        # 这一趟没读成，下一分钟再试（还在宽限内的话）
         resolved = self.resolutions.snapshot() if self.resolutions is not None else {}
         records, flags = {}, {}
-        for item in summary.snapshot_report(overview, resolved, self.projects.settings,
-                                            close_ms - self.DAY_MS, close_ms, now_ms):
+        items = summary.snapshot_report(overview, resolved, self.projects.settings,
+                                        close_ms - self.DAY_MS, close_ms, now_ms)
+        read_all = all(item.get("available") for item in items)
+        for item in items:
             states = item.get("post_states") or {}
             record = {"at": now_ms, "checked": item.get("window_checked_posts"),
                       "negative": item.get("negative_posts"),
@@ -1459,8 +1461,10 @@ class PeriodCloses:
         if has_flags:
             flags = {}
         if not records and not flags:
-            if has_closes or has_flags:
-                self._recorded = close_ms       # 记了一格，另一格这一期没有可记的
+            # 记了一格、另一格这一期真没有可记的，才算记完。这一分钟有表没读成（飞书限流时
+            # 写失败和读失败常常一起来），那一格空着不等于没有，宽限内下一分钟再试。
+            if (has_closes or has_flags) and read_all:
+                self._recorded = close_ms
             return False
         if records:
             self._save_closes(records, close_ms)
