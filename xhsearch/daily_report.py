@@ -958,7 +958,7 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
     if tails:
         line += ("；另有 " if line else "上述时段有 ") + "；".join(tails)
     if unread:
-        line += ("；部分巡检记录没读到，熔断情况不明" if line
+        line += ("；另有部分巡检记录没读到，那几批里有没有熔断待核实" if line
                  else "上述时段部分巡检记录没读到，有没有熔断待核实")
     if breaker.get("since_ms"):
         line += f"（{_stamp(breaker['since_ms'])} 之前没有巡检记录）"
@@ -1307,8 +1307,8 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
                "started": started is not None,
                # 开跑 / 收尾（和开跑失败记的缺口）那几批读不出来，读回来只有一个不带 run_id
                # 的缺口，里面可能就有熔断的一轮：有这种缺口落在本期，就不能说「没有熔断」。
-               "unread": sum(bool(e.get("chunk"))
-                             and e.get("kind") in ("run_start", "run_end", "gap") for e in gaps)}
+               # 只认 kind：带 kind 的只有 _read_kind 报的缺口；key 那一格空了的坏行 chunk 是空串。
+               "unread": sum(e.get("kind") in ("run_start", "run_end", "gap") for e in gaps)}
     ended: dict[str, dict] = {}
     for e in runs:
         if e["type"] == "run_end":

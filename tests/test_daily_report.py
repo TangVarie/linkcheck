@@ -399,14 +399,14 @@ class TestBreakerInTheReport(unittest.TestCase):
             row["fields"][d.COL_PARTS] = 2                      # 缺一片
         events = journal.read_window(START, END, "tbl1")
         self.assertEqual(self.line(events),
-                         "上述时段记下的 1 轮巡检没有熔断；部分巡检记录没读到，熔断情况不明。")
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
         self.assertEqual(sorted(str(e.get("kind")) for e in events if e["type"] == "gap"),
                          ["run_end", "run_start"])
         lost = [e for e in events if e["type"] == "gap"]
         calm = closed(START + HOUR, "a", tripped=False)
         tripped = closed(START + HOUR, "c", tripped=True, gone=5, attempted=20)
         self.assertTrue(self.line([*tripped, *lost]).endswith(
-            "复查还取不到的才进「链接失效」；部分巡检记录没读到，熔断情况不明。"))
+            "复查还取不到的才进「链接失效」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
         # 一轮还在跑（实时预览）、别的都读不出来。
         running = {"type": "run_start", "at": START + 4 * HOUR, "table_id": "tbl1",
                    "run_id": "now", "mode": "queue"}
@@ -415,7 +415,10 @@ class TestBreakerInTheReport(unittest.TestCase):
         self.assertIn("\n上述时段部分巡检记录没读到，有没有熔断待核实。\n", shown["text"])
         # 开跑失败记的缺口（带 run_id）那一批读不出来：那一轮也看不到了。
         self.assertEqual(self.line([*calm, {**lost[0], "kind": "gap"}]),
-                         "上述时段记下的 1 轮巡检没有熔断；部分巡检记录没读到，熔断情况不明。")
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        # key 那一格空了的坏行：缺口的 chunk 是空串，照样不能说没有。
+        self.assertEqual(self.line([*calm, {**lost[1], "chunk": ""}]),
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
         # 缺的是扫描那一批：扫描不带熔断，这一句照旧。
         self.assertEqual(self.line([*calm, {**lost[0], "kind": "scan"}]), "上述时段没有熔断轮。")
 
