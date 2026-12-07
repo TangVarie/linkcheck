@@ -1918,7 +1918,7 @@ class TestCrossRunBreaker(RunnerTest):
         self.assertTrue(runner.apply_cross_run_breaker([r1, r2], self.settings))
         for report in (r1, r2):
             self.assertTrue(report.breaker_tripped)
-            self.assertEqual(report.breaker_scope, "cross", "日报那一句要说「按各表合计判的」")
+            self.assertEqual(report.breaker_scope, "cross", "日报那一句要说「几个项目一起取不到触发的」")
             for outcome in report.outcomes:
                 self.assertEqual(outcome.status, runner.STATUS_FAILED)
                 self.assertNotIn(self.settings.fields.traffic_status, outcome.fields)

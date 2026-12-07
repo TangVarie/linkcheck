@@ -864,7 +864,8 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
 
     当期预览：数取此刻的表（snapshot_report 的 flags），新出现 = 此刻的名单减去本期开始
     那次结算（= 上一期结算）记下的名单。已结算的期：数和新出现都取本期截止那次结算
-    记下的（PeriodCloses）。没记下的写待核实，不拿此刻的数冒充那一刻的。"""
+    记下的（PeriodCloses）。没记下的写待核实，不拿此刻的数冒充那一刻的。那一次结算刚过、
+    面板还在记（start_settling / end_settling），不说「没记下」，说还在记、稍后再看。"""
     close_flags = close_flags if isinstance(close_flags, dict) else {}
     if live:
         if not snapshot.get("available"):
@@ -882,6 +883,8 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
     else:
         record = close_flags.get("end")
         if not isinstance(record, dict) or not isinstance(record.get("n"), dict):
+            if record is None and close_flags.get("end_settling"):
+                return ["面板还在记这一期结算时的失效、爆贴、置顶掉了的数，稍后再看。"], {"at": None}
             return ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"], {"at": None}
         counts = dict.fromkeys(FLAG_KEYS)
         counts.update(record["n"])
@@ -916,7 +919,9 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
                          f" {new['pin_lost']} 条" if new["pin_lost"] is not None else "的待核实"))
                      + "。")
     if new is None and any(v is not None for v in counts.values()):
-        lines.append("上一期结算时面板没记下名单，新出现几条待核实。")
+        settling = live and close_flags.get("start") is None and close_flags.get("start_settling")
+        lines.append("面板还在记上一期结算时的名单，新出现几条稍后再看。" if settling
+                     else "上一期结算时面板没记下名单，新出现几条待核实。")
     return lines, {"at": "now" if live else "close", "counts": counts, "new": new}
 
 
@@ -932,9 +937,9 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
     if rounds:
         sample = ""
         if breaker.get("gone") is not None and breaker.get("attempted"):
-            sample = (f"，按各表合计判的，本项目那一轮 {breaker['gone']}/{breaker['attempted']} 行取不到"
-                      if breaker.get("cross") else
-                      f"，那一轮 {breaker['gone']}/{breaker['attempted']} 行取不到")
+            share = f"{breaker['gone']}/{breaker['attempted']} 行取不到"
+            sample = (f"，那一轮是几个项目一起取不到触发的，本项目 {share}"
+                      if breaker.get("cross") else f"，那一轮 {share}")
         line = (f"上述时段有 {rounds} 轮巡检熔断（最近一次 {_stamp(breaker['last_ms'])}{sample}）："
                 f"机器按上游故障处理，那一轮没写失效、也没写爆贴升档，{recheck_hours:g} 小时后"
                 "自动复查，复查还取不到的才进「链接失效」")
@@ -961,7 +966,8 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
     """展示与复制层：优先交代可确认的数字，不把缺失留痕写成零工作量。
 
     close_flags：PeriodCloses 记的失效、爆贴、置顶掉了的基准，{"start": 本期开始那次
-    结算的, "end": 本期截止那次结算的}（见 _flag_lines）。recheck_hours：熔断之后多久
+    结算的, "end": 本期截止那次结算的, "start_settling" / "end_settling": 那一次还在记}
+    （见 _flag_lines）。recheck_hours：熔断之后多久
     自动复查（Safety.breaker_recheck_hours），熔断那一句要说。"""
     shown = dict(report)
     window = report["window"]
@@ -996,7 +1002,8 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
         shown["unavailable_reason"] = ("所选周期没有可追溯的巡检记录，不能据此认定没有扫描或负面。"
                                          if not live else "巡检记录和现有表数据暂未就绪，请稍后再试。")
         return shown
-    lines = [f"{shown['label']}｜{period}（北京时间）"]
+    # 正文里有失效、风控的条数（见 _flag_lines），抬头就注明内部，和转交执行的名单一样。
+    lines = [f"{shown['label']}｜{period}（北京时间，内部，勿外发）"]
     if mode == "snapshot":
         checked = snapshot.get("window_checked_posts")
         monitoring = snapshot.get("monitoring_posts")

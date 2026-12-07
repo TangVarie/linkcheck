@@ -1355,7 +1355,8 @@ class PeriodCloses:
     {at, n: 五个行数, new: 比上一次结算新出现的五个行数或 null, ids: 五份 record_id}}}`。
     new = 这一次的名单减去上一次结算（结算时刻减一天）记下的名单；上一次没记下就是 null，
     日报写「待核实」。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
-    记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。
+    记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。两格也分开写、分开
+    认：一格写成了、另一格飞书报错，下一分钟（还在宽限内）只补没写成的那一格。
     """
 
     GRACE_SECONDS = 3600
@@ -1400,6 +1401,14 @@ class PeriodCloses:
         """这张表在那一次结算时记下的五样（含逐行名单，只在服务端用）；没记过 → None。"""
         return self._read(self._flags, table_id, close_ms)
 
+    def settling(self, close_ms: int, now_ms: int) -> bool:
+        """那一次结算的数可能还没记完：存着的还没读进内存（面板刚起来），或者刚结算、还在
+        宽限内、这一期还没记好。这时候 get / get_flags 的 None 不等于「没记下」。只看内存。"""
+        with self._lock:
+            loaded = self._data is not None and self._flags is not None
+        return not loaded or (self._recorded != close_ms
+                              and 0 <= now_ms - close_ms <= self.GRACE_SECONDS * 1000)
+
     def _read(self, data: Optional[dict], table_id: str, close_ms: int) -> Optional[dict]:
         with self._lock:
             per_table = (data or {}).get(table_id)
@@ -1416,8 +1425,13 @@ class PeriodCloses:
             return False
         if now_ms - close_ms > self.GRACE_SECONDS * 1000:
             return False
-        if any(isinstance(per, dict) and str(close_ms) in per
-               for kept in (data, self._flags or {}) for per in kept.values()):
+        # 两格分开认：合在一起认的话，一格写成了就当记过，另一格这一期就永远缺着。
+        def kept(cell: Optional[dict]) -> bool:
+            return any(isinstance(per, dict) and str(close_ms) in per
+                       for per in (cell or {}).values())
+
+        has_closes, has_flags = kept(data), kept(self._flags)
+        if has_closes and has_flags:
             self._recorded = close_ms           # 重启之前已经记过这一期
             return False
         cache.refresh()
@@ -1440,7 +1454,13 @@ class PeriodCloses:
             if item.get("available") and isinstance(ids, dict) and any(
                     v is not None for v in ids.values()):
                 flags[item["table_id"]] = {"at": now_ms, "n": dict(item["flags"]), "ids": ids}
+        if has_closes:
+            records = {}
+        if has_flags:
+            flags = {}
         if not records and not flags:
+            if has_closes or has_flags:
+                self._recorded = close_ms       # 记了一格，另一格这一期没有可记的
             return False
         if records:
             self._save_closes(records, close_ms)
@@ -1630,11 +1650,16 @@ class DailyReports:
                 report["window"]["coverage_complete"] = False
         # 失效、爆贴、置顶掉了的基准（PeriodCloses 记的 metrics.close_flags）：当期预览要
         # 本期开始那次结算的名单，已结算的期要本期截止那次结算记下的数。没接就都是 None。
+        # *_settling：那一次结算刚过、还在记（或面板刚起来还没读进来），没有不等于没记下。
+        now_ms = int(now * 1000)
+
         def flag_closes(table: str) -> dict:
             if self.closes is None:
                 return {"start": None, "end": None}
             return {"start": self.closes.get_flags(table, start_ms),
-                    "end": self.closes.get_flags(table, end_ms)}
+                    "end": self.closes.get_flags(table, end_ms),
+                    "start_settling": self.closes.settling(start_ms, now_ms),
+                    "end_settling": self.closes.settling(end_ms, now_ms)}
 
         recheck = self.projects.settings.safety.breaker_recheck_hours
         reports = [daily_report.present_report(report, snapshots.get(report["table_id"]),
@@ -3429,11 +3454,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             name = (todo.persona or _clip_label(todo.label) or record_id) if todo else record_id
             if todo is None:
                 skipped.append(f"{name} 已不在待办中")
+            elif not handoff_mod.exec_kinds(todo, settings):
+                # 先按服务端这一行看能不能转交：页面把勾着的行全送来（勾选框和排队刷新共用），
+                # 有负面、卡住了的行扫描变了，也不该说「刷新后再转交」，它刷新了也进不了名单。
+                other += 1
             elif (set(reasons) != set(todo.reasons)
                     or (seen is not None and seen != todo.checked_at_ms)):
                 skipped.append(f"{name} 扫描结果已更新，刷新后再转交")
-            elif not handoff_mod.exec_kinds(todo, settings):
-                other += 1
             else:
                 picked.append(todo)
         if len(picked) > handoff_mod.EXEC_MAX_ROWS:

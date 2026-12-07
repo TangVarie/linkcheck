@@ -177,6 +177,15 @@ class TestExecAction(ExecCase):
         self.assertEqual(body["skipped"], ["gone 已不在待办中", "S-01 扫描结果已更新，刷新后再转交"])
         self.assertEqual(set(self.store.value) - {panel.Resolutions.OUTBOX}, {"tblA/r1"})
 
+    def test_a_ticked_row_that_never_qualifies_is_not_told_to_refresh(self):
+        """勾选框和排队刷新共用，页面把勾着的行全送来。有负面的行扫描变了，刷新了也进不了名单，
+        只算进「另有几行」，不写「刷新后再转交」。"""
+        rows = [*self.rows("r1"),
+                {"record_id": "r3", "reasons": ["有负面", "卡住了"], "checked_at_ms": TS - 1}]
+        status, body = self.post(rows)
+        self.assertEqual(status, 200)
+        self.assertEqual((body["records"], body["other"], body["skipped"]), (["r1"], 1, []))
+
     def test_nothing_that_qualifies_writes_nothing(self):
         status, body = self.post(self.rows("r3"))
         self.assertEqual(status, 409)

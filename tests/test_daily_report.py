@@ -397,7 +397,8 @@ class TestBreakerInTheReport(unittest.TestCase):
 
     def test_a_cross_table_trip_says_so(self):
         events = closed(START + HOUR, "x", tripped=True, gone=2, attempted=3, scope="cross")
-        self.assertIn("，按各表合计判的，本项目那一轮 2/3 行取不到）", self.line(events))
+        self.assertIn("，那一轮是几个项目一起取不到触发的，本项目 2/3 行取不到）",
+                      self.line(events))
 
 
 class TestFlagLines(unittest.TestCase):
@@ -446,6 +447,23 @@ class TestFlagLines(unittest.TestCase):
         line = self.present(suspect_rows=2, flags_dead_by_status=True)["text"].split("\n")[1]
         self.assertEqual(line, "此刻已失效（按巡查状态数） 3 条、风控中 1 条"
                                "（另有 2 条第一次没取到，下次检查再定）。")
+
+    def test_the_title_says_internal(self):
+        """正文里有失效、风控的条数：抬头就注明内部，和转交执行的名单一样。"""
+        title = self.present()["text"].split("\n")[0]
+        self.assertTrue(title.endswith("（北京时间，内部，勿外发）"), title)
+
+    def test_a_close_still_being_recorded_is_not_called_missing(self):
+        """16:00 刚过、面板还没记好（或刚起来还没读进来）：不说「没记下」。"""
+        snap = {"available": True, "flags": {"link_dead": 1}, "flag_ids": None}
+        lines, _ = d._flag_lines(snap, True, {"start": None, "start_settling": True})
+        self.assertEqual(lines[-1], "面板还在记上一期结算时的名单，新出现几条稍后再看。")
+        lines, _ = d._flag_lines(snap, True, {"start": None, "start_settling": False})
+        self.assertEqual(lines[-1], "上一期结算时面板没记下名单，新出现几条待核实。")
+        lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": True})
+        self.assertEqual(lines, ["面板还在记这一期结算时的失效、爆贴、置顶掉了的数，稍后再看。"])
+        lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": False})
+        self.assertEqual(lines, ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"])
 
 
 class FakeTable:

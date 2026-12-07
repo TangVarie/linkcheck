@@ -103,6 +103,8 @@ class TestPeriodCloses(unittest.TestCase):
         stored = {"tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "negative": 10, "pending": 0,
                                            "processing": 3, "resolved": 7, "checked": 62}}}
         closes, cache = self.make(5, stored), FakeCache()
+        self.store.data[panel_settings.KEY_CLOSE_FLAGS] = {
+            "tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "n": {}, "new": None}}}
         done, _ = self.tick(closes, cache, [item("tblA", pending=9)])
         self.assertFalse(done)
         self.assertEqual((cache.refreshes, self.store.writes), (0, 0))
@@ -140,6 +142,18 @@ class TestPeriodCloses(unittest.TestCase):
             self.assertIn(str(CLOSE_MS), per, "刚记的这一期不丢")
             self.assertNotIn(str(CLOSE_MS - 5 * DAY_MS), per, "从最早的一期丢起")
         self.assertIsNotNone(closes.get("tbl0", CLOSE_MS))
+
+    def test_settling_until_loaded_and_recorded_or_past_the_grace(self):
+        """日报靠它分「还在记」和「没记下」：面板刚起来没读进来、刚结算还没记好，都不算没记下。"""
+        closes, cache = self.make(1), FakeCache()
+        now = int(self.clock[0] * 1000)
+        self.assertTrue(closes.settling(CLOSE_MS - DAY_MS, now), "还没读进来，哪一期都说不准")
+        closes.load()
+        self.assertTrue(closes.settling(CLOSE_MS, now), "刚结算、这一期还没记")
+        self.assertFalse(closes.settling(CLOSE_MS - DAY_MS, now), "上一期早过了宽限：没有就是没记下")
+        self.assertTrue(self.tick(closes, cache, [item("tblA")])[0])
+        self.assertFalse(closes.settling(CLOSE_MS, now), "记好了")
+        self.assertEqual(self.store.reads, 2, "只在 load 读一次，不为它等飞书")
 
     def test_get_never_reads_feishu(self):
         closes = self.make(1)
@@ -212,6 +226,42 @@ class TestCloseFlags(unittest.TestCase):
         self.assertEqual(per[str(older)]["n"], {"hot": 1}, "更早的只留数")
         self.assertIn("ids", per[str(CLOSE_MS - DAY_MS)])
         self.assertIn("ids", per[str(CLOSE_MS)])
+
+    def test_a_failed_second_write_is_retried_alone_next_minute(self):
+        """负面数那一格写成了、五样那一格飞书报错：不能当这一期记过了。下一分钟只补五样，
+        不然这一期日报写「没记下」，下一期的新出现也跟着待核实。"""
+        closes, cache = self.make(1), FakeCache()
+        update, failures = self.store.update_json, [RuntimeError("飞书限流")]
+
+        def flaky(key, change, default):
+            if key == panel_settings.KEY_CLOSE_FLAGS and failures:
+                raise failures.pop()
+            return update(key, change, default)
+
+        self.store.update_json = flaky
+        with self.assertRaises(RuntimeError):
+            self.tick(closes, cache, [flagged("tblA", {"link_dead": ["r1"]})])
+        self.assertIsNotNone(closes.get("tblA", CLOSE_MS))
+        self.assertIsNone(closes.get_flags("tblA", CLOSE_MS))
+        self.clock[0] += 60
+        again = flagged("tblA", {"link_dead": ["r1"]})
+        again["post_states"]["pending"] = 9
+        self.assertTrue(self.tick(closes, cache, [again])[0])
+        self.assertEqual(closes.get_flags("tblA", CLOSE_MS)["ids"]["link_dead"], ["r1"])
+        self.assertEqual(closes.get("tblA", CLOSE_MS)["pending"], 0, "写成了的那一格不重写")
+        self.assertEqual(self.store.writes, 2)
+        self.clock[0] += 60
+        self.assertFalse(self.tick(closes, cache, [again])[0])
+        self.assertEqual(cache.refreshes, 2, "两格都在了，不再取数")
+
+    def test_one_cell_kept_and_nothing_for_the_other_stops_retrying(self):
+        stored = {"tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "negative": 10, "pending": 0,
+                                           "processing": 3, "resolved": 7, "checked": 62}}}
+        closes, cache = self.make(5, stored), FakeCache()
+        self.assertFalse(self.tick(closes, cache, [item("tblA")])[0], "表里没有五样的列")
+        self.clock[0] += 60
+        self.assertFalse(self.tick(closes, cache, [item("tblA")])[0])
+        self.assertEqual((cache.refreshes, self.store.writes), (1, 0), "看过一次没有可记的就停")
 
     def test_recorded_even_without_the_negative_column(self):
         closes, cache = self.make(1), FakeCache()
@@ -315,6 +365,13 @@ class TestReportTextUsesTheCloseFlags(unittest.TestCase):
         serialized = json.dumps(payload, ensure_ascii=False)
         self.assertNotIn("flag_ids", serialized, "逐行名单只在服务端用")
         self.assertNotIn('"ids"', serialized)
+
+    def test_before_the_closes_are_read_it_says_still_recording(self):
+        """面板刚起来，记下的还没读进内存：不能说上一期结算时没记下。"""
+        self.reports.closes = panel.PeriodCloses(self.reports.projects)
+        text = self.reports.get(self.overview())["reports"][0]["text"]
+        self.assertIn("面板还在记上一期结算时的名单，新出现几条稍后再看。", text)
+        self.assertNotIn("没记下", text)
 
     def test_a_settled_period_uses_the_numbers_kept_at_its_close(self):
         old_start, _ = daily_report.window_for_date("2026-10-27")
