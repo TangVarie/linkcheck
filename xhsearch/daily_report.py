@@ -792,6 +792,28 @@ def _handoff_line(handoff: dict) -> str:
     return "；".join(parts) + "。" if parts else ""
 
 
+def _exec_handoff_line(handed: dict) -> str:
+    """「时段内转交执行 N 篇（链接失效 a、风控中 b），其中 M 篇已验收……」。一篇都没有是空串。
+
+    和转交评论区分开数（收件人、验收的判据都不一样）。自动收起的在括号里单说：链接恢复、
+    摘了标签、取消巡查、换了链接，或者没勾巡查的行过了 24 小时，面板都会自己收起，没人
+    看过。"""
+    def auto(count) -> str:
+        return f"（{count} 篇是不再挂着失效或风控、自动收起的，没人点「已处理」）" if count else ""
+
+    parts = []
+    if handed.get("sent"):
+        split = "、".join(f"{label} {handed[key]}" for key, label in
+                          (("sent_gone", "链接失效"), ("sent_risk", "风控中")) if handed.get(key))
+        parts.append(f"时段内转交执行 {handed['sent']} 篇" + (f"（{split}）" if split else "")
+                     + f"，其中 {handed.get('accepted') or 0} 篇已验收"
+                     + auto(handed.get("accepted_auto")))
+    if handed.get("accepted_earlier"):
+        parts.append(f"此前转交执行、时段内验收 {handed['accepted_earlier']} 篇"
+                     + auto(handed.get("accepted_earlier_auto")))
+    return "；".join(parts) + "。" if parts else ""
+
+
 def _current_negative_line(snapshot: dict) -> str:
     """表里**此刻**仍有负面的帖子及处理进度——和工作台顶上那排「仍有负面的帖子 /
     待处理 / 正在处理 / 已处理」同一个口径、同一组数。
@@ -1029,9 +1051,10 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
     operations = report.get("operations") or {}
     if operations.get("resolved"):
         lines.append(f"时段内完成处理操作 {operations['resolved']} {report.get('operations_unit', '行')}（含存量问题）。")
-    handed = _handoff_line(report.get("handoff") or {})
-    if handed:
-        lines.append(handed)
+    for handed in (_handoff_line(report.get("handoff") or {}),
+                   _exec_handoff_line(report.get("exec_handoff") or {})):
+        if handed:
+            lines.append(handed)
     # 失效、爆贴、置顶掉了和熔断那一句（2026-12-07 会议要的）紧接抬头，原有的几行接在后面。
     flags, shown["flags"] = _flag_lines({**snapshot, "flag_ids": flag_ids}, live, close_flags)
     lines[1:1] = [*flags, _breaker_line(report.get("breaker"), journal_error, recheck_hours)]
@@ -1161,18 +1184,23 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
     # 所以这里要看本期**之前**的扫描（read_window 按需多读回来的那几期），不能只看 scans；
     # 那一期的扫描没读到的，按结清算。帖子和上面一样过一遍别名：复开那次验收的扫描可能
     # 记在链接键下（那一轮短链没展开成），转交和验收已经认到作品 ID 上了。
+    # 转交执行（带 exec_handoff 的「正在处理」，2026-12-07）按（类别, 帖子）分开记，之后的
+    # 状态走同一套；只是不看负面扫描——留痕里失效没有扫描记录（取数成功才记扫描），
+    # 验收那一期结算过就算结清，自动收起也不因为扫到负面复开。
     negative_at: dict[str, list[int]] = defaultdict(list)
     for scan in (e for e in selected if e.get("type") == "scan"):
         if any(isinstance(hit, dict) for hit in scan.get("hits") or []):
             post = str(scan.get("post_key") or f"row:{scan.get('record_id', '')}")
             negative_at[aliases.get(post, post)].append(scan["at"])
 
-    def settled(post: str, done: int, at: int) -> bool:
-        """done 那次验收所在的一期已经结算（at 在那之后），而且到结算都没再扫到负面。"""
+    def settled(kind: str, post: str, done: int, at: int) -> bool:
+        """done 那次验收所在的一期已经结算（at 在那之后），而且到结算都没再扫到负面
+        （转交执行不看负面）。"""
         close = last_close_ms(done) + DAY_MS
-        return at >= close and not any(done < seen < close for seen in negative_at.get(post, ()))
+        return at >= close and (kind == "exec" or not any(
+            done < seen < close for seen in negative_at.get(post, ())))
 
-    handoffs: dict[str, dict] = {}
+    handoffs: dict[tuple[str, str], dict] = {}
     for event in sorted(selected, key=lambda e: (e["at"], event_key(e))):
         if event.get("type") == "status" and event.get("state") in STATES:
             if event.get("post_key"):
@@ -1182,21 +1210,23 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             else:
                 post = f"row:{event.get('record_id') or ''}"
                 legacy_statuses[str(event.get("record_id") or "")] = event
-            handed = handoffs.get(post)
-            if event["state"] == "processing" and event.get("handoff"):
-                handoffs[post] = {"at": event["at"], "done": None, "auto": False}
-            elif handed is None or (handed["done"] is not None
-                                    and settled(post, handed["done"], event["at"])):
-                pass
-            elif event["state"] == "resolved":
-                handed.update(done=event["at"], auto=False)
-            elif event["state"] == "processing":
-                handed.update(done=None, auto=False)
-            elif not event.get("auto"):
-                del handoffs[post]
-            elif handed["done"] is None or any(handed["done"] < seen <= event["at"]
-                                               for seen in negative_at.get(post, ())):
-                handed.update(done=event["at"], auto=True)
+            for kind, field in (("comment", "handoff"), ("exec", "exec_handoff")):
+                handed = handoffs.get((kind, post))
+                if event["state"] == "processing" and event.get(field):
+                    handoffs[(kind, post)] = {"at": event["at"], "done": None, "auto": False,
+                                              "what": event[field]}
+                elif handed is None or (handed["done"] is not None
+                                        and settled(kind, post, handed["done"], event["at"])):
+                    pass
+                elif event["state"] == "resolved":
+                    handed.update(done=event["at"], auto=False)
+                elif event["state"] == "processing":
+                    handed.update(done=None, auto=False)
+                elif not event.get("auto"):
+                    del handoffs[(kind, post)]
+                elif handed["done"] is None or (kind == "comment" and any(
+                        handed["done"] < seen <= event["at"] for seen in negative_at.get(post, ()))):
+                    handed.update(done=event["at"], auto=True)
     post_states = dict.fromkeys(STATES, 0)
     comment_states = dict.fromkeys(STATES, 0)
     state_for = {}
@@ -1210,21 +1240,31 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             state = "pending"
         state_for[post] = state
         post_states[state] += 1
-    # 验收之后本期又扫到负面的不算已验收（和上面「已处理之后又检出就回到待处理」同一条）。
-    accepted = {post: h for post, h in handoffs.items()
-                if h["done"] is not None and latest_negative.get(post, 0) <= h["done"]}
-    earlier = [h for h in accepted.values() if h["at"] < start <= h["done"]]
-    handoff = {
-        # 本期转交出去的帖子（转交后又退回待处理的不算），其中截至截止时已验收的；
-        # accepted_auto = 已验收里这一行不再挂着问题、面板自动收掉的（没有人点已处理）；
-        # accepted_earlier = 此前各期转交、本期才验收的（转交到验收常常跨过 16 点，
-        # 不单列就永远看不到），accepted_earlier_auto = 其中自动收掉的。
-        "sent": sum(h["at"] >= start for h in handoffs.values()),
-        "accepted": sum(h["at"] >= start for h in accepted.values()),
-        "accepted_auto": sum(h["at"] >= start and h["auto"] for h in accepted.values()),
-        "accepted_earlier": len(earlier),
-        "accepted_earlier_auto": sum(h["auto"] for h in earlier),
-    }
+    def handoff_counts(kind: str) -> dict:
+        mine = {post: h for (k, post), h in handoffs.items() if k == kind}
+        # 验收之后本期又扫到负面的不算已验收（和上面「已处理之后又检出就回到待处理」同一条）。
+        # 转交执行不看负面。
+        accepted = {post: h for post, h in mine.items() if h["done"] is not None
+                    and (kind == "exec" or latest_negative.get(post, 0) <= h["done"])}
+        earlier = [h for h in accepted.values() if h["at"] < start <= h["done"]]
+        return {
+            # 本期转交出去的帖子（转交后又退回待处理的不算），其中截至截止时已验收的；
+            # accepted_auto = 已验收里这一行不再挂着问题、面板自动收掉的（没有人点已处理）；
+            # accepted_earlier = 此前各期转交、本期才验收的（转交到验收常常跨过 16 点，
+            # 不单列就永远看不到），accepted_earlier_auto = 其中自动收掉的。
+            "sent": sum(h["at"] >= start for h in mine.values()),
+            "accepted": sum(h["at"] >= start for h in accepted.values()),
+            "accepted_auto": sum(h["at"] >= start and h["auto"] for h in accepted.values()),
+            "accepted_earlier": len(earlier),
+            "accepted_earlier_auto": sum(h["auto"] for h in earlier),
+        }
+
+    handoff = handoff_counts("comment")
+    # 转交执行多拆一层：本期转交的里面链接失效、风控中各几篇（按转交时记的类别）。
+    exec_handoff = handoff_counts("exec")
+    exec_handoff.update({f"sent_{what}": sum(h["at"] >= start and h["what"] == what
+                                             for (k, _), h in handoffs.items() if k == "exec")
+                         for what in ("gone", "risk")})
     hours: Counter[int] = Counter()
     keywords: Counter[str] = Counter()
     for comment in comments.values():
@@ -1283,7 +1323,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
         "comment_count_estimated": estimated, "post_count_estimated": post_estimated,
         "post_states": post_states, "comment_states": comment_states,
         "operations": operations, "operations_unit": operations_unit,
-        "handoff": handoff, "breaker": breaker,
+        "handoff": handoff, "exec_handoff": exec_handoff, "breaker": breaker,
         "peak": peak, "keywords": [{"word": w, "count": n}
                                  for w, n in sorted(keywords.items(), key=lambda p: (-p[1], p[0]))[:12]],
         "competitors": "待人工复核填写", "limitations": limitations,
@@ -1303,7 +1343,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
              f"标为正在处理 {operations['processing']} {operations_unit}、"
              f"退回待处理 {operations['pending']} {operations_unit}"
              f"（同一{operations_unit}可有状态流转，不重复推算存量评论条数）。")
-    body += _handoff_line(handoff)
+    body += _handoff_line(handoff) + _exec_handoff_line(exec_handoff)
     if peak:
         body += f"检出较集中的时段：{_stamp(peak['start_ms'])}—{_stamp(peak['end_ms'])}（{peak['count']} 条）。"
     else:

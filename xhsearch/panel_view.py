@@ -459,6 +459,9 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .todo-panel{padding:20px 24px 24px;background:var(--surface)}
 .queuebar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 20px}
 .queuebar .queue-help{font-size:var(--mi);color:var(--t3)}
+/* 「转交执行」拼出来的名单：排队条下面一块只读文本框 + 复制按钮。 */
+.exec-box{margin:-8px 0 20px}
+.exec-box .daily-text{margin-bottom:8px}
 #queueOut{flex:1;min-width:220px}
 /* 项目切换：一行一个项目（仍是 tablist）。行是铺满的可点区域：直角、悬停只换底色、按下不缩放。
  * 激活 = 主浅调底 + 主色字 + 左缘 2px 主色条，和侧栏同一个说法。 */
@@ -1171,10 +1174,25 @@ _SCRIPT = r"""
     }
     return out;
   }
+  // 同一批勾着、看得见的行本身（「转交执行」要读每一行的原因和最近检查）。
+  function pickedRows(){
+    picks = document.querySelectorAll("#todos .todoPick");
+    return Array.prototype.filter.call(picks, function(x){
+      return x.checked && visible(rowsOf(x)); }).map(rowsOf);
+  }
+  // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里链接失效 / 风控中的（服务端再核一遍）。
+  var btnExec = document.getElementById("btnExec"), execN = document.getElementById("execN");
+  function reasonsOf(tr){ try { return JSON.parse(tr.dataset.reasons || "[]"); } catch (e) { return []; } }
+  function execable(tr){
+    var reasons = reasonsOf(tr);
+    return reasons.indexOf("已失效") >= 0 || reasons.indexOf("风控中") >= 0;
+  }
   function sync(){
-    var n = selected().length;
+    var rows = pickedRows(), n = rows.length, m = rows.filter(execable).length;
     if (pickN) pickN.textContent = n;
     if (btnQ) btnQ.disabled = n === 0;
+    if (execN) execN.textContent = m;
+    if (btnExec) btnExec.disabled = m === 0;
   }
   for (var i = 0; i < picks.length; i++) picks[i].addEventListener("change", sync);
   // 每一页表头一个「全选」，只管自己这一页里没被筛掉的行。
@@ -1258,6 +1276,68 @@ _SCRIPT = r"""
         sync();
       })
       .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
+  });
+
+  // 「转交执行」：勾着的链接失效 / 风控中的行拼成一段名单，这些行一起进入「正在处理」。
+  // 面板不发消息、不花钱；名单在排队条下面，自己复制发给执行的同事。交完把勾清掉，
+  // 免得接着误点「排队刷新」花钱。
+  var EXEC_CHIP = '<span class="chip exec-handoff" title="已转交执行（链接失效 / 风控中），等链接恢复、补发或摘标签后验收">已转交执行</span>';
+  var execBox = document.getElementById("execBox"), execText = document.getElementById("execText");
+  var execCopy = document.getElementById("execCopy");
+  if (btnExec) btnExec.addEventListener("click", function(){
+    var rows = pickedRows();
+    if (!rows.filter(execable).length) return;
+    var table = rows[0].dataset.tbl;
+    if (rows.some(function(tr){ return tr.dataset.tbl !== table; })) {
+      if (qOut) qOut.textContent = "一次只转交一个项目的行。"; return; }
+    btnExec.disabled = true;
+    if (qOut) qOut.textContent = "保存中…";
+    overviewEpoch++; reportEpoch++;
+    fetch("/api/handoff-exec", {method: "POST",
+      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+      body: JSON.stringify({table_id: table, rows: rows.map(function(tr){
+        return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
+                checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
+      .then(function(r){ return r.json().then(function(j){
+        if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+        return j; }); })
+      .then(function(j){
+        overviewEpoch++; reportEpoch++;
+        var at = j.exec_handoff_at_ms || {};
+        (j.records || []).forEach(function(rec){
+          var tr = findTodo(table, rec, false); if (!tr) return;
+          if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
+          updateRowState(tr, "processing");
+          var cell = tr.querySelector("td.reasons");
+          if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+        });
+        if (execText) execText.value = String(j.text || "");
+        if (execBox) execBox.hidden = !(j.text);
+        if (j.work_stats) { workStats = j.work_stats; renderWorkStats(); }
+        persistentWarning = j.warning ? String(j.warning) : "";
+        var repeat = (j.repeat || []).length, records = (j.records || []).length;
+        var msg = "已转交执行 " + records + " 行" + (repeat ? "（其中 " + repeat + " 行之前转交过，没重复记）" : "") +
+          "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
+        if (j.other) msg += "另 " + j.other + " 行不是链接失效 / 风控中，没放进名单。";
+        if (j.skipped && j.skipped.length) msg += "没转交的：" + j.skipped.join("；") + "。";
+        if (qOut) qOut.textContent = persistentWarning || msg;
+        for (var k = 0; k < picks.length; k++) picks[k].checked = false;
+        for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
+        applyWorkFilter(); recount(); sync();
+        refreshWork(); loadReports(); loadTrend(true);
+      })
+      .catch(function(err){
+        if (qOut) qOut.textContent = errText(err); btnExec.disabled = false;
+        if (err.status === 409) refreshWork();
+      });
+  });
+  if (execCopy) execCopy.addEventListener("click", function(){
+    if (!execText || !execText.value) return;
+    function manual(){ execText.focus(); execText.select(); if (qOut) qOut.textContent = "请复制已选中的名单。"; }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { manual(); return; }
+    navigator.clipboard.writeText(execText.value).then(function(){ execCopy.textContent = "已复制";
+      setTimeout(function(){ execCopy.textContent = "复制名单"; }, 1800);
+    }).catch(manual);
   });
 
   // 帖子处理进度是共享状态；保存成功后同步顶部，失败不改变原状态。
@@ -1489,9 +1569,12 @@ _SCRIPT = r"""
       b.setAttribute("aria-pressed", b.classList.contains(on) ? "true" : "false");
     });
     // 转交只跟着「正在处理」：退回待处理或点了已处理，「已转交」标记和拼过的转交单一起收掉。
+    // 「已转交执行」也一样。
     if (state !== "processing") {
       delete tr.dataset.handoff; delete handoffTexts[tr.dataset.tbl + "/" + tr.dataset.rec];
       var handed = tr.querySelector(".chip.handoff"); if (handed) handed.remove();
+      delete tr.dataset.execHandoff;
+      var executed = tr.querySelector(".chip.exec-handoff"); if (executed) executed.remove();
     }
     // 抽屉正开着这一行：点了「已处理」这一行就收进已处理记录了，抽屉跟着关；否则照新状态重画。
     if (tr === drawerRow) { if (state === "resolved") closeDrawer(); else fillDrawer(tr); }
@@ -1687,6 +1770,7 @@ _SCRIPT = r"""
     var diagnostic = t.diagnosis || "", digest = t.digest || "";
     var on = state === "processing" ? "processing" : "pending";
     var handed = state === "processing" && t.handoff_at_ms ? Number(t.handoff_at_ms) : 0;
+    var executed = state === "processing" && t.exec_handoff_at_ms ? Number(t.exec_handoff_at_ms) : 0;
     function segment(cls, label, title){
       return '<button type="button" class="' + cls + '" aria-pressed="' + (cls === on ? "true" : "false") +
         '" title="' + title + '">' + label + '</button>';
@@ -1700,7 +1784,8 @@ _SCRIPT = r"""
       '" data-key="' + attr(t.key) + '"' + (t.archived ? ' data-old="1"' : '') +
       (t.keep_ok ? ' data-keep-ok="1"' : '') +
       (t.kept && t.kept_key ? ' data-keep-key="' + attr(t.kept_key) + '"' : '') +
-      (handed ? ' data-handoff="' + handed + '"' : '') + ' data-work-state="' + attr(state) +
+      (handed ? ' data-handoff="' + handed + '"' : '') +
+      (executed ? ' data-exec-handoff="' + executed + '"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
       '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
       '<td class="which" title="' + attr(t.label || t.record_id) + '"><span class="todo-title">' +
@@ -1710,7 +1795,7 @@ _SCRIPT = r"""
       '</span></div></td>' +
       '<td class="reasons">' + (t.reasons || []).map(reasonChip).join('') +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
-      (handed ? HANDOFF_CHIP : '') + '</td>' +
+      (handed ? HANDOFF_CHIP : '') + (executed ? EXEC_CHIP : '') + '</td>' +
       '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary">' +
       esc(diagnostic.slice(0, 48) || '诊断与评论摘要') + '</span>' +
       '<button type="button" class="link detail" title="在右侧打开这一行的完整信息">详情</button>' +
@@ -1803,6 +1888,8 @@ _SCRIPT = r"""
     if (t.kept && t.kept_key) tr.dataset.keepKey = t.kept_key; else delete tr.dataset.keepKey;
     if (t.handoff_at_ms && t.work_state === "processing") tr.dataset.handoff = String(t.handoff_at_ms);
     else delete tr.dataset.handoff;
+    if (t.exec_handoff_at_ms && t.work_state === "processing") tr.dataset.execHandoff = String(t.exec_handoff_at_ms);
+    else delete tr.dataset.execHandoff;
     updateRowState(tr, t.work_state || "pending");
     var when = tr.querySelector("td.when");
     if (when) when.innerHTML = chinaTime(t.checked_at_ms, true) + (t.queued ? ' <span class="chip">排队中</span>' : '');
@@ -1817,7 +1904,7 @@ _SCRIPT = r"""
       post.innerHTML = postUrl ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(postUrl) + '">查看帖子</a>' : '—';
     if (cells[offset + 1]) cells[offset + 1].innerHTML = (t.reasons || []).map(reasonChip).join('') +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
-      (tr.dataset.handoff ? HANDOFF_CHIP : '');
+      (tr.dataset.handoff ? HANDOFF_CHIP : '') + (tr.dataset.execHandoff ? EXEC_CHIP : '');
     if (cells[offset + 3]) cells[offset + 3].textContent = t.comment_count == null ? "—" : t.comment_count;
     var d = tr.querySelector(".diagnostic-body"), detail = t.diagnosis || "", digest = t.digest || "";
     if (d) { var nextDetail = detail + (digest ? "\n" + digest : ""); if (d.textContent !== nextDetail) d.textContent = nextDetail;
@@ -2184,6 +2271,12 @@ _SCRIPT = r"""
         " · 转交评论区：本期转交 " + (r.handoff.sent || 0) + " 篇，其中已验收 " + (r.handoff.accepted || 0) +
         " 篇（含不再挂着问题、自动收起的 " + (r.handoff.accepted_auto || 0) + " 篇）；此前转交、本期验收 " +
         (r.handoff.accepted_earlier || 0) + " 篇（含自动收起的 " + (r.handoff.accepted_earlier_auto || 0) + " 篇）");
+      var ex = r.exec_handoff;
+      if (ex && (ex.sent || ex.accepted_earlier)) evidence.push(r.label +
+        " · 转交执行：本期转交 " + (ex.sent || 0) + " 篇（链接失效 " + (ex.sent_gone || 0) + "、风控中 " +
+        (ex.sent_risk || 0) + "），其中已验收 " + (ex.accepted || 0) + " 篇（含自动收起的 " +
+        (ex.accepted_auto || 0) + " 篇）；此前转交、本期验收 " + (ex.accepted_earlier || 0) +
+        " 篇（含自动收起的 " + (ex.accepted_earlier_auto || 0) + " 篇）");
       (r.limitations || []).forEach(function(s){ limitations.push(r.label + "：" + s); });
     });
     var ids = {checked:"metricChecked", pending:"metricPending",
@@ -3614,6 +3707,16 @@ def _post_link(url: str) -> str:
 # 转交评论区之后行上的标记。脚本里（HANDOFF_CHIP）是同一段。
 _HANDOFF_CHIP = ("<span class='chip handoff' title='已转交评论区，等对方处理完回来验收'>"
                  "已转交</span>")
+# 转交执行之后行上的标记。脚本里（EXEC_CHIP）是同一段。
+_EXEC_CHIP = ("<span class='chip exec-handoff' title='已转交执行（链接失效 / 风控中），"
+              "等链接恢复、补发或摘标签后验收'>已转交执行</span>")
+# 排队条上的「转交执行」和下面放名单的那一块。只在处理状态存得下的面板上有（同「已处理」）。
+_EXEC_BUTTON = ("<button type=button id=btnExec disabled title='勾着的行里链接失效、风控中的那几行"
+                "拼成一段名单，这些行进入「正在处理」。面板不发消息、不花钱，名单自己复制发给执行的同事'>"
+                "转交执行（<span id=execN>0</span>）</button>")
+_EXEC_BOX = ("<div class=exec-box id=execBox hidden><label class=sr-only for=execText>转交执行的名单</label>"
+             "<textarea id=execText class=daily-text readonly></textarea>"
+             "<button type=button class='sm primary' id=execCopy>复制名单</button></div>")
 
 
 def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
@@ -3646,6 +3749,10 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
     # data-handoff 里（详情抽屉里写「已于……转交」）。和脚本里 rowHtml / upsertTodo 一样。
     handed = getattr(todo, "handoff_at_ms", None) if working else None
     handoff_chip = _HANDOFF_CHIP if handed else ""
+    # 点「转交执行」进来的「正在处理」：同样多一个标记，时刻放在 data-exec-handoff 里。
+    executed = getattr(todo, "exec_handoff_at_ms", None) if working else None
+    if executed:
+        handoff_chip += _EXEC_CHIP
     # 三段切换：当前状态那一段 aria-pressed=true（样式高亮）。主列表里只有待处理 /
     # 正在处理两种行；点「已处理」的行收进下方「已处理记录」。
     def segment(cls: str, label: str, on: bool, title: str) -> str:
@@ -3675,7 +3782,8 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'"
         # 详情抽屉里「继续查这一篇 / 停止继续查」看的（脚本 keepButton）。
         f"{_keep_attrs(todo)}"
-        f"{f' data-handoff={int(handed)}' if handed else ''}>"
+        f"{f' data-handoff={int(handed)}' if handed else ''}"
+        f"{f' data-exec-handoff={int(executed)}' if executed else ''}>"
         f"{pick}"
         f"<td class=which title='{_e(todo.label)}'><span class=todo-title>{_e(_clip(todo.label))}</span>"
         f"<div class=todo-meta><span class=persona>{_e(todo.persona) or '—'}</span>"
@@ -3817,7 +3925,10 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
                 "<div class=two>风控中 / 有负面 / 置顶掉了 / 已失效 / "
                 "刷新失败 / 卡住了 / 需重新整理 —— 一条都没有。</div></div>"
                 "<div class=queuebar id=queueBar hidden><button type=button class=primary id=btnQueue disabled>"
-                "排队刷新（<span id=pickN>0</span>）</button><span id=queueOut class=muted></span></div>"
+                "排队刷新（<span id=pickN>0</span>）</button>"
+                + (_EXEC_BUTTON if resolvable else "") +
+                "<span id=queueOut class=muted></span></div>"
+                + (_EXEC_BOX if resolvable else "") +
                 "<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
                 + _resolved_list(resolved, offset_hours))
     groups: dict = {}
@@ -3876,9 +3987,11 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
     # 「新」标记、筛选、勾选计数都不用知道有几页。
     return (f"""<div class=queuebar id=queueBar>
   <button type=button class=primary id=btnQueue disabled>排队刷新（<span id=pickN>0</span>）</button>
+  {_EXEC_BUTTON if resolvable else ''}
   <span class=queue-help>只处理当前项目已勾选行，后台 cron 五分钟内接手。</span>
   <span id=queueOut class=muted role=status aria-live=polite></span>
 </div>
+{_EXEC_BOX if resolvable else ''}
 <div id=todos><div class=tabs role=tablist aria-label='按项目分开看'>{''.join(tabs)}</div>"""
             f"{''.join(panels)}</div>{_resolved_list(resolved, offset_hours)}")
 

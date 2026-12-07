@@ -94,6 +94,13 @@ class TodoRow:
     working_at_ms: Optional[int] = None
     # 「正在处理」是在面板上点「转交评论区」进来的：转交的时刻（毫秒）。没转交过是 None。
     handoff_at_ms: Optional[int] = None
+    # 同上，「转交执行」（链接失效 / 风控中的行整批转交，见 handoff.exec_list）的时刻。
+    # 两种转交分开记、可以并存。
+    exec_handoff_at_ms: Optional[int] = None
+    # 「转交执行」的名单要写的两样：表里的发布时间（毫秒，没填是 None），和巡检记的
+    # 「连续失败次数」（已失效的行据此写「已连续 N 次取不到」）。
+    publish_ms: Optional[int] = None
+    consecutive_failures: int = 0
     post_key: str = ""
     # 短链已经展开成作品 ID 的行：展开之前按链接文字算的那个帖子键（rows.post_aliases）。
     # 面板记处理状态留痕时带上，日报才认得出展开前后点的是同一篇；展开之前点的处理记录
@@ -808,6 +815,8 @@ def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
         digest=(clean(feishu.read_text(cells.get(f.comment_digest)))
                 if show_digest else ""),
         negative_digest=clean(feishu.read_text(cells.get(f.negative_digest))),
+        publish_ms=row.publish_time_ms,
+        consecutive_failures=row.consecutive_failures or 0,
     )
 
 
@@ -889,6 +898,13 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
         reasons.append(settings.tags.risk)
     if settings.tags.throttled and settings.tags.throttled in tags:
         reasons.append(settings.tags.throttled)
+    # 「链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」（熔断轮也会把已失效改写成
+    # 刷新失败）：帖子没被确认活过来——只有一次成功取数机器才摘这个标签。原因里留着
+    # 「已失效」，和标签说的一致；不留的话，点过「正在处理」「已处理」（含转交执行）的
+    # 记录会被当成问题消掉了划掉，日报多记一次自动收起。
+    if (refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
+            and settings.tags.link_dead and settings.tags.link_dead in tags):
+        reasons.append(runner.STATUS_GONE)
     if refresh_status in (runner.STATUS_GONE, runner.STATUS_FAILED,
                           runner.STATUS_SUSPECT):
         reasons.append(refresh_status)
@@ -1225,7 +1241,8 @@ def apply_resolutions(overview: Overview, resolved: dict,
                 and set(todo.reasons) <= set(entry["reasons"])):
             return replace(todo, work_state="processing",
                            working_at_ms=_int_ms(entry.get("at")),
-                           handoff_at_ms=_int_ms(entry.get("handoff")))
+                           handoff_at_ms=_int_ms(entry.get("handoff")),
+                           exec_handoff_at_ms=_int_ms(entry.get("exec_handoff")))
         if entry is None or not still_resolved(todo, entry, sticky):
             return todo
         hidden.append(replace(todo, resolved_at_ms=_int_ms(entry.get("at")),
