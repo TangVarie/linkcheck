@@ -1918,6 +1918,7 @@ class TestCrossRunBreaker(RunnerTest):
         self.assertTrue(runner.apply_cross_run_breaker([r1, r2], self.settings))
         for report in (r1, r2):
             self.assertTrue(report.breaker_tripped)
+            self.assertEqual(report.breaker_scope, "cross", "日报那一句要说「按各表合计判的」")
             for outcome in report.outcomes:
                 self.assertEqual(outcome.status, runner.STATUS_FAILED)
                 self.assertNotIn(self.settings.fields.traffic_status, outcome.fields)
@@ -1952,6 +1953,8 @@ class TestCrossRunBreaker(RunnerTest):
         self.assertTrue(big.breaker_tripped)
         self.assertTrue(runner.apply_cross_run_breaker([big, small], self.settings))
         self.assertTrue(small.breaker_tripped)
+        self.assertEqual((big.breaker_scope, small.breaker_scope), ("", "cross"),
+                         "自己熔断的表按自己的样本说")
         reason = big.outcomes[0].fields[self.settings.fields.failure_reason]
         self.assertEqual(reason.count("疑似上游故障"), 1)
 

@@ -821,13 +821,132 @@ def _current_negative_line(snapshot: dict) -> str:
             + _state_counts(snapshot.get("post_states") or {}) + "。")
 
 
+FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost")
+
+
+def _counted(items: list[tuple[str, Optional[int]]]) -> str:
+    """「链接失效 3 条、风控中 0 条」。读不到的写「待核实」，不写 0；全读不到合成一句。"""
+    if all(n is None for _, n in items):
+        return "、".join(label for label, _ in items) + "的条数待核实"
+    return "、".join(f"{label} {n} 条" if n is not None else f"{label}待核实"
+                    for label, n in items)
+
+
+def _ids(record: Any) -> Optional[dict]:
+    ids = record.get("ids") if isinstance(record, dict) else None
+    return ids if isinstance(ids, dict) else None
+
+
+def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tuple[list[str], dict]:
+    """链接失效、风控中、爆贴、大爆、置顶掉了各几条，其中几条是上一期结算后新出现的。
+
+    当期预览：数取此刻的表（snapshot_report 的 flags），新出现 = 此刻的名单减去本期开始
+    那次结算（= 上一期结算）记下的名单。已结算的期：数和新出现都取本期截止那次结算
+    记下的（PeriodCloses）。没记下的写待核实，不拿此刻的数冒充那一刻的。"""
+    close_flags = close_flags if isinstance(close_flags, dict) else {}
+    if live:
+        if not snapshot.get("available"):
+            return ["失效、风控、爆贴、置顶掉了的条数待核实（现有表暂未读到）。"], {"at": None}
+        counts = dict.fromkeys(FLAG_KEYS)
+        counts.update(snapshot.get("flags") or {})
+        now_ids, base = snapshot.get("flag_ids") or {}, _ids(close_flags.get("start"))
+        new = None
+        if base is not None:
+            new = {key: (len(set(now_ids[key]) - set(base[key]))
+                         if isinstance(now_ids.get(key), list) and isinstance(base.get(key), list)
+                         else None) for key in FLAG_KEYS}
+        lead, suspect = "此刻", snapshot.get("suspect_rows")
+        dead_by_status = bool(snapshot.get("flags_dead_by_status"))
+    else:
+        record = close_flags.get("end")
+        if not isinstance(record, dict) or not isinstance(record.get("n"), dict):
+            return ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"], {"at": None}
+        counts = dict.fromkeys(FLAG_KEYS)
+        counts.update(record["n"])
+        new = record.get("new") if isinstance(record.get("new"), dict) else None
+        lead, suspect = "结算时", None
+        dead_by_status = bool(snapshot.get("flags_dead_by_status"))
+    counts = {k: v if isinstance(v, int) and not isinstance(v, bool) else None
+              for k, v in counts.items()}
+    if new is not None:
+        new = {k: v if isinstance(v, int) and not isinstance(v, bool) else None
+               for k, v in ((k, new.get(k)) for k in FLAG_KEYS)}
+    dead = "已失效（按巡查状态数）" if dead_by_status else "链接失效"
+
+    def since(pairs: list[tuple[str, str]], first: bool) -> str:
+        """「；上一期结算后新出现失效 2 条、风控 0 条」。这一行的数都读不到就不写。"""
+        if all(counts[key] is None for key, _ in pairs) or new is None:
+            return ""
+        return "；" + ("上一期结算后" if first else "") + "新出现" + _counted(
+            [(label, new[key] if counts[key] is not None else None) for key, label in pairs])
+
+    first = f"{lead}{_counted([(dead, counts['link_dead']), ('风控中', counts['risk'])])}"
+    if suspect:
+        first += f"（另有 {suspect} 条第一次没取到，下次检查再定）"
+    lines = [first + since([("link_dead", "失效"), ("risk", "风控")], True) + "。",
+             _counted([("爆贴", counts["hot"]), ("大爆", counts["super_hot"])])
+             + since([("hot", "爆贴"), ("super_hot", "大爆")], False) + "。"]
+    if counts["pin_lost"] is None:
+        lines.append("置顶掉了的条数待核实。")
+    else:
+        lines.append(f"置顶掉了 {counts['pin_lost']} 条"
+                     + ("" if new is None else "，新出现" + (
+                         f" {new['pin_lost']} 条" if new["pin_lost"] is not None else "的待核实"))
+                     + "。")
+    if new is None and any(v is not None for v in counts.values()):
+        lines.append("上一期结算时面板没记下名单，新出现几条待核实。")
+    return lines, {"at": "now" if live else "close", "counts": counts, "new": new}
+
+
+def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: float) -> str:
+    """上述时段有没有熔断轮（aggregate 的 breaker）。记录不齐就说哪里不齐，不写「没有」。"""
+    if journal_error or not isinstance(breaker, dict):
+        return "巡检记录没读到，有没有熔断待核实。"
+    if not breaker.get("started"):
+        return "这个项目还没有巡检记录，有没有熔断待核实。"
+    if breaker.get("quiet"):
+        return "上述时段没有记到巡检批次，有没有熔断待核实。"
+    rounds, unknown, unclosed = breaker["rounds"], breaker["unknown"], breaker["unclosed"]
+    if rounds:
+        sample = ""
+        if breaker.get("gone") is not None and breaker.get("attempted"):
+            sample = (f"，按各表合计判的，本项目那一轮 {breaker['gone']}/{breaker['attempted']} 行取不到"
+                      if breaker.get("cross") else
+                      f"，那一轮 {breaker['gone']}/{breaker['attempted']} 行取不到")
+        line = (f"上述时段有 {rounds} 轮巡检熔断（最近一次 {_stamp(breaker['last_ms'])}{sample}）："
+                f"机器按上游故障处理，那一轮没写失效、也没写爆贴升档，{recheck_hours:g} 小时后"
+                "自动复查，复查还取不到的才进「链接失效」")
+    elif unknown or unclosed:
+        line = (f"上述时段记下的 {breaker['recorded']} 轮巡检没有熔断"
+                if breaker.get("recorded") else "")
+    else:
+        line = "上述时段没有熔断轮"
+    tails = []
+    if unknown:
+        tails.append(f"{unknown} 轮巡检没记熔断情况（最晚一轮 {_stamp(breaker['unknown_last_ms'])} 开跑）")
+    if unclosed:
+        tails.append(f"{unclosed} 轮没收尾，熔断情况不明")
+    if tails:
+        line += ("；另有 " if line else "上述时段有 ") + "；".join(tails)
+    if breaker.get("since_ms"):
+        line += f"（{_stamp(breaker['since_ms'])} 之前没有巡检记录）"
+    return line + "。"
+
+
 def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
-                   *, journal_error: str = "") -> dict:
-    """展示与复制层：优先交代可确认的数字，不把缺失留痕写成零工作量。"""
+                   *, journal_error: str = "", close_flags: Optional[dict] = None,
+                   recheck_hours: float = 1.0) -> dict:
+    """展示与复制层：优先交代可确认的数字，不把缺失留痕写成零工作量。
+
+    close_flags：PeriodCloses 记的失效、爆贴、置顶掉了的基准，{"start": 本期开始那次
+    结算的, "end": 本期截止那次结算的}（见 _flag_lines）。recheck_hours：熔断之后多久
+    自动复查（Safety.breaker_recheck_hours），熔断那一句要说。"""
     shown = dict(report)
     window = report["window"]
     live = window["start_ms"] <= now_ms < window["end_ms"]
     snapshot = dict(current_snapshot or {"available": False})
+    # 逐行名单只在服务端用：算完「新出现」就拿掉，不进 API 响应。
+    flag_ids = snapshot.pop("flag_ids", None)
     snapshot["window_is_current"] = live
     snapshot["reason"] = snapshot.get("error") or (
         "现有业务表尚未读取完成" if not snapshot.get("available") else "")
@@ -913,6 +1032,9 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
     handed = _handoff_line(report.get("handoff") or {})
     if handed:
         lines.append(handed)
+    # 失效、爆贴、置顶掉了和熔断那一句（2026-12-07 会议要的）紧接抬头，原有的几行接在后面。
+    flags, shown["flags"] = _flag_lines({**snapshot, "flag_ids": flag_ids}, live, close_flags)
+    lines[1:1] = [*flags, _breaker_line(report.get("breaker"), journal_error, recheck_hours)]
     shown["text"] = "\n".join(lines)
     return shown
 
@@ -1122,6 +1244,35 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
         limitations.append(f"本期 {len(unchecked)} 篇帖子至少一次扫描未进行负面词判定。")
     coverage_complete = (started is not None and started <= start and not gaps
                          and not unclosed and not quiet)
+    # 熔断（2026-12-07）：开跑落在本期的那几轮，各自的 run_end 上记着熔断了没有
+    # （cli._journal_report，跨表熔断和写回之后才写，值是定下来的）。开跑时刻按 run_id
+    # 配 run_start，配不上就用 run_end 的时刻。不读 Railway 日志：只留最近几百行，盖不住一期。
+    began_at = {str(e.get("run_id")): e["at"] for e in runs if e["type"] == "run_start"}
+    breaker = {"rounds": 0, "last_ms": None, "gone": None, "attempted": None, "cross": False,
+               "recorded": 0, "unknown": 0, "unknown_last_ms": None,
+               "unclosed": len(unclosed), "quiet": quiet,
+               "since_ms": started if started is not None and started > start else None,
+               "started": started is not None}
+    ended: dict[str, dict] = {}
+    for e in runs:
+        if e["type"] == "run_end":
+            ended.setdefault(str(e.get("run_id")), e)
+    rounds = [(began_at.get(run_id, e["at"]), e) for run_id, e in ended.items()]
+    # 开跑留痕没写成的那几轮只留了一条 gap（不带熔断字段），也算没记。
+    rounds += [(e["at"], e) for e in gaps if e.get("run_id") and str(e["run_id"]) not in ended]
+    for at, e in sorted(rounds, key=lambda pair: pair[0]):
+        if not start <= at < cutoff:
+            continue
+        if e.get("type") != "run_end" or "breaker_tripped" not in e:
+            breaker["unknown"] += 1
+            breaker["unknown_last_ms"] = at
+            continue
+        breaker["recorded"] += 1
+        if e["breaker_tripped"]:
+            breaker.update(rounds=breaker["rounds"] + 1, last_ms=at,
+                           gone=_ms(e.get("breaker_gone")),
+                           attempted=_ms(e.get("breaker_attempted")),
+                           cross=e.get("breaker_scope") == "cross")
     report = {
         "table_id": table_id, "label": label,
         "window": {"start_ms": start, "end_ms": end, "as_of_ms": cutoff,
@@ -1132,7 +1283,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
         "comment_count_estimated": estimated, "post_count_estimated": post_estimated,
         "post_states": post_states, "comment_states": comment_states,
         "operations": operations, "operations_unit": operations_unit,
-        "handoff": handoff,
+        "handoff": handoff, "breaker": breaker,
         "peak": peak, "keywords": [{"word": w, "count": n}
                                  for w, n in sorted(keywords.items(), key=lambda p: (-p[1], p[0]))[:12]],
         "competitors": "待人工复核填写", "limitations": limitations,

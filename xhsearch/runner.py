@@ -167,6 +167,9 @@ class RunReport:
     # 小样本熔断看的是「是不是全都栽在同一个码上」——那是上游漂移，
     # 不是内容真没了。权威死讯（1008 等）不进这张表，见 Outcome.failure_definitive。
     breaker_soft_codes: dict[str, int] = field(default_factory=dict)
+    # 熔断是按哪份样本判的：空 = 这张表自己的；"cross" = 各表合计（apply_cross_run_breaker）。
+    # 巡检留痕的 run_end 带着它，日报那一句才写得出「按各表合计判的」。
+    breaker_scope: str = ""
     points_balance: Optional[int] = None
     # 本轮实际用过的供应商，以及降级次数——写进日志，免得「怎么突然贵/便宜了」查不出来。
     used_providers: dict[str, int] = field(default_factory=dict)
@@ -2107,6 +2110,7 @@ def apply_cross_run_breaker(reports: list[RunReport], settings: Settings) -> boo
             _void_gone_writes(
                 report, settings, gone, total,
                 extra="、且全部栽在同一个非权威错误码上" if uniform else "")
+            report.breaker_scope = "cross"
     return True
 
 

@@ -41,6 +41,7 @@ basic security checks」。用它是为了守住这个项目的零依赖，代�
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import hmac
@@ -467,6 +468,8 @@ def _collect_one(label, table, settings, api_keys, *,
     snap.unmonitored_keys = summary.post_keys_of(unmonitored, settings)
     snap.report_checked_available = f.last_updated in known and f.refresh_status in known
     snap.report_negative_available = f.negative_status in known
+    snap.report_tags_available = f.traffic_status in known
+    snap.report_pin_available = f.pinned_status in known
     snap.adhoc_todos = summary.adhoc_todos(
         label=label, app_token=table.app_token, table_id=table.table_id,
         records=unmonitored, settings=settings, now=now, feishu_base=feishu_base,
@@ -1346,6 +1349,13 @@ class PeriodCloses:
     存在注册表 base「面板设置」的 metrics.closes：`{table_id: {结算时刻毫秒: {at,
     checked, negative, pending, processing, resolved}}}`，留 KEEP_DAYS 天。只有这个
     线程写它；get() 只看内存，出页面的请求从不为它等飞书。
+
+    同一趟读表还记日报正文要的五样（2026-12-07）：链接失效、风控中、爆贴、大爆、置顶掉了
+    （summary.report_flags），存在另一格 metrics.close_flags：`{table_id: {结算时刻毫秒:
+    {at, n: 五个行数, new: 比上一次结算新出现的五个行数或 null, ids: 五份 record_id}}}`。
+    new = 这一次的名单减去上一次结算（结算时刻减一天）记下的名单；上一次没记下就是 null，
+    日报写「待核实」。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
+    记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。
     """
 
     GRACE_SECONDS = 3600
@@ -1364,25 +1374,37 @@ class PeriodCloses:
         self.log = log
         self._lock = threading.Lock()
         self._data: Optional[dict] = None
+        self._flags: Optional[dict] = None
         self._recorded: Optional[int] = None
 
     def load(self) -> dict:
         """把存着的读进内存（只读成一次；读失败照抛，run 记一句、下一分钟再试）。"""
         with self._lock:
-            if self._data is not None:
+            if self._data is not None and self._flags is not None:
                 return self._data
-        raw = self.projects._store().get_json(panel_settings.KEY_CLOSES, {})
+        store = self.projects._store()
+        raw = store.get_json(panel_settings.KEY_CLOSES, {})
+        flags = store.get_json(panel_settings.KEY_CLOSE_FLAGS, {})
         with self._lock:
             if self._data is None:
                 self._data = raw if isinstance(raw, dict) else {}
+            if self._flags is None:
+                self._flags = flags if isinstance(flags, dict) else {}
             return self._data
 
     def get(self, table_id: str, close_ms: int) -> Optional[dict]:
         """这张表在那一次结算时记下的数；没记过 → None。只看内存。"""
+        return self._read(self._data, table_id, close_ms)
+
+    def get_flags(self, table_id: str, close_ms: int) -> Optional[dict]:
+        """这张表在那一次结算时记下的五样（含逐行名单，只在服务端用）；没记过 → None。"""
+        return self._read(self._flags, table_id, close_ms)
+
+    def _read(self, data: Optional[dict], table_id: str, close_ms: int) -> Optional[dict]:
         with self._lock:
-            per_table = (self._data or {}).get(table_id)
+            per_table = (data or {}).get(table_id)
         record = per_table.get(str(close_ms)) if isinstance(per_table, dict) else None
-        return dict(record) if isinstance(record, dict) else None
+        return copy.deepcopy(record) if isinstance(record, dict) else None
 
     def tick(self, cache: "Cache") -> bool:
         """到点了就记一笔。返回这一次有没有记。"""
@@ -1394,7 +1416,8 @@ class PeriodCloses:
             return False
         if now_ms - close_ms > self.GRACE_SECONDS * 1000:
             return False
-        if any(isinstance(per, dict) and str(close_ms) in per for per in data.values()):
+        if any(isinstance(per, dict) and str(close_ms) in per
+               for kept in (data, self._flags or {}) for per in kept.values()):
             self._recorded = close_ms           # 重启之前已经记过这一期
             return False
         cache.refresh()
@@ -1402,7 +1425,7 @@ class PeriodCloses:
         if overview is None or error:
             return False                        # 这一趟没读成，下一分钟再试（还在宽限内的话）
         resolved = self.resolutions.snapshot() if self.resolutions is not None else {}
-        records = {}
+        records, flags = {}, {}
         for item in summary.snapshot_report(overview, resolved, self.projects.settings,
                                             close_ms - self.DAY_MS, close_ms, now_ms):
             states = item.get("post_states") or {}
@@ -1413,8 +1436,22 @@ class PeriodCloses:
                     isinstance(record[k], int) and not isinstance(record[k], bool)
                     for k in ("negative", "pending", "processing", "resolved")):
                 records[item["table_id"]] = record
-        if not records:
+            ids = item.get("flag_ids")
+            if item.get("available") and isinstance(ids, dict) and any(
+                    v is not None for v in ids.values()):
+                flags[item["table_id"]] = {"at": now_ms, "n": dict(item["flags"]), "ids": ids}
+        if not records and not flags:
             return False
+        if records:
+            self._save_closes(records, close_ms)
+        if flags:
+            self._save_flags(flags, close_ms)
+        self._recorded = close_ms
+        self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目）和失效、爆贴、"
+                 f"置顶掉了的数（{len(flags)} 个项目），工作台「比上一期」和日报正文用")
+        return True
+
+    def _save_closes(self, records: dict, close_ms: int) -> None:
         floor = close_ms - self.KEEP_DAYS * self.DAY_MS
 
         def change(current):
@@ -1441,9 +1478,54 @@ class PeriodCloses:
         value = self.projects._store().update_json(panel_settings.KEY_CLOSES, change, {})
         with self._lock:
             self._data = value
-        self._recorded = close_ms
-        self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目），工作台「比上一期」用")
-        return True
+
+    def _save_flags(self, flags: dict, close_ms: int) -> None:
+        """记五样。new 在 change 里按存着的上一次名单算（存着的才是准的）。"""
+        floor = close_ms - self.KEEP_DAYS * self.DAY_MS
+        before = str(close_ms - self.DAY_MS)
+
+        def change(current):
+            merged = {}
+            for table_id, per in (current if isinstance(current, dict) else {}).items():
+                kept = {k: v for k, v in (per if isinstance(per, dict) else {}).items()
+                        if k.isdigit() and int(k) >= floor and isinstance(v, dict)}
+                if kept:
+                    merged[table_id] = kept
+            for table_id, record in flags.items():
+                previous = (merged.get(table_id) or {}).get(before) or {}
+                old_ids = previous.get("ids") if isinstance(previous.get("ids"), dict) else None
+                new = None
+                if old_ids is not None:
+                    new = {key: (len(set(ids) - set(old_ids[key]))
+                                 if isinstance(ids, list) and isinstance(old_ids.get(key), list)
+                                 else None)
+                           for key, ids in record["ids"].items()}
+                merged.setdefault(table_id, {})[str(close_ms)] = {**record, "new": new}
+            # 名单只留最近两次结算（这一次和上一次）：再早的用不上了。
+            for per in merged.values():
+                for k, v in per.items():
+                    if int(k) < int(before):
+                        v.pop("ids", None)
+            # 超了一格：先从最早的一期丢起；只剩这一期还超，就丢名单最长的那个项目的名单，
+            # 它下一期的 new 记 null（日报写待核实）。宁可写待核实，也不报错数。
+            while len(json.dumps(merged, ensure_ascii=False)) > self.MAX_CHARS:
+                oldest = min(int(k) for per in merged.values() for k in per)
+                if oldest < close_ms:
+                    for table_id in list(merged):
+                        merged[table_id].pop(str(oldest), None)
+                        if not merged[table_id]:
+                            del merged[table_id]
+                    continue
+                heavy = [per[str(close_ms)] for per in merged.values()
+                         if per.get(str(close_ms), {}).get("ids")]
+                if not heavy:
+                    break
+                max(heavy, key=lambda r: len(json.dumps(r["ids"], ensure_ascii=False)))["ids"] = None
+            return merged
+
+        value = self.projects._store().update_json(panel_settings.KEY_CLOSE_FLAGS, change, {})
+        with self._lock:
+            self._flags = value
 
     def run(self, cache: "Cache", stop: Optional[threading.Event] = None) -> None:
         """后台线程：每分钟看一眼。任何失败只记一句日志，不能把线程带走。"""
@@ -1546,8 +1628,19 @@ class DailyReports:
             if self.warning:
                 report["limitations"].append(self.warning)
                 report["window"]["coverage_complete"] = False
+        # 失效、爆贴、置顶掉了的基准（PeriodCloses 记的 metrics.close_flags）：当期预览要
+        # 本期开始那次结算的名单，已结算的期要本期截止那次结算记下的数。没接就都是 None。
+        def flag_closes(table: str) -> dict:
+            if self.closes is None:
+                return {"start": None, "end": None}
+            return {"start": self.closes.get_flags(table, start_ms),
+                    "end": self.closes.get_flags(table, end_ms)}
+
+        recheck = self.projects.settings.safety.breaker_recheck_hours
         reports = [daily_report.present_report(report, snapshots.get(report["table_id"]),
-                                               int(now * 1000), journal_error=journal_error)
+                                               int(now * 1000), journal_error=journal_error,
+                                               close_flags=flag_closes(report["table_id"]),
+                                               recheck_hours=recheck)
                    for report in reports]
         if self.closes is not None:
             # 「比上一期」的基准：这一期开始那一刻（= 上一期结算时）记下的数。没记过就是 None。

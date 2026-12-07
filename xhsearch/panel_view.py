@@ -686,6 +686,8 @@ tr.resolvedNote button.link{margin-left:8px}
 .daily-evidence{margin:12px 0;font-size:var(--sm);line-height:1.8;color:var(--t2)}
 .daily-limits{margin:8px 0;padding-left:20px;font-size:var(--mi);color:var(--warning-deep)}
 .daily-message{min-height:20px;margin-top:8px;font-size:var(--mi);color:var(--t3)}
+.daily-attention{margin-top:8px}
+.daily-attention label{display:block;margin-bottom:8px;font-size:var(--sm);font-weight:600;color:var(--t1)}
 .daily-fold{margin-top:16px;padding-top:8px;border-top:1px solid var(--hl)}
 .daily-fold>summary{font-size:var(--sm);color:var(--t2)}
 .daily-fold .daily-extra{margin-top:12px}
@@ -1357,6 +1359,7 @@ _SCRIPT = r"""
   var reportMessage = document.getElementById("reportMessage");
   var reportFeatures = document.getElementById("reportFeatures");
   var reportCompetitors = document.getElementById("reportCompetitors");
+  var reportAttention = document.getElementById("reportAttention");
   var reportCache = {}, currentReports = [], reportEpoch = 0, reportLoaded = false;
   function dayInShanghai(){ return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
   function chinaTime(ms, withDate){
@@ -1910,6 +1913,12 @@ _SCRIPT = r"""
   }
   function reportKey(){ return (workProject ? workProject.value : "") + "/" + (reportDate ? reportDate.value : ""); }
   function notesKey(){ return "linkcheck.daily-notes." + reportKey(); }
+  // 「注意点（人工）」按汇报日期存，不分项目：它是整段汇报最后那一句，选全部项目也要带上。
+  function attentionKey(){ return "linkcheck.daily-attention." + (reportDate ? reportDate.value : ""); }
+  function saveAttention(){
+    try { localStorage.setItem(attentionKey(), reportAttention.value); }
+    catch (e) { if (reportMessage) reportMessage.textContent = "浏览器未允许本地保存；本次填写仍可复制。"; }
+  }
   // draftState：这一页里每一期（项目/日期）AI 草稿到哪一步了。draftSeq：每一期
   // 最近一次请求的序号，只认最新那次的回应（同一期连点两次，旧的晚到不能盖新的）。
   var draftState = {}, draftSeq = {};
@@ -1932,6 +1941,11 @@ _SCRIPT = r"""
     catch (e) { if (reportMessage) reportMessage.textContent = "浏览器未允许本地保存；本次填写仍可复制。"; }
   }
   function loadNotes(){
+    if (reportAttention) {
+      var attention = "";
+      try { attention = localStorage.getItem(attentionKey()) || ""; } catch (e) {}
+      reportAttention.value = attention;
+    }
     if (!reportFeatures) return;
     var notes = {};
     try { notes = JSON.parse(localStorage.getItem(notesKey()) || "{}"); } catch (e) {}
@@ -2126,6 +2140,8 @@ _SCRIPT = r"""
       if (reportFeatures.value.trim()) text += "\n主要内容特征：" + reportFeatures.value.trim();
       if (reportCompetitors.value.trim()) text += "\n主要出现的疑似竞品：" + reportCompetitors.value.trim();
     }
+    // 注意点单项目、全部项目都接在最后。
+    if (reportAttention && reportAttention.value.trim() && text) text += "\n\n注意点：" + reportAttention.value.trim();
     reportText.value = text;
     var copy = document.getElementById("copyReport"); if (copy) copy.disabled = !reportLoaded || !text;
   }
@@ -2301,6 +2317,7 @@ _SCRIPT = r"""
     [reportFeatures, reportCompetitors].forEach(function(input){ input.addEventListener("input", function(){
       saveNotes(); composeReport();
     }); });
+    if (reportAttention) reportAttention.addEventListener("input", function(){ saveAttention(); composeReport(); });
     ["workDetails", "dailyPanel"].forEach(function(id){
       var fold = document.getElementById(id);
       if (fold) fold.addEventListener("toggle", function(){ if (fold.open) { maybeDraft(); loadTrend(false); } });
@@ -4488,6 +4505,8 @@ def _workbench(projects, *, resolvable: bool, reports=None) -> str:
         <label class=sr-only for=reportText>汇报正文</label>
         <textarea id=reportText class=daily-text readonly placeholder='日报载入后显示在这里，可直接复制。'></textarea>
         <div class=daily-message id=reportMessage role=status aria-live=polite></div>
+        <div class=daily-attention><label for=reportAttention>注意点（人工）</label>
+          <textarea id=reportAttention placeholder='比如哪个内容方向不出爆贴。不自动生成；写了就接在汇报最后，选全部项目也带上。只存在这个浏览器，按汇报日期区分。'></textarea></div>
         <details class=daily-fold id=reportNotes><summary>内容特征与疑似竞品<span class=muted>AI 归纳，可改</span></summary>
           <div class=draft-bar>
             <span class=draft-state id=draftState role=status aria-live=polite>选择单个项目后由 AI 自动归纳。</span>

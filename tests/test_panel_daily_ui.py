@@ -326,6 +326,58 @@ class TestPanelDailyUI(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+class TestAttentionNote(unittest.TestCase):
+    """「注意点（人工）」（2026-12-07 会议要的）：选全部项目、点复制汇报，贴进群的那段话
+    最后要带上它。不自动生成、不调 AI；按汇报日期存在浏览器里，不分项目。"""
+
+    def compose(self, project, attention, features=""):
+        start = panel_view._SCRIPT.index("  function composeReport(){")
+        end = panel_view._SCRIPT.index("  function renderReports(){", start)
+        script = """
+var nodes = {copyReport: {disabled: true}};
+var document = {getElementById: function(id){ return nodes[id] || null; }};
+var reportText = {value: '', placeholder: ''};
+var reportFeatures = {value: FEATURES}, reportCompetitors = {value: ''};
+var reportAttention = {value: ATTENTION}, workProject = {value: PROJECT};
+var reportLoaded = true;
+var currentReports = [{display_mode: 'snapshot', text: '项目甲｜第一段'},
+                      {display_mode: 'snapshot', text: '项目乙｜第二段'}];
+FUNCTION
+composeReport();
+process.stdout.write(JSON.stringify({text: reportText.value, copy: nodes.copyReport.disabled}));
+""".replace("FEATURES", json.dumps(features)).replace("ATTENTION", json.dumps(attention)).replace(
+            "PROJECT", json.dumps(project)).replace("FUNCTION", panel_view._SCRIPT[start:end])
+        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
+                                text=True, check=True)
+        return json.loads(result.stdout)
+
+    def test_all_projects_copy_ends_with_the_note(self):
+        out = self.compose("", "  新方向这周没出爆贴  ")
+        self.assertEqual(out["text"], "项目甲｜第一段\n\n项目乙｜第二段\n\n注意点：新方向这周没出爆贴")
+        self.assertFalse(out["copy"])
+
+    def test_a_single_project_puts_it_after_the_manual_columns(self):
+        out = self.compose("tblA", "盯一下置顶", features="开箱测评")
+        self.assertTrue(out["text"].endswith("\n主要内容特征：开箱测评\n\n注意点：盯一下置顶"))
+
+    def test_an_empty_note_adds_nothing(self):
+        self.assertEqual(self.compose("", "   ")["text"], "项目甲｜第一段\n\n项目乙｜第二段")
+
+    def test_the_box_is_open_and_kept_per_report_date(self):
+        page = TestPanelDailyUI().page()
+        dom = Elements(page)
+        box = dom.by_id("reportAttention")
+        self.assertNotIn("disabled", box, "全部项目也能写")
+        notes = page[page.index("id=reportNotes"):]
+        self.assertNotIn("id=reportAttention", notes, "不收在 AI 那一栏的折叠里")
+        script = panel_view._SCRIPT
+        self.assertIn('return "linkcheck.daily-attention." + (reportDate ? reportDate.value : "");',
+                      script)
+        self.assertIn('reportAttention.addEventListener("input", function(){ saveAttention(); '
+                      'composeReport(); });', script)
+
+
+@unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
 class TestLiveReportNumbers(unittest.TestCase):
     """执行实际数字渲染函数，防止空留痕覆盖业务表已有数字。"""
 

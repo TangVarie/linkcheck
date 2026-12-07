@@ -53,6 +53,11 @@ KEY_EDITOR_CHATS = "share.editor_chats"
 KEY_RESOLVED = "todo.resolved"
 # 每期日报结算时各项目的负面处置数（panel.PeriodCloses 写，工作台「比上一期」读）。
 KEY_CLOSES = "metrics.closes"
+# 每期日报结算时各项目的链接失效、风控中、爆贴、大爆、置顶掉了：几行、比上一次结算
+# 新出现几行，和最近两次结算的逐行名单（panel.PeriodCloses 写，日报正文读）。
+# 不和上面那一格合用：那一格已经按 35 天 × 项目数在丢旧期，名单再塞进去会把
+# 「比上一期」的历史挤短。
+KEY_CLOSE_FLAGS = "metrics.close_flags"
 # 飞书多维表格一个文本单元格最多 100,000 字（帮助中心「多维表格常见上限」）。
 # 超了飞书直接拒写；在本地先拦下，报一句看得懂的话。
 CELL_MAX_CHARS = 100_000

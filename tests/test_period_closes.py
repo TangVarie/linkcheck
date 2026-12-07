@@ -155,6 +155,90 @@ class TestPeriodCloses(unittest.TestCase):
         self.assertIn("boom", self.logs[0])
 
 
+def flagged(table_id, ids=None, *, negative=True):
+    """snapshot_report 的一项，带着链接失效、风控中、爆贴、大爆、置顶掉了的名单。"""
+    ids = {"link_dead": [], "risk": [], "hot": [], "super_hot": [], "pin_lost": [],
+           **(ids or {})}
+    out = item(table_id)
+    if not negative:
+        out["negative_posts"] = None
+    out.update(flag_ids=ids, flags={k: None if v is None else len(v) for k, v in ids.items()})
+    return out
+
+
+class TestCloseFlags(unittest.TestCase):
+    """每期结算时也记五样的数和名单，日报正文「上一期结算后新出现几条」靠它（2026-12-07）。"""
+
+    make = TestPeriodCloses.make
+    tick = TestPeriodCloses.tick
+
+    def saved(self):
+        return self.store.data[panel_settings.KEY_CLOSE_FLAGS]
+
+    def test_counts_and_names_are_kept_and_the_first_close_has_no_new(self):
+        closes, cache = self.make(1), FakeCache()
+        self.assertTrue(self.tick(closes, cache, [flagged("tblA", {"hot": ["r1", "r2"]})])[0])
+        record = closes.get_flags("tblA", CLOSE_MS)
+        self.assertEqual(record["n"]["hot"], 2)
+        self.assertEqual(record["ids"]["hot"], ["r1", "r2"])
+        self.assertIsNone(record["new"], "上一次结算没记下名单：新出现待核实，不当成全是新的")
+        self.assertEqual(self.store.writes, 2, "处置数和五样各一格")
+
+    def test_new_is_this_close_minus_the_previous_close(self):
+        before = {"tblA": {str(CLOSE_MS - DAY_MS): {
+            "at": 1, "n": {}, "new": None,
+            "ids": {"link_dead": ["r1"], "risk": [], "hot": ["r2"], "super_hot": [],
+                    "pin_lost": None}}}}
+        closes, cache = self.make(1), FakeCache()
+        self.store.data[panel_settings.KEY_CLOSE_FLAGS] = before
+        self.tick(closes, cache, [flagged("tblA", {"link_dead": ["r1", "r3", "r4"],
+                                                   "hot": [], "pin_lost": ["r5"]})])
+        new = closes.get_flags("tblA", CLOSE_MS)["new"]
+        self.assertEqual(new["link_dead"], 2, "r3、r4 是新出现的，r1 上一期就在")
+        self.assertEqual(new["hot"], 0, "摘掉了的不算负的")
+        self.assertIsNone(new["pin_lost"], "上一次那一列读不到：这一样待核实")
+
+    def test_names_are_kept_for_the_last_two_closes_only(self):
+        older = CLOSE_MS - 2 * DAY_MS
+        stored = {"tblA": {str(older): {"at": 1, "n": {"hot": 1}, "new": None,
+                                        "ids": {"hot": ["r1"]}},
+                           str(CLOSE_MS - DAY_MS): {"at": 2, "n": {"hot": 1}, "new": None,
+                                                    "ids": {"hot": ["r1"]}}}}
+        closes, cache = self.make(1), FakeCache()
+        self.store.data[panel_settings.KEY_CLOSE_FLAGS] = stored
+        self.tick(closes, cache, [flagged("tblA", {"hot": ["r1"]})])
+        per = self.saved()["tblA"]
+        self.assertNotIn("ids", per[str(older)])
+        self.assertEqual(per[str(older)]["n"], {"hot": 1}, "更早的只留数")
+        self.assertIn("ids", per[str(CLOSE_MS - DAY_MS)])
+        self.assertIn("ids", per[str(CLOSE_MS)])
+
+    def test_recorded_even_without_the_negative_column(self):
+        closes, cache = self.make(1), FakeCache()
+        self.assertTrue(self.tick(closes, cache, [flagged("tblA", negative=False)])[0])
+        self.assertIsNone(closes.get("tblA", CLOSE_MS), "负面数读不到不记")
+        self.assertIsNotNone(closes.get_flags("tblA", CLOSE_MS), "五样分开判，「流量状态」在就记")
+
+    def test_a_full_cell_drops_old_closes_then_the_longest_names(self):
+        stored = {f"tbl{i}": {str(CLOSE_MS - d * DAY_MS): {"at": d, "n": {"hot": d}, "new": None}
+                              for d in range(1, 4)} for i in range(2)}
+        closes, cache = self.make(1), FakeCache()
+        self.store.data[panel_settings.KEY_CLOSE_FLAGS] = stored
+        big = flagged("tbl0", {"hot": [f"rec{n:05d}" for n in range(60)]})
+        with mock.patch.object(panel.PeriodCloses, "MAX_CHARS", 900):
+            self.tick(closes, cache, [big, flagged("tbl1", {"hot": ["r1"]})])
+        saved = self.saved()
+        self.assertLessEqual(len(json.dumps(saved, ensure_ascii=False)), 900)
+        self.assertEqual(sorted(saved["tbl0"]), [str(CLOSE_MS)], "先从最早的期丢起")
+        self.assertIsNone(saved["tbl0"][str(CLOSE_MS)]["ids"], "还超：丢名单最长的那个项目的名单")
+        self.assertEqual(saved["tbl0"][str(CLOSE_MS)]["n"]["hot"], 60, "数还在")
+        self.assertEqual(saved["tbl1"][str(CLOSE_MS)]["ids"]["hot"], ["r1"])
+        # 下一期它的「新出现」只能待核实，不拿空名单当基准报成全是新的。
+        self.clock[0] += DAY_MS / 1000
+        self.tick(closes, cache, [big])
+        self.assertIsNone(closes.get_flags("tbl0", CLOSE_MS + DAY_MS)["new"])
+
+
 class TestReportCarriesTheCloses(unittest.TestCase):
     def test_each_report_gets_the_close_it_started_from(self):
         from tests.test_panel_workflow import NOW, overview, todo
@@ -187,6 +271,68 @@ class TestReportCarriesTheCloses(unittest.TestCase):
         self.assertTrue(settled["closes"]["latest"])
         older = reports.get(overview(todo()), date="2026-11-09")["reports"][0]
         self.assertFalse(older["closes"]["latest"])
+
+
+class TestReportTextUsesTheCloseFlags(unittest.TestCase):
+    """日报正文的「上一期结算后新出现几条」：当期拿此刻的名单减本期开始那次结算的名单，
+    已结算的期用本期截止那次结算记下的数。逐行名单不进 API 响应。"""
+
+    def setUp(self):
+        from tests.test_panel_workflow import NOW
+        self.now = NOW
+        self.start, self.end = daily_report.window_for_date(NOW.date())
+        projects = mock.Mock()
+        projects.settings = Settings()
+        projects._store.return_value = FakeStore({panel_settings.KEY_CLOSE_FLAGS: {"tblA": {
+            str(self.start): {"at": self.start, "n": {"link_dead": 1, "risk": 0, "hot": 1,
+                                                      "super_hot": 0, "pin_lost": 0},
+                              "new": {"link_dead": 1, "risk": 0, "hot": 0, "super_hot": 0,
+                                      "pin_lost": 0},
+                              "ids": {"link_dead": ["gone"], "risk": [], "hot": ["r1"],
+                                      "super_hot": [], "pin_lost": []}}}}})
+        self.journal = mock.Mock(read_window=lambda *a: [])
+        self.reports = panel.DailyReports(projects, journal=self.journal,
+                                          wall=lambda: NOW.timestamp())
+        self.reports.closes = panel.PeriodCloses(projects)
+        self.reports.closes.load()
+
+    def overview(self):
+        from xhsearch import summary
+        rows = [summary.ReportRow(record_id=r, post_key=f"xhs:{r}", last_checked_ms=None,
+                                  successfully_checked=False, negative_found=False,
+                                  negative_digest_count=0, negative_count_lower_bound=False,
+                                  tags=list(tags))
+                for r, tags in (("r1", ["爆贴"]), ("r2", ["爆贴"]), ("r3", ["大爆"]))]
+        return summary.Overview(projects=[summary.ProjectSnapshot(
+            label="项目甲", app_token="baseA", table_id="tblA", report_rows=rows)])
+
+    def test_the_live_period_counts_what_appeared_since_the_last_close(self):
+        payload = self.reports.get(self.overview())
+        text = payload["reports"][0]["text"].split("\n")
+        self.assertEqual(text[1], "此刻链接失效 0 条、风控中 0 条；上一期结算后新出现失效 0 条、风控 0 条。")
+        self.assertEqual(text[2], "爆贴 2 条、大爆 1 条；新出现爆贴 1 条、大爆 1 条。")
+        self.assertEqual(text[3], "置顶掉了 0 条，新出现 0 条。")
+        serialized = json.dumps(payload, ensure_ascii=False)
+        self.assertNotIn("flag_ids", serialized, "逐行名单只在服务端用")
+        self.assertNotIn('"ids"', serialized)
+
+    def test_a_settled_period_uses_the_numbers_kept_at_its_close(self):
+        old_start, _ = daily_report.window_for_date("2026-10-27")
+        self.journal.read_window = lambda *a: [
+            {"type": "coverage", "at": old_start - 3 * DAY_MS, "table_id": "tblA"},
+            *({"type": "scan", "at": at, "table_id": "tblA", "record_id": "r1",
+               "post_key": "xhs:r1", "negative_checked": True, "hits": []}
+              for at in (old_start + 1000, old_start - DAY_MS + 1000))]
+        shown = self.reports.get(self.overview(), date="2026-10-27")["reports"][0]
+        self.assertEqual(shown["display_mode"], "journal")
+        lines = shown["text"].split("\n")
+        self.assertEqual(lines[1], "结算时链接失效 1 条、风控中 0 条；上一期结算后新出现失效 1 条、风控 0 条。")
+        self.assertEqual(lines[2], "爆贴 1 条、大爆 0 条；新出现爆贴 0 条、大爆 0 条。",
+                         "不拿此刻的 2 条爆贴冒充结算时的数")
+        older = self.reports.get(self.overview(), date="2026-10-26")["reports"][0]
+        self.assertEqual(older["display_mode"], "journal")
+        self.assertEqual(older["text"].split("\n")[1],
+                         "这一期结算时面板没记下失效、爆贴、置顶掉了的数。")
 
 
 @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
