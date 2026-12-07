@@ -273,6 +273,9 @@ class KeptRow:
     negative: bool = False
     # 因为在名单上、接下来 30 天多花的钱（rows.forecast 在名单上减不在名单上）。
     extra_yuan_30d: float = 0.0
+    # 名单上那一条还只记着链接摘要（加的时候短链没展开），这一行的「作品ID」已经展开出来了：
+    # 那个作品 ID 的键。面板读完表把它并进名单（panel.Keeping.reconcile）。别的情况是空串。
+    learned_key: str = ""
 
 
 @dataclass
@@ -289,6 +292,8 @@ class KeptPost:
     # 同一张表里的几行跟着一起刷（runner 的同篇顺带），只付一次钱，取最贵的那一行；
     # 不同的表各查各的（到期时刻对不上，碰巧同一轮到期才省一次），按表相加。
     extra_yuan_30d: float = 0.0
+    # 要并进名单的作品 ID 键（KeptRow.learned_key）：几行说的都是同一个才填，说法不一就空着。
+    learned_key: str = ""
 
 
 # 「哪一条」优先去这些列里找。第一个命中的就用，所以顺序 = 优先级。
@@ -706,6 +711,14 @@ def _kept_row(row: rows_mod.Row, cells: dict, settings: Settings, book: Any, *,
               label_column: str, clean, api_keys: Optional[dict]) -> KeptRow:
     """名单上的帖子在这张表里的一行：此刻在不在查、多久查一次、多花多少。"""
     entry = book.match(rows_mod.post_aliases(row))
+    # 这一行是靠链接摘要对上的（名单上那一条一个作品 ID 都没记），而「作品ID」已经展开了：
+    # 记下这个 ID，面板把它并进名单。名单上已经记着作品 ID 的不动（同一篇只有一个 ID，
+    # 展开出来的不一样就宁可不并），aka 满了的也不动（keep.learn 同一套规矩）。
+    resolved = _post_key(row)
+    learned = (resolved if entry is not None and ":url:" not in resolved
+               and keep_mod.valid_key(resolved) and len(entry.aka) < keep_mod.MAX_AKA
+               and all(":url:" in k for k in entry.keys())
+               and book.match([resolved]) in (None, entry) else "")   # 别的一条已认这个 ID：不并
     if age is None:
         state = KEEP_BLIND
     elif not past_line:
@@ -733,7 +746,7 @@ def _kept_row(row: rows_mod.Row, cells: dict, settings: Settings, book: Any, *,
         next_due_ms=next_due,
         negative=feishu.read_text(cells.get(settings.fields.negative_status))
         == settings.negative_status.found,
-        extra_yuan_30d=max(0.0, extra))
+        extra_yuan_30d=max(0.0, extra), learned_key=learned)
 
 
 def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
@@ -1007,10 +1020,12 @@ def keep_list(projects: list[ProjectSnapshot], kept: Optional[Any]) -> list[Kept
             per_table: dict = {}
             for r in rows:
                 per_table[r.table_id] = max(per_table.get(r.table_id, 0.0), r.extra_yuan_30d)
+            learned = {r.learned_key for r in rows if r.learned_key}
             out.append(KeptPost(
                 key=entry.key, since_ms=entry.at_ms, rows=rows, label=rows[0].label,
                 state=min((r.state for r in rows), key=KEEP_ORDER.index),
-                extra_yuan_30d=sum(per_table.values())))
+                extra_yuan_30d=sum(per_table.values()),
+                learned_key=next(iter(learned)) if len(learned) == 1 else ""))
             continue
         off = [p.label for p in projects if p.unmonitored_keys & entry.keys()]
         out.append(KeptPost(key=entry.key, since_ms=entry.at_ms,

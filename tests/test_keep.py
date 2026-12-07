@@ -12,6 +12,7 @@ A = "xhs:" + "a" * 24
 B = "xhs:" + "b" * 24
 C = "douyin:" + "7" * 19
 URL_A = "xhs:url:" + "0" * 64
+URL_B = "xhs:url:" + "1" * 64
 
 
 def stored(*items):
@@ -165,6 +166,51 @@ class TestAdd(unittest.TestCase):
         many = [f"xhs:url:{i:064d}" for i in range(9)]
         value, _ = keep.add({}, A, many, 1)
         self.assertEqual(len(value[A]["aka"]), keep.MAX_AKA)
+
+
+class TestLearn(unittest.TestCase):
+    """短链加进名单时还没展开，后来展开出来的作品 ID 并进 aka（panel.Keeping.reconcile 用）。"""
+
+    def test_the_resolved_id_is_merged_and_the_date_kept(self):
+        current = stored((URL_A, 100, []))
+        value = keep.learn(current, URL_A, A)
+        self.assertEqual(value, {URL_A: {"at": 100, "aka": [A]}})
+        self.assertEqual(current, stored((URL_A, 100, [])), "纯函数：不改传进来的那份")
+        self.assertEqual(keep.parse_value(value).match([A]).key, URL_A)
+        self.assertEqual(keep.parse_value(value).dropped, 0)
+
+    def test_existing_aliases_are_kept_when_the_id_is_added(self):
+        value = keep.learn(stored((URL_A, 100, [URL_B])), URL_A, A)
+        self.assertEqual(value, {URL_A: {"at": 100, "aka": [URL_B, A]}})
+
+    def test_an_id_another_entry_already_has_is_not_merged(self):
+        """同一篇点了两次（一条只有短链摘要、一条按 ID）：不把 ID 并进前一条，免得后一条在面板上显示找不到。"""
+        self.assertIsNone(keep.learn(stored((URL_A, 100, []), (A, 200, [])), URL_A, A))
+        self.assertIsNone(keep.learn(stored((URL_A, 100, []), (URL_B, 200, [A])), URL_A, A))
+
+    def test_nothing_to_write_is_none(self):
+        merged = stored((URL_A, 100, [A]))
+        self.assertIsNone(keep.learn(merged, URL_A, A), "已经记着")
+        self.assertIsNone(keep.learn(merged, A, URL_A), "名单上没有这个键的一条")
+        self.assertIsNone(keep.learn(stored((A, 1, [])), A, A))
+        self.assertIsNone(keep.learn({}, URL_A, A))
+        self.assertIsNone(keep.learn(None, URL_A, A))
+        self.assertIsNone(keep.learn(stored((URL_A, 1, [])), URL_A, "row:recX"))
+
+    def test_a_foreign_id_or_platform_is_never_merged(self):
+        has_id = stored((URL_A, 100, [B]))
+        self.assertIsNone(keep.learn(has_id, URL_A, A), "已经记着别的作品 ID")
+        self.assertIsNone(keep.learn(stored((URL_A, 100, [])), URL_A, C), "别的平台")
+
+    def test_full_aka_is_left_alone(self):
+        full = stored((URL_A, 100, [f"xhs:url:{i:064d}" for i in range(1, keep.MAX_AKA + 1)]))
+        self.assertIsNone(keep.learn(full, URL_A, A))
+
+    def test_other_entries_are_kept_and_bad_ones_cleaned(self):
+        current = stored((URL_A, 100, []), (B, 5, []))
+        current["row:recX"] = {"at": 1, "aka": []}
+        value = keep.learn(current, URL_A, A)
+        self.assertEqual(value, {URL_A: {"at": 100, "aka": [A]}, B: {"at": 5, "aka": []}})
 
 
 class TestRemove(unittest.TestCase):

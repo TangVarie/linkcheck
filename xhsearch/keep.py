@@ -17,6 +17,7 @@
 * `aka` 是同一篇的别的认法（rows.post_aliases）：短链展开成作品 ID 之前和之后各是一个键。
   所以一条里的键（键 + aka）只能是一个平台、最多一个作品 ID（链接摘要可以有几个：同一篇
   登记成几条不同的短链）；手改成一条装好几篇的，这一条整条不认——不然 20 条能装下 100 篇。
+  短链加进来时还没展开的，巡检后来记进「作品ID」，面板读完表把那个 ID 并进 aka（learn）。
 * `at` 是哪天点的。面板口令是共用的，记不了是谁。
 
 面板写（panel.Keeping，读-改-写在锁里，上限在锁里查）；cron 每轮 sweep / estimate 开跑时读一次，
@@ -193,6 +194,26 @@ def add(current: Any, key: str, aka: Iterable[str], now_ms: int) -> tuple[dict, 
         raise Full(len(clean))
     clean[key] = {"at": int(now_ms), "aka": others[:MAX_AKA]}
     return clean, False
+
+
+def learn(current: Any, key: str, more: str) -> Optional[dict]:
+    """名单上已有的一篇（键是 key）多记一个认法。**纯函数**。→ 要写回去的新值；
+    用不着写（没有这一篇、已经记着、和它不是同一篇、aka 已满 MAX_AKA、别的一条已经认这个 ID）→ None。
+
+    给面板用（panel.Keeping.reconcile）：短链加进名单时还没展开，名单上只有链接摘要；
+    巡检后来把它展开、记进「作品ID」，把这个 ID 并进来，换成完整链接、按 ID 重新登记、
+    别的表里按 ID 登记的同一篇才都认得。「哪天点的」不变。同一篇的规矩和 add 一样
+    （_one_post）：已经记着一个作品 ID 的，别的 ID 一律不收。"""
+    clean = _clean(current)
+    item = clean.get(key)
+    if item is None or more == key or more in item["aka"] or len(item["aka"]) >= MAX_AKA:
+        return None
+    if not valid_key(more) or not _one_post([key, *item["aka"], more]):
+        return None
+    if any(more == k or more in v["aka"] for k, v in clean.items() if k != key):
+        return None                     # 别的一条已经认这个 ID（同一篇点了两次）：不并，两条各管各的
+    item["aka"] = [*item["aka"], more]
+    return clean
 
 
 def remove(current: Any, key: str) -> dict:

@@ -1764,6 +1764,45 @@ class Keeping:
         self.log(f"📌 老帖继续查：停了一篇（…{key[-6:]}），名单上 {len(value)} 篇")
         return len(value)
 
+    class _Unchanged(Exception):
+        """锁里重读一遍发现没什么要并了：抛它，update_json 就不写。"""
+
+    def reconcile(self, overview: summary.Overview) -> int:
+        """读完表之后：名单上只记着短链摘要、巡检已经把它展开成作品 ID 的
+        （summary.KeptPost.learned_key），把这个 ID 并进那一条的 aka（keep.learn）。
+        不然那一行换成完整链接、删了按 ID 重新登记、别的表按 ID 登记的同一篇，都对不上名单，
+        悄悄就不查了。返回并了几篇。
+
+        只在有要并的时候才写，一趟写完；锁里按存着的那份再核一遍（期间停掉了、已经并过了的
+        不动，一篇都不用并就不写）。只写「面板设置」这一格；cron 只读。失败照原样抛，
+        由 reconciling 记一句。
+        """
+        if not self.enabled:
+            return 0
+        wanted = {p.key: p.learned_key for p in overview.keep if p.learned_key}
+        if not wanted:
+            return 0
+        done: list = []
+
+        def change(current):
+            value = current
+            for key, more in wanted.items():
+                merged = keep_mod.learn(value, key, more)
+                if merged is not None:
+                    value = merged
+                    done.append(key)
+            if not done:
+                raise Keeping._Unchanged
+            return value
+
+        try:
+            self.projects._store().update_json(keep_mod.KEY, change, {})
+        except Keeping._Unchanged:
+            return 0
+        # 日志只打篇数：链接、作品 ID 不进 Railway 日志。
+        self.log(f"📌 老帖继续查：{len(done)} 篇短链已展开，作品 ID 记进名单")
+        return len(done)
+
 
 class Resolutions:
     """运营在面板上点的「已解决」。**不写业务表**——存在注册表 base 的「面板设置」
@@ -3599,9 +3638,11 @@ def build_trial(config: PanelConfig, projects: Projects,
 
 
 def reconciling(produce: Callable[[], summary.Overview], resolutions: Resolutions,
-                log: Callable[[str], None] = print) -> Callable[[], summary.Overview]:
-    """每次读完表，顺手把「已解决」里已经消掉的问题划掉（Resolutions.reconcile）。
-    这一步失败只记一句日志，不能让面板读不出数。"""
+                log: Callable[[str], None] = print,
+                keeping: Optional[Keeping] = None) -> Callable[[], summary.Overview]:
+    """每次读完表，顺手把「已解决」里已经消掉的问题划掉（Resolutions.reconcile），
+    把「老帖继续查」名单上短链展开出来的作品 ID 记进名单（Keeping.reconcile）。
+    这两步失败都只记一句日志，不能让面板读不出数。"""
     def run() -> summary.Overview:
         overview = produce()
         if resolutions.enabled:
@@ -3609,6 +3650,12 @@ def reconciling(produce: Callable[[], summary.Overview], resolutions: Resolution
                 resolutions.reconcile(overview)
             except Exception as exc:                            # noqa: BLE001
                 log(f"⚠ 收拾「已解决」记录失败（不影响面板，下一轮再试）：{exc}")
+        if keeping is not None and keeping.enabled:
+            try:
+                keeping.reconcile(overview)
+            except Exception as exc:                            # noqa: BLE001
+                log(f"⚠ 「老帖继续查」名单记作品 ID 失败（不影响面板和巡检，下一轮再试）："
+                    f"{type(exc).__name__}: {exc}")
         return overview
     return run
 
@@ -3628,7 +3675,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     report_drafts = (report_ai_mod.ReportDrafts(
         config.deepseek_api_key, reports, timeout=config.deepseek_timeout)
         if reports is not None and config.deepseek_api_key else None)
-    cache = Cache(reconciling(produce, resolutions), config.cache_seconds,
+    keeping = Keeping(projects)
+    cache = Cache(reconciling(produce, resolutions, keeping=keeping), config.cache_seconds,
                   idle_seconds=config.idle_minutes * 60 or None)
     logs = LogFeed(config, config.cache_seconds)
     balances = BalanceFeed(config, config.cache_seconds)
@@ -3639,7 +3687,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),
-                          keeping=Keeping(projects))
+                          keeping=keeping)
     cache.start()
     # 日志和余额也先在后台取一趟：第一个打开面板的人不用等 Railway 和两家余额接口。
     if logs.enabled:

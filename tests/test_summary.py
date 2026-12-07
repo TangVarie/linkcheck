@@ -704,6 +704,67 @@ class TestKeepInSnapshot(unittest.TestCase):
         self.assertEqual(report["kept_posts"], 2, "on 两行是同一篇；wait 不算")
         self.assertEqual((report["archive_days"], report["kept_interval_hours"]), (30, 72))
 
+    SHORT = "http://xhslink.com/a/LeArN1"
+
+    def short_row(self, record_id, note):
+        """表里那一格是短链、巡检已经把它展开成 `note`、记进了「作品ID」的一行。"""
+        from xhsearch import rows
+        f = Settings().fields
+        return self.old(record_id, link=self.SHORT, extra={
+            f.resolved_id: rows.format_resolved_id(note, self.SHORT)})
+
+    def url_book(self, aka=()):
+        import json
+        from xhsearch import keep
+        url_key = next(k for k in rows_of(self.SHORT) if ":url:" in k)
+        return url_key, keep.parse(json.dumps({url_key: {"at": 1, "aka": list(aka)}}))
+
+    def test_a_short_link_entry_learns_the_resolved_id(self):
+        """名单上只记着短链摘要，那一行后来展开成了作品 ID：这个 ID 要并进名单。"""
+        url_key, book = self.url_book()
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=book)
+        [row] = snap.kept
+        self.assertEqual((row.key, row.learned_key), (url_key, "xhs:" + "f" * 24))
+        [post] = summary.keep_list([snap], book)
+        self.assertEqual(post.learned_key, "xhs:" + "f" * 24)
+
+    def test_nothing_to_learn(self):
+        url_key, book = self.url_book()
+        unresolved = snapshot([self.old("recU", link=self.SHORT)], kept=book)
+        self.assertEqual(unresolved.kept[0].learned_key, "", "还没展开")
+        by_id = snapshot([self.old("recA")], kept=self.book(self.KEY))
+        self.assertEqual(by_id.kept[0].learned_key, "", "名单本来就按作品 ID 记")
+        _, merged = self.url_book(aka=["xhs:" + "f" * 24])
+        done = snapshot([self.short_row("recS", "f" * 24)], kept=merged)
+        self.assertEqual(done.kept[0].learned_key, "", "已经并过")
+        _, full = self.url_book(aka=[f"xhs:url:{i:064d}" for i in range(4)])
+        self.assertEqual(snapshot([self.short_row("recS", "f" * 24)], kept=full)
+                         .kept[0].learned_key, "", "aka 满了")
+
+    def test_a_foreign_id_is_never_learned(self):
+        """名单上已经记着一个作品 ID，这一行展开出来的是另一个；或者几行展开出来的不一样：都不并。"""
+        _, has_id = self.url_book(aka=["xhs:" + "b" * 24])
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=has_id)
+        self.assertEqual(snap.kept[0].learned_key, "")
+        self.assertEqual(summary.keep_list([snap], has_id)[0].learned_key, "")
+        _, book = self.url_book()
+        split = snapshot([self.short_row("recS", "f" * 24), self.short_row("recT", "e" * 24)],
+                         kept=book)
+        self.assertEqual(sorted(r.learned_key for r in split.kept),
+                         ["xhs:" + "e" * 24, "xhs:" + "f" * 24])
+        self.assertEqual(summary.keep_list([split], book)[0].learned_key, "", "说法不一")
+
+    def test_an_id_another_entry_holds_is_not_learned(self):
+        """同一篇点了两次：一条只记短链摘要（先点的），一条按作品 ID。不把 ID 并进先点的那条，
+        不然按 ID 那条的行都会被先点的那条认走，面板上显示「找不到了」。"""
+        import json
+        from xhsearch import keep
+        url_key = next(k for k in rows_of(self.SHORT) if ":url:" in k)
+        book = keep.parse(json.dumps({url_key: {"at": 1, "aka": []},
+                                      "xhs:" + "f" * 24: {"at": 2, "aka": []}}))
+        snap = snapshot([self.short_row("recS", "f" * 24)], kept=book)
+        self.assertEqual(snap.kept[0].learned_key, "")
+
 
 def rows_of(link):
     from xhsearch import rows

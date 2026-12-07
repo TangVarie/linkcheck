@@ -355,6 +355,155 @@ class TestWiring(KeepServerTest):
         self.assertIs(keeping.projects, build.call_args.kwargs["projects"])
 
 
+class TestLearnResolvedIds(unittest.TestCase):
+    """Codex 的意见（PR #103）：短链加进名单时还没展开，名单上只有链接摘要；巡检后来把
+    「作品ID」记进表。面板读完表要把这个 ID 并进名单，不然那一行换成完整链接、删了按 ID
+    重新登记、别的表按 ID 登记的同一篇都对不上名单，悄悄就不查了。cron 不写名单；面板只写
+    「面板设置」这一格，不写业务表、不发请求。全是编的数据。"""
+
+    SHORT = "http://xhslink.com/a/LeArN2"
+    NOTE = "f" * 24
+
+    def setUp(self):
+        from xhsearch import rows
+        config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
+                                   registry_target="bascnREG:tblREG")
+        config.app_id, config.app_secret = "cli_x", "s"
+        self.store = MemoryStore()
+        projects = panel.Projects(config, Settings(), log=lambda *a: None)
+        projects._settings_store = self.store
+        self.lines = []
+        self.keeping = panel.Keeping(projects, log=self.lines.append,
+                                     wall=lambda: 1_800_000_000.0)
+        self.url_key = next(k for k in rows.post_aliases(rows.Row(record_id="",
+                                                                  link_cell=self.SHORT))
+                            if ":url:" in k)
+        # 加的时候那一行还没展开：名单上只有链接摘要。
+        self.store.value = {self.url_key: {"at": 123, "aka": []}}
+        f = Settings().fields
+        self.table = BusinessTable(healthy_meta(), [rec("recS", "0", **{
+            f.link: self.SHORT,
+            f.resolved_id: rows.format_resolved_id(self.NOTE, self.SHORT)})],
+            app_token="bascnA", table_id="tblA")
+
+    def collect(self, *tables):
+        return panel.collect(list(tables) or [("项目甲", self.table)], Settings(),
+                             {"tikhub": "k"}, now=NOW, kept=keep.parse_value(self.store.value))
+
+    def test_the_resolved_id_is_merged_into_the_entry(self):
+        self.assertEqual(self.keeping.reconcile(self.collect()), 1)
+        self.assertEqual(self.store.value,
+                         {self.url_key: {"at": 123, "aka": ["xhs:" + self.NOTE]}},
+                         "键和「哪天点的」都不变，只多一个认法")
+        self.assertEqual(self.store.writes, 1)
+        self.assertEqual(self.table.writes, [], "业务表一格都不写")
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn("1 篇", self.lines[0])
+        self.assertNotIn(self.NOTE, self.lines[0], "作品 ID 不进日志")
+
+    def test_afterwards_the_full_link_and_the_id_still_match(self):
+        from xhsearch import rows, runner
+        full = BusinessTable(healthy_meta(), [rec("recS", "f")],       # 换成了完整链接
+                             app_token="bascnA", table_id="tblA")
+        copy_b = BusinessTable(healthy_meta(), [rec("recB", "f")],     # 别的表按 ID 登记的同一篇
+                               app_token="bascnB", table_id="tblB")
+        before = self.collect(("项目甲", full), ("项目乙", copy_b))
+        self.assertEqual([p.state for p in before.keep], [summary.KEEP_MISSING],
+                         "没并之前：换了链接就对不上（Codex 说的那个洞）")
+
+        self.keeping.reconcile(self.collect())
+        after = self.collect(("项目甲", full), ("项目乙", copy_b))
+        [post] = after.keep
+        self.assertEqual(post.key, self.url_key)
+        self.assertEqual(post.state, summary.KEEP_ON)
+        self.assertEqual(sorted(r.record_id for r in post.rows), ["recB", "recS"])
+        bare = runner.row_from_record({"record_id": "recN",
+                                       "fields": {Settings().fields.link: self.NOTE}}, Settings())
+        rows.mark_kept(bare, keep.parse_value(self.store.value))
+        self.assertTrue(bare.keep_watching, "删了按作品 ID 重新登记也认得")
+        unresolved = runner.row_from_record({"record_id": "recU",
+                                             "fields": {Settings().fields.link: self.SHORT}},
+                                            Settings())
+        rows.mark_kept(unresolved, keep.parse_value(self.store.value))
+        self.assertTrue(unresolved.keep_watching, "原来那条短链照样认得")
+
+    def test_no_write_when_nothing_is_missing(self):
+        self.keeping.reconcile(self.collect())
+        self.assertEqual(self.store.writes, 1)
+        self.assertEqual(self.keeping.reconcile(self.collect()), 0, "已经并过：幂等")
+        unresolved = BusinessTable(healthy_meta(), [rec("recU", "0", **{
+            Settings().fields.link: self.SHORT})], app_token="bascnA", table_id="tblA")
+        self.store.value = {self.url_key: {"at": 123, "aka": []}}
+        self.assertEqual(self.keeping.reconcile(self.collect(("项目甲", unresolved))), 0,
+                         "还没展开")
+        self.store.value = {"xhs:" + self.NOTE: {"at": 123, "aka": [self.url_key]}}
+        self.assertEqual(self.keeping.reconcile(self.collect()), 0, "名单本来就按作品 ID 记")
+        self.store.value = {}
+        self.assertEqual(self.keeping.reconcile(self.collect()), 0, "空名单")
+        self.assertEqual(self.store.writes, 1)
+
+    def test_stopped_meanwhile_writes_nothing(self):
+        overview = self.collect()
+        self.store.value = {}                       # 取数之后、写之前有人点了「停止」
+        self.assertEqual(self.keeping.reconcile(overview), 0)
+        self.assertEqual((self.store.value, self.store.writes), ({}, 0), "不会把它加回来")
+
+    def test_no_registry_writes_nothing(self):
+        overview = self.collect()
+        self.keeping.projects.config.registry_target = ""
+        self.assertEqual(self.keeping.reconcile(overview), 0)
+        self.assertEqual(self.store.writes, 0)
+
+    def test_a_write_failure_never_breaks_the_refresh(self):
+        overview = self.collect()
+
+        def broken(key, change, default):
+            raise RuntimeError("飞书挂了")
+        self.store.update_json = broken
+        res = mock.Mock(spec=panel.Resolutions)
+        res.enabled = True
+        res.reconcile.side_effect = RuntimeError("也挂了")
+        lines = []
+        run = panel.reconciling(lambda: overview, res, log=lines.append, keeping=self.keeping)
+        self.assertIs(run(), overview)
+        self.assertEqual(len(lines), 2, "各记一句，谁也不拦谁")
+        self.assertIn("「老帖继续查」名单记作品 ID 失败", lines[1])
+        self.assertIn("下一轮再试", lines[1])
+        self.assertEqual(self.store.value, {self.url_key: {"at": 123, "aka": []}})
+
+    def test_a_foreign_id_is_never_merged(self):
+        other = "xhs:" + "b" * 24
+        self.store.value = {self.url_key: {"at": 123, "aka": [other]}}
+        self.assertEqual(self.keeping.reconcile(self.collect()), 0)
+        self.assertEqual(self.store.writes, 0)
+        # 取数时名单上还没有作品 ID，写之前别人把另一个 ID 并进去了：锁里核一遍，也不并。
+        self.store.value = {self.url_key: {"at": 123, "aka": []}}
+        overview = self.collect()
+        self.store.value = {self.url_key: {"at": 123, "aka": [other]}}
+        self.assertEqual(self.keeping.reconcile(overview), 0)
+        self.assertEqual(self.store.value, {self.url_key: {"at": 123, "aka": [other]}})
+        self.assertEqual(self.store.writes, 0)
+
+    def test_serve_reconciles_after_every_collect(self):
+        """serve() 交给 Cache 的取数函数，读完表要走一遍 Keeping.reconcile（交给 build_server
+        的同一个 Keeping）。"""
+        server = mock.Mock()
+        server.serve_forever.side_effect = KeyboardInterrupt
+        cfg = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0)
+        overview = summary.Overview(projects=[])
+        with mock.patch.object(panel, "Cache") as cache, \
+                mock.patch.object(panel, "build_server", return_value=server) as build, \
+                mock.patch.object(panel.Keeping, "enabled", new_callable=mock.PropertyMock,
+                                  return_value=True), \
+                mock.patch.object(panel.Keeping, "reconcile", autospec=True,
+                                  return_value=0) as reconcile, \
+                mock.patch("builtins.print"):
+            panel.serve(cfg, lambda: overview, Settings())
+            produce = cache.call_args.args[0]
+            self.assertIs(produce(), overview)
+        reconcile.assert_called_once_with(build.call_args.kwargs["keeping"], overview)
+
+
 class TestJson(unittest.TestCase):
     def test_todo_and_project_json_carry_the_mark(self):
         settings = Settings()
