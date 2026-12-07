@@ -298,6 +298,11 @@ def schema_problems(settings: Settings, meta: dict) -> list[str]:
             f"标准业务列缺了：{'、'.join(business)}。人工列，机器不读不写、巡查不受影响；"
             "表要统一，在面板「项目」里点这张表的「补齐缺的列」就能建上。表里有叫法相近的列"
             "（比如用的是「正文」不是「文案」），补齐时会先问你改名还是另建。")
+    boost = [c.name for c in _boost_missing(meta)]
+    if boost:
+        problems.append(
+            f"投流和封面文案的列缺了：{'、'.join(boost)}。人工列，机器不读不写、巡查不受影响；"
+            "在面板「项目」里点这张表的「补齐缺的列」就能建上。")
     return problems
 
 
@@ -416,6 +421,10 @@ class BusinessColumn:
     formula: str = ""
     # 线上另一套表里的叫法：表里有其中一个就算有这一列（不缺、不建、不问改名）。
     aliases: tuple = ()
+    # 数字列的显示格式（飞书的 formatter）。空 = 默认整数（_CREATE_PROPERTY）。
+    formatter: str = ""
+    # 谁填、填什么（一句话，进 MissingColumn.note）。
+    hint: str = ""
 
     @property
     def deferred(self) -> bool:
@@ -450,6 +459,33 @@ TEMPLATE_ONLY_COLUMNS: tuple = (
 )
 BUSINESS_NAMES = tuple(c.name for c in BUSINESS_COLUMNS)
 
+
+# ---------- 投流记录 + 封面文案：人工列，体检只看在不在 ----------
+#
+# 2026-12-07 负责人定（G-26）：这十列是标准列，每张表都该有。和投流维护三列、
+# 标准业务列一样：新建表带上，缺了体检提醒（巡查不受影响），面板一键能补。
+# 只看在不在，**不看类型和选项**；机器不读不写。
+# 「封面文案」由写作台导出时写（表里有这一列才写），面板只管把列建出来。
+# 不并进 BUSINESS_COLUMNS：那边的「标准」是线上在跑的表本来就有的列（见上），
+# 这十列是新定的，线上的表都还没有。2027 年的新表单可能会改这一组。
+# 列名逐字照负责人定的，不认别的叫法（没有 aliases）。
+COVER_COPY_COLUMN = "封面文案"
+BOOST_COLUMNS: tuple = (
+    BusinessColumn("投流预算", NUMBER, formatter="0.00", hint="项目负责人填"),
+    BusinessColumn("投流人群", TEXT, hint="项目负责人填"),
+    BusinessColumn("投流平台", SINGLE, ("聚光", "App 薯条", "PC 薯条"),
+                   hint="执行投流的同事填"),
+    BusinessColumn("开投时间", DATE, hint="执行投流的同事填"),
+    BusinessColumn("开投时评论", NUMBER, hint="执行投流的同事填：开投那一刻的评论数"),
+    BusinessColumn("投流消耗", NUMBER, formatter="0.00", hint="执行投流的同事填"),
+    BusinessColumn("投流结果", SINGLE, ("跑完了", "没花完就停了", "没投上"),
+                   hint="执行投流的同事填"),
+    BusinessColumn("投流备注", TEXT, hint="执行投流的同事填"),
+    BusinessColumn("做数据方式", MULTI, ("点赞评", "买量"), hint="执行的同事做的当天填"),
+    BusinessColumn(COVER_COPY_COLUMN, TEXT, hint="写作台导出时自动写"),
+)
+BOOST_NAMES = tuple(c.name for c in BOOST_COLUMNS)
+
 # 「下次检查时间」不是巡查列（机器不读不写，飞书自己算），公式在
 # provision.next_check_formula（要按这张表的刷新频率拼）。
 NEXT_CHECK_COLUMN = "下次检查时间"
@@ -475,9 +511,17 @@ def _business_missing(meta) -> list[MissingColumn]:
     return out
 
 
+def _boost_missing(meta) -> list[MissingColumn]:
+    return [MissingColumn(
+                name=c.name, type_code=c.type_code, type_label=type_name(c.type_code),
+                options=list(c.options), formatter=c.formatter,
+                note=f"人工列（{c.hint}），机器不读不写")
+            for c in BOOST_COLUMNS if not c.present_in(meta)]
+
+
 def standard_names(settings: Settings) -> set:
     """标准表里会出现的全部列名：巡查列、搜索列、截图读数、投流维护、业务列
-    （连只在模板里的那几列）、「下次检查时间」和它的老叫法。
+    （连只在模板里的那几列）、投流记录 + 封面文案、「下次检查时间」和它的老叫法。
 
     认「近似列名」时，这些名字**不当候选**：表里有「评论配图」没有「内容配图」，
     不能把「评论配图」当成「内容配图」改名——它自己就是一列标准列。
@@ -486,7 +530,7 @@ def standard_names(settings: Settings) -> set:
     names.update(row[0] for row in search_columns(settings))
     names.update(readout.NAMES)
     names.update(name for name, _hint in MAINTENANCE_COLUMNS)
-    for column in (*BUSINESS_COLUMNS, *TEMPLATE_ONLY_COLUMNS):
+    for column in (*BUSINESS_COLUMNS, *TEMPLATE_ONLY_COLUMNS, *BOOST_COLUMNS):
         names.add(column.name)
         names.update(column.aliases)
     names.update(NEXT_CHECK_ALIASES)
@@ -546,7 +590,9 @@ def _similarity(wanted: str, existing: str) -> int:
         return 90
     if len(a) >= 2 and a in b:
         return 70
-    if len(b) >= 2 and b in a:
+    # 投流那十列是「投流 / 开投 / 封面 + 通用词」：表里一列「备注」「预算」「封面」
+    # 多半是别的东西，不能拿去改名成「投流备注」「投流预算」「封面文案」。
+    if len(b) >= 2 and b in a and wanted not in BOOST_NAMES:
         return 60
     if min(len(a), len(b)) >= 3 and SequenceMatcher(None, a, b).ratio() >= 0.8:
         return 50
@@ -628,7 +674,7 @@ _CREATE_PROPERTY = {
 
 
 def create_field_body(name: str, type_code: int, options=None, *,
-                      formula: str = "") -> dict:
+                      formula: str = "", formatter: str = "") -> dict:
     """一列 → `POST .../fields` 的请求体。
 
     选择类字段（单选 3 / 多选 4）**连选项一起建**：新建的列没有存量数据，
@@ -637,9 +683,13 @@ def create_field_body(name: str, type_code: int, options=None, *,
 
     公式列（20）带上 `formula_expression`。公式按 `[列名]` 引用别的列，被引用
     的列得先存在——所以公式列总是等别的列建完再建（见 provision）。
+
+    `formatter` 只给数字列（2）用，换掉默认的整数格式（金额要两位小数：「0.00」）。
     """
     body: dict = {"field_name": name, "type": type_code}
     prop = dict(_CREATE_PROPERTY.get(type_code) or {})
+    if type_code == 2 and formatter:
+        prop["formatter"] = formatter
     if type_code in (3, 4) and options:
         prop["options"] = [{"name": value} for value in options]
     if type_code == 20 and formula:
@@ -667,6 +717,8 @@ class MissingColumn:
     accepts: tuple = ()
     # 巡查列（机器要读写的）。别的列改名过来顶替它，机器就开始按它读写。
     machine: bool = False
+    # 数字列的显示格式（见 create_field_body）。空 = 默认整数。
+    formatter: str = ""
 
     def body(self, table_id: str = "") -> dict:
         if self.self_link:
@@ -675,7 +727,7 @@ class MissingColumn:
             return {"field_name": self.name, "type": self.type_code,
                     "property": {"table_id": table_id, "multiple": False}}
         return create_field_body(self.name, self.type_code, self.options,
-                                 formula=self.formula)
+                                 formula=self.formula, formatter=self.formatter)
 
     def describe(self) -> str:
         tail = f"（选项：{'、'.join(self.options)}）" if self.options else ""
@@ -803,5 +855,6 @@ def diff(settings: Settings, meta: dict) -> SchemaDiff:
     result.wrong_formulas.extend(wrong_formulas)
     result.missing_columns.extend(_maintenance_missing(meta))
     result.missing_columns.extend(_business_missing(meta))
+    result.missing_columns.extend(_boost_missing(meta))
     result.similar = similar_columns(result.missing_columns, meta, standard_names(settings))
     return result

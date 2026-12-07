@@ -29,6 +29,10 @@ def healthy_meta(settings=None, drop=(), retype=None, drop_options=None):
     for column in schema.BUSINESS_COLUMNS:
         meta[column.name] = {"type": column.type_code, "ui_type": "",
                              "options": list(column.options) if column.type_code in (3, 4) else None}
+    # 投流和封面文案那十列同理（2026-12-07 定，G-26）。
+    for column in schema.BOOST_COLUMNS:
+        meta[column.name] = {"type": column.type_code, "ui_type": "",
+                             "options": list(column.options) if column.type_code in (3, 4) else None}
     for name in drop:
         meta.pop(name, None)
     for name, code in (retype or {}).items():
@@ -134,12 +138,14 @@ class TestDiff(unittest.TestCase):
         d = schema.diff(settings, {})
         self.assertEqual(len(d.missing_columns),
                          len(schema.expected_schema(settings)) + len(readout.COLUMNS)
-                         + len(schema.MAINTENANCE_COLUMNS) + len(schema.BUSINESS_COLUMNS))
+                         + len(schema.MAINTENANCE_COLUMNS) + len(schema.BUSINESS_COLUMNS)
+                         + len(schema.BOOST_COLUMNS))
 
     def test_none_meta_does_not_crash(self):
         self.assertEqual(len(schema.diff(Settings(), None).missing_columns),
                          len(schema.expected_schema(Settings())) + len(readout.COLUMNS)
-                         + len(schema.MAINTENANCE_COLUMNS) + len(schema.BUSINESS_COLUMNS))
+                         + len(schema.MAINTENANCE_COLUMNS) + len(schema.BUSINESS_COLUMNS)
+                         + len(schema.BOOST_COLUMNS))
 
 
 class TestScreenshotColumns(unittest.TestCase):

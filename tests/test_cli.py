@@ -691,7 +691,7 @@ class TestSchemaProblems(unittest.TestCase):
             meta[column.name] = {"type": column.type_code, "ui_type": "", "options": None}
         for name, _hint in schema.MAINTENANCE_COLUMNS:
             meta[name] = {"type": 4, "ui_type": "", "options": []}
-        for column in schema.BUSINESS_COLUMNS:
+        for column in (*schema.BUSINESS_COLUMNS, *schema.BOOST_COLUMNS):
             meta[column.name] = {"type": column.type_code, "ui_type": "",
                                  "options": list(column.options) if column.type_code in (3, 4) else None}
         return meta

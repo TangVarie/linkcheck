@@ -1041,7 +1041,7 @@ class Projects:
             protected=(self.config.label_column,))
 
     def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None):
-        """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、下次检查时间）。
+        """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、投流和封面文案、下次检查时间）。
         只追加，绝不改已有列的类型。表里有叫法相近的列，没在 `decisions` 里选过就
         不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。"""
         table = self._bitable(app_token, table_id)
