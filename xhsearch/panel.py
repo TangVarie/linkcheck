@@ -59,6 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
 from . import board as board_mod
+from . import people as people_mod
 from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as keep_mod,
                negatives, panel_fonts, panel_settings, panel_view, provision, railway, readout,
                registry, report_ai as report_ai_mod, schema, standby as standby_mod,
@@ -91,8 +92,9 @@ STRATEGY_PATH = "/strategy"
 # 唯一写的是「面板设置」里每一列的执行期（POST /api/board/columns，要 CSRF 头）。
 BOARD_PATH = "/board"
 DATA_PATH = "/data"
+PEOPLE_PATH = "/people"
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
-LOGIN_TARGETS = ("/", STRATEGY_PATH, BOARD_PATH, DATA_PATH)
+LOGIN_TARGETS = ("/", STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -2753,6 +2755,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._board_export(path)
+        if path == PEOPLE_PATH:
+            if not self._authed():
+                return self._send_html(200, self.deps.render_login("", next_path=path))
+            return self._send_html(200, self._people_page())
+        if path in ("/api/people", PEOPLE_PATH + ".csv"):
+            if not self._authed():
+                return self._send_json(401, {"error": "未登录"})
+            return self._people_export(path)
         if path == "/api/daily-report":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -3411,6 +3421,35 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再导出"})
         return self._send(200, board_mod.data_csv(found.posts).encode("utf-8"),
                           "text/csv; charset=utf-8", download=f"data-{day}.csv")
+
+    # —— 素人发帖明细（people.py）——
+    def _people_query(self):
+        query, problems = people_mod.parse_query(parse_qs(urlparse(self.path).query))
+        overview, error, fetched_at = self._cached_view()
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        if overview is None:
+            return query, problems, None, error, fetched_at, now_ms
+        found = people_mod.search(overview, self.deps.settings or Settings(), query, now_ms=now_ms)
+        return query, problems, found, error, fetched_at, now_ms
+
+    def _people_page(self) -> str:
+        query, problems, found, error, fetched_at, now_ms = self._people_query()
+        return panel_view.people_page(query=query, problems=problems, found=found, error=error,
+                                      fetched_at=fetched_at, now_ms=now_ms)
+
+    def _people_export(self, path: str):
+        query, problems, found, error, fetched_at, now_ms = self._people_query()
+        if path == "/api/people":
+            return self._send_json(200, {
+                "error": error, "fetched_at": fetched_at, "problems": problems,
+                "query": people_mod.query_params(query),
+                **(people_mod.found_json(found, now_ms) if found is not None else {})})
+        if found is None:
+            return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再导出"})
+        day = datetime.now(board_mod.SHANGHAI).strftime("%Y%m%d")
+        name = "people" if query.view == people_mod.VIEW_PEOPLE else "posts"
+        return self._send(200, people_mod.found_csv(found, now_ms).encode("utf-8"),
+                          "text/csv; charset=utf-8", download=f"{name}-{day}.csv")
 
     def _board_columns_action(self):
         """存流量看板的执行期。**不发任何付费请求**，只写「面板设置」那一格。"""

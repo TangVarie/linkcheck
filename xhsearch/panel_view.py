@@ -15,13 +15,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from . import board as board_mod, keep as keep_mod, panel_fonts, strategy as strategy_mod, summary
+from . import board as board_mod, keep as keep_mod, panel_fonts, people as people_mod, \
+    strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -1041,7 +1043,21 @@ ul.strat-others b{color:var(--t1)}
 .dl-sum b{font-family:var(--f-num);color:var(--t1)}
 .dl td.c-label{min-width:12em;max-width:22em;color:var(--t1)}
 .dl td.c-tags .chip{margin:0 4px 0 0}
+/* 素人发帖（/people）：两种看法用分段切换（链接，不是按钮：切过去是另一个查询串）。 */
+.pp-views{margin:0 0 16px}
+.dl-form>div>input[type=date]{width:100%}
+.seg a{display:inline-flex;align-items:center;height:28px;padding:0 12px;border:1px solid transparent;
+  border-radius:calc(var(--radius-control) - 4px);font-size:var(--sm);font-weight:600;color:var(--t3);
+  text-decoration:none}
+.seg a:hover{color:var(--t1)}
+.seg a[aria-current=page]{background:var(--surface);border-color:var(--border-strong);color:var(--t1)}
+.dl td.c-brands{min-width:14em;max-width:30em;color:var(--t2);line-height:1.6}
+.dl td.c-code{font-family:var(--f-num);white-space:nowrap;color:var(--t1)}
+.dl td .idle{font-family:var(--f-num);font-weight:700;color:var(--t1)}
 @media (max-width:700px){
+  /* 顶栏五个页面的链接在手机上排不下：字小一号，再排不下就横着滑（从左边开始，不把第一个挤出去）。 */
+  .bd-page .top .tools{flex:1 1 auto;min-width:0;justify-content:flex-start;overflow-x:auto;gap:4px}
+  .bd-page .top .tools>a{font-size:var(--mi)}
   .bd-shot{display:block;padding:12px}
   .bd tbody th{min-width:7em;white-space:normal}
   .dl-form{grid-template-columns:minmax(0,1fr)}
@@ -3484,6 +3500,8 @@ _ICON_PATHS = {
               '<path d="M3 9h18"/><path d="M3 15h18"/>'),
     "database": ('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/>'
                  '<path d="M3 12A9 3 0 0 0 21 12"/>'),
+    "users": ('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>'
+              '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
 }
 
 
@@ -5079,9 +5097,10 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 
     # 策略面板是另一页（/strategy，只读），不是这一页里的锚点：不带 data-sec，侧栏高亮不管它。
     strategy = f"<a href='/strategy'>{_icon('pin', 'icon')}<span>策略面板</span></a>"
-    # 流量看板（/board）、数据大库（/data）也是另一页，同上。
+    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）也是另一页，同上。
     strategy += (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
-                 f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>")
+                 f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
+                 f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
     return (f"<nav><div class=grp>运营</div>{links_for(operational)}{strategy}"
             f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
 
@@ -5778,6 +5797,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                "评论数里有我们自己铺的评论")
     top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
            f"<a href='/'>回监控面板</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
+           f"<a href='/people'>素人发帖</a>"
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
@@ -5960,7 +5980,8 @@ _BOARD_SCRIPT = r"""
 })();
 """
 
-_BD_LINKS = (("/", "监控面板"), ("/strategy", "策略面板"), ("/board", "流量看板"), ("/data", "数据大库"))
+_BD_LINKS = (("/", "监控面板"), ("/strategy", "策略面板"), ("/board", "流量看板"), ("/data", "数据大库"),
+             ("/people", "素人发帖"))
 
 
 def _bd_top(here: str, when: str) -> str:
@@ -6308,3 +6329,212 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
     content = f"{header}{notes}{_dl_form(query, found, settings)}{quick}{summary_line}{table}"
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+# ---------- 素人发帖（/people），口径见 people.py ----------
+
+_PP_IDLE = (15, 30)
+
+
+def _pp_link(query: "people_mod.Query", **change) -> str:
+    """当前筛选改几样以后的链接（切看法、点人进明细都用它）。"""
+    params = people_mod.query_params(dataclasses.replace(query, **change))
+    return "/people?" + _urlencode(params)
+
+
+def _pp_views(query: "people_mod.Query") -> str:
+    items = []
+    for view, label in people_mod.VIEWS.items():
+        if view == query.view:
+            items.append(f"<a aria-current=page>{_e(label)}</a>")
+        else:
+            items.append(f"<a href='{_e(_pp_link(query, view=view, who=''))}'>{_e(label)}</a>")
+    return f"<nav class='seg pp-views' aria-label=看法>{''.join(items)}</nav>"
+
+
+def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -> str:
+    collected = found.collected
+    brands = dict(collected.projects)
+    params = people_mod.query_params(query)
+    export = "/people.csv?" + _urlencode(params)
+    hidden = f"<input type=hidden name=view value='{_e(query.view)}'>"
+    if query.who:
+        hidden += f"<input type=hidden name=who value='{_e(query.who)}'>"
+    picks = _dl_picks("t", [t for t, _ in collected.projects], query.tables, brands)
+    search = (f"<div><span class=lbl>素人编号里有</span><input type=search name=q "
+              f"maxlength={people_mod.MAX_TEXT} value='{_e(query.text)}' aria-label=素人编号里有></div>")
+    if query.view == people_mod.VIEW_POSTS:
+        fields = (
+            f"<div class=wide><span class=lbl>品牌（都不勾 = 所有品牌）</span>{picks}</div>"
+            "<div class=two-col><span class=lbl>发帖日期</span><div class=pair>"
+            f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
+            f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
+            f"{search}")
+        unit = "篇"
+    else:
+        fields = (
+            f"<div class=wide><span class=lbl>在这些品牌发过帖的人（都不勾 = 所有人；"
+            f"最近一次发帖仍按所有品牌算）</span>{picks}</div>"
+            "<div><span class=lbl>最近一次发帖在这一天之前（不含这一天）</span>"
+            f"<input type=date name=before value='{_e(query.before)}' aria-label=最近一次发帖早于></div>"
+            "<div><span class=lbl>或者：至少几天没发（填了就不看左边那一格）</span><div class=pair>"
+            f"<input type=number name=idle min=1 max={people_mod.MAX_DAYS} "
+            f"value='{'' if query.idle is None else query.idle}' aria-label=至少几天没发>"
+            "<span>天</span></div></div>"
+            "<div><span class=lbl>至少发过几个品牌</span><div class=pair>"
+            f"<input type=number name=min_brands min=1 max=999 "
+            f"value='{'' if query.min_brands is None else query.min_brands}' aria-label=至少发过几个品牌>"
+            "<span>个</span></div></div>"
+            f"{search}"
+            f"<div><span class=lbl>排序</span>"
+            f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
+        unit = "人"
+    return (
+        f"<form class=dl-form method=get action=/people>{hidden}{fields}"
+        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        f"<a href='/people?view={_e(query.view)}'>清空</a>"
+        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div></form>")
+
+
+def _pp_entry_row(entry: "people_mod.Entry") -> str:
+    record = (f"<a class=act href='{_e(entry.record_url)}' target=_blank rel='noopener noreferrer'>"
+              "表里这一行</a>" if entry.record_url.lower().startswith(("http://", "https://"))
+              else "<span class=muted>—</span>")
+    day = _e(people_mod.slash(entry.day)) or "<span class=muted>算不出</span>"
+    if entry.day is not None and entry.inferred:
+        day += "<span class=muted title='表里没填发布时间，按链接 ID 推的（最早可能）'>（推的）</span>"
+    meta = "" if entry.watched else "<span class=todo-meta>没勾巡查</span>"
+    return (f"<tr><td class=c-code>{_e(entry.code)}</td>"
+            f"<td class='which c-proj'><b>{_e(entry.brand)}</b>{meta}</td>"
+            f"<td class='num nowrap'>{_e(entry.persona)}</td><td class=nowrap>{day}</td>"
+            f"<td class=nowrap>{_e(board_mod.PLATFORMS.get(entry.platform, entry.platform)) or '—'}</td>"
+            f"<td>{_post_cell(entry.post_url)}</td><td class=nowrap>{record}</td></tr>")
+
+
+def _pp_person_row(person: "people_mod.Person", query: "people_mod.Query", today) -> str:
+    idle = person.idle_days(today)
+    idle_text = ("<span class=muted>—</span>" if idle is None
+                 else f"<span class=idle>{idle}</span> 天")
+    brands = "、".join(f"{_e(b)}<span class=muted>（{n}）</span>" for b, n in person.brands)
+    undated = (f"<span class=todo-meta>另有 {person.undated} 篇算不出发帖日期</span>"
+               if person.undated else "")
+    link = _pp_link(query, view=people_mod.VIEW_POSTS, who=person.persona, start="", end="",
+                    before="", idle=None, min_brands=None, text="", sort=people_mod.SORT_LAST,
+                    tables=())
+    return (f"<tr><td class='num nowrap'><a href='{_e(link)}' title='看这个人发过的每一篇'>"
+            f"{_e(person.persona)}</a></td>"
+            f"<td class=nowrap>{_e(people_mod.slash(person.last_day)) or '<span class=muted>—</span>'}"
+            f"</td><td class='right nowrap'>{idle_text}</td>"
+            f"<td class='right nowrap'><span class=num>{person.posts}</span>{undated}</td>"
+            f"<td class='right nowrap'><span class=num>{len(person.brands)}</span></td>"
+            f"<td class=c-brands>{brands}</td>"
+            f"<td class=nowrap>{_e(people_mod.slash(person.first_day)) or '<span class=muted>—</span>'}"
+            "</td></tr>")
+
+
+def people_page(*, query: "people_mod.Query", problems: list, found: Optional["people_mod.Found"],
+                error: str, fetched_at: float, now_ms: Optional[int] = None,
+                offset_hours: float = 8.0) -> str:
+    """/people 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。
+    now_ms 和筛人用的是同一刻（「多少天没发」和导出的 CSV 对得上）。"""
+    if now_ms is None:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fetched_ms = int(fetched_at * 1000) if fetched_at else None
+    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
+    top = _bd_top("/people", "素人发帖 · 只读表，不花钱")
+    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+              "<h1>素人发帖明细</h1><p class=lede>所有品牌的执行单汇成一张，不用一张张开表复制。"
+              "「发帖明细」一篇一行（编号、品牌、素人编号、发帖日期）；「按素人」一人一行，"
+              "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。</p></header>")
+    notes = ""
+    if error:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
+                  "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
+    for problem in problems:
+        notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
+    if found is None:
+        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
+                "<div class=two>读表不花钱。</div></div>")
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
+        return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    collected = found.collected
+    if collected.failed:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>这几个项目这一趟读表失败，不在结果里："
+                  f"{_e('、'.join(collected.failed))}。</span></div>")
+    if collected.no_column:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>这几个项目的表里没有「素人编号」这一列，"
+                  f"不知道是谁发的，不在结果里：{_e('、'.join(collected.no_column))}。</span></div>")
+    today = board_mod.today(now_ms)
+    copy_id = "ppTsv"
+    if found.view == people_mod.VIEW_POSTS:
+        rows_found = found.entries
+        brands = {e.brand for e in rows_found}
+        people_n = len({e.persona for e in rows_found})
+        who = (f"<b>{_e(query.who)}</b> 发的：" if query.who else "")
+        summary_line = (f"<p class=dl-sum>{who}共 <b>{len(rows_found)}</b> 篇，{len(brands)} 个品牌，"
+                        f"{people_n} 个素人。"
+                        + (f"按发帖日期筛时，另有 {found.undated_entries} 篇算不出发帖日期，没算进来。"
+                           if found.undated_entries else "")
+                        + (f"另有 {collected.blank_persona} 篇素人编号空着，不知道是谁发的，没进明细。"
+                           if collected.blank_persona else "")
+                        + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
+                           if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
+        copy_label, copy_hint = "复制四列", "编号、品牌、素人编号、发帖日期，不带表头，粘进飞书表格一格一个值"
+        quick = ("<p class=dl-quick>常用："
+                 f"<a href='/people?view=posts&amp;from={(today - _days(6)).isoformat()}'>最近 7 天发的</a>"
+                 f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
+                 "</p>")
+        if rows_found:
+            head = ("<tr><th>编号</th><th>品牌</th><th>素人编号</th><th>发帖日期</th><th>平台</th>"
+                    "<th>帖子</th><th>飞书</th></tr>")
+            body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
+            table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
+                     f"<tbody>{body}</tbody></table></div>")
+        else:
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
+        count = len(rows_found)
+    else:
+        rows_found = found.people
+        cut = people_mod.cutoff(query, now_ms)
+        summary_line = (f"<p class=dl-sum>共 <b>{len(rows_found)}</b> 人"
+                        + (f"，至少 <b>{query.idle}</b> 天没发" if query.idle else "")
+                        + (f"（最近一次发帖在 <b>{cut.isoformat()}</b> 之前）" if query.idle and cut
+                           else f"，最近一次发帖在 <b>{cut.isoformat()}</b> 之前" if cut else "")
+                        + "。"
+                        + (f"另有 {found.undated_people} 人一篇都算不出发帖日期，没算进来。"
+                           if found.undated_people else "")
+                        + (f"另有 {collected.blank_persona} 篇素人编号空着，不知道是谁发的，没算。"
+                           if collected.blank_persona else "")
+                        + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 人，全部在导出的 CSV 里。"
+                           if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
+        copy_label, copy_hint = "复制名单", "素人编号、最近发帖日期、多少天没发、发帖次数、品牌数、品牌，不带表头"
+        quick = ("<p class=dl-quick>常用："
+                 + "".join(f"<a href='/people?view=people&amp;idle={n}'>{n} 天以上没发</a>" for n in _PP_IDLE)
+                 + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的品牌多的在前</a>"
+                 + "</p>")
+        if rows_found:
+            head = ("<tr><th>素人编号</th><th>最近发帖</th><th class=right>多少天没发</th>"
+                    "<th class=right>发帖次数</th><th class=right>品牌数</th><th>发过的品牌（篇数）</th>"
+                    "<th>最早发帖</th></tr>")
+            body = "".join(_pp_person_row(p, query, today)
+                           for p in rows_found[:people_mod.DISPLAY_LIMIT])
+            table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
+                     f"<tbody>{body}</tbody></table></div>")
+        else:
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。</div>"
+        count = len(rows_found)
+    tools = ""
+    if count:
+        tools = (f"<div class=bd-tools><button type=button class=sm data-copy={copy_id}>{copy_label}</button>"
+                 f"<span class=muted>{_e(copy_hint)}</span></div>"
+                 f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
+                 f"<textarea id={copy_id} class=daily-text readonly hidden>"
+                 f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
+    content = (f"{header}{notes}{_pp_views(query)}{_pp_form(query, found, count)}{quick}"
+               f"{summary_line}{tools}{table}")
+    inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
+    return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+def _days(n: int):
+    return timedelta(days=n)
