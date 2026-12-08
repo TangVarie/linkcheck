@@ -58,6 +58,7 @@ from typing import Any, Callable, Collection, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
+from . import board as board_mod
 from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as keep_mod,
                negatives, panel_fonts, panel_settings, panel_view, provision, railway, readout,
                registry, report_ai as report_ai_mod, schema, standby as standby_mod,
@@ -86,8 +87,12 @@ MIN_SECRET_LENGTH = 32
 MAX_QUEUE_ROWS = 200
 # 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书。
 STRATEGY_PATH = "/strategy"
+# 流量看板（/board）和数据大库（/data），见 board.py。只读业务表：和主页同一道口令、同一份缓存；
+# 唯一写的是「面板设置」里每一列的执行期（POST /api/board/columns，要 CSRF 头）。
+BOARD_PATH = "/board"
+DATA_PATH = "/data"
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
-LOGIN_TARGETS = ("/", STRATEGY_PATH)
+LOGIN_TARGETS = ("/", STRATEGY_PATH, BOARD_PATH, DATA_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -482,8 +487,12 @@ def _collect_one(label, table, settings, api_keys, *,
         records=unmonitored, settings=settings, now=now, feishu_base=feishu_base,
         show_digest=show_digest, scrub=scrub, route=route, label_column=picked,
         max_todos=None)
-    snap.report_rows.extend(summary.build_report_rows(
-        unmonitored, settings, now=now, adhoc=True, label_column=picked, scrub=scrub))
+    # 没勾巡查的行全留一份给流量看板、数据大库（board.py：都算，状态停在最后一次检查）；
+    # 日报照旧只要最近 24 小时临时查过的那几行。只解析一遍。
+    snap.unmonitored_rows = summary.build_report_rows(
+        unmonitored, settings, now=now, adhoc=True, label_column=picked, scrub=scrub,
+        recent_only=False)
+    snap.report_rows.extend(summary.recent_report_rows(snap.unmonitored_rows, now))
     # 截图读数：字段接口看不出「数据整理」上的 AI 捷径挂没挂，只能看数据——
     # 截图传了、这一格却一直空着，就是捷径没在干活。两列都在才判得了；
     # 缺列的情况体检那边已经在报，这里不重复。
@@ -1838,6 +1847,39 @@ class Standby:
         return standby_mod.apply(self.settings.channels, self.keys, self.state().enabled)
 
 
+class BoardColumns:
+    """流量看板每一列（一个项目的一个执行期）的设置：「面板设置」里 board.KEY 那一格。
+
+    读走 SettingsStore 自己的缓存（几分钟；写完立刻失效），读不到不让页面挂掉，
+    按「都没设」摆、把原因说出来。写是整份覆盖，但要带上读到的那一份是哪一刻写的（base）：
+    两个人同时改，后保存的那个会被拦下、让他刷新再改，不会悄悄盖掉前一个人的。
+    """
+
+    def __init__(self, projects: "Projects", *, wall: Callable[[], float] = time.time):
+        self.projects = projects
+        self._wall = wall
+
+    def raw(self) -> tuple[Any, str]:
+        """(那一格的值, 读不到的原因)。**从不抛。**"""
+        if not self.projects.enabled:
+            return {}, self.projects.why_disabled()
+        try:
+            return self.projects._store().get_json(board_mod.KEY, {}), ""
+        except Exception as exc:                                # noqa: BLE001
+            return {}, f"读执行期设置失败：{exc}"
+
+    def save(self, payload: Any, overview: summary.Overview) -> dict:
+        """存。base 对不上抛 board.Conflict，格式不对抛 ValueError，写飞书失败照原样抛。"""
+        if not self.projects.enabled:
+            raise PermissionError(self.projects.why_disabled())
+        now_ms = int(self._wall() * 1000)
+        return self.projects._store().update_json(
+            board_mod.KEY,
+            lambda current: board_mod.save_value(
+                current, payload, board_mod.known_tables(overview, current), now_ms),
+            {})
+
+
 class Keeping:
     """「老帖继续查」名单的写入口（名单是什么、存在哪，见 keep.py）。
 
@@ -2638,6 +2680,8 @@ class _Deps:
     standby: Optional[Standby] = None
     # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
     keeping: Optional[Keeping] = None
+    # 流量看板每一列的执行期（见 board.py）。None = 没地方存，看板按默认摆、不能改。
+    board_columns: Optional[BoardColumns] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -2699,6 +2743,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._send_json(200, self._strategy_payload())
+        if path in (BOARD_PATH, DATA_PATH):
+            # 和策略面板一样：没登录给登录页，登录后回到这一页（查询串不带过去）。
+            if not self._authed():
+                return self._send_html(200, self.deps.render_login("", next_path=path))
+            return self._send_html(200, self._board_page() if path == BOARD_PATH
+                                   else self._data_page())
+        if path in ("/api/board", "/api/data", BOARD_PATH + ".csv", DATA_PATH + ".csv"):
+            if not self._authed():
+                return self._send_json(401, {"error": "未登录"})
+            return self._board_export(path)
         if path == "/api/daily-report":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -2877,6 +2931,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._standby_action()
         if path == "/api/keep":
             return self._keep_action()
+        if path == "/api/board/columns":
+            return self._board_columns_action()
         if path == "/api/refresh":
             # 只是让缓存立刻重取一遍飞书数据和 Railway 日志。
             # **不发任何付费请求。**
@@ -3183,7 +3239,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     # —— 响应 ——
     def _send(self, status: int, body: bytes, content_type: str, *,
-              cache: str = "no-store") -> None:
+              cache: str = "no-store", download: str = "") -> None:
         self.send_response(status)
         # 响应头全部是写死的常量：send_header 不校验 CRLF，
         # 任何把用户输入放进头里的路径都是头注入。`cache` 也只会是常量
@@ -3194,6 +3250,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", cache)
+        if download:
+            # 导出文件名是服务端拼的（看板 / 数据大库 + 日期），只放 ASCII 的字母数字和 ._-：
+            # 不是那几样就不带这个头（宁可浏览器自己起名，也不往头里放别的东西）。
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", download):
+                self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         self.send_header(
             "Content-Security-Policy",
             # connect-src 少了这一条，fetch() 会退到 default-src 'none'，
@@ -3288,6 +3349,96 @@ class PanelHandler(BaseHTTPRequestHandler):
             "others": [], "quiet": [], "live": [], "archived": [],
             "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": []}
         return {"error": error, "fetched_at": fetched_at, **payload}
+
+    # —— 流量看板 / 数据大库（board.py）——
+    def _board_state(self):
+        """(Board 或 None, 读飞书的错, 读到的时刻, 读执行期设置的错, Overview)。和策略面板一样
+        用 _cached_view：不套「已解决」，数的是表里此刻的值。"""
+        overview, error, fetched_at = self._cached_view()
+        holder = self.deps.board_columns
+        raw, raw_error = holder.raw() if holder is not None else ({}, "面板没接上执行期设置")
+        if overview is None:
+            return None, error, fetched_at, raw_error, None
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        board = board_mod.build(overview, self.deps.settings or Settings(), raw, now_ms=now_ms)
+        return board, error, fetched_at, raw_error, overview
+
+    def _board_page(self) -> str:
+        board, error, fetched_at, raw_error, _ = self._board_state()
+        holder = self.deps.board_columns
+        editable = holder is not None and holder.projects.enabled and not raw_error
+        return panel_view.board_page(
+            board=board, error=error, fetched_at=fetched_at, settings_error=raw_error,
+            editable=editable, settings=self.deps.settings or Settings(),
+            csrf=csrf_token(self.deps.config, self._session_token()))
+
+    def _data_query(self):
+        query, problems = board_mod.parse_query(parse_qs(urlparse(self.path).query))
+        overview, error, fetched_at = self._cached_view()
+        if overview is None:
+            return query, problems, None, error, fetched_at
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        found = board_mod.search(overview, self.deps.settings or Settings(), query, now_ms=now_ms)
+        return query, problems, found, error, fetched_at
+
+    def _data_page(self) -> str:
+        query, problems, found, error, fetched_at = self._data_query()
+        return panel_view.data_page(query=query, problems=problems, found=found, error=error,
+                                    fetched_at=fetched_at, settings=self.deps.settings or Settings())
+
+    def _board_export(self, path: str):
+        settings = self.deps.settings or Settings()
+        day = datetime.now(board_mod.SHANGHAI).strftime("%Y%m%d")
+        if path in ("/api/board", BOARD_PATH + ".csv"):
+            board, error, fetched_at, raw_error, _ = self._board_state()
+            if path == "/api/board":
+                return self._send_json(200, {
+                    "error": error, "fetched_at": fetched_at, "settings_error": raw_error,
+                    **(board_mod.board_json(board, settings) if board is not None else {})})
+            if board is None:
+                return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再导出"})
+            return self._send(200, board_mod.board_csv(board, settings).encode("utf-8"),
+                              "text/csv; charset=utf-8", download=f"board-{day}.csv")
+        query, problems, found, error, fetched_at = self._data_query()
+        if path == "/api/data":
+            return self._send_json(200, {
+                "error": error, "fetched_at": fetched_at, "problems": problems,
+                "query": board_mod.query_params(query),
+                "total": len(found.posts) if found is not None else None,
+                "posts": ([board_mod.post_json(p) for p in found.posts]
+                          if found is not None else [])})
+        if found is None:
+            return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再导出"})
+        return self._send(200, board_mod.data_csv(found.posts).encode("utf-8"),
+                          "text/csv; charset=utf-8", download=f"data-{day}.csv")
+
+    def _board_columns_action(self):
+        """存流量看板的执行期。**不发任何付费请求**，只写「面板设置」那一格。"""
+        holder = self.deps.board_columns
+        if holder is None:
+            return self._send_json(400, {"error": "面板没接上执行期设置"})
+        overview, error, _ = self._cached_view()
+        if overview is None:
+            return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再存"})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return self._send_json(400, {"error": "请求体不是 JSON"})
+        try:
+            value = holder.save(payload, overview)
+        except board_mod.Conflict as exc:
+            return self._send_json(409, {"error": str(exc)})
+        except PermissionError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("存执行期失败：%s", exc)
+            return self._send_json(502, {"error": f"写飞书失败：{exc}"})
+        return self._send_json(200, {"ok": True, "stored_at": value.get("at")})
 
     def _outages(self, balances) -> list:
         """哪条通道此刻发不出请求了。算不出就当没有——**绝不猜**。
@@ -3993,6 +4144,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  trial: Optional["trial_mod.Trial"] = None,
                  standby: Optional[Standby] = None,
                  keeping: Optional[Keeping] = None,
+                 board_columns: Optional[BoardColumns] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -4000,7 +4152,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         config=config, cache=cache, settings=settings, logs=logs,
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
-        trial=trial, standby=standby, keeping=keeping,
+        trial=trial, standby=standby, keeping=keeping, board_columns=board_columns,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
@@ -4075,7 +4227,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),
-                          keeping=keeping)
+                          keeping=keeping, board_columns=BoardColumns(projects))
     cache.start()
     # 日志和余额也先在后台取一趟：第一个打开面板的人不用等 Railway 和两家余额接口。
     if logs.enabled:
