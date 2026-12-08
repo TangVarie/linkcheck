@@ -194,7 +194,7 @@ class TestMissingPublishTime(unittest.TestCase):
 
     def test_unmonitored_rows_do_not_count(self):
         """没勾「是否巡查」的多半是还没发的草稿：它本来就不刷，
-        报出来只是噪声（Ziao 2026-09 拍板）。"""
+        报出来只是噪声（owner 2026-09 拍板）。"""
         snap = snapshot([
             record("draft", published_hours_ago=None, monitoring=False, link=SHORT),
             record("live", published_hours_ago=None, monitoring=True, link=SHORT),

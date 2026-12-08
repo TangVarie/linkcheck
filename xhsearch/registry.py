@@ -81,7 +81,7 @@ THRESHOLD_COLUMNS = (COL_TIER_EVALUATING, COL_TIER_HOT, COL_TIER_SUPER_HOT,
 # 这张表不往「蓝词字段」里记的词，主要是竞品名。文本列，逗号分隔（顿号、
 # 分号、换行也认）。和门槛一样是纯行级的，一张表填了不影响别的表。
 # 不拿每行的「负面词」代替：那一列按子串匹配评论正文，拿来排蓝词会误伤
-# （careplus 里有 are，OliveYoung 里有 live）。匹配规则见 analyze.excluded_by。
+# （skincare 里有 are，delivery 里有 live）。匹配规则见 analyze.excluded_by。
 # 老的注册表里没有这一列：在飞书里手工加一列同名的文本列就行，没加 = 不排除。
 COL_BLUE_WORD_EXCLUDES = "蓝词排除词"
 

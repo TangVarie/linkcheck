@@ -193,7 +193,7 @@ class TestIdempotencyKey(unittest.TestCase):
 
     def test_a_seed_becomes_a_canonical_uuid(self):
         raw = ("add-https://piqijafyg8a.feishu.cn/base/S72ObviZAa7P0AsueX1cpsYRnN6"
-               "?table=tblXXXX-Hatherine 素人执行表单")
+               "?table=tblXXXX-HATHERINE 素人执行表单")
         self.canonical_v4(feishu.idempotency_key(raw))
 
     def test_the_same_seed_always_gives_the_same_uuid(self):
@@ -399,14 +399,14 @@ class TestWorkspace(unittest.TestCase):
         with mock.patch.object(feishu.Bitable, "token", return_value="t"), \
              mock.patch.object(transport, "post_with_retry", cap):
             feishu.Workspace("cli_x", "s").transfer_owner(
-                "bascnNEW", "email", "ziao@example.com")
+                "bascnNEW", "email", "owner@example.com")
         url = cap.calls[0]["url"]
         self.assertIn("/drive/v1/permissions/bascnNEW/members/transfer_owner?", url)
         self.assertIn("type=bitable", url)
         self.assertIn("remove_old_owner=false", url)
         self.assertIn("old_owner_perm=full_access", url)
         self.assertEqual(cap.calls[0]["body"],
-                         {"member_type": "email", "member_id": "ziao@example.com"})
+                         {"member_type": "email", "member_id": "owner@example.com"})
 
     def test_list_tables_follows_pagination(self):
         pages = [ok({"items": [{"table_id": "tblA", "name": "被监控的表"}],
@@ -422,11 +422,11 @@ class TestWorkspace(unittest.TestCase):
 
     def test_resolve_open_id_by_mobile(self):
         """协作者接口不收手机号；这一步把手机号换成 open_id。"""
-        cap = Captured(ok({"user_list": [{"user_id": "ou_ziao", "mobile": "13800000000"}]}))
+        cap = Captured(ok({"user_list": [{"user_id": "ou_manager", "mobile": "13800000000"}]}))
         with mock.patch.object(feishu.Bitable, "token", return_value="t"), \
              mock.patch.object(transport, "post_with_retry", cap):
             got = feishu.Workspace("cli_x", "s").resolve_open_id(mobile="13800000000")
-        self.assertEqual(got, "ou_ziao")
+        self.assertEqual(got, "ou_manager")
         self.assertIn("/contact/v3/users/batch_get_id?user_id_type=open_id", cap.calls[0]["url"])
         self.assertEqual(cap.calls[0]["body"],
                          {"include_resigned": False, "mobiles": ["13800000000"]})

@@ -23,7 +23,7 @@ LINK = "https://www.xiaohongshu.com/explore/" + POST_ID
 
 
 def entry(**values):
-    return registry.Entry(record_id="recP", label="途鸽", thresholds=values)
+    return registry.Entry(record_id="recP", label="TUGE", thresholds=values)
 
 
 def comment(text, cid, **kw):
@@ -638,7 +638,7 @@ class TestPanelSave(unittest.TestCase):
         p = panel.Projects(panel.PanelConfig(password="p", secret="s", registry_target="x",
                                              app_id="a", app_secret="s"),
                            Settings(), log=lambda _: None)
-        e = registry.Entry(record_id="recP", label="途鸽", app_token="app", table_id="tblT",
+        e = registry.Entry(record_id="recP", label="TUGE", app_token="app", table_id="tblT",
                            thresholds=entry_values)
         p.list = lambda: [e]
         p._registry = mock.Mock()
@@ -671,7 +671,7 @@ class TestPanelSave(unittest.TestCase):
         return table
 
     def test_the_older_column_name_gets_its_formula_swapped_too(self):
-        """途鸽那张表的这一列叫「下次巡查时间」。以前只认「下次检查时间」，
+        """TUGE那张表的这一列叫「下次巡查时间」。以前只认「下次检查时间」，
         判成「表里没有这一列」就跳过——频率改了，表里一直按 72 小时报。"""
         p = self.projects({})
         table = self._business("下次巡查时间", Settings())
@@ -716,23 +716,23 @@ class TestPanelSave(unittest.TestCase):
 
     def test_saving_excludes_writes_the_registry_and_reports_the_words(self):
         p = self.projects({})
-        result = p.set_blue_word_excludes("recP", "奥佳华，sis")
-        self.assertEqual(result["words"], ["奥佳华", "sis"])
+        result = p.set_blue_word_excludes("recP", "竞品K，rivalb")
+        self.assertEqual(result["words"], ["竞品K", "rivalb"])
         update = p._registry.return_value.batch_update.call_args.args[0]
         self.assertEqual(update, [{"record_id": "recP",
-                                   "fields": {registry.COL_BLUE_WORD_EXCLUDES: "奥佳华、sis"}}])
+                                   "fields": {registry.COL_BLUE_WORD_EXCLUDES: "竞品K、rivalb"}}])
 
     def test_short_excludes_are_refused_before_anything_is_written(self):
         p = self.projects({})
         with self.assertRaises(ValueError):
-            p.set_blue_word_excludes("recP", "奥佳华、S")
+            p.set_blue_word_excludes("recP", "竞品K、S")
         p._registry.return_value.batch_update.assert_not_called()
 
     def test_the_parameter_form_shows_and_saves_the_excludes(self):
         from xhsearch import panel_view
         data = panel._entry_json(registry.Entry(record_id="r", label="x",
-                                                blue_word_excludes=["奥佳华", "sis"]), Settings())
-        self.assertEqual(data["blue_word_excludes"], ["奥佳华", "sis"])
+                                                blue_word_excludes=["竞品K", "rivalb"]), Settings())
+        self.assertEqual(data["blue_word_excludes"], ["竞品K", "rivalb"])
         self.assertIn("function excludesForm(e)", panel_view._SCRIPT)
         self.assertIn('post("excludes", {record_id: exclBox.dataset.rec, text: field.value})',
                       panel_view._SCRIPT)

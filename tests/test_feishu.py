@@ -118,7 +118,7 @@ class TestTransientReadRetry(unittest.TestCase):
         self.assertEqual(slept.call_count, 1)
 
     def test_a_write_conflict_on_a_read_is_retried_too(self):
-        """1254291 写冲突：2026-11-09 sweep 读 sportsix 时撞上（有人在同时写这张表），
+        """1254291 写冲突：2026-11-09 sweep 读 SPX 时撞上（有人在同时写这张表），
         原来一次就放弃，整张表这一轮跳过、退出码 1，Railway 记成 Crashed。读不改表，
         等一下重发就好。"""
         records, sent, slept = self._search([
@@ -131,7 +131,7 @@ class TestTransientReadRetry(unittest.TestCase):
 
     def test_an_internal_error_on_a_read_is_retried_too(self):
         """1255001 InternalError：2026-11-26 14:44–14:54 飞书抖了十分钟，cron 两轮读
-        「途鸽第一期」各报一次、整张跳过、退出码 1，Railway 记成失败；同一轮别的表照常。"""
+        「TUGE_phase1」各报一次、整张跳过、退出码 1，Railway 记成失败；同一轮别的表照常。"""
         records, sent, slept = self._search([
             feishu_err(feishu.INTERNAL_ERROR_CODE, "InternalError"),
             ok({"items": [{"record_id": "rec1"}], "has_more": False}),
@@ -483,8 +483,8 @@ class TestReadKeywords(unittest.TestCase):
                          ["甲", "乙", "丙", "丁"])
 
     def test_space_inside_keyword_survives(self):
-        self.assertEqual(feishu.read_keywords("cGMP 因子、快充口溶膜"),
-                         ["cGMP 因子", "快充口溶膜"])
+        self.assertEqual(feishu.read_keywords("cGMP 因子、OKMAN口溶膜"),
+                         ["cGMP 因子", "OKMAN口溶膜"])
 
     def test_empty(self):
         self.assertEqual(feishu.read_keywords(None), [])

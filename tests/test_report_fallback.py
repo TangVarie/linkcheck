@@ -44,7 +44,7 @@ def business_overview():
                business_record(2),
                business_record(3, collation=True),
                business_record(4, status=runner.STATUS_FAILED)]
-    snap = summary.build_snapshot(label="途鸽第一期", app_token="baseA", table_id="tblA",
+    snap = summary.build_snapshot(label="TUGE_phase1", app_token="baseA", table_id="tblA",
                                   records=records, settings=settings, now=NOW,
                                   max_todos=1)
     return summary.Overview(projects=[snap], generated_at=NOW)
@@ -69,7 +69,7 @@ class TestExistingTableFallback(unittest.TestCase):
         self.assertEqual(snapshot["negative_posts"], 1)
         self.assertEqual(snapshot["post_states"], {"pending": 1, "processing": 0, "resolved": 0})
         self.assertEqual(snapshot["negative_comments"], 1)
-        self.assertNotIn("成功扫描途鸽第一期 0", report["text"])
+        self.assertNotIn("成功扫描TUGE_phase1 0", report["text"])
         self.assertNotIn("900", report["text"])
 
     def test_unavailable_journal_does_not_hide_good_business_data(self):
@@ -99,7 +99,7 @@ class TestExistingTableFallback(unittest.TestCase):
             self.assertNotIn(jargon, report["text"])
 
     def test_missing_digest_remains_unknown_instead_of_total_post_comments(self):
-        snap = summary.build_snapshot(label="途鸽第一期", app_token="baseA", table_id="tblA",
+        snap = summary.build_snapshot(label="TUGE_phase1", app_token="baseA", table_id="tblA",
                                       records=[business_record(1, negative=True)],
                                       settings=Settings(), now=NOW)
         report = self.reports.get(summary.Overview(projects=[snap], generated_at=NOW))["reports"][0]

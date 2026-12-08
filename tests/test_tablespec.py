@@ -31,8 +31,8 @@ class TestParseTarget(unittest.TestCase):
 
     def test_explicit_default_label_wins_over_table_id(self):
         """注册表和面板里标签是单独一格，不在这段文本里。"""
-        t = tablespec.parse_target("bascnB:tbl3", default_label="途鸽三期")
-        self.assertEqual(t.label, "途鸽三期")
+        t = tablespec.parse_target("bascnB:tbl3", default_label="TUGE_phase3")
+        self.assertEqual(t.label, "TUGE_phase3")
 
     def test_inline_label_beats_the_default(self):
         t = tablespec.parse_target("甲=bascnB:tbl3", default_label="乙")

@@ -288,7 +288,7 @@ class TestCreateMonitoredTable(unittest.TestCase):
         一建出来就过不了自己的体检。点名要它要说清为什么不行，而且一列都不建。"""
         workspace = fake_workspace()
         with self.assertRaises(ValueError) as caught:
-            provision.create_monitored_table(workspace, Settings(), "途鸽三期",
+            provision.create_monitored_table(workspace, Settings(), "TUGE_phase3",
                                              template="monitor")
         self.assertIn("统一", str(caught.exception))
         workspace.create_base.assert_not_called()
@@ -309,7 +309,7 @@ class TestCreateMonitoredTable(unittest.TestCase):
         workspace.create_base.assert_not_called()
 
 
-# 西屋表（2026-09 导出）的列，按表里的顺序。模板照它抄，这里照它验。
+# XIWU表（2026-09 导出）的列，按表里的顺序。模板照它抄，这里照它验。
 # 「数据整理」和它后面三个拆数公式是 2026-09-23 补进标准模板的（运营现在的表
 # 里都有，紧挨着「相关截图」——读的就是那一列）；投流维护三列是 2026-10-10 加的；
 # 数据整理基线三列（整理状态 / 整理时评论数 / 整理时互动数）和「作品ID」
@@ -338,14 +338,14 @@ DEFERRED = ("曝光量", "阅读量", "互动数", "父记录", "下次检查时
 
 
 class TestFullTemplate(unittest.TestCase):
-    """「直接新建一张」默认按西屋表的结构连业务列一起建——只建巡查列的话
+    """「直接新建一张」默认按XIWU表的结构连业务列一起建——只建巡查列的话
     建完还得回飞书手工补十几列，等于没省事。"""
 
     def setUp(self):
         self.settings = Settings()
         self.workspace = fake_workspace()
         self.made = provision.create_monitored_table(
-            self.workspace, self.settings, "西屋二期", log=lambda *a: None)
+            self.workspace, self.settings, "XIWU_phase2", log=lambda *a: None)
         self.fields = self.workspace.create_table.call_args[0][2]
 
     def test_full_is_the_default(self):
@@ -614,11 +614,11 @@ class TestShareTable(unittest.TestCase):
 
     def test_managers_get_full_access_and_chats_get_edit(self):
         workspace = fake_workspace()
-        plan = self._plan(managers=("ziao@example.com", "ou_abc"),
+        plan = self._plan(managers=("manager@example.com", "ou_abc"),
                           editor_chats=("oc_group1",))
         result = provision.share_table(workspace, "bascnNEW", plan, log=lambda *a: None)
         self.assertEqual(workspace.add_member.call_args_list, [
-            mock.call("bascnNEW", "email", "ziao@example.com", "full_access"),
+            mock.call("bascnNEW", "email", "manager@example.com", "full_access"),
             mock.call("bascnNEW", "openid", "ou_abc", "full_access"),
             mock.call("bascnNEW", "openchat", "oc_group1", "edit"),
         ])
@@ -626,23 +626,23 @@ class TestShareTable(unittest.TestCase):
         # 人合成一条、不写是谁；群一条一个、写群名
         self.assertEqual(result.granted,
                          ["可管理 2 人（后台配置，面板上不显示是谁）", "群 oc_group1 可编辑"])
-        self.assertNotIn("ziao@example.com", " ".join(result.granted))
+        self.assertNotIn("manager@example.com", " ".join(result.granted))
         self.assertNotIn("ou_abc", " ".join(result.granted))
 
     def test_the_owner_is_transferred_last_and_the_app_keeps_full_access(self):
         workspace = fake_workspace()
-        plan = self._plan(managers=("a@x.com",), owner="ziao@example.com")
+        plan = self._plan(managers=("a@x.com",), owner="owner@example.com")
         result = provision.share_table(workspace, "bascnNEW", plan, log=lambda *a: None)
         workspace.transfer_owner.assert_called_once_with(
-            "bascnNEW", "email", "ziao@example.com")
+            "bascnNEW", "email", "owner@example.com")
         # 先加协作者再转所有权：转的时候应用还是所有者，最不容易出权限问题
         self.assertLess(workspace.mock_calls.index(mock.call.add_member(
             "bascnNEW", "email", "a@x.com", "full_access")),
             workspace.mock_calls.index(mock.call.transfer_owner(
-                "bascnNEW", "email", "ziao@example.com")))
+                "bascnNEW", "email", "owner@example.com")))
         self.assertIn("所有权已转给后台配置的人", result.granted[-1])
         self.assertIn("应用保留可管理", result.granted[-1])
-        self.assertNotIn("ziao@example.com", " ".join(result.granted))
+        self.assertNotIn("owner@example.com", " ".join(result.granted))
 
     def test_an_unrecognised_id_is_refused_not_guessed(self):
         """宁可拒掉让人改配置，也别猜一种类型送给飞书。失败信息按「第 N 项」
@@ -704,11 +704,11 @@ class TestShareTable(unittest.TestCase):
     def test_a_mobile_manager_is_resolved_to_an_open_id_first(self):
         """运营的飞书账号多半是手机号登录的，而协作者接口不收手机号。"""
         workspace = fake_workspace()
-        workspace.resolve_open_id.return_value = "ou_ziao"
+        workspace.resolve_open_id.return_value = "ou_manager"
         plan = self._plan(managers=("138 0000 0000",))
         result = provision.share_table(workspace, "bascnNEW", plan, log=lambda *a: None)
         workspace.resolve_open_id.assert_called_once_with(mobile="13800000000")
-        workspace.add_member.assert_called_once_with("bascnNEW", "openid", "ou_ziao", "full_access")
+        workspace.add_member.assert_called_once_with("bascnNEW", "openid", "ou_manager", "full_access")
         self.assertEqual(result.failures, [])
         self.assertEqual(result.granted, ["可管理 1 人（后台配置，面板上不显示是谁）"])
 
@@ -737,12 +737,12 @@ class TestShareTable(unittest.TestCase):
         lines = []
         workspace = fake_workspace()
         workspace.add_member.side_effect = RuntimeError(
-            "1254001 invalid member_id: ziao@example.com（request_id=abc）")
+            "1254001 invalid member_id: manager@example.com（request_id=abc）")
         result = provision.share_table(
-            workspace, "bascnNEW", self._plan(managers=("ziao@example.com",)),
+            workspace, "bascnNEW", self._plan(managers=("manager@example.com",)),
             log=lines.append)
         everything = " ".join(result.failures + lines)
-        self.assertNotIn("ziao@example.com", everything)
+        self.assertNotIn("manager@example.com", everything)
         self.assertIn("…", everything)
         # 抹的是身份，不是整条报错——request_id 是找厂商排查的唯一凭据
         self.assertIn("request_id=abc", everything)
@@ -779,12 +779,12 @@ class TestShareTable(unittest.TestCase):
         管理员是谁不进结果、不进日志。群名可以——群本来就是给运营看的。"""
         lines = []
         workspace = fake_workspace()
-        workspace.resolve_open_id.return_value = "ou_ziao"
-        plan = self._plan(managers=("13800008888", "ziao@example.com"), editor_chats=("oc_1",),
+        workspace.resolve_open_id.return_value = "ou_manager"
+        plan = self._plan(managers=("13800008888", "manager@example.com"), editor_chats=("oc_1",),
                           owner="ou_boss", labels={"oc_1": "梨响运营群"})
         result = provision.share_table(workspace, "bascnNEW", plan, log=lines.append)
         everything = " ".join(result.granted + result.failures + lines)
-        for secret in ("13800008888", "ziao@example.com", "ou_ziao", "ou_boss"):
+        for secret in ("13800008888", "manager@example.com", "ou_manager", "ou_boss"):
             self.assertNotIn(secret, everything, f"{secret} 泄露到了结果或日志里")
         self.assertIn("梨响运营群", everything)
         self.assertEqual(result.granted[0], "可管理 2 人（后台配置，面板上不显示是谁）")

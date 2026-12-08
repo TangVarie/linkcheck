@@ -657,7 +657,7 @@ def format_records(snapshot: Snapshot, *, observed_at_ms: int,
 
 
 # 小红书评论正文里的「蓝词」标记：被平台变成搜索超链接的词，原文长这样
-#     是我理解的这个 #快充小片[搜索高亮]# 吗
+#     是我理解的这个 #OKMAN[搜索高亮]# 吗
 # 这是小红书自己的富文本格式（话题是 `#xx[话题]#`），TikHub 原样透传（2026-09
 # 实测能稳定看到）。只认「搜索高亮」：话题标签也是蓝色链接，但那是发评论的人
 # 自己打的，不是平台判定出来的搜索词，运营要的是后者。
@@ -705,13 +705,13 @@ def excluded_by(word: str, excludes) -> Optional[str]:
 
     两种匹配，按排除词本身是什么字分：
 
-    * 带中文（或任何非 ASCII 字符）的按**子串**、不分大小写：「奥佳华」排得掉
-      「奥佳华7598vpro」；
+    * 带中文（或任何非 ASCII 字符）的按**子串**、不分大小写：「竞品K」排得掉
+      「竞品K某型号」；
     * 纯英文 / 数字的按**整词**、不分大小写，前面挨着的不能是字母或数字：
-      「sis」排得掉「sis黑胶」「SiS 能量胶」，排不掉「analysis」。英文按子串
-      会误伤——这正是不拿每行的「负面词」来排的原因（careplus 里有 are）。
-      以字母结尾的词后面**紧跟型号数字也算**（2026-10-26 运营定）：「Maurten」
-      排得掉「Maurten320」，「sis」排得掉「sis2」；以数字结尾的（「C300」）
+      「rival」排得掉「rival黑胶」「Rival 能量胶」，排不掉「arrival」。英文按子串
+      会误伤——这正是不拿每行的「负面词」来排的原因（skincare 里有 are）。
+      以字母结尾的词后面**紧跟型号数字也算**（2026-10-26 运营定）：「Rivala」
+      排得掉「Rivala320」，「rival」排得掉「rival2」；以数字结尾的（「C300」）
       后面再接数字就是另一个型号了（「C3000」），不排。
 
     不到 2 个字的排除词不生效（registry.read_blue_word_excludes 已经报过）。
@@ -732,7 +732,7 @@ def excluded_by(word: str, excludes) -> Optional[str]:
 
 def new_blue_words(found: list[str], current: list[str]) -> list[str]:
     """found 里哪些是「蓝词字段」还没有的。比对不计大小写、空白和标点：
-    表里人工填的「gt33」和评论里高亮的「GT33」是同一个词，不该再提醒一次。"""
+    表里人工填的「型号a」和评论里高亮的「型号A」是同一个词，不该再提醒一次。"""
     known = {_normalize(w) for w in current}
     return [w for w in found if _normalize(w) not in known]
 

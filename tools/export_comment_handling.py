@@ -4,7 +4,7 @@
 
     python3 tools/export_comment_handling.py --table 项目A
     python3 tools/export_comment_handling.py --table 项目A --since 2026-10-28 --until 2026-11-17
-    python3 tools/export_comment_handling.py --table 项目A --competitors 邦乐健,荣康,东方神
+    python3 tools/export_comment_handling.py --table 项目A --competitors 竞品N,竞品L,竞品M
     python3 tools/export_comment_handling.py --table 项目A --out ~/Desktop/处置底稿
 
 **只读**：读注册表 base 里的「巡检留痕」「面板设置」和业务表，一个字都不写，
@@ -154,8 +154,8 @@ def sla_label(first_seen: int, handled: Optional[int], now_ms: int,
 def competitors_in(text: str, keywords: list[str], names) -> list[str]:
     """评论正文（或命中的那个词）里提到了名单里的哪几家。**纯函数。**
 
-    中文按去掉空白标点后的子串（和「负面词」同一种宽松比对：「邦 乐健」也算），
-    英文按整词（analyze.excluded_by，和「蓝词排除词」同一套：sis 不算 analysis）。"""
+    中文按去掉空白标点后的子串（和「负面词」同一种宽松比对：「竞品 N」也算），
+    英文按整词（analyze.excluded_by，和「蓝词排除词」同一套：rival 不算 arrival）。"""
     found: list[str] = []
     haystacks = [text or "", *keywords]
     normalized = [analyze._normalize(h) for h in haystacks]

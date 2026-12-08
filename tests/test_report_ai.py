@@ -51,7 +51,7 @@ def scan(at=START + 1000, *, post="xhs:one", hits=None, table=TABLE, **kw):
 
 
 def report(**changes):
-    base = {"table_id": TABLE, "label": "途鸽",
+    base = {"table_id": TABLE, "label": "TUGE",
             "window": {"start_ms": START, "end_ms": END, "as_of_ms": END},
             # 默认就是「此刻」这一期：只有此刻，待办标题才和它同一时段。
             "display_mode": "snapshot",
@@ -239,25 +239,25 @@ class TestNormalise(unittest.TestCase):
 
     def test_competitor_must_appear_in_the_evidence(self):
         draft = report_ai.normalize_draft(
-            {"features": "围绕露营装备展开。", "competitors": [{"name": "牧高笛"}, {"name": "瞎编品牌"}]},
-            self.evidence("牧高笛那款帐篷不结实"))
-        self.assertEqual([item["name"] for item in draft["competitors"]], ["牧高笛"])
+            {"features": "围绕露营装备展开。", "competitors": [{"name": "竞品W"}, {"name": "瞎编品牌"}]},
+            self.evidence("竞品W那款帐篷不结实"))
+        self.assertEqual([item["name"] for item in draft["competitors"]], ["竞品W"])
 
     def test_a_name_only_in_our_own_titles_is_not_a_competitor(self):
         """标题是运营给自家帖子写的：自家品牌、对比测评里的名字都在里面。"""
-        evidence = {"comments": [{"content": "挪客那款更轻", "keywords": ""}],
-                    "titles": ["途鸽对比牧高笛和挪客"], "keywords": []}
+        evidence = {"comments": [{"content": "竞品X那款更轻", "keywords": ""}],
+                    "titles": ["TUGE对比竞品W和竞品X"], "keywords": []}
         draft = report_ai.normalize_draft(
-            {"features": "横向对比。", "competitors": ["途鸽", "牧高笛", "挪客"]}, evidence)
-        self.assertEqual([c["name"] for c in draft["competitors"]], ["挪客"])
+            {"features": "横向对比。", "competitors": ["TUGE", "竞品W", "竞品X"]}, evidence)
+        self.assertEqual([c["name"] for c in draft["competitors"]], ["竞品X"])
         self.assertEqual(draft["competitors"][0]["mentions"], 1)
 
     def test_a_competitor_in_the_posts_snapshot_comments_counts(self):
         evidence = {"comments": [], "keywords": [], "posts": [
-            {"title": "途鸽对比牧高笛", "comments": [{"content": "挪客那款更轻", "keywords": "挪客"}]}]}
+            {"title": "TUGE对比竞品W", "comments": [{"content": "竞品X那款更轻", "keywords": "竞品X"}]}]}
         draft = report_ai.normalize_draft(
-            {"features": "横向对比。", "competitors": ["牧高笛", "挪客"]}, evidence)
-        self.assertEqual([c["name"] for c in draft["competitors"]], ["挪客"],
+            {"features": "横向对比。", "competitors": ["竞品W", "竞品X"]}, evidence)
+        self.assertEqual([c["name"] for c in draft["competitors"]], ["竞品X"],
                          "只出现在标题里的名字不算")
 
     def test_no_competitors_is_normal_not_an_error(self):
@@ -274,8 +274,8 @@ class TestNormalise(unittest.TestCase):
         with self.assertRaises(report_ai.ReportAIError):
             report_ai.normalize_draft(["nope"], self.evidence("x"))
         with self.assertRaises(report_ai.ReportAIError):
-            report_ai.normalize_draft({"features": "x", "competitors": "牧高笛"},
-                                      self.evidence("牧高笛"))
+            report_ai.normalize_draft({"features": "x", "competitors": "竞品W"},
+                                      self.evidence("竞品W"))
 
 
 class FakeReports:
@@ -313,13 +313,13 @@ class TestGenerate(unittest.TestCase):
 
     def test_success_returns_draft_without_echoing_evidence(self):
         drafts = self.make([answer({"features": "围绕露营装备，情绪偏焦虑。",
-                                    "competitors": [{"name": "牧高笛"}]})])
+                                    "competitors": [{"name": "竞品W"}]})])
         overview = SimpleNamespace(projects=[SimpleNamespace(table_id=TABLE, report_rows=[
-            negative_row("帐篷实测", (("牧高笛那款不舒服", "不舒服"),))])])
+            negative_row("帐篷实测", (("竞品W那款不舒服", "不舒服"),))])])
         result = drafts.generate(overview, date="2026-10-28", table_id=TABLE)
         self.assertEqual(result["status"], "ok")
         self.assertIn("露营", result["features"])
-        self.assertEqual(result["competitors"][0]["name"], "牧高笛")
+        self.assertEqual(result["competitors"][0]["name"], "竞品W")
         self.assertEqual(result["model"], "deepseek-flash")
         self.assertNotIn("sk-test", json.dumps(result, ensure_ascii=False))
         self.assertNotIn("不舒服", json.dumps(result, ensure_ascii=False))

@@ -98,12 +98,12 @@ class TestSearchBuild(unittest.TestCase):
         return providers.get_provider("tikhub").build(KEY, "xhs", providers.SEARCH, arguments)
 
     def test_first_page_uses_default_sort_and_no_session(self):
-        req = self.build(keyword="快充 小片", page=1, sort="default")
+        req = self.build(keyword="词甲 词乙", page=1, sort="default")
         self.assertEqual(req.method, "GET")
         self.assertIn("/api/v1/xiaohongshu/app_v2/search_notes?", req.url)
         self.assertIn("sort_type=general", req.url)
         self.assertIn("page=1", req.url)
-        self.assertIn("keyword=%E5%BF%AB%E5%85%85%20%E5%B0%8F%E7%89%87", req.url)
+        self.assertIn("keyword=%E8%AF%8D%E7%94%B2%20%E8%AF%8D%E4%B9%99", req.url)
         self.assertNotIn("search_id", req.url)
         self.assertEqual(req.headers["User-Agent"], transport.BROWSER_UA)
 
@@ -511,8 +511,8 @@ class TestIntake(unittest.TestCase):
 
     def test_text_splits_on_the_listed_separators_and_keeps_inner_spaces(self):
         split = visibility.split_keywords
-        self.assertEqual(split("快充、小片；充电宝,磁吸，薄;轻\n小"),
-                         ["快充", "小片", "充电宝", "磁吸", "薄", "轻", "小"])
+        self.assertEqual(split("词甲、词乙；充电宝,磁吸，薄;轻\n小"),
+                         ["词甲", "词乙", "充电宝", "磁吸", "薄", "轻", "小"])
         self.assertEqual(split("cGMP 因子、 #快充 "), ["cGMP 因子", "快充"])
         self.assertEqual(split([{"type": "text", "text": "词甲，"}, {"type": "text", "text": "词乙"}]),
                          ["词甲", "词乙"])
@@ -520,8 +520,8 @@ class TestIntake(unittest.TestCase):
 
     def test_whitespace_never_splits_a_text_cell(self):
         split = visibility.split_keywords
-        self.assertEqual(split("快充  小片\u3000充电宝\t磁吸"), ["快充 小片 充电宝 磁吸"])
-        self.assertEqual(split("#快充小片"), ["快充小片"])
+        self.assertEqual(split("词甲  词乙\u3000充电宝\t磁吸"), ["词甲 词乙 充电宝 磁吸"])
+        self.assertEqual(split("#OKMAN"), ["OKMAN"])
         self.assertEqual(split("a b,"), ["a b"])
 
     def test_empty_cells_and_repeats(self):

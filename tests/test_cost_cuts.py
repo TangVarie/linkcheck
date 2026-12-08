@@ -1057,7 +1057,7 @@ class TestConcurrentResumeWaitsForFreshData(unittest.TestCase):
 
 class TestBlindRowsAreNotPatrolled(unittest.TestCase):
     """「发布时间」空着、链接里也解不出发布时刻的行：sweep 不查、不搭车，
-    排队刷新照常（Ziao 2026-10-16 拍板）。面板的「到期 / 预计花费」和 sweep
+    排队刷新照常（owner 2026-10-16 拍板）。面板的「到期 / 预计花费」和 sweep
     同一个口径，项目卡上「没填发布时间」数的就是它们。"""
 
     SHORT = "http://xhslink.com/a/AbC"
