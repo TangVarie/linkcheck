@@ -157,6 +157,26 @@ class TestTikhubXhsComments(unittest.TestCase):
         self.assertIs(res.kind, Failure.GONE)
         self.assertFalse(res.definitive)
 
+    def test_a_refused_inner_envelope_is_not_an_empty_shell(self):
+        """HTTP 200、里层 success:false：这一次没查成，不是笔记没了（Codex 审查 2026-12-08）。
+        以前缺 data 会被读成空壳；两个接口都这样回时会被当成双接口确认、绕过熔断。"""
+        for inner in ({"code": -1, "success": False},
+                      {"code": -1, "success": False, "data": {"comments": [], "user_id": "",
+                                                            "all_sort_strategies": []}},
+                      {"code": 5001, "msg": "upstream error"}):
+            res = self.parse(wrap(inner))
+            self.assertIsInstance(res, Err)
+            self.assertIs(res.kind, Failure.UNKNOWN)
+            self.assertEqual(res.code, "inner_error")
+
+    def test_an_unrecognized_empty_page_is_drift_not_a_shell(self):
+        """只认实测过的空壳形状（评论列表 + 作者 / 排序策略键都在、都空）。"""
+        for core in ({}, {"comments": []}, {"user_id": ""}):
+            res = self.parse(wrap({"code": 0, "success": True, "data": core}))
+            self.assertIsInstance(res, Err)
+            self.assertIs(res.kind, Failure.TRANSPORT)
+            self.assertEqual(res.code, "unexpected_shape")
+
     def test_live_note_with_zero_comments_is_not_gone(self):
         """真实存在但零评论的笔记：作者 id 还在，就不能判死。"""
         res = self.parse(xhs_comments_body(comments=[], comment_count=0, l1=0))
@@ -208,6 +228,16 @@ class TestTikhubXhsDetail(unittest.TestCase):
         self.assertIsInstance(res, Err)
         self.assertIs(res.kind, Failure.GONE)
         self.assertTrue(res.definitive)
+
+    def test_an_empty_list_in_a_refused_envelope_is_not_a_death(self):
+        """里层说没成功时顺手带的 data: [] 不算「没有这篇笔记」（Codex 审查 2026-12-08）。"""
+        for inner in ({"code": -1, "success": False, "data": []},
+                      {"code": 5001, "data": [{"note_list": []}]}):
+            res = self.parse(wrap(inner))
+            self.assertIsInstance(res, Err)
+            self.assertIs(res.kind, Failure.UNKNOWN)
+            self.assertEqual(res.code, "inner_error")
+            self.assertFalse(res.definitive)
 
 
 class TestTikhubDouyin(unittest.TestCase):

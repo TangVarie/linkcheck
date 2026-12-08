@@ -7,9 +7,10 @@ detail 也说没了（data 为 []，权威）就这一轮判死，和 1008 一�
 
 from __future__ import annotations
 
+import json
 import unittest
 
-from xhsearch import rows, runner
+from xhsearch import rows, runner, transport
 
 from tests.test_failover import (
     FailoverTest, note_id, sdx_err, tikhub_dead_detail, tikhub_empty_shell, tikhub_err,
@@ -200,6 +201,23 @@ class TestBreaker(ConfirmTest):
         self.assertTrue(runner.apply_cross_run_breaker([mine, other], self.settings))
         self.assertEqual(sorted(o.status for o in mine.outcomes),
                          sorted([runner.STATUS_GONE] * 2 + [runner.STATUS_OK] * 2))
+
+    def test_refused_envelopes_from_both_endpoints_convict_nothing(self):
+        """Codex 复现：十行、两个接口都回 HTTP 200 + 里层 {code:-1, success:false}
+        （detail 还带着 data: []）。这是上游没查成，不能当双接口确认。"""
+        def refused(i):
+            inner = {"code": -1, "success": False}
+            if "get_note_comments" not in self.get_calls[i]:
+                inner["data"] = []
+            return transport.Response(200, "application/json", json.dumps(
+                {"code": 200, "data": inner}), "th-refused")
+
+        report = self.run_with(on_get=refused, on_post=lambda i: self.fail("不该降级"),
+                               rows=[xhs_row(f"x{i}") for i in range(10)], keys=TIKHUB_ONLY)
+        self.assertEqual(report.breaker_confirmed, 0)
+        self.assertEqual({o.status for o in report.outcomes}, {runner.STATUS_FAILED})
+        self.assertEqual({o.failure_code for o in report.outcomes}, {""})
+        self.assertEqual(self.paths(), ["comments"] * 10)
 
     def test_a_single_endpoint_death_is_still_held_once(self):
         """1008 只有一个接口说没了：比例熔断照旧拦它一次。"""
