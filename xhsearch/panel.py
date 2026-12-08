@@ -89,8 +89,8 @@ MIN_SECRET_LENGTH = 32
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
 # 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书；
-# 只有最下面「搜索可见（每天一次）」那一块是后台每 5 分钟读一格「面板设置」（search_daily.Feed），
-# 打开页面也不等它。
+# 只有最下面「搜索可见（每天一次）」那一块要读一格「面板设置」（search_daily.Feed）：有人打开、
+# 离上次读超过 5 分钟时在后台重读，打开页面不等它。
 STRATEGY_PATH = "/strategy"
 # 流量看板（/board）和数据大库（/data），见 board.py。只读业务表：和主页同一道口令、同一份缓存；
 # 唯一写的是「面板设置」里每一列的执行期（POST /api/board/columns，要 CSRF 头）。

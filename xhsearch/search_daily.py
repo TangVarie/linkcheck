@@ -10,8 +10,9 @@
 `cli.py sweep` 收尾时调 `run_day`（`cli._search_daily`）。没设每月上限（下面）= 关，一个请求都
 不发、一格飞书都不读。设了：北京时间 11:00 以前直接走；11:00 以后，今天没查完就查，查完了的
 那一天只读一格「今天查完没有」（`visibility.daily.mark`）就走。一次最多跑约 5 分钟
-（`RUN_SECONDS`，到点不再起新请求，`cli` 那边另有一个 6 分半的硬闹钟兜底），没查完的
-下一轮巡查接着查。这一步出任何错都只打一行（只有类名和个数），**不改巡查的退出码和结果**。
+（`RUN_SECONDS`，到点不再起新请求，`cli` 那边另有一个 6 分半的硬闹钟兜底；闹钟响了连租约都
+不放——放租约要写飞书，闹钟多半正是飞书卡住时响的），没查完的下一轮巡查接着查。
+这一步出任何错都只打一行（只有类名和个数），**不改巡查的退出码和结果**。
 
 ## 钱：每月上限只有负责人设，先记账再发
 
@@ -100,7 +101,8 @@ FAILURES_KEPT = 300
 # 租约座位：过期不到这么久还没放掉的，接手时才等那 40 秒；过期超过这么久的座位删掉。
 SEAT_GRACE_SECONDS = 3600.0
 STALE_HOURS = 36
-# 策略面板上那一块：后台每 5 分钟读一次那一格；读不到 1 分钟后再试。打开页面不等飞书。
+# 策略面板上那一块：有人打开、离上次读超过 5 分钟时在后台重读那一格（读不到 1 分钟后再试）。
+# 打开页面不等飞书：手里那一份是旧的、正在重读时，页面只说「正在重读」，不拿旧的那份报警。
 FEED_CACHE_SECONDS = 300.0
 FEED_RETRY_SECONDS = 60.0
 # 词的原文在页面上留几天：之后那一份只显示 K01 这样的编号。
@@ -523,6 +525,9 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
     if today_mark and mark.get("done"):
         return Outcome("done")
     if capped_for(mark.get("capped"), month, cap):
+        if hourly:
+            # 页面上红字说「本月上限到了」；cron 日志里也大约每小时说一句，两边对得上。
+            log("⏸ 搜索可见日检：本月上限到了，这个月剩下的日子不再查（把上限调高，下一轮巡查起接着查）")
         return Outcome("capped")
     misses = int(mark.get("misses") or 0) if today_mark else 0
     if misses >= MAX_MISSES:
@@ -544,10 +549,17 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
                   mark=mark, tables=tables, settings=settings, api_key=api_key, now=now,
                   monotonic=monotonic, send=send, sleep=sleep, resolver=resolver, stop=stop,
                   log=log)
+    # 不用 finally：cli 的硬闹钟（`_DailyOverrun`，BaseException）响了就直接走，不放租约。
+    # 放租约要写飞书（读一遍「面板设置」再写，每一趟最多 3 次 × 30 秒），闹钟多半正是飞书
+    # 卡住时响的——在这儿等，「6 分半」就不硬了。没放掉的座位 LEASE_SECONDS 后过期，
+    # 下一轮巡查等 TAKEOVER_GRACE_SECONDS 再接手，拿到过的页照样不再花钱。
     try:
-        return run.go()
-    finally:
+        outcome = run.go()
+    except Exception:
         lease.release()
+        raise
+    lease.release()
+    return outcome
 
 
 @dataclass
@@ -697,8 +709,9 @@ class _DayRun:
             return why
 
         note = ""
+        used_up = f"今天的请求次数用满了（每个词一天最多 {CALLS_PER_WORD_PER_DAY} 次），没拿到的页今天不再补"
         if budget <= 0 and selection:
-            note = f"今天的请求次数用满了（每个词一天最多 {CALLS_PER_WORD_PER_DAY} 次），没拿到的页今天不再补"
+            note = used_up
             result = visibility.RunResult(self.round_.name)
         else:
             result = visibility.run_round(
@@ -712,6 +725,12 @@ class _DayRun:
             return Outcome("lost", result.requests, result.yuan)
 
         unreadable = any(t.column == trial.UNREADABLE for t in days)
+        # 中途停在 run_round 自己那几道上（被限流两次、Key 不对 / 余额不够、账本存不上、
+        # 网络不通、第 1 页读不懂）：后面的词根本没试过，不能算「一遍」，不然两次短暂的限流
+        # 就把一整天记成查完了。这一次又一页新的都没拿到的，算一次「没进展」（连着 6 次今天不再试）。
+        upstream = bool(result.stopped) and not note and not fired["kind"] and not state.capped_now
+        if upstream and CALLS_PER_WORD_PER_DAY * len(selection) - state.day_calls <= 0:
+            note, upstream = used_up, False        # 停在「今天的次数用满了」：和开跑前就满了一样
         done = False
         if note:
             done = not unreadable
@@ -719,12 +738,11 @@ class _DayRun:
             pass                                   # 时间到了 / 收到停止信号 / 这一次发满了：下一轮接着
         elif state.capped_now:
             state.data["capped"] = {"month": self.month, "cap": self.cap, "at": int(self.now())}
-        elif result.requests == 0 and result.stopped:
-            pass                                   # 网络不通之类，没花钱：下一轮再试
+        elif upstream:
+            pass                                   # 见上：下一轮接着，不算一遍
         else:
             state.data["passes"] = int(state.data["passes"]) + 1
-            done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES
-                                       or (not result.stopped and result.todo == 0))
+            done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES or result.todo == 0)
         try:
             state.save()                           # 本月上限到了、第几遍：先进账本
         except visibility.StateError as exc:
@@ -743,7 +761,7 @@ class _DayRun:
                 finished = True
             except visibility.StateError:
                 pass
-        if finished or result.requests > 0:
+        if finished or result.fetched > 0 or (result.requests > 0 and not upstream):
             misses = 0
         elif fired["kind"] == "stop":
             misses = self.misses                   # 要停机了，不算它没进展
@@ -800,13 +818,31 @@ class _DayRun:
 # ---------- 策略面板那一块读什么（只读）----------
 
 
+# 那一格在「面板设置」里，有编辑权限的人都能手改：改坏了只这一块说一句，策略页别的清单照常。
+BROKEN = "日检结果那一格读不懂（可能被人手改过），这一块先不显示，等下一次日检重写"
+
+
+def _seconds(value: Any) -> float:
+    """那一格里存的时间戳 → 秒；看不懂就是 0。"""
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _items(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
 def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base: str,
          now: float, read_error: str = "", read_at: Optional[float] = None,
-         loading: bool = False, store: bool = True) -> dict[str, Any]:
+         loading: bool = False, store: bool = True, refreshing: bool = False) -> dict[str, Any]:
     """「面板设置」里那一格 + 面板这边看到的上限 → 页面要的东西。**纯函数，不读飞书。**
 
     `store`：面板接没接登记表（没接 = 没地方记账，日检开不了）。词的原文只在登录了的页面上，
-    而且只留最近 `WORDS_SHOWN_DAYS` 天那一份的。"""
+    而且只留最近 `WORDS_SHOWN_DAYS` 天那一份的。`refreshing`：手里这一份是超过 5 分钟前读的、
+    后台正在重读——这时候不拿它说「cron 没在跑」「今天的还没写出来」，那一格里可能早就有新的了。"""
     day, month, hour = beijing(now)
     result = _parse(text) or None
     stale = ""
@@ -818,29 +854,31 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
             old = (date.fromisoformat(day) - date.fromisoformat(str(today.get("day")))).days
         except (TypeError, ValueError):
             old = WORDS_SHOWN_DAYS + 1
-        for t in today.get("tables") or []:
+        for t in _items(today.get("tables")):
             if not isinstance(t, dict):
                 continue
-            for item in t.get("found") or []:
+            for item in _items(t.get("found")):
                 if isinstance(item, dict) and item.get("record_id") and t.get("app_token"):
                     item["record_url"] = summary.record_url(
                         feishu_base, str(t["app_token"]), str(t.get("table_id") or ""),
                         str(item["record_id"]), route=str(t.get("route") or "base"))
             if old > WORDS_SHOWN_DAYS:
-                for word in t.get("words") or []:
+                for word in _items(t.get("words")):
                     if isinstance(word, dict):
                         word.pop("word", None)
         month_info = result.get("month") if isinstance(result.get("month"), dict) else {}
         capped_now = bool(month_info.get("capped")) and month_info.get("month") == month
-        age = now - float(result.get("at") or 0)
-        if cap is not None and age > STALE_HOURS * 3600 and not capped_now:
+        age = now - _seconds(result.get("at"))
+        if refreshing:
+            pass                               # 手里这一份是旧的、正在重读：不拿它报警
+        elif cap is not None and age > STALE_HOURS * 3600 and not capped_now:
             stale = (f"日检超过 {STALE_HOURS} 小时没写新结果：cron 那边可能没看到这个变量、"
                      "没在跑，或者一直没查成。看 cron 日志里「搜索可见日检」那一行")
         elif cap is None and not problem and age <= STALE_HOURS * 3600:
             stale = (f"面板这边没看到 {ENV}，可是 {STALE_HOURS} 小时内 cron 还写过结果：cron 那边可能设了上限、"
                      "面板这边没看到这个变量——把它设成项目级变量（两个服务都看得到）")
     return {"enabled": cap is not None, "cap": cap, "problem": bool(problem), "store": store,
-            "loading": loading, "read_error": read_error,
+            "loading": loading, "read_error": read_error, "refreshing": refreshing,
             "read_at": int(read_at) if read_at else None, "now": int(now), "day": day,
             "month": month, "hour": hour, "start_hour": START_HOUR, "stale_hint": stale,
             "words_per_table": WORDS_PER_TABLE, "window": list(WINDOW_DAYS),
@@ -852,19 +890,23 @@ def _spawn(work: Callable[[], None]) -> None:
 
 
 class Feed:
-    """策略面板读日检结果：**后台**每 5 分钟读一次「面板设置」那一格（读不到 1 分钟后再试），
-    打开页面只拿内存里那一份，不等飞书。只读：从不调 `run_day`，也不写任何东西。"""
+    """策略面板读日检结果：有人打开这一页、离上次读超过 5 分钟时，**在后台**重读一次「面板设置」
+    那一格（读不到 1 分钟后再试）；没人看就不读。打开页面只拿内存里那一份，不等飞书——所以
+    隔了很久头一个打开的人看到的是旧的那一份，页面上说「正在重读」。只读：从不调 `run_day`，
+    也不写任何东西。"""
 
     def __init__(self, store_getter: Callable[[], Any], *, feishu_base: str,
                  environ: Any = None, clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
-                 spawn: Callable[[Callable[[], None]], None] = _spawn):
+                 spawn: Callable[[Callable[[], None]], None] = _spawn,
+                 log: Callable[[str], None] = print):
         self._store_getter = store_getter
         self.feishu_base = feishu_base
         self._environ = environ
         self._clock = clock
         self._wall = wall
         self._spawn = spawn
+        self._log = log
         self._lock = threading.Lock()
         self._text: Optional[str] = None
         self._error = ""
@@ -904,6 +946,16 @@ class Feed:
         cap, problem = monthly_cap(self._environ if self._environ is not None else os.environ)
         with self._lock:
             text, error, read_at, loaded = self._text, self._error, self._read_at, self._loaded
-        return view(text, cap=cap, problem=problem, feishu_base=self.feishu_base, now=self._wall(),
-                    read_error=error, read_at=read_at, loading=not loaded and not error)
+            # 手里有一份、后台正在重读：这一份至少是 5 分钟前（隔了一夜就是昨天）读的。
+            refreshing = self._running and loaded
+        now = self._wall()
+        try:
+            return view(text, cap=cap, problem=problem, feishu_base=self.feishu_base, now=now,
+                        read_error=error, read_at=read_at, loading=not loaded and not error,
+                        refreshing=refreshing)
+        except Exception as exc:                                # noqa: BLE001
+            # 只打类名：异常的话里可能带着那一格的值（词、表名）。
+            self._log(f"⚠ 策略面板：日检结果那一格读不懂（{type(exc).__name__}），这一块先不显示")
+            return view(None, cap=cap, problem=problem, feishu_base=self.feishu_base, now=now,
+                        read_error=BROKEN, read_at=read_at)
 
