@@ -5130,10 +5130,10 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
             + "</a>"
             for anchor, icon, label, count in items)
 
-    # 策略面板是另一页（/strategy，只读），不是这一页里的锚点：不带 data-sec，侧栏高亮不管它。
-    strategy = f"<a href='/strategy'>{_icon('pin', 'icon')}<span>策略面板</span></a>"
-    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）也是另一页，同上。
-    strategy += (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
+    # 监控和策略分开（owner 2026-12-08）：策略面板（/strategy）不挂在监控侧栏，策略自己存书签、同一个口令进。
+    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是另一页，不是这一页里的锚点：
+    # 不带 data-sec，侧栏高亮不管它们。
+    strategy = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
                  f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
                  f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
     return (f"<nav><div class=grp>运营</div>{links_for(operational)}{strategy}"
@@ -5521,12 +5521,12 @@ def _strat_notes(settings: Settings) -> str:
         f"在飞书里勾上「{queued}」。机器一般 5～10 分钟内查完，勾会自己消失，再过一分钟刷新这一页"
         "就是新状态；每行约 <span class=num>¥0.07</span> 起。已归档的也能这样查一次，之后照旧不自动查。"
         "这一页本身不排队、不花钱。",
-        f"手机上也能刷「{lost}」的行：去<a href='/#s-todo'>监控面板</a>「要人管的行」，切到那个项目，"
+        f"手机上也能刷「{lost}」的行：去监控面板「要人管的行」，切到那个项目，"
         "勾上这一行，再点上面的「排队刷新（N）」按钮（已归档的在列表里带「老帖·不自动查」，或在那个项目"
         "最下面「还有 N 行老帖也有异常」里；有人点过「已处理」的、超过条数上限的不在）。"
         f"「{never}」的行一般不在那张清单里，没有勾选框，只能在飞书表里勾。",
         f"过了归档线的不会自己更新。只想看一次，就照上面在飞书里勾「{queued}」；想让机器接着查，"
-        f"去<a href='/#s-keep'>监控面板</a>「老帖继续查」那一栏把链接贴进去（{keep_terms}）。",
+        f"去监控面板「老帖继续查」那一栏把链接贴进去（{keep_terms}）。",
         "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
         "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
         "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
@@ -5778,7 +5778,7 @@ def _comment_notes(settings: Settings, archived: int) -> str:
         f"「{_e(settings.comment_status.not_displayed)}」是这一行配了「{_e(f.seed_keywords)}」、第一页评论"
         f"一条都没命中（「{_e(f.comment_status)}」那一列，只认机器写的这个值，手填的「改评发布」之类不算）。"
         "两样都是第一页评论，两个平台机器都判。空着写「没判」：没填词，或机器还没看到过它的评论页。",
-        f"「{strategy_mod.NEXT_HANDOFF}」就是监控面板上那个转交：去<a href='/#s-todo'>监控面板</a>"
+        f"「{strategy_mod.NEXT_HANDOFF}」就是监控面板上那个转交：去监控面板"
         "「要人管的行」点开这一行，详情里有「转交评论区」，拼好转交单复制发出去。"
         f"「{strategy_mod.NEXT_RECOMMENT}」：我们铺的那条没显示出来，补一条，或改原来那条。"
         "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着，转交前先看监控面板那一行有没有「已转交」。",
@@ -5917,7 +5917,7 @@ def _drop_notes(settings: Settings) -> str:
         f"之前）；「{_e(settings.fields.count_observed_at)}」空着或表里没有这一列的，写最近一次检查的时刻加"
         "「或更早」。红字「上次结算后新出现」是此刻挂着、上一次结算那一刻没挂着的（只比失效、风控；一行两样"
         "都是新挂上的也只标一次）。",
-        "转交给执行在<a href='/#s-todo'>监控面板</a>「要人管的行」里做：勾上这几行，点「转交执行」"
+        "转交给执行在监控面板「要人管的行」里做：勾上这几行，点「转交执行」"
         "（只收链接失效、风控中两样）。这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
         "写「待核实」的是这张表里没有那一列，不是 0。",
     ]
@@ -6087,8 +6087,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                "评论数里有我们自己铺的评论")
     # 监控和策略分开（2026-12-08 运营定）：策略顶栏只链流量看板、数据大库这两页——数的是爆贴、大爆、
     # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
+    # 两个面板不互相跳（owner 12-08）：这里不挂「回监控面板」，监控侧栏也不挂策略面板。正文里说到
+    # 监控面板上的按钮只写字、不带链接——那是监控那边的人做的事。
     top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
-           f"<a href='/'>回监控面板</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
+           f"<a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
