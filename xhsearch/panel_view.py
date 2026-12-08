@@ -15,12 +15,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from urllib.parse import urlencode
 
-from . import keep as keep_mod, panel_fonts, strategy as strategy_mod, summary
+from . import board as board_mod, keep as keep_mod, panel_fonts, people as people_mod, \
+    strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -1006,6 +1009,94 @@ p.strat-group{margin-top:24px}
   .strat-drop td.c-state{order:40}
   .strat-drop td.c-day{order:70}
   .strat-drop td.c-count{order:80}
+}
+/* ---------- 流量看板（/board）、数据大库（/data）----------
+ * 标题字不在 BW Display 子集里（同策略面板那一条），两级标题用系统黑体。
+ * 看板那张表要能直接截屏发出去：整块白底、格子线全画（和运营自己那张表格一个样子），
+ * 数字居中加粗，0 退成浅字，一眼看得出哪几格有事。这是这套面板里唯一画竖线的表。 */
+.bd-page h1,.bd-page .content>h2{font-family:var(--f-sans)}
+.bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
+.bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
+.bd-page .eb{color:var(--t2)}
+.bd-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.bd-tools a.act{font-size:var(--sm);font-weight:600}
+.bd-shot{display:inline-block;max-width:100%;padding:16px 16px 12px;background:var(--surface);
+  border-radius:var(--radius-container)}
+.bd-cap{margin:0 0 8px;font-size:var(--mi);color:var(--t3)}
+.bd-cap b{color:var(--t1)}
+.tablewrap table.bd{width:auto;min-width:0;border-top:0}
+.bd th,.bd td{height:auto;padding:8px 14px;border:1px solid var(--border-strong)}
+.bd thead th{font-size:var(--sm);font-weight:700;color:var(--t1);text-align:center;white-space:normal;
+  min-width:6.5em;max-width:12em;line-height:1.4}
+.bd thead tr.bd-grp th{background:var(--tint-primary);color:var(--primary)}
+.bd thead tr.bd-grp th.ended{background:var(--bg2);color:var(--t2)}
+.bd thead tr.bd-grp th.corner{background:var(--surface);color:var(--t2)}
+.bd thead .per{display:block;font-family:var(--f-num);font-size:var(--mi);font-weight:600;color:var(--t3);
+  white-space:nowrap}
+.bd tbody th{height:auto;font-size:var(--sm);font-weight:600;color:var(--t1);text-align:left;
+  white-space:nowrap}
+.bd tbody tr.sub th{padding-left:28px;font-weight:400;color:var(--t2)}
+.bd td{font-family:var(--f-num);font-size:var(--body);font-weight:700;color:var(--t1);text-align:center;
+  vertical-align:middle;font-variant-numeric:tabular-nums lining-nums}
+.bd tr.sub td{font-size:var(--sm);font-weight:600;color:var(--t2)}
+.bd td a{color:inherit;text-decoration:none}
+.bd td a:hover{text-decoration:underline;text-decoration-color:var(--hl2)}
+.bd td.zero,.bd tr.sub td.zero{font-weight:400;color:var(--t4)}
+.bd td .fz{display:block;font-family:var(--f-sans);font-size:var(--mi);font-weight:400;color:var(--t3);
+  white-space:nowrap}
+.bd td.na{font-family:var(--f-sans);font-size:var(--mi);font-weight:400;color:var(--t3)}
+.bd tr.bd-when th,.bd tr.bd-when td{font-family:var(--f-sans);font-size:var(--mi);font-weight:400;
+  color:var(--t3)}
+.bd-notes{margin:16px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;color:var(--t3)}
+.bd-notes li{margin:4px 0}
+.bd-notes b{color:var(--t1)}
+/* 改执行期：一列一行的小表单。 */
+.bd-edit td{vertical-align:middle}
+.bd-edit input[type=text]{height:36px;min-width:9em}
+.bd-edit select{max-width:14em}
+.bd-edit td.ops{white-space:nowrap}
+.bd-edit td.ops button{margin-right:4px}
+.bd-edit .todo-meta{display:block;margin-top:4px}
+.bd-save{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0 0}
+/* 数据大库的筛选：几组「标题 + 控件」排成网格，项目、状态这几组是一排可勾的小块。 */
+.dl-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px 24px;margin:0;
+  padding:16px;background:var(--surface);border-radius:var(--radius-container)}
+.dl-form .wide{grid-column:1/-1}
+.dl-form .lbl{display:block;margin:0 0 6px;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.dl-form .two-col{grid-column:span 2}
+.dl-form .pair{display:flex;align-items:center;gap:8px}
+.dl-form .pair>span{flex:none;white-space:nowrap}
+.dl-form .pair input{flex:1 1 0;min-width:0}
+.dl-form select{width:100%}
+.dl-picks{display:flex;flex-wrap:wrap;gap:4px 16px}
+.dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
+  white-space:nowrap}
+.dl-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.dl-quick{margin:12px 0 0;font-size:var(--sm);color:var(--t3)}
+.dl-quick a{margin-right:12px;white-space:nowrap}
+.dl-sum{margin:24px 0 12px;font-size:var(--sm);color:var(--t2)}
+.dl-sum b{font-family:var(--f-num);color:var(--t1)}
+.dl td.c-label{min-width:12em;max-width:22em;color:var(--t1)}
+.dl td.c-tags .chip{margin:0 4px 0 0}
+/* 素人发帖（/people）：两种看法用分段切换（链接，不是按钮：切过去是另一个查询串）。 */
+.pp-views{margin:0 0 16px}
+.dl-form>div>input[type=date]{width:100%}
+.seg a{display:inline-flex;align-items:center;height:28px;padding:0 12px;border:1px solid transparent;
+  border-radius:calc(var(--radius-control) - 4px);font-size:var(--sm);font-weight:600;color:var(--t3);
+  text-decoration:none}
+.seg a:hover{color:var(--t1)}
+.seg a[aria-current=page]{background:var(--surface);border-color:var(--border-strong);color:var(--t1)}
+.dl td.c-brands{min-width:14em;max-width:30em;color:var(--t2);line-height:1.6}
+.dl td.c-code{font-family:var(--f-num);white-space:nowrap;color:var(--t1)}
+.dl td .idle{font-family:var(--f-num);font-weight:700;color:var(--t1)}
+@media (max-width:700px){
+  /* 顶栏五个页面的链接在手机上排不下：字小一号，再排不下就横着滑（从左边开始，不把第一个挤出去）。 */
+  .bd-page .top .tools{flex:1 1 auto;min-width:0;justify-content:flex-start;overflow-x:auto;gap:4px}
+  .bd-page .top .tools>a{font-size:var(--mi)}
+  .bd-shot{display:block;padding:12px}
+  .bd tbody th{min-width:7em;white-space:normal}
+  .dl-form{grid-template-columns:minmax(0,1fr)}
+  .dl-form .two-col{grid-column:auto}
 }
 @media print{.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 """
@@ -3440,6 +3531,12 @@ _ICON_PATHS = {
     "pin": ('<path d="M12 17v5"/>'
             '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1'
             'a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>'),
+    "table": ('<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/>'
+              '<path d="M3 9h18"/><path d="M3 15h18"/>'),
+    "database": ('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/>'
+                 '<path d="M3 12A9 3 0 0 0 21 12"/>'),
+    "users": ('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>'
+              '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
 }
 
 
@@ -5035,6 +5132,10 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 
     # 策略面板是另一页（/strategy，只读），不是这一页里的锚点：不带 data-sec，侧栏高亮不管它。
     strategy = f"<a href='/strategy'>{_icon('pin', 'icon')}<span>策略面板</span></a>"
+    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）也是另一页，同上。
+    strategy += (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
+                 f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
+                 f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
     return (f"<nav><div class=grp>运营</div>{links_for(operational)}{strategy}"
             f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
 
@@ -5984,8 +6085,11 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     eyebrow = (f"内部，勿外发 · 面板 {_e(read_at)} 读的飞书 · 每个数旁边写的是那一行几点查的 · "
                "评论数里有我们自己铺的评论")
+    # 监控和策略分开（2026-12-08 运营定）：策略顶栏只链流量看板、数据大库这两页——数的是爆贴、大爆、
+    # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
     top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
-           f"<a href='/'>回监控面板</a>{_THEME_BTN}"
+           f"<a href='/'>回监控面板</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
+           f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
     answer = _strat_answer(board) if board is not None else ""
@@ -6074,3 +6178,652 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{others}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
     return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
+
+
+# ---------- 流量看板（/board）、数据大库（/data），口径见 board.py ----------
+
+_BOARD_SCRIPT = r"""
+(function(){
+  var rootEl = document.documentElement;
+  var THEME_KEY = "linkcheck.theme";
+  try {
+    var savedTheme = localStorage.getItem(THEME_KEY);
+    if (savedTheme === "dark" || savedTheme === "light") rootEl.dataset.theme = savedTheme;
+  } catch (e) { /* 隐私模式/禁用存储：开关仍能用，只是不记住 */ }
+  var themeBtn = document.getElementById("themeBtn");
+  if (themeBtn) themeBtn.addEventListener("click", function(){
+    var dark = rootEl.dataset.theme
+      ? rootEl.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    var next = dark ? "light" : "dark";
+    rootEl.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+  });
+  // 「复制数字」：页面上已经拼好的那段制表符分隔的字，粘到表格里一格一个数。不发请求。
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
+    var label = b.textContent;
+    b.addEventListener("click", function(){
+      var src = document.getElementById(b.dataset.copy);
+      if (!src) return;
+      function manual(){ src.hidden = false; src.focus(); src.select(); }
+      if (!navigator.clipboard || !navigator.clipboard.writeText) { manual(); return; }
+      navigator.clipboard.writeText(src.value).then(function(){
+        b.textContent = "已复制";
+        setTimeout(function(){ b.textContent = label; }, 1800);
+      }).catch(manual);
+    });
+  });
+  // 改执行期：一列一行，存的时候整份发过去（带上读到的那一份是哪一刻写的，别人刚改过会被拦下）。
+  var rows = document.getElementById("bdRows");
+  var tpl = document.getElementById("bdRowTpl");
+  var add = document.getElementById("bdAdd");
+  var save = document.getElementById("bdSave");
+  var msg = document.getElementById("bdMsg");
+  if (!rows || !save) return;
+  function say(text){ if (msg) msg.textContent = text; }
+  rows.addEventListener("click", function(ev){
+    var b = ev.target.closest("button");
+    if (!b) return;
+    var tr = b.closest("tr");
+    if (b.hasAttribute("data-del")) { tr.remove(); say("还没存"); return; }
+    var mv = Number(b.getAttribute("data-mv"));
+    if (mv < 0 && tr.previousElementSibling) rows.insertBefore(tr, tr.previousElementSibling);
+    if (mv > 0 && tr.nextElementSibling) rows.insertBefore(tr.nextElementSibling, tr);
+    say("还没存");
+  });
+  rows.addEventListener("input", function(){ say("还没存"); });
+  if (add && tpl) add.addEventListener("click", function(){
+    rows.appendChild(tpl.content.cloneNode(true));
+    say("还没存");
+  });
+  save.addEventListener("click", function(){
+    var columns = [];
+    Array.prototype.forEach.call(rows.querySelectorAll("tr"), function(tr){
+      var c = {};
+      Array.prototype.forEach.call(tr.querySelectorAll("[data-k]"), function(el){
+        c[el.getAttribute("data-k")] = el.value;
+      });
+      columns.push(c);
+    });
+    var base = save.getAttribute("data-base");
+    save.disabled = true;
+    say("正在存……");
+    fetch("/api/board/columns", {
+      method: "POST", credentials: "same-origin",
+      headers: {"Content-Type": "application/json",
+                "X-Panel-Token": document.body.dataset.csrf || ""},
+      body: JSON.stringify({base: base === "" ? null : Number(base), columns: columns})
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+        return j;
+      });
+    }).then(function(){
+      say("存好了，正在刷新");
+      location.reload();
+    }).catch(function(err){
+      save.disabled = false;
+      say("没存上：" + err.message);
+    });
+  });
+})();
+"""
+
+_BD_LINKS = (("/", "监控面板"), ("/strategy", "策略面板"), ("/board", "流量看板"), ("/data", "数据大库"),
+             ("/people", "素人发帖"))
+
+
+def _bd_top(here: str, when: str) -> str:
+    nav = "".join(f"<a class=on aria-current=page>{_e(label)}</a>" if path == here
+                  else f"<a href='{path}'>{_e(label)}</a>" for path, label in _BD_LINKS)
+    return (f"<div class=top><span class=when>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
+            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
+            "</span></div>")
+
+
+def _bd_cell(col: "board_mod.BoardColumn", cat: str) -> str:
+    if col.error:
+        return "<td class=na>读表失败</td>"
+    cell = col.cells.get(cat)
+    if cell is None or cell.count is None:
+        return "<td class=na title='表里缺这一列'>待核实</td>"
+    if cell.count == 0:
+        return "<td class=zero>0</td>"
+    frozen = (f"<span class=fz title='只剩没勾「是否巡查」的行，状态停在最后一次检查'>"
+              f"含 {cell.frozen} 篇没勾巡查</span>" if cell.frozen else "")
+    link = board_mod.data_link(col.column, cat)
+    return (f"<td><a href='{_e(link)}' title='看是哪几篇'>{cell.count}</a>{frozen}</td>")
+
+
+def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float) -> str:
+    year = board_mod.today(board.as_of_ms).year
+    runs: list = []
+    for col in board.columns:
+        if runs and runs[-1][0] == col.column.group:
+            runs[-1][1] += 1
+        else:
+            runs.append([col.column.group, 1])
+    groups = "".join(
+        f"<th colspan={n} class={group}>{_e(board_mod.GROUP_NAMES[group])}</th>" for group, n in runs)
+    titles = "".join(
+        f"<th scope=col>{_e(col.column.name or col.label)}"
+        + (f"<span class=per>({_e(col.column.period_text(year))})</span>"
+           if col.column.limited else "") + "</th>"
+        for col in board.columns)
+    body = []
+    for cat, label, sub in board_mod.board_rows(settings):
+        cells = "".join(_bd_cell(col, cat) for col in board.columns)
+        body.append(f"<tr{' class=sub' if sub else ''}><th scope=row>{_e(label)}</th>{cells}</tr>")
+    when = "".join(f"<td>{_e(_clock(col.latest_checked_ms, board.as_of_ms, offset_hours))}</td>"
+                   for col in board.columns)
+    body.append(f"<tr class=bd-when><th scope=row>最近查到</th>{when}</tr>")
+    return (f"<div class=tablewrap><table class=bd><thead>"
+            f"<tr class=bd-grp><th class=corner rowspan=2>分类</th>{groups}</tr>"
+            f"<tr>{titles}</tr></thead><tbody>{''.join(body)}</tbody></table></div>")
+
+
+def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
+    tags = settings.tags
+    notes = [
+        "执行期按<b>发布时间</b>算（北京时间，含头含尾）；表里没填发布时间的按链接 ID 推。"
+        "没设执行期的列不限时间。",
+        "<b>同一篇只算一篇</b>：同一张表里同一篇有几行也只算一次；链接那一格空着的行不算。",
+        f"「疑似受限 / 已失效 / 刷新失败」= 巡查状态是这三样之一，或流量状态挂着"
+        f"「{_e(tags.link_dead)}」（算已失效）。三样都沾也只算一篇，下面三行细分按 已失效 &gt; 疑似受限 &gt; "
+        f"刷新失败 取一个；<b>带「{_e(tags.risk)}」的不算在这里</b>，算在「{_e(tags.risk)}」那一行。",
+        f"「{_e(tags.hot)}」「{_e(tags.super_hot)}」按流量状态里的精确选项名，一篇只算一档："
+        f"{_e(tags.super_hot)}的不再算进{_e(tags.hot)}。",
+        "「已失效」那一行就是<b>帖子被删除 / 隐藏</b>：两个接口都说没有这篇笔记，删了还是藏了机器分不出来。",
+        "「爆贴预备」「建议投流」是<b>人打的</b>：流量状态里有「爆帖预备」（「爆贴预备」也认）/「建议投流」就算，"
+        "不管爆没爆；机器不打也不摘。表里还没有「建议投流」这个选项的，在飞书那一格里直接新建一个就行。",
+        "没勾「是否巡查」的行也算：那几篇的状态<b>停在最后一次检查</b>那一刻，不会自己更新，"
+        "格子里写着「含 N 篇没勾巡查」。",
+        "数的是表里<b>此刻</b>的值，不是执行期里某一天的历史值。点格子里的数字，到数据大库看是哪几篇。",
+    ]
+    for col in board.columns:
+        name = _e(col.column.name or col.label)
+        if col.no_time:
+            notes.append(f"<b>{name}</b>：{col.no_time} 篇算不出发布时间（表里空着、链接里也解不出），"
+                         "没算进这个执行期。")
+        if col.dead_but_risk:
+            notes.append(f"<b>{name}</b>：另有 {col.dead_but_risk} 篇也是疑似受限 / 已失效 / 刷新失败，"
+                         f"带着「{_e(tags.risk)}」，只算在「{_e(tags.risk)}」那一行。")
+    if board.hidden:
+        notes.append("设成不显示的列：" + "、".join(_e(c.name or c.table_id) for c in board.hidden) + "。")
+    if board.missing:
+        notes.append("这几列选的表面板上没有了（停用了、或者从面板删了），没摆出来："
+                     + "、".join(_e(c.name or c.table_id) for c in board.missing)
+                     + "。不要了就在下面「改执行期」里删掉。")
+    return "<ul class=bd-notes>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
+
+
+def _bd_edit_row(column: Optional["board_mod.Column"], tables: list) -> str:
+    column = column or board_mod.Column(table_id="", stored=False)
+    options = []
+    ids = [t for t, _ in tables]
+    if column.table_id and column.table_id not in ids:
+        options.append(f"<option value='{_e(column.table_id)}' selected>（面板上没有了）"
+                       f"{_e(column.name or column.table_id)}</option>")
+    for table_id, label in tables:
+        chosen = " selected" if table_id == column.table_id else ""
+        options.append(f"<option value='{_e(table_id)}'{chosen}>{_e(label)}</option>")
+    groups = "".join(
+        f"<option value={g}{' selected' if g == column.group else ''}>{_e(name)}</option>"
+        for g, name in board_mod.GROUP_NAMES.items())
+    meta = ("<span class=todo-meta>还没存过，按默认摆的</span>"
+            if column.table_id and not column.stored else "")
+    return ("<tr>"
+            f"<td><input type=text data-k=name maxlength={board_mod.MAX_NAME} "
+            f"value='{_e(column.name)}' placeholder='不填 = 项目名' aria-label=列名>{meta}</td>"
+            f"<td><select data-k=table_id aria-label=表>{''.join(options)}</select></td>"
+            f"<td><input type=date data-k=from value='{_e(column.start)}' aria-label=从></td>"
+            f"<td><input type=date data-k=to value='{_e(column.end)}' aria-label=到></td>"
+            f"<td><select data-k=group aria-label=放在>{groups}</select></td>"
+            "<td class=ops><button type=button class=sm data-mv=-1>上移</button>"
+            "<button type=button class=sm data-mv=1>下移</button>"
+            "<button type=button class=sm data-del>删掉</button></td></tr>")
+
+
+def _bd_editor(board: "board_mod.Board") -> str:
+    rows = "".join(_bd_edit_row(c, board.tables) for c in board.editable)
+    base = "" if board.stored_at is None else str(board.stored_at)
+    return (
+        "<details class=fold id=bdEdit><summary>"
+        f"{_icon('pin')}<span class=fold-t>改执行期、列名、放在哪一组</span>"
+        "<span class=fold-hint><span class=fold-open>点开改</span>"
+        "<span class=fold-close>收起</span></span></summary>"
+        "<p class=fold-why>每一列是<b>一个项目的一个执行期</b>，按发布时间算。同一个项目要分两期看"
+        "（比如第 1 期、第 2 期），就加两列、选同一张表。存在「面板设置」里，大家看到的是同一份；"
+        "只改看板怎么数，不碰业务表、不花钱。</p>"
+        "<div class=tablewrap><table class=bd-edit><thead><tr><th>列名</th><th>表</th>"
+        "<th>从（发布时间）</th><th>到</th><th>放在</th><th></th></tr></thead>"
+        f"<tbody id=bdRows>{rows}</tbody></table></div>"
+        f"<template id=bdRowTpl>{_bd_edit_row(None, board.tables)}</template>"
+        "<div class=bd-save><button type=button class=sm id=bdAdd>加一列</button>"
+        f"<button type=button class=primary id=bdSave data-base='{_e(base)}'>保存</button>"
+        "<span id=bdMsg class=muted role=status></span></div></details>")
+
+
+def board_page(*, board: Optional["board_mod.Board"], error: str, fetched_at: float,
+               settings_error: str = "", editable: bool = False,
+               settings: Optional[Settings] = None, csrf: str = "",
+               offset_hours: float = 8.0) -> str:
+    """/board 整页。来自飞书和「面板设置」的字一律 _e；数字链接是服务端拼的 /data 查询串。"""
+    settings = settings or Settings()
+    fetched_ms = int(fetched_at * 1000) if fetched_at else None
+    now_ms = board.as_of_ms if board is not None else int(
+        datetime.now(timezone.utc).timestamp() * 1000)
+    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
+    top = _bd_top("/board", "流量看板 · 只读表，不花钱")
+    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+              "<h1>流量看板</h1><p class=lede>每个项目按自己的执行期（按<b>发布时间</b>）数帖子，"
+              "<b>同一篇只算一篇</b>。直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；"
+              "点格子里的数字，看是哪几篇。</p></header>")
+    problem = ""
+    if error:
+        problem += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
+                    "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
+    if settings_error:
+        problem += (f"<div class=note>{_icon('alert-triangle')}<span>执行期设置读不到"
+                    f"（{_e(settings_error)}），下面每个项目按不限时间摆，这会儿也改不了。</span></div>")
+    if board is None:
+        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
+                "<div class=two>读表不花钱。</div></div>")
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{body}</div></div>"
+        return _shell("流量看板", inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT)
+    if board.columns:
+        tsv = board_mod.board_tsv(board, settings)
+        tools = ("<div class=bd-tools><button type=button class=sm data-copy=bdTsv>复制数字</button>"
+                 "<a class=act href='/board.csv'>导出明细 CSV</a>"
+                 "<span class=muted>复制的是下面这张表（制表符分隔），粘进飞书表格、Excel 一格一个数</span>"
+                 "</div><label class=sr-only for=bdTsv>看板数字</label>"
+                 f"<textarea id=bdTsv class=daily-text readonly hidden>{_e(tsv)}</textarea>")
+        shot = (f"<div class=bd-shot><p class=bd-cap>截至 <b>{_e(_stamp(board.as_of_ms, offset_hours))}</b>"
+                " · 执行期按发布时间 · 同一篇只算一次</p>"
+                f"{_bd_table(board, settings, offset_hours)}</div>")
+        main = f"{tools}{shot}{_bd_notes(board, settings)}"
+    else:
+        main = (f"<div class=empty>{_icon('inbox')}看板上一列都没有：面板上没有在读的表，"
+                "或者每一列都设成了不显示。</div>" + _bd_notes(board, settings))
+    if editable:
+        main += _bd_editor(board)
+    else:
+        main += ("<p class=foot-note>执行期这会儿改不了：" + _e(settings_error or "面板没接登记表，没地方存")
+                 + "。</p>")
+    inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{main}</div></div>"
+    return _shell("流量看板", inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+_DL_DAYS = (3, 7, 14, 30)
+
+
+def _dl_picks(name: str, values: list, chosen: tuple, labels: Optional[dict] = None) -> str:
+    labels = labels or {}
+    items = list(values) + [v for v in chosen if v not in values]
+    if not items:
+        return "<span class=muted>数据里还没有</span>"
+    return "<div class=dl-picks>" + "".join(
+        f"<label><input type=checkbox name={name} value='{_e(v)}'"
+        f"{' checked' if v in chosen else ''}>{_e(labels.get(v, v))}</label>" for v in items) + "</div>"
+
+
+def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
+    return (f"<select name={name} aria-label='{_e(label)}'>" + "".join(
+        f"<option value='{_e(v)}'{' selected' if v == chosen else ''}>{_e(t)}</option>"
+        for v, t in options) + "</select>")
+
+
+def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Settings) -> str:
+    tags = settings.tags
+    projects = dict(found.projects)
+    days = [("", "不限")] + [(str(d), f"最近 {d} 天") for d in _DL_DAYS]
+    if query.days and query.days not in _DL_DAYS:
+        days.append((str(query.days), f"最近 {query.days} 天"))
+    cats = [("", "不限"), (board_mod.CAT_DEAD, "疑似受限 / 已失效 / 刷新失败（不含风控中）"),
+            (board_mod.CAT_GONE, "其中 " + board_mod.GONE_LABEL), (board_mod.CAT_SUSPECT, "其中 疑似受限"),
+            (board_mod.CAT_FAILED, "其中 刷新失败"), (board_mod.CAT_RISK, tags.risk),
+            (board_mod.CAT_HOT, f"{tags.hot}（不含{tags.super_hot}）"),
+            (board_mod.CAT_SUPER, tags.super_hot),
+            (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
+    count = len(found.posts)
+    export = "/data.csv" + (("?" + _urlencode(board_mod.query_params(query)))
+                            if board_mod.query_params(query) else "")
+    return (
+        "<form class=dl-form method=get action=/data>"
+        f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>"
+        f"{_dl_picks('t', [t for t, _ in found.projects], query.tables, projects)}</div>"
+        "<div><span class=lbl>发布时间</span>"
+        f"{_dl_select('days', days, str(query.days or ''), '最近几天')}</div>"
+        "<div class=two-col><span class=lbl>或者按日期（选了「最近几天」就不看这两格）</span><div class=pair>"
+        f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
+        f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
+        "<div class=two-col><span class=lbl>评论数（实时数据）</span><div class=pair><span>大于</span>"
+        f"<input type=number name=cmin min=0 value='{'' if query.cmin is None else query.cmin}' "
+        "aria-label=评论数大于><span>小于</span>"
+        f"<input type=number name=cmax min=0 value='{'' if query.cmax is None else query.cmax}' "
+        "aria-label=评论数小于></div></div>"
+        f"<div class=wide><span class=lbl>巡查状态（任一）</span>"
+        f"{_dl_picks('st', found.statuses, query.statuses)}</div>"
+        f"<div class=wide><span class=lbl>流量状态（任一）</span>"
+        f"{_dl_picks('tag', found.tags, query.tags)}</div>"
+        f"<div><span class=lbl>看板分类（和流量看板同一个口径）</span>"
+        f"{_dl_select('cat', cats, query.cat, '看板分类')}</div>"
+        f"<div><span class=lbl>平台</span>"
+        f"{_dl_select('pf', [('', '不限'), ('xhs', '小红书'), ('douyin', '抖音')], query.platform, '平台')}"
+        "</div>"
+        f"<div><span class=lbl>是否巡查</span>"
+        f"{_dl_select('w', [('', '不限'), ('1', '只看勾了的'), ('0', '只看没勾的')], query.watched, '是否巡查')}"
+        "</div>"
+        f"<div><span class=lbl>素人编号、撰稿人、内容、链接里有</span>"
+        f"<input type=search name=q maxlength={board_mod.MAX_TEXT} value='{_e(query.text)}' "
+        "aria-label=搜></div>"
+        f"<div><span class=lbl>排序</span>"
+        f"{_dl_select('sort', list(board_mod.SORTS.items()), query.sort, '排序')}</div>"
+        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        "<a href='/data'>清空</a>"
+        f"<a class=act href='{_e(export)}'>导出 CSV（{count} 篇）</a></div></form>")
+
+
+def _urlencode(params: list) -> str:
+    return urlencode(params)
+
+
+def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
+    extra = []
+    if post.rows > 1:
+        extra.append(f"表里 {post.rows} 行")
+    if not post.watched:
+        extra.append("没勾巡查")
+    meta = (f"<span class=todo-meta>{_e(' · '.join(extra))}</span>" if extra else "")
+    project = _record_cell(post).replace("</td>", meta + "</td>", 1) if meta else _record_cell(post)
+    label = post.label or ""
+    short = label if len(label) <= 40 else label[:40] + "…"
+    published = _e(_stamp(post.publish_ms, offset_hours))
+    if post.publish_ms is not None and post.publish_inferred:
+        published += "<span class=muted title='表里没填发布时间，按链接 ID 推的（最早可能）'>（推的）</span>"
+    count = ("<span class=muted>—</span>" if post.comment_count is None
+             else f"<span class=num>{post.comment_count}</span>")
+    tags = "".join(f"<span class=chip>{_e(t)}</span>" for t in post.tags) or "<span class=muted>—</span>"
+    checked = _e(_clock(post.checked_ms, now_ms, offset_hours))
+    if not post.watched:
+        checked += "<span class=muted>（状态停在这一刻）</span>"
+    return (f"<tr>{project}"
+            f"<td class='num nowrap'>{_e(post.persona) or '<span class=muted>—</span>'}</td>"
+            f"<td class=c-label title='{_e(label)}'>{_e(short) or '<span class=muted>—</span>'}</td>"
+            f"<td>{_post_cell(post.post_url)}</td><td class=nowrap>{published}</td>"
+            f"<td class='right nowrap'>{count}</td>"
+            f"<td class=nowrap>{_e(post.refresh_status) or '<span class=muted>—</span>'}</td>"
+            f"<td class=c-tags>{tags}</td>"
+            f"<td class=nowrap>{_e(post.pin_status) or '<span class=muted>—</span>'}</td>"
+            f"<td class=nowrap>{checked}</td></tr>")
+
+
+def data_page(*, query: "board_mod.Query", problems: list, found: Optional["board_mod.Found"],
+              error: str, fetched_at: float, settings: Optional[Settings] = None,
+              offset_hours: float = 8.0) -> str:
+    """/data 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。"""
+    settings = settings or Settings()
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fetched_ms = int(fetched_at * 1000) if fetched_at else None
+    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
+    top = _bd_top("/data", "数据大库 · 只读表，不花钱")
+    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+              "<h1>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
+              "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
+              "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
+    notes = ""
+    if error:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
+                  "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
+    for problem in problems:
+        notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
+    if found is None:
+        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
+                "<div class=two>读表不花钱。</div></div>")
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
+        return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    if found.failed:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>这几个项目这一趟读表失败，不在结果里："
+                  f"{_e('、'.join(found.failed))}。</span></div>")
+    if found.unknown_tables:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>链接里指名的 {found.unknown_tables} "
+                  "个项目面板上没有了（停用了、或者从面板删了）。</span></div>")
+    tags = settings.tags
+    quick = ("<p class=dl-quick>常用："
+             "<a href='/data?days=7&amp;sort=publish'>所有项目最近 7 天发的</a>"
+             f"<a href='/data?{_e(_urlencode([('tag', tags.hot), ('tag', tags.super_hot)]))}'>"
+             f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}</a>"
+             "<a href='/data?cmin=30'>评论数大于 30</a>"
+             "<a href='/data?cat=dead'>疑似受限 / 已失效 / 刷新失败</a></p>")
+    posts = found.posts
+    per: dict = {}
+    for post in posts:
+        per[post.project] = per.get(post.project, 0) + 1
+    spread = " · ".join(f"{_e(name)} {n}" for name, n in sorted(per.items(), key=lambda kv: -kv[1]))
+    summary_line = (f"<p class=dl-sum>共 <b>{len(posts)}</b> 篇"
+                    + (f"，来自 {len(per)} 个项目：{spread}" if per else "") + "。"
+                    + (f"按发布时间筛时，另有 {found.no_time} 篇算不出发布时间，没算进来。"
+                       if found.no_time else "")
+                    + (f"页面上只摆前 {board_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
+                       if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
+    if posts:
+        head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
+                "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>置顶状态</th>"
+                "<th>最近检查</th></tr>")
+        rows = "".join(_dl_row(p, now_ms, offset_hours) for p in posts[:board_mod.DISPLAY_LIMIT])
+        table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
+                 f"<tbody>{rows}</tbody></table></div>")
+    else:
+        table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
+    content = f"{header}{notes}{_dl_form(query, found, settings)}{quick}{summary_line}{table}"
+    inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
+    return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+# ---------- 素人发帖（/people），口径见 people.py ----------
+
+_PP_IDLE = (15, 30)
+
+
+def _pp_link(query: "people_mod.Query", **change) -> str:
+    """当前筛选改几样以后的链接（切看法、点人进明细都用它）。"""
+    params = people_mod.query_params(dataclasses.replace(query, **change))
+    return "/people?" + _urlencode(params)
+
+
+def _pp_views(query: "people_mod.Query") -> str:
+    items = []
+    for view, label in people_mod.VIEWS.items():
+        if view == query.view:
+            items.append(f"<a aria-current=page>{_e(label)}</a>")
+        else:
+            items.append(f"<a href='{_e(_pp_link(query, view=view, who=''))}'>{_e(label)}</a>")
+    return f"<nav class='seg pp-views' aria-label=看法>{''.join(items)}</nav>"
+
+
+def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -> str:
+    collected = found.collected
+    brands = dict(collected.projects)
+    params = people_mod.query_params(query)
+    export = "/people.csv?" + _urlencode(params)
+    hidden = f"<input type=hidden name=view value='{_e(query.view)}'>"
+    if query.who:
+        hidden += f"<input type=hidden name=who value='{_e(query.who)}'>"
+    picks = _dl_picks("t", [t for t, _ in collected.projects], query.tables, brands)
+    search = (f"<div><span class=lbl>素人编号里有</span><input type=search name=q "
+              f"maxlength={people_mod.MAX_TEXT} value='{_e(query.text)}' aria-label=素人编号里有></div>")
+    if query.view == people_mod.VIEW_POSTS:
+        fields = (
+            f"<div class=wide><span class=lbl>品牌（都不勾 = 所有品牌）</span>{picks}</div>"
+            "<div class=two-col><span class=lbl>发帖日期</span><div class=pair>"
+            f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
+            f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
+            f"{search}")
+        unit = "篇"
+    else:
+        fields = (
+            f"<div class=wide><span class=lbl>在这些品牌发过帖的人（都不勾 = 所有人；"
+            f"最近一次发帖仍按所有品牌算）</span>{picks}</div>"
+            "<div><span class=lbl>最近一次发帖在这一天之前（不含这一天）</span>"
+            f"<input type=date name=before value='{_e(query.before)}' aria-label=最近一次发帖早于></div>"
+            "<div><span class=lbl>或者：至少几天没发（填了就不看左边那一格）</span><div class=pair>"
+            f"<input type=number name=idle min=1 max={people_mod.MAX_DAYS} "
+            f"value='{'' if query.idle is None else query.idle}' aria-label=至少几天没发>"
+            "<span>天</span></div></div>"
+            "<div><span class=lbl>至少发过几个品牌</span><div class=pair>"
+            f"<input type=number name=min_brands min=1 max=999 "
+            f"value='{'' if query.min_brands is None else query.min_brands}' aria-label=至少发过几个品牌>"
+            "<span>个</span></div></div>"
+            f"{search}"
+            f"<div><span class=lbl>排序</span>"
+            f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
+        unit = "人"
+    return (
+        f"<form class=dl-form method=get action=/people>{hidden}{fields}"
+        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        f"<a href='/people?view={_e(query.view)}'>清空</a>"
+        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div></form>")
+
+
+def _pp_entry_row(entry: "people_mod.Entry") -> str:
+    record = (f"<a class=act href='{_e(entry.record_url)}' target=_blank rel='noopener noreferrer'>"
+              "表里这一行</a>" if entry.record_url.lower().startswith(("http://", "https://"))
+              else "<span class=muted>—</span>")
+    day = _e(people_mod.slash(entry.day)) or "<span class=muted>算不出</span>"
+    if entry.day is not None and entry.inferred:
+        day += "<span class=muted title='表里没填发布时间，按链接 ID 推的（最早可能）'>（推的）</span>"
+    meta = "" if entry.watched else "<span class=todo-meta>没勾巡查</span>"
+    return (f"<tr><td class=c-code>{_e(entry.code)}</td>"
+            f"<td class='which c-proj'><b>{_e(entry.brand)}</b>{meta}</td>"
+            f"<td class='num nowrap'>{_e(entry.persona)}</td><td class=nowrap>{day}</td>"
+            f"<td class=nowrap>{_e(board_mod.PLATFORMS.get(entry.platform, entry.platform)) or '—'}</td>"
+            f"<td>{_post_cell(entry.post_url)}</td><td class=nowrap>{record}</td></tr>")
+
+
+def _pp_person_row(person: "people_mod.Person", query: "people_mod.Query", today) -> str:
+    idle = person.idle_days(today)
+    idle_text = ("<span class=muted>—</span>" if idle is None
+                 else f"<span class=idle>{idle}</span> 天")
+    brands = "、".join(f"{_e(b)}<span class=muted>（{n}）</span>" for b, n in person.brands)
+    undated = (f"<span class=todo-meta>另有 {person.undated} 篇算不出发帖日期</span>"
+               if person.undated else "")
+    link = _pp_link(query, view=people_mod.VIEW_POSTS, who=person.persona, start="", end="",
+                    before="", idle=None, min_brands=None, text="", sort=people_mod.SORT_LAST,
+                    tables=())
+    return (f"<tr><td class='num nowrap'><a href='{_e(link)}' title='看这个人发过的每一篇'>"
+            f"{_e(person.persona)}</a></td>"
+            f"<td class=nowrap>{_e(people_mod.slash(person.last_day)) or '<span class=muted>—</span>'}"
+            f"</td><td class='right nowrap'>{idle_text}</td>"
+            f"<td class='right nowrap'><span class=num>{person.posts}</span>{undated}</td>"
+            f"<td class='right nowrap'><span class=num>{len(person.brands)}</span></td>"
+            f"<td class=c-brands>{brands}</td>"
+            f"<td class=nowrap>{_e(people_mod.slash(person.first_day)) or '<span class=muted>—</span>'}"
+            "</td></tr>")
+
+
+def people_page(*, query: "people_mod.Query", problems: list, found: Optional["people_mod.Found"],
+                error: str, fetched_at: float, now_ms: Optional[int] = None,
+                offset_hours: float = 8.0) -> str:
+    """/people 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。
+    now_ms 和筛人用的是同一刻（「多少天没发」和导出的 CSV 对得上）。"""
+    if now_ms is None:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fetched_ms = int(fetched_at * 1000) if fetched_at else None
+    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
+    top = _bd_top("/people", "素人发帖 · 只读表，不花钱")
+    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+              "<h1>素人发帖明细</h1><p class=lede>所有品牌的执行单汇成一张，不用一张张开表复制。"
+              "「发帖明细」一篇一行（编号、品牌、素人编号、发帖日期）；「按素人」一人一行，"
+              "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。</p></header>")
+    notes = ""
+    if error:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
+                  "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
+    for problem in problems:
+        notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
+    if found is None:
+        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
+                "<div class=two>读表不花钱。</div></div>")
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
+        return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    collected = found.collected
+    if collected.failed:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>这几个项目这一趟读表失败，不在结果里："
+                  f"{_e('、'.join(collected.failed))}。</span></div>")
+    if collected.no_column:
+        notes += (f"<div class=note>{_icon('alert-triangle')}<span>这几个项目的表里没有「素人编号」这一列，"
+                  f"不知道是谁发的，不在结果里：{_e('、'.join(collected.no_column))}。</span></div>")
+    today = board_mod.today(now_ms)
+    copy_id = "ppTsv"
+    if found.view == people_mod.VIEW_POSTS:
+        rows_found = found.entries
+        brands = {e.brand for e in rows_found}
+        people_n = len({e.persona for e in rows_found})
+        who = (f"<b>{_e(query.who)}</b> 发的：" if query.who else "")
+        summary_line = (f"<p class=dl-sum>{who}共 <b>{len(rows_found)}</b> 篇，{len(brands)} 个品牌，"
+                        f"{people_n} 个素人。"
+                        + (f"按发帖日期筛时，另有 {found.undated_entries} 篇算不出发帖日期，没算进来。"
+                           if found.undated_entries else "")
+                        + (f"另有 {collected.blank_persona} 篇素人编号空着，不知道是谁发的，没进明细。"
+                           if collected.blank_persona else "")
+                        + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
+                           if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
+        copy_label, copy_hint = "复制四列", "编号、品牌、素人编号、发帖日期，不带表头，粘进飞书表格一格一个值"
+        quick = ("<p class=dl-quick>常用："
+                 f"<a href='/people?view=posts&amp;from={(today - _days(6)).isoformat()}'>最近 7 天发的</a>"
+                 f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
+                 "</p>")
+        if rows_found:
+            head = ("<tr><th>编号</th><th>品牌</th><th>素人编号</th><th>发帖日期</th><th>平台</th>"
+                    "<th>帖子</th><th>飞书</th></tr>")
+            body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
+            table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
+                     f"<tbody>{body}</tbody></table></div>")
+        else:
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
+        count = len(rows_found)
+    else:
+        rows_found = found.people
+        cut = people_mod.cutoff(query, now_ms)
+        summary_line = (f"<p class=dl-sum>共 <b>{len(rows_found)}</b> 人"
+                        + (f"，至少 <b>{query.idle}</b> 天没发" if query.idle else "")
+                        + (f"（最近一次发帖在 <b>{cut.isoformat()}</b> 之前）" if query.idle and cut
+                           else f"，最近一次发帖在 <b>{cut.isoformat()}</b> 之前" if cut else "")
+                        + "。"
+                        + (f"另有 {found.undated_people} 人一篇都算不出发帖日期，没算进来。"
+                           if found.undated_people else "")
+                        + (f"另有 {collected.blank_persona} 篇素人编号空着，不知道是谁发的，没算。"
+                           if collected.blank_persona else "")
+                        + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 人，全部在导出的 CSV 里。"
+                           if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
+        copy_label, copy_hint = "复制名单", "素人编号、最近发帖日期、多少天没发、发帖次数、品牌数、品牌，不带表头"
+        quick = ("<p class=dl-quick>常用："
+                 + "".join(f"<a href='/people?view=people&amp;idle={n}'>{n} 天以上没发</a>" for n in _PP_IDLE)
+                 + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的品牌多的在前</a>"
+                 + "</p>")
+        if rows_found:
+            head = ("<tr><th>素人编号</th><th>最近发帖</th><th class=right>多少天没发</th>"
+                    "<th class=right>发帖次数</th><th class=right>品牌数</th><th>发过的品牌（篇数）</th>"
+                    "<th>最早发帖</th></tr>")
+            body = "".join(_pp_person_row(p, query, today)
+                           for p in rows_found[:people_mod.DISPLAY_LIMIT])
+            table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
+                     f"<tbody>{body}</tbody></table></div>")
+        else:
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。</div>"
+        count = len(rows_found)
+    tools = ""
+    if count:
+        tools = (f"<div class=bd-tools><button type=button class=sm data-copy={copy_id}>{copy_label}</button>"
+                 f"<span class=muted>{_e(copy_hint)}</span></div>"
+                 f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
+                 f"<textarea id={copy_id} class=daily-text readonly hidden>"
+                 f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
+    content = (f"{header}{notes}{_pp_views(query)}{_pp_form(query, found, count)}{quick}"
+               f"{summary_line}{tools}{table}")
+    inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
+    return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+def _days(n: int):
+    return timedelta(days=n)

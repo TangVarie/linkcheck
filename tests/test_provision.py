@@ -442,13 +442,15 @@ class TestFullTemplate(unittest.TestCase):
                 got = [o["name"] for o in by_name[name]["property"]["options"]]
                 self.assertEqual(got[:len(options)], list(options), name)
 
-    def test_traffic_status_also_gets_the_two_human_options(self):
-        """人机共用的列，业务表里还有两个人工选项。新表带上是纯追加。"""
+    def test_traffic_status_also_gets_the_human_options(self):
+        """人机共用的列，业务表里还有几个人工选项（「建议投流」2026-12-08 加，流量看板数它）。
+        新表带上是纯追加。"""
         f = self.settings.fields
         traffic = next(x for x in self.fields if x["field_name"] == f.traffic_status)
         names = [o["name"] for o in traffic["property"]["options"]]
         self.assertIn("观察中", names)
         self.assertIn("爆帖预备", names)
+        self.assertIn("建议投流", names)
         self.assertEqual(names[:len(self.settings.tags.machine_written())],
                          self.settings.tags.machine_written())
 

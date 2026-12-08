@@ -229,6 +229,10 @@ class ProjectSnapshot:
     # （panel._collect_one 按字段元数据填）；None = 不知道（直接喂 records 的快照），按都有算。
     hot_line: Optional[int] = None
     columns: Optional[frozenset] = None
+    # 流量看板、数据大库（board.py）用：没勾「是否巡查」的**全部**行（adhoc=True），不只是最近 24 小时
+    # 临时查过的那几行（那几行另外也在 report_rows 里，日报按它们数）。它们的状态停在最后一次检查。
+    # panel._collect_one 填；None = 不知道（直接喂 records 的快照），看板退回用 report_rows 里那几行。
+    unmonitored_rows: Optional[list["ReportRow"]] = None
 
     @property
     def needs_attention(self) -> int:
@@ -789,14 +793,16 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
 
 def build_report_rows(records: list[dict], settings: Settings, *,
                       now: Optional[datetime] = None, adhoc: bool = False,
-                      label_column: str = "", scrub=None) -> list[ReportRow]:
-    """为临时检查记录生成同口径的统计数据；未巡查行只保留最近 24 小时查过的。"""
+                      label_column: str = "", scrub=None,
+                      recent_only: bool = True) -> list[ReportRow]:
+    """为临时检查记录生成同口径的统计数据；未巡查行默认只保留最近 24 小时查过的
+    （recent_only=False 全留，流量看板用，再用 recent_report_rows 挑出日报要的那几行）。"""
     now = now or datetime.now(timezone.utc)
     out = []
     for record in records:
         cells = record.get("fields") or {}
         row = runner.row_from_record(record, settings)
-        if adhoc and not _checked_recently(row, now):
+        if adhoc and recent_only and not _checked_recently(row, now):
             continue
         reasons = _todo_reasons(
             row, settings, refresh_status=feishu.read_text(cells.get(settings.fields.refresh_status)),
@@ -899,10 +905,19 @@ ADHOC_WINDOW_HOURS = 24
 
 
 def _checked_recently(row: rows_mod.Row, now: datetime) -> bool:
-    if row.last_updated_ms is None:
+    return _recent_ms(row.last_updated_ms, now)
+
+
+def _recent_ms(checked_ms: Optional[int], now: datetime) -> bool:
+    if checked_ms is None:
         return False
     since_ms = int((now - timedelta(hours=ADHOC_WINDOW_HOURS)).timestamp() * 1000)
-    return row.last_updated_ms >= since_ms
+    return checked_ms >= since_ms
+
+
+def recent_report_rows(rows: list[ReportRow], now: datetime) -> list[ReportRow]:
+    """build_report_rows(recent_only=False) 的结果里，recent_only=True 本来会留下的那几行（同一个窗口）。"""
+    return [r for r in rows if _recent_ms(r.last_checked_ms, now)]
 
 
 def adhoc_todos(
