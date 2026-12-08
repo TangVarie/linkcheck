@@ -1,5 +1,5 @@
-"""策略面板（/strategy）：项目条 + 清单①「爆了没置顶、置顶掉了」+ 清单②「近 72 小时的新帖」。
-**纯函数，不发请求。**
+"""策略面板（/strategy）：项目条 + 清单①「爆了没置顶、置顶掉了」+ 清单②「近 72 小时的新帖」+
+清单③「评论区要动的」+ 清单④「掉了的帖」。**纯函数，不发请求。**
 
 读的是面板缓存里那份 Overview（panel.Cache，有人看时 60 秒一趟），不另读飞书、不写任何东西：
 每个项目的 `report_rows` 是读表时 `summary.build_snapshot` 顺手攒下的，和日报、结算是同一份行，
@@ -35,6 +35,19 @@
 上面那个 hot_level；爆贴线是这张表自己的「爆贴门槛」（ProjectSnapshot.hot_line，机器打「爆贴」的那条线）；档位
 是 Tags.top_tier；「为什么在这」见 new_reasons。表里没有的列记在 NewRow.missing，页面写「待核实」。
 
+清单③（CommentRow）：勾了巡查、归档线以内（和清单①同一条线：过了线、不在「老帖继续查」名单上的才算已归档）、
+有负面（ReportRow.negative_found：负面状态是「有负面」，日报「仍有负面的帖子」同一个判法）或我们铺的评论没显示
+（comment_hidden：评论状态是机器写的「没有显示」，和清单②「评论没显示」同一个判法）的行。两个平台都在（这两列机器
+两个平台都判），按表行数。下一步见 comment_steps。先有负面的、再只是评论没显示的，同一组里新发的在前；挂着链接失效的
+排最后（失效那一趟机器取不到评论页，评论状态、负面状态停在失效之前，下一步只写「链接失效，见掉了的帖」，不叫人去
+补评、转交）。已归档的同样的行只数个数（comment_archived），不列。
+
+清单④（DropRow）：勾了巡查、挂着链接失效、风控中或疑似限流的行（一行可以挂几样）。失效、风控就是日报那两样
+（flag_tests 的 link_dead / risk，全表：两个平台、含已归档），疑似限流是 Tags.throttled 在流量状态里（监控面板
+「要人管的行」同一个判法；日报和结算不数它）。归档线以内的进 dropped，已归档的进 dropped_archived（页面上收起来），
+两块加起来就是项目条上（日报）的失效、风控数。「上次结算后新出现」用 daily_report.new_ids（new_flags 数的就是它）：
+只比失效、风控；疑似限流结算时不记，比不了。表里没有「失效时间」这种列，从什么时候掉的不写。
+
 「该查没查」：一行此刻的间隔（这张表自己的分层间隔，`ReportRow.interval_hours`）再加
 OVERDUE_GRACE_HOURS 还没查过，就算。从没查过的行不算（刚贴进表、cron 五分钟内会来）；
 不再自动查的行（已归档、没有发布时间）也不算。
@@ -48,6 +61,7 @@ from typing import Any, Optional
 
 from . import daily_report, summary
 from .config import Settings
+from .rows import STATUS_GONE
 
 XHS = "xhs"
 DOUYIN = "douyin"
@@ -68,6 +82,18 @@ NEXT_NEW = "策略定：投流 / 加评论 / 不动"
 REASON_SURGE = "起量"
 REASON_NEAR = f"离线不到 {NEAR_LINE} 条"
 REASON_HIDDEN = "评论没显示"
+# 清单③「下一步」只写这两个词：有负面 → 转交评论区（监控面板上那个转交）；评论没显示 → 补评或改评；
+# 两样都有两个都写（comment_steps）。挂着链接失效的帖子没法补评、转交，只写 NEXT_DEAD。
+NEXT_HANDOFF = "转交评论区"
+NEXT_RECOMMENT = "补评或改评"
+NEXT_DEAD = "链接失效，见掉了的帖"
+# 清单③那一行也挂着清单④的哪几样就标出来（失效、风控这两样归执行管）。
+COMMENT_DROP_KEYS = ("link_dead", "risk")
+# 清单④：三样的键（失效、风控是 summary.FLAG_KEYS 里的，疑似限流不在那里）；比得了「上次结算后新出现」的
+# 只有前两样；页面上每个项目先显示几行，其余收起来。
+DROP_KEYS = ("link_dead", "risk", "throttled")
+DROP_COMPARED = ("link_dead", "risk")
+DROP_PREVIEW = 5
 
 _DAY_MS = 86_400_000
 _HOUR_MS = 3_600_000
@@ -211,9 +237,116 @@ def new_reasons(row: NewRow, settings: Settings) -> list[str]:
     gap = row.to_line
     if gap is not None and 0 < gap < NEAR_LINE:
         out.append(REASON_NEAR)
-    if row.comment_status and row.comment_status == settings.comment_status.not_displayed:
+    if comment_hidden(row, settings):
         out.append(REASON_HIDDEN)
     return out
+
+
+def comment_hidden(row: Any, settings: Settings) -> bool:
+    """我们铺的评论没显示：评论状态**精确**是机器写的「没有显示」（CommentStatus.not_displayed）。手填的
+    「改评发布」之类、空着的都不算。清单②「评论没显示」和清单③共用这一个判法。"""
+    value = row.comment_status
+    return bool(value) and value == settings.comment_status.not_displayed
+
+
+@dataclass
+class CommentRow:
+    """清单③的一行：归档线以内、有负面或我们铺的评论没显示的一篇（两个平台都算）。
+    missing = 这张表里没有的列（只看评论状态、负面状态）：那一格写「待核实」。drops = 这一行同时挂着的
+    清单④那几样里的失效、风控（COMMENT_DROP_KEYS 的键）；挂着失效的，评论状态、负面状态停在失效之前。"""
+
+    project: str
+    table_id: str
+    record_id: str
+    record_url: str
+    persona: str
+    platform: str
+    post_url: str
+    publish_ms: Optional[int]
+    publish_inferred: bool
+    line_publish_ms: Optional[int]
+    comment_count: Optional[int]
+    observed_ms: Optional[int]      # 「评论数观测时间」：评论数是哪一刻量到的（查失败的轮次不写它）
+    checked_ms: Optional[int]
+    kept: bool
+    overdue: bool
+    comment_status: str
+    negative_status: str
+    negative: bool              # 负面状态是「有负面」（ReportRow.negative_found）
+    hidden: bool                # 评论状态是机器写的「没有显示」（comment_hidden）
+    missing: frozenset = frozenset()
+    drops: list = field(default_factory=list)
+
+    def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
+        return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
+
+    @property
+    def dead(self) -> bool:
+        return "link_dead" in self.drops
+
+    @property
+    def next_steps(self) -> list[str]:
+        return comment_steps(self.negative, self.hidden, self.dead)
+
+
+def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]:
+    """清单③「下一步」：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写（负面在前）。
+    挂着链接失效的（dead）：帖子没了，补评、转交都做不了，只写 NEXT_DEAD。"""
+    if dead:
+        return [NEXT_DEAD]
+    return [step for step, on in ((NEXT_HANDOFF, negative), (NEXT_RECOMMENT, hidden)) if on]
+
+
+@dataclass
+class DropRow:
+    """清单④的一行：挂着链接失效、风控中、疑似限流里的一样或几样（states 是 DROP_KEYS 里的键，
+    names 是页面上写的名字）。new = 上一次结算后新出现（只比失效、风控）：True / False；None = 比不了
+    （没有上一次结算的名单，或这一行只挂着疑似限流）。"""
+
+    project: str
+    table_id: str
+    record_id: str
+    record_url: str
+    persona: str
+    platform: str
+    post_url: str
+    publish_ms: Optional[int]
+    publish_inferred: bool
+    line_publish_ms: Optional[int]
+    comment_count: Optional[int]
+    observed_ms: Optional[int]
+    checked_ms: Optional[int]
+    kept: bool
+    overdue: bool
+    states: list[str]
+    names: list[str]
+    archived: bool
+    new: Optional[bool] = None
+
+    def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
+        return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
+
+
+def drop_names(settings: Settings) -> dict:
+    """清单④三样在页面上的名字（跟着 settings 的标签名走）。「链接失效」标签被配成空串时，失效按
+    「巡查状态=已失效」数（flag_tests 的 link_dead），名字也跟着写。"""
+    tags = settings.tags
+    return {"link_dead": tags.link_dead or f"{STATUS_GONE}（巡查状态）", "risk": tags.risk,
+            "throttled": tags.throttled}
+
+
+def drop_new(record_id: str, states: list[str], fresh: Optional[dict]) -> Optional[bool]:
+    """这一行是不是上一次结算后新出现的（fresh = daily_report.new_ids 的结果）。挂着的失效、风控里有一样
+    是新的就算新；都比得了、都不新 = False；比不了（没有名单、那一样那一次没记、只挂着疑似限流）= None。"""
+    compared = [k for k in states if k in DROP_COMPARED]
+    if not compared or fresh is None:
+        return None
+    known = [fresh.get(k) for k in compared]
+    if any(ids is not None and record_id in ids for ids in known):
+        return True
+    if all(ids is not None for ids in known):
+        return False
+    return None
 
 
 def _window_ms(row: Any, offset_ms: int) -> int:
@@ -260,6 +393,8 @@ class ProjectLine:
     risk: Optional[int] = None
     no_pin: Optional[int] = None        # 日报第六样：归档线内爆了没置顶（= 线内「安排置顶」的行数）
     no_pin_archived: Optional[int] = None  # 已归档那一块里「安排置顶」的行数
+    # 疑似限流的行（全表，和失效、风控一个范围；清单④两块里这个项目挂着它的行数）。日报不数它。
+    throttled: Optional[int] = None
     # 比上一次结算新出现几行：{FLAG_KEYS 的键: 行数或 None}（daily_report.new_flags）。
     # None = 上一次结算的名单没有（没记下、还在记、表这一趟没读全），写「待核实」。
     new: Optional[dict] = None
@@ -271,9 +406,10 @@ class ProjectLine:
 
     @property
     def open_items(self) -> int:
-        """还挂着要处理的：清单①两块、置顶掉了、失效、风控。"""
+        """还挂着要处理的：清单①两块、置顶掉了、失效、风控、疑似限流（清单④里有它的行，项目就不算
+        「什么都没有」）。"""
         return (self.unpinned + self.unpinned_archived + (self.pin_lost_all or 0)
-                + (self.link_dead or 0) + (self.risk or 0))
+                + (self.link_dead or 0) + (self.risk or 0) + (self.throttled or 0))
 
     @property
     def pin_lost_elsewhere(self) -> int:
@@ -292,6 +428,9 @@ class Board:
     projects: list[ProjectLine] = field(default_factory=list)
     others: list[ProjectLine] = field(default_factory=list)
     quiet: list[str] = field(default_factory=list)
+    # quiet 那几个项目的整条（页面上不显示，只给清单④顶上那句「比上次结算新出现」算合计用：
+    # 什么都没挂着的项目也是比过的，不能因为它们只剩名字，就把「失效 0 条」写成待核实）。
+    quiet_lines: list[ProjectLine] = field(default_factory=list)
     live: list[PinRow] = field(default_factory=list)
     archived: list[PinRow] = field(default_factory=list)
     # 数据不全的项目（项目名, 缺什么）：表没读全、缺「流量状态」或「置顶状态」那一列。
@@ -305,6 +444,20 @@ class Board:
     # 有「撰稿人」那一列（都没有就整列不显示）。
     new_posts: list[NewRow] = field(default_factory=list)
     writer_column: bool = False
+    # 清单③：归档线以内的行；comment_archived = 已归档的同样的行几行（只数不列）。
+    # comment_gaps / drop_gaps：（项目名, 缺什么）——表里缺那几列，这个项目的行判不全（读不全的表另在
+    # incomplete 里）。
+    comments: list[CommentRow] = field(default_factory=list)
+    comment_archived: int = 0
+    comment_gaps: list[tuple[str, str]] = field(default_factory=list)
+    # 读全了的表里，缺「负面状态」/「评论状态」那一列的项目：{列名: [项目名]}；read_tables = 读全了几张表。
+    # 页面上「有负面 N 篇」这类数只数有那一列的表，缺列的项目写待核实（都缺就整个数待核实，不写 0）。
+    comment_missing: dict = field(default_factory=dict)
+    read_tables: int = 0
+    # 清单④：归档线以内（按项目，项目里新出现的在前）/ 已归档（页面上收起来）。
+    dropped: list[DropRow] = field(default_factory=list)
+    dropped_archived: list[DropRow] = field(default_factory=list)
+    drop_gaps: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -375,6 +528,10 @@ def build(overview: summary.Overview, settings: Settings,
         board.close_ms, board.close_settling = last_close.at_ms, last_close.settling
     pin = settings.pin_status
     tests = summary.flag_tests(settings)
+    # 清单④三样：失效、风控就是日报那两样的判法；疑似限流和监控面板「要人管的行」一个判法（标签在流量状态里）。
+    drop_tests = {"link_dead": tests["link_dead"], "risk": tests["risk"],
+                  "throttled": lambda r: settings.tags.throttled in r.tags}
+    names = drop_names(settings)
     order = {p.table_id: i for i, p in enumerate(overview.projects)}
     offset_ms = round(settings.display.utc_offset_hours * _HOUR_MS)
     for project in overview.projects:
@@ -393,10 +550,33 @@ def build(overview: summary.Overview, settings: Settings,
         line.pin_lost_all, line.link_dead, line.risk = (
             flags["pin_lost"], flags["link_dead"], flags["risk"])
         line.no_pin, line.no_pin_archived = flags["no_pin"], flags["no_pin_archived"]
+        fresh = None
         if last_close is not None:
             base = last_close.records.get(project.table_id)
-            line.new = daily_report.new_flags(
-                report["ids"], base.get("ids") if isinstance(base, dict) else None)
+            base_ids = base.get("ids") if isinstance(base, dict) else None
+            line.new = daily_report.new_flags(report["ids"], base_ids)
+            fresh = daily_report.new_ids(report["ids"], base_ids)
+        # 清单④：失效、风控读得到才判（report_flags 读不到那一列给 None）；疑似限流要「流量状态」那一列。
+        drop_known = {"link_dead": flags["link_dead"] is not None,
+                      "risk": flags["risk"] is not None,
+                      "throttled": project.report_tags_available and bool(settings.tags.throttled)}
+        line.throttled = 0 if drop_known["throttled"] else None
+        unknown = [names[k] for k in DROP_KEYS if not drop_known[k]]
+        if unknown:
+            why = "" if project.report_tags_available else (
+                f"（表里没有「{settings.fields.traffic_status}」那一列）")
+            board.drop_gaps.append((project.label, f"{'、'.join(unknown)}待核实{why}"))
+        # 清单③：表里没有「负面状态」「评论状态」那一列，那一样判不了（project.columns 是 None = 按都有算）。
+        comment_missing = frozenset(
+            c for c in (settings.fields.comment_status, settings.fields.negative_status)
+            if project.columns is not None and c not in project.columns)
+        board.read_tables += 1
+        for column in comment_missing:
+            board.comment_missing.setdefault(column, []).append(project.label)
+        if comment_missing:
+            board.comment_gaps.append(
+                (project.label, "表里没有" + "".join(f"「{c}」" for c in sorted(comment_missing))
+                 + "那一列，判不全"))
         tags_known = project.report_tags_available
         pins_known = project.report_pin_available
         if not tags_known:
@@ -431,9 +611,28 @@ def build(overview: summary.Overview, settings: Settings,
                     and now_ms - _window_ms(row, offset_ms) < NEW_POST_HOURS * _HOUR_MS):
                 board.new_posts.append(_new_row(project, row, settings, level, hot_line,
                                                 missing, now_ms))
+            archived = row.past_line and not row.kept
+            states = [k for k in DROP_KEYS if drop_known[k] and drop_tests[k](row)]
+            if states:
+                # 挂着疑似限流 → 那一列读得到（drop_known），line.throttled 是 0 不是 None。
+                if "throttled" in states:
+                    line.throttled += 1
+                item = DropRow(**_basics(project, row, now_ms), states=states,
+                               names=[names[k] for k in states], archived=archived,
+                               new=drop_new(row.record_id, states, fresh))
+                (board.dropped_archived if archived else board.dropped).append(item)
+            hidden = comment_hidden(row, settings)
+            if row.negative_found or hidden:
+                if archived:
+                    board.comment_archived += 1
+                else:
+                    board.comments.append(CommentRow(
+                        **_basics(project, row, now_ms), comment_status=row.comment_status,
+                        negative_status=row.negative_status, negative=row.negative_found,
+                        hidden=hidden, missing=comment_missing,
+                        drops=[k for k in states if k in COMMENT_DROP_KEYS]))
             if not level:
                 continue
-            archived = row.past_line and not row.kept
             if row.platform == DOUYIN:
                 if archived:
                     line.douyin_hot_archived += 1
@@ -480,11 +679,33 @@ def build(overview: summary.Overview, settings: Settings,
             board.others.append(line)
         else:
             board.quiet.append(line.label)
+            board.quiet_lines.append(line)
     board.live.sort(key=lambda r: _sort_key(r, order))
     board.archived.sort(key=lambda r: _sort_key(r, order))
     board.new_posts.sort(key=lambda r: _new_sort_key(r, order))
     board.writer_column = any(summary.WRITER_COLUMN not in r.missing for r in board.new_posts)
+    board.comments.sort(key=lambda r: (r.dead, not r.negative, *_newest_first(r, order)))
+    for rows in (board.dropped, board.dropped_archived):
+        rows.sort(key=lambda r: (order.get(r.table_id, 0), r.new is not True,
+                                 *_newest_first(r, order)))
     return board
+
+
+def _newest_first(row: Any, order: dict) -> tuple:
+    # 新发的在前，发布时刻算不出的排最后（和清单①同组里的排法一样）。
+    return (row.publish_ms is None, -(row.publish_ms or 0), order.get(row.table_id, 0),
+            row.record_id)
+
+
+def _basics(project: summary.ProjectSnapshot, row: Any, now_ms: int) -> dict:
+    """清单③④每行都有的那几格（项目、素人编号、链接、发布时刻、评论数、几点查的……），照 ReportRow 抄。"""
+    return dict(project=project.label, table_id=project.table_id, record_id=row.record_id,
+                record_url=_record_url(project, row.record_id), persona=row.persona,
+                platform=row.platform, post_url=row.post_url, publish_ms=row.publish_ms,
+                publish_inferred=row.publish_inferred, line_publish_ms=row.line_publish_ms,
+                comment_count=row.comment_count, observed_ms=row.observed_ms,
+                checked_ms=row.last_checked_ms, kept=row.past_line and row.kept,
+                overdue=overdue(row, now_ms))
 
 
 def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, level: str,
@@ -547,7 +768,7 @@ def _line_json(line: ProjectLine) -> dict:
             "unpinned_archived": line.unpinned_archived, "douyin_hot": line.douyin_hot,
             "douyin_hot_archived": line.douyin_hot_archived, "pin_lost": line.pin_lost,
             "pin_lost_archived": line.pin_lost_archived, "pin_lost_all": line.pin_lost_all,
-            "link_dead": line.link_dead, "risk": line.risk,
+            "link_dead": line.link_dead, "risk": line.risk, "throttled": line.throttled,
             "no_pin": line.no_pin, "no_pin_archived": line.no_pin_archived,
             "new_since_close": dict(line.new) if line.new is not None else None,
             "latest_checked_ms": line.latest_checked_ms, "overdue_rows": line.overdue_rows,
@@ -576,6 +797,29 @@ def _new_row_json(row: NewRow, now_ms: int) -> dict:
             "reasons": list(row.reasons), "next_step": NEXT_NEW}
 
 
+def _basics_json(row: Any, now_ms: int) -> dict:
+    span = row.age_span(now_ms)
+    return {"project": row.project, "table_id": row.table_id, "record_id": row.record_id,
+            "record_url": row.record_url, "persona": row.persona, "platform": row.platform,
+            "post_url": row.post_url, "publish_ms": row.publish_ms,
+            "publish_inferred": row.publish_inferred, "line_publish_ms": row.line_publish_ms,
+            "age_days": span[0] if span else None, "age_days_max": span[1] if span else None,
+            "comment_count": row.comment_count, "observed_ms": row.observed_ms,
+            "checked_ms": row.checked_ms, "kept": row.kept, "overdue": row.overdue}
+
+
+def _comment_row_json(row: CommentRow, now_ms: int) -> dict:
+    return {**_basics_json(row, now_ms), "comment_status": row.comment_status,
+            "negative_status": row.negative_status, "negative": row.negative,
+            "hidden": row.hidden, "missing_columns": sorted(row.missing),
+            "drops": list(row.drops), "next_steps": row.next_steps}
+
+
+def _drop_row_json(row: DropRow, now_ms: int) -> dict:
+    return {**_basics_json(row, now_ms), "states": list(row.states), "names": list(row.names),
+            "archived": row.archived, "new_since_close": row.new}
+
+
 def board_json(board: Board) -> dict:
     """/api/strategy 的回包（不含 error / fetched_at，那两个 panel 加）。"""
     return {"as_of_ms": board.as_of_ms,
@@ -587,4 +831,12 @@ def board_json(board: Board) -> dict:
             "live": [_pin_row_json(r, board.as_of_ms) for r in board.live],
             "archived": [_pin_row_json(r, board.as_of_ms) for r in board.archived],
             "new_post_hours": NEW_POST_HOURS, "writer_column": board.writer_column,
-            "new_posts": [_new_row_json(r, board.as_of_ms) for r in board.new_posts]}
+            "new_posts": [_new_row_json(r, board.as_of_ms) for r in board.new_posts],
+            "comments": [_comment_row_json(r, board.as_of_ms) for r in board.comments],
+            "comment_archived": board.comment_archived,
+            "comment_gaps": [{"project": label, "why": why} for label, why in board.comment_gaps],
+            "dropped": [_drop_row_json(r, board.as_of_ms) for r in board.dropped],
+            "dropped_archived": [_drop_row_json(r, board.as_of_ms)
+                                 for r in board.dropped_archived],
+            "drop_gaps": [{"project": label, "why": why} for label, why in board.drop_gaps],
+            "drop_preview": DROP_PREVIEW}

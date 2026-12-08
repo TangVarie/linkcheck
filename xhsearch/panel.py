@@ -3286,7 +3286,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         payload = strategy_mod.board_json(board) if board is not None else {
             "as_of_ms": None, "close_ms": None, "close_settling": False, "projects": [],
             "others": [], "quiet": [], "live": [], "archived": [],
-            "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": []}
+            "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": [],
+            "comments": [], "comment_archived": 0, "comment_gaps": [], "dropped": [],
+            "dropped_archived": [], "drop_gaps": [], "drop_preview": strategy_mod.DROP_PREVIEW}
         return {"error": error, "fetched_at": fetched_at, **payload}
 
     def _outages(self, balances) -> list:
