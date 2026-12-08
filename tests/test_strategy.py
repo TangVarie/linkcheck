@@ -1192,7 +1192,10 @@ class TestJson(unittest.TestCase):
         payload = json.loads(json.dumps(strategy.board_json(board)))
         self.assertEqual(set(payload), {"as_of_ms", "projects", "others", "quiet", "live",
                                         "archived", "incomplete", "close_ms", "close_settling",
-                                        "new_post_hours", "writer_column", "new_posts"})
+                                        "new_post_hours", "writer_column", "new_posts",
+                                        "comments", "comment_archived", "comment_gaps",
+                                        "dropped", "dropped_archived", "drop_gaps",
+                                        "drop_preview"})
         self.assertEqual(payload["incomplete"], [])
         self.assertEqual(payload["as_of_ms"], NOW_MS)
         live = payload["live"][0]
