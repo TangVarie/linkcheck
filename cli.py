@@ -13,6 +13,8 @@
     python3 cli.py search-trial             # 真跑一轮（手工起，有硬上限，见 docs/搜索可见试跑.md；
                                             # 负责人和运营不用命令行，在面板「搜索可见试跑」那一栏点）
 
+sweep 收尾顺手做搜索可见日检（设了 SEARCH_VISIBILITY_MONTHLY_CAP_YUAN 才做，见 docs/面板.md）。
+
 多表：设 FEISHU_TABLES 一次巡查多张表（见 .env.example），上面每个命令都会
 逐表执行；`--table 标签` 可以只跑其中某几张（逗号分隔）。
 单表继续用 FEISHU_APP_TOKEN + FEISHU_TABLE_ID，行为不变。
@@ -1146,8 +1148,12 @@ def _install_stop_handlers(stop: threading.Event) -> None:
 
     信号处理器里只做 set()：它跑在主线程的任意指令边界上，
     在里面写飞书或打大段日志是重入地雷。
+
+    同时置模块级的 `_SIGNALLED`：巡查收到信号照常收尾、正常返回之后，sweep 收尾的
+    搜索可见日检看它——要停机了就不再起新的付费请求（见 `_search_daily`）。
     """
     def handler(signum, _frame):
+        _SIGNALLED.set()
         if not stop.is_set():
             stop.set()
             name = signal.Signals(signum).name
@@ -1159,6 +1165,10 @@ def _install_stop_handlers(stop: threading.Event) -> None:
         except (ValueError, OSError):
             # 非主线程 / 平台不支持：优雅停机降级为不可用，不影响主流程。
             pass
+
+
+# 这个进程收到过 SIGTERM / SIGINT（`_install_stop_handlers` 置，`_run` 开头清）。
+_SIGNALLED = threading.Event()
 
 
 def _event_sink():
@@ -1207,12 +1217,114 @@ def _run(mode: str, record_ids: list[str] | None,
             # 让整轮跑不起来，但必须吵闹——此刻是没有互斥保护在跑的。
             print(f"⚠ 拿不到运行租约的锁文件（{exc}）：本轮**没有**跨进程互斥保护。"
                   "  设一个可写的 RUN_LOCK_PATH，或确认只有一个调度器在跑。")
+    _SIGNALLED.clear()
     try:
-        return _run_locked(mode, record_ids, selected, settings, api_keys,
+        code = _run_locked(mode, record_ids, selected, settings, api_keys,
                            standby_state=standby_state)
+        # 巡查跑完、结果写回之后，才轮到搜索可见日检；运行租约（文件锁）还拿着。
+        # 只有 sweep、只有不点名表的那一种：queue / row / estimate、`--table` 都不做。
+        # 它出什么错都不改这一轮的退出码（见 _search_daily）。
+        if mode == "sweep" and not selected:
+            _search_daily(settings, api_keys)
+        return code
     finally:
         if lease is not None:
             lease.release()
+
+
+class _DailyOverrun(BaseException):
+    """搜索可见日检超过了硬闹钟（search_daily.HARD_STOP_SECONDS）。
+
+    BaseException：里面那几层有 `except Exception` 兜着的地方（存账本、放租约），用 Exception
+    会被吞掉、接着往下跑；它只在 `_search_daily` 里被接住。"""
+
+
+def _search_daily(settings: Settings, api_keys: dict[str, str]) -> None:
+    """sweep 收尾：搜索可见日检（xhsearch/search_daily.py）。没设每月上限就什么都不做。
+
+    **这一步出任何错都只打一行、不改巡查的退出码和结果**：只打异常的类名，不打 str(exc)
+    （里面可能有词或表名，cron 的日志是公开的）。sys.exit（比如飞书凭据没配）也接住。
+    巡查收到过停止信号就不做；做的时候另有一个硬闹钟：5 分钟收不了尾（某一趟飞书或 HTTP
+    卡住）也到点就停——占着 cron 的容器，Railway 会跳过后面每一轮巡查。花的钱在发之前都
+    记在账上，停在哪儿都不会少记。
+
+    两层 try：闹钟要是正好在里面那层的 finally（关闹钟）里响，抛出来的也还在外面这层里接住；
+    响过一次就不会再响，所以接住之后打那一行时不会再被它打断。
+    """
+    failure: BaseException | None = None
+    try:
+        try:
+            _search_daily_body(settings, api_keys)
+        finally:
+            _disarm_daily_alarm()
+    except (Exception, SystemExit, _DailyOverrun) as exc:          # noqa: BLE001
+        failure = exc
+    if failure is not None:
+        _disarm_daily_alarm()
+        print(f"⚠ 搜索可见日检这一次没做成（{type(failure).__name__}），巡查结果不受影响，下一轮再试")
+
+
+def _search_daily_body(settings: Settings, api_keys: dict[str, str]) -> None:
+    """`_search_daily` 的正文（异常都交给它接）。"""
+    from xhsearch import search_daily
+
+    cap, problem = search_daily.monthly_cap(os.environ)
+    if problem and search_daily.on_the_hour(time.time()):
+        print(f"⚠ {problem}")
+    if cap is None:
+        return
+    if _SIGNALLED.is_set():
+        print("⏹ 收到过停止信号：搜索可见日检这一次不做，下一轮再说")
+        return
+    # 读不到登记表时巡查退回了环境变量里的表清单（_REGISTRY_ROWS 是空的）：不知道哪几张表
+    # 开了「搜索检查」，不能当成「一张都没开」把今天记成查完了。
+    registry_read = bool(_REGISTRY_ROWS) or not os.environ.get("FEISHU_REGISTRY", "").strip()
+    store = _panel_store(log=lambda _message: None)
+    tables = _search_daily_tables() if registry_read else None
+    _arm_daily_alarm(search_daily.HARD_STOP_SECONDS)
+    search_daily.run_day(cap=cap, settings_store=store, tables=tables, settings=settings,
+                         api_key=api_keys.get(providers.TIKHUB, ""),
+                         stop=_SIGNALLED.is_set, log=print)
+
+
+# 定闹钟之前 SIGALRM 的处理器（关闹钟时还回去）。空 = 没定。
+_ALARM_PREVIOUS: list = []
+
+
+def _arm_daily_alarm(seconds: float) -> None:
+    """定一个一次性的闹钟，到点在主线程里抛 `_DailyOverrun`。定不了（不在主线程、
+    平台没有 SIGALRM）就算了：日检自己也按 5 分钟收尾，这只是兜底。"""
+    def ring(_signum, _frame):
+        raise _DailyOverrun()
+    try:
+        _ALARM_PREVIOUS[:] = [signal.signal(signal.SIGALRM, ring)]
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
+def _disarm_daily_alarm() -> None:
+    """关掉闹钟、还回原来的处理器。没定过就什么都不做；关两次也没事。"""
+    if not _ALARM_PREVIOUS:
+        return
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        previous = _ALARM_PREVIOUS.pop()
+        signal.signal(signal.SIGALRM, previous if previous is not None else signal.SIG_DFL)
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
+def _search_daily_tables() -> list[tuple[str, feishu.Bitable]]:
+    """搜索可见日检读哪几张表：这一轮巡查读到的登记表里开了「搜索检查」的那些
+    （和面板「搜索可见试跑」一个口径）。不再读一次登记表，不退出进程。"""
+    app_id = os.environ.get("FEISHU_APP_ID", "").strip()
+    app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
+    return [(e.label or e.table_id,
+             feishu.Bitable(app_id=app_id, app_secret=app_secret, app_token=e.app_token,
+                            table_id=e.table_id, route=e.route))
+            for e in _REGISTRY_ROWS.values()
+            if getattr(e, "usable", False) and getattr(e, "search_check", False)]
 
 
 def _run_locked(mode: str, record_ids: list[str] | None,

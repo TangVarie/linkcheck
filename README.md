@@ -566,9 +566,13 @@ xhsearch/
   panel_settings.py  面板上点出来的设置（存在注册表那个 base 里的一张键值表）
   visibility.py  搜索可见试跑的规则：读词、发请求、记账、出报告（只有人亲手起才会走到：
                  面板「搜索可见试跑」那一栏，或 `cli.py search-trial`；
-                 硬上限 280 次 / ¥20，不往项目表写，见 docs/搜索可见试跑.md）
+                 硬上限 280 次 / ¥20，不往项目表写，见 docs/搜索可见试跑.md）；
+                 sweep 收尾的日检（search_daily.py）也用这里的规则，账本另记
   trial.py       试跑在面板上点着跑的那一半：账本和租约存在注册表那个 base 里
                  （重新部署不丢、跨容器只放行一个），面板那一栏的按钮
+  search_daily.py  搜索可见日检：sweep 收尾每天一次（负责人设了每月上限才开），
+                 自己的账本和租约（借 trial.py 的），结果只给策略面板看
+  search_daily_view.py  策略面板最下面「搜索可见（每天一次）」那一块的 HTML（只看）
 cli.py           命令行入口
 tools/
   estimate_cost.py     按配置算月度成本（两家分开报）

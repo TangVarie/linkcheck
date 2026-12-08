@@ -1133,7 +1133,8 @@ class Bitable:
 
     def batch_delete(self, record_ids: Iterable[str]) -> int:
         """批量删行（一次最多 500 行，分批发）。返回发出去删除的行数。
-        **只给「巡检留痕」的定期清理用**；业务表永远不删行。"""
+        **只给「巡检留痕」的定期清理，和「面板设置」里日检删自己用过的租约座位用**
+        （`panel_settings.SettingsStore.delete_keys`）；业务表永远不删行。"""
         ids = [str(r) for r in record_ids if r]
         for start in range(0, len(ids), 500):
             resp = transport.post_with_retry(
