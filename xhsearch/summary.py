@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from . import analyze, feishu, keep as keep_mod, links, rows as rows_mod, runner
+from . import analyze, feishu, keep as keep_mod, links, readout, rows as rows_mod, runner
 from .config import Settings
 
 # 「卡住了」的判据：超过它应有刷新间隔的这么多倍还没被刷到。
@@ -224,6 +224,11 @@ class ProjectSnapshot:
     # 日报里按它数的那几样写「待核实」，不写 0。
     report_tags_available: bool = True
     report_pin_available: bool = True
+    # 策略面板清单②用。hot_line = 这张表的爆贴线（Thresholds.tier_hot，登记表「爆贴门槛」能逐表改，
+    # 机器打「爆贴」就按它；build_snapshot 按传进来的这张表的 Settings 填）。columns = 表里有哪些列
+    # （panel._collect_one 按字段元数据填）；None = 不知道（直接喂 records 的快照），按都有算。
+    hot_line: Optional[int] = None
+    columns: Optional[frozenset] = None
 
     @property
     def needs_attention(self) -> int:
@@ -283,6 +288,20 @@ class ReportRow:
     comment_count: Optional[int] = None
     kept: bool = False
     interval_hours: Optional[float] = None
+    # 策略面板清单②「近 72 小时的新帖」用，也都是同一趟 search 读回来的格子（不另发请求）：
+    # 「上次评论数」（runner 写新评论数时把旧的搬过去，增量 = 两个相减）、「评论数观测时间」
+    # （评论数是哪一刻量到的；「最近检查时间」查失败也推进，代替不了它）、「起量时间」、
+    # 「评论状态」「负面状态」的原值、「撰稿人」（WRITER_COLUMN）。exposure 是「数据整理」那行字按
+    # 「曝光量」那条公式拆出来的数（readout.exposure），不另读公式列；screenshot = 「相关截图」或
+    # 「数据整理」里有东西（曝光读不出时说「截图没读出」，不说「没截图」）。
+    previous_count: Optional[int] = None
+    observed_ms: Optional[int] = None
+    surge_ms: Optional[int] = None
+    comment_status: str = ""
+    negative_status: str = ""
+    writer: str = ""
+    exposure: Optional[float] = None
+    screenshot: bool = False
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -348,6 +367,9 @@ class KeptPost:
 # 「素人编号」：标准业务表里那一列（provision.FULL_LAYOUT），面板待办里单独
 # 一栏显示——运营对账、找人都按这个编号说话。表里没有这一列就显示「—」。
 PERSONA_COLUMN = "素人编号"
+# 「撰稿人」：写作台导出时写（表里没有这一列会自动建一列，填钥匙的名字）。手贴进表的行没有。
+# 只有策略面板清单②读它；表里没有这一列就不请求（按名字请求不存在的列整个 search 会报错）。
+WRITER_COLUMN = "撰稿人"
 
 # 「笔记内容」排第一是因为运营表里那一列就叫这个名字（2026-08 确认）；
 # 后面几个是兜底，别的表换了叫法不至于整栏空掉。
@@ -424,6 +446,8 @@ def panel_fields(settings: Settings, *, show_digest: bool = False,
         # （Row.in_eval_window）。不读回来，面板算到期、花费、「卡住了」
         # 还按分层的 72 小时，和 cron 对不上。
         f.eval_baseline_count, f.eval_baseline_time,
+        # 策略面板清单②「近 72 小时的新帖」：增量、评论数是几点量到的、起量时间（ReportRow）。
+        f.previous_comment_count, f.count_observed_at, f.surge_time,
     ]
     if show_digest:
         wanted += [f.comment_digest]
@@ -529,6 +553,7 @@ def build_snapshot(
         report_rows=[],
         archive_days=settings.refresh.archive_after_days,
         kept_interval_hours=settings.refresh.kept_interval_hours(),
+        hot_line=settings.thresholds.tier_hot,
     )
 
     due: list[rows_mod.Row] = []
@@ -747,7 +772,15 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         label=clean(row_label(row, cells, settings, label_column)),
         negative_comments=[(clean(text), word) for text, word
                            in negative_digest_comments(digest, settings)],
-        tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status)
+        tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status,
+        previous_count=feishu.read_int(cells.get(f.previous_comment_count)),
+        observed_ms=feishu.read_timestamp_ms(cells.get(f.count_observed_at)),
+        surge_ms=row.surge_time_ms, comment_status=row.comment_status.strip(),
+        negative_status=feishu.read_text(cells.get(f.negative_status)).strip(),
+        writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),
+        exposure=readout.exposure(row.collation_text),
+        screenshot=not (readout.blank(cells.get(readout.SCREENSHOT_COLUMN))
+                        and readout.blank(row.collation_text)))
 
 
 def build_report_rows(records: list[dict], settings: Settings, *,

@@ -27,6 +27,7 @@ ui_type / is_hidden，没有任何「字段捷径 / AI / 插件 / 模型账号�
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
@@ -81,6 +82,30 @@ FORMULAS = (
      f'IFERROR(VALUE(MID([{DATA_COLUMN}], FIND("互动量：", [{DATA_COLUMN}]) + 4, '
      f'LEN([{DATA_COLUMN}]))), "")'),
 )
+
+# 「曝光量」那条公式拆的那一段：开头跳过 4 个字（「曝光量：」），到第一个「；」为止，VALUE 转得动才算。
+_PLAIN_NUMBER = re.compile(r"\s*-?\d+(?:\.\d+)?\s*")
+
+
+def exposure(text: Any) -> Optional[float]:
+    """「数据整理」那行字 → 曝光量，和表里「曝光量」那一列（FORMULAS 第一条）同一个拆法。**纯函数。**
+
+    策略面板清单②用它，不另读那一列公式：面板本来就读「数据整理」（这一格是文本，读法有底），
+    公式列从接口读回来长什么样没在真机上核过。拆法照公式：`MID(文字, 5, FIND("；") - 5)` 再
+    VALUE——找不到「；」、那一段是空的、AI 写了「/」或带「万」，公式兜成空格子，这里返回 None，
+    不出一个假的 0。只认普通的十进制数（公式的 VALUE 可能还认得别的写法，那种这里也算读不出）。
+    """
+    if not isinstance(text, str):
+        return None
+    end = text.find("；")
+    if end < 4:
+        return None
+    raw = text[4:end]
+    if not _PLAIN_NUMBER.fullmatch(raw):
+        return None
+    number = float(raw)
+    return int(number) if number.is_integer() else number
+
 
 MANUAL_STEP = (
     f"「{DATA_COLUMN}」建出来是一列普通文本，还要在飞书里挂一次 AI 字段捷径"

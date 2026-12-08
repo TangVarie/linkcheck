@@ -430,11 +430,12 @@ def _collect_one(label, table, settings, api_keys, *,
     picked = summary.pick_label_column(known, label_column)
     # 只请求确实存在的列：按名字请求不存在的列会让整个 search 报 1254045，
     # 一行都读不回来（和 runner.load_rows 同一条纪律）。
-    # 「相关截图」「数据整理」跟着同一次 search 读回来，只为数「截图传了、
-    # 数没出来」的行（见下面）——不多发一个请求。
+    # 「相关截图」「数据整理」跟着同一次 search 读回来，数「截图传了、
+    # 数没出来」的行（见下面），策略面板清单②也从「数据整理」拆曝光；「撰稿人」
+    # 只有清单②用——都不多发一个请求。
     wanted = [c for c in summary.panel_fields(
                   settings, show_digest=show_digest,
-                  extra=(picked, summary.PERSONA_COLUMN,
+                  extra=(picked, summary.PERSONA_COLUMN, summary.WRITER_COLUMN,
                          readout.SCREENSHOT_COLUMN, readout.DATA_COLUMN))
               if c in known]
     # 不按「是否巡查」筛，一次读回整张表，在这里分成两份：在管的行照旧统计；
@@ -474,6 +475,8 @@ def _collect_one(label, table, settings, api_keys, *,
     snap.report_negative_available = f.negative_status in known
     snap.report_tags_available = f.traffic_status in known
     snap.report_pin_available = f.pinned_status in known
+    # 策略面板清单②按它分「表里没有这一列（待核实）」和「这一格空着」。
+    snap.columns = frozenset(known)
     snap.adhoc_todos = summary.adhoc_todos(
         label=label, app_token=table.app_token, table_id=table.table_id,
         records=unmonitored, settings=settings, now=now, feishu_base=feishu_base,
@@ -3282,7 +3285,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         board, error, fetched_at = self._strategy_board()
         payload = strategy_mod.board_json(board) if board is not None else {
             "as_of_ms": None, "close_ms": None, "close_settling": False, "projects": [],
-            "others": [], "quiet": [], "live": [], "archived": []}
+            "others": [], "quiet": [], "live": [], "archived": [],
+            "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": []}
         return {"error": error, "fetched_at": fetched_at, **payload}
 
     def _outages(self, balances) -> list:

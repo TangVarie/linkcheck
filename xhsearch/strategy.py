@@ -1,4 +1,5 @@
-"""策略面板（/strategy）：项目条 + 清单①「爆了没置顶、置顶掉了」。**纯函数，不发请求。**
+"""策略面板（/strategy）：项目条 + 清单①「爆了没置顶、置顶掉了」+ 清单②「近 72 小时的新帖」。
+**纯函数，不发请求。**
 
 读的是面板缓存里那份 Overview（panel.Cache，有人看时 60 秒一趟），不另读飞书、不写任何东西：
 每个项目的 `report_rows` 是读表时 `summary.build_snapshot` 顺手攒下的，和日报、结算是同一份行，
@@ -28,6 +29,11 @@
 * 项目条「已归档没置顶或掉了」、红字、「其他项目」那一句、页头那一句数的是清单①两样合起来
   （无置顶 + 置顶掉了）；日报第六样「爆了没置顶」只是无置顶那一样，页面上两种说法分开写。
 
+清单②（NewRow）：勾了巡查、发布不满 NEW_POST_HOURS 小时的小红书和抖音行（这张表不看置顶，别的几样两个平台
+机器都判），评论数从高到低。没填发布时间的按链接 ID 的时刻（最早可能）算，只收确定在窗口里的。「已经爆了」用
+上面那个 hot_level；爆贴线是这张表自己的「爆贴门槛」（ProjectSnapshot.hot_line，机器打「爆贴」的那条线）；档位
+是 Tags.top_tier；「为什么在这」见 new_reasons。表里没有的列记在 NewRow.missing，页面写「待核实」。
+
 「该查没查」：一行此刻的间隔（这张表自己的分层间隔，`ReportRow.interval_hours`）再加
 OVERDUE_GRACE_HOURS 还没查过，就算。从没查过的行不算（刚贴进表、cron 五分钟内会来）；
 不再自动查的行（已归档、没有发布时间）也不算。
@@ -53,6 +59,14 @@ QUIET_DAYS = 30
 # 清单①「下一步」那一格只写这两个固定词。
 NEXT_PIN = "安排置顶"
 NEXT_REPIN = "补置顶"
+# 清单②「近 72 小时的新帖」：多新算新帖；「离线不到 N 条」的 N；「下一步」只写这一句（计划 §3）。
+NEW_POST_HOURS = 72
+NEAR_LINE = 20
+NEXT_NEW = "策略定：投流 / 加评论 / 不动"
+# 清单②「为什么在这」的三样（一行可以挂几样，都没有就是只是新帖）。
+REASON_SURGE = "起量"
+REASON_NEAR = f"离线不到 {NEAR_LINE} 条"
+REASON_HIDDEN = "评论没显示"
 
 _DAY_MS = 86_400_000
 _HOUR_MS = 3_600_000
@@ -91,11 +105,7 @@ class PinRow:
         """（最小, 最大）可能的「第几天」。表里填了发布时间的两个一样；按链接 ID 推的，最小那头
         按最晚可能的发布时刻（归档线也按它判，所以线内的行最小那头一定不过线），最大那头按链接 ID
         的时刻（可能已经过了线）。算不出 = None。"""
-        low = self.age_days(now_ms)
-        if low is None:
-            return None
-        high = _whole_days(self.publish_ms, now_ms)
-        return (low, max(low, high if high is not None else low))
+        return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
 
 
 @dataclass
@@ -113,6 +123,96 @@ def _whole_days(published_ms: Optional[int], now_ms: int) -> Optional[int]:
     if published_ms is None or now_ms < published_ms:
         return None
     return (now_ms - published_ms) // _DAY_MS
+
+
+def _age_span(publish_ms: Optional[int], line_publish_ms: Optional[int],
+              now_ms: int) -> Optional[tuple[int, int]]:
+    """PinRow.age_span / NewRow.age_span 共用：小的那头按 line_publish_ms（没有就按 publish_ms），
+    大的那头按 publish_ms。"""
+    low = _whole_days(line_publish_ms if line_publish_ms is not None else publish_ms, now_ms)
+    if low is None:
+        return None
+    high = _whole_days(publish_ms, now_ms)
+    return (low, max(low, high if high is not None else low))
+
+
+@dataclass
+class NewRow:
+    """清单②的一行：勾了巡查、发布不满 NEW_POST_HOURS 小时的一篇（小红书、抖音都算）。
+
+    missing = 这张表里没有的列（只放 new_post_columns 里那几列）：那几格写「待核实」，不写 0、
+    不写空。别的值照表里的：空着就是空着（None / 空串），页面上各写各的说法。"""
+
+    project: str
+    table_id: str
+    record_id: str
+    record_url: str
+    persona: str
+    writer: str
+    platform: str
+    post_url: str
+    publish_ms: Optional[int]       # 表里的发布时间；没填 = 链接 ID 的时刻（最早可能）
+    publish_inferred: bool
+    line_publish_ms: Optional[int]  # 最晚可能的发布时刻（归档线用的那个）
+    comment_count: Optional[int]
+    previous_count: Optional[int]   # 「上次评论数」
+    observed_ms: Optional[int]      # 「评论数观测时间」：评论数是哪一刻量到的
+    checked_ms: Optional[int]       # 「最近检查时间」
+    surge_ms: Optional[int]         # 「起量时间」
+    tier: str                       # 档位：流量状态里最高的热度档（Tags.top_tier），没有 = 空串
+    hot: bool                       # 流量状态有「爆贴」或「大爆」（flag_tests，和清单①一个判法）
+    hot_line: int                   # 这张表的爆贴线（「爆贴门槛」）
+    comment_status: str
+    negative_status: str
+    exposure: Optional[float]
+    screenshot: bool
+    archived: bool
+    kept: bool
+    overdue: bool
+    missing: frozenset = frozenset()
+    reasons: list[str] = field(default_factory=list)
+
+    def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
+        return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
+
+    @property
+    def delta(self) -> Optional[int]:
+        """增量 = 评论数 - 上次评论数；有一个没有就是 None。"""
+        if self.comment_count is None or self.previous_count is None:
+            return None
+        return self.comment_count - self.previous_count
+
+    @property
+    def to_line(self) -> Optional[int]:
+        """离爆贴线还差几条。0 = 已经过线（已经是爆贴 / 大爆，或评论数到线了、机器下一轮会打）；
+        None = 评论数还没有。"""
+        if self.hot:
+            return 0
+        if self.comment_count is None:
+            return None
+        return max(0, self.hot_line - self.comment_count)
+
+
+def new_post_columns(settings: Settings) -> tuple:
+    """清单②要用、表里可能没有的列（老表可能缺）。缺了的那一格写「待核实」。"""
+    f = settings.fields
+    return (f.previous_comment_count, f.count_observed_at, f.surge_time, f.traffic_status,
+            f.comment_status, f.negative_status, f.collation_source, summary.WRITER_COLUMN)
+
+
+def new_reasons(row: NewRow, settings: Settings) -> list[str]:
+    """「为什么在这」：起量（表里有起量时间，机器第一次见它起量那一轮写的）/ 离线不到 NEAR_LINE 条
+    （还没爆、评论数离这张表的爆贴线差 1～NEAR_LINE-1 条）/ 评论没显示（评论状态是机器写的
+    「没有显示」；手填的值不算）。一样都没有 = 空列表（只是近 72 小时的新帖）。"""
+    out = []
+    if row.surge_ms is not None:
+        out.append(REASON_SURGE)
+    gap = row.to_line
+    if gap is not None and 0 < gap < NEAR_LINE:
+        out.append(REASON_NEAR)
+    if row.comment_status and row.comment_status == settings.comment_status.not_displayed:
+        out.append(REASON_HIDDEN)
+    return out
 
 
 @dataclass
@@ -185,6 +285,10 @@ class Board:
     close_ms: Optional[int] = None
     # 那一次结算刚过、面板还在记（或刚起来还没读进来）：没有名单不等于没记下。
     close_settling: bool = False
+    # 清单②：近 NEW_POST_HOURS 小时的新帖，评论数从高到低。writer_column = 这几行里至少有一行的表
+    # 有「撰稿人」那一列（都没有就整列不显示）。
+    new_posts: list[NewRow] = field(default_factory=list)
+    writer_column: bool = False
 
 
 @dataclass
@@ -239,6 +343,12 @@ def _sort_key(row: PinRow, order: dict) -> tuple:
             order.get(row.table_id, 0), row.record_id)
 
 
+def _new_sort_key(row: NewRow, order: dict) -> tuple:
+    # 评论数从高到低，没有评论数的排最后；一样多的新发的在前。
+    return (row.comment_count is None, -(row.comment_count or 0), row.publish_ms is None,
+            -(row.publish_ms or 0), order.get(row.table_id, 0), row.record_id)
+
+
 def build(overview: summary.Overview, settings: Settings,
           now: Optional[datetime] = None, *, last_close: Optional[LastClose] = None) -> Board:
     """缓存里的 Overview → 整页要的东西。**只读 Overview 和传进来的上一次结算，不碰飞书。**"""
@@ -281,6 +391,9 @@ def build(overview: summary.Overview, settings: Settings,
         line.hot = 0 if tags_known else None
         line.pinned = 0 if (tags_known and pins_known) else None
         line.pin_lost = 0 if (tags_known and pins_known) else None
+        missing = frozenset(c for c in new_post_columns(settings)
+                            if project.columns is not None and c not in project.columns)
+        hot_line = project.hot_line if project.hot_line is not None else settings.thresholds.tier_hot
         for row in project.report_rows:
             if row.adhoc:
                 continue
@@ -296,6 +409,10 @@ def build(overview: summary.Overview, settings: Settings,
                     persona=row.persona, checked_ms=row.last_checked_ms))
             line.auto_rows += row.interval_hours is not None
             level = hot_level(row, settings, tests) if tags_known else ""
+            if (row.platform in (XHS, DOUYIN) and row.publish_ms is not None
+                    and 0 <= now_ms - row.publish_ms < NEW_POST_HOURS * _HOUR_MS):
+                board.new_posts.append(_new_row(project, row, settings, level, hot_line,
+                                                missing, now_ms))
             if not level:
                 continue
             archived = row.past_line and not row.kept
@@ -347,7 +464,27 @@ def build(overview: summary.Overview, settings: Settings,
             board.quiet.append(line.label)
     board.live.sort(key=lambda r: _sort_key(r, order))
     board.archived.sort(key=lambda r: _sort_key(r, order))
+    board.new_posts.sort(key=lambda r: _new_sort_key(r, order))
+    board.writer_column = any(summary.WRITER_COLUMN not in r.missing for r in board.new_posts)
     return board
+
+
+def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, level: str,
+             hot_line: int, missing: frozenset, now_ms: int) -> NewRow:
+    item = NewRow(
+        project=project.label, table_id=project.table_id, record_id=row.record_id,
+        record_url=_record_url(project, row.record_id), persona=row.persona, writer=row.writer,
+        platform=row.platform, post_url=row.post_url, publish_ms=row.publish_ms,
+        publish_inferred=row.publish_inferred, line_publish_ms=row.line_publish_ms,
+        comment_count=row.comment_count, previous_count=row.previous_count,
+        observed_ms=row.observed_ms, checked_ms=row.last_checked_ms, surge_ms=row.surge_ms,
+        tier=settings.tags.top_tier(row.tags) or "", hot=bool(level), hot_line=hot_line,
+        comment_status=row.comment_status, negative_status=row.negative_status,
+        exposure=row.exposure, screenshot=row.screenshot,
+        archived=row.past_line and not row.kept, kept=row.past_line and row.kept,
+        overdue=overdue(row, now_ms), missing=missing)
+    item.reasons = new_reasons(item, settings)
+    return item
 
 
 # 贴进表格时，开头是这几个字的格子会被当成公式（公式注入）。
@@ -403,6 +540,24 @@ def _line_json(line: ProjectLine) -> dict:
             "overdue_grace_hours": OVERDUE_GRACE_HOURS}
 
 
+def _new_row_json(row: NewRow, now_ms: int) -> dict:
+    span = row.age_span(now_ms)
+    return {"project": row.project, "table_id": row.table_id, "record_id": row.record_id,
+            "record_url": row.record_url, "persona": row.persona, "writer": row.writer,
+            "platform": row.platform, "post_url": row.post_url,
+            "publish_ms": row.publish_ms, "publish_inferred": row.publish_inferred,
+            "line_publish_ms": row.line_publish_ms,
+            "age_days": span[0] if span else None, "age_days_max": span[1] if span else None,
+            "comment_count": row.comment_count, "previous_count": row.previous_count,
+            "delta": row.delta, "observed_ms": row.observed_ms, "checked_ms": row.checked_ms,
+            "surge_ms": row.surge_ms, "tier": row.tier, "hot_line": row.hot_line,
+            "to_line": row.to_line, "comment_status": row.comment_status,
+            "negative_status": row.negative_status, "exposure": row.exposure,
+            "screenshot": row.screenshot, "archived": row.archived, "kept": row.kept,
+            "overdue": row.overdue, "missing_columns": sorted(row.missing),
+            "reasons": list(row.reasons), "next_step": NEXT_NEW}
+
+
 def board_json(board: Board) -> dict:
     """/api/strategy 的回包（不含 error / fetched_at，那两个 panel 加）。"""
     return {"as_of_ms": board.as_of_ms,
@@ -412,4 +567,6 @@ def board_json(board: Board) -> dict:
             "quiet": list(board.quiet),
             "incomplete": [{"project": label, "why": why} for label, why in board.incomplete],
             "live": [_pin_row_json(r, board.as_of_ms) for r in board.live],
-            "archived": [_pin_row_json(r, board.as_of_ms) for r in board.archived]}
+            "archived": [_pin_row_json(r, board.as_of_ms) for r in board.archived],
+            "new_post_hours": NEW_POST_HOURS, "writer_column": board.writer_column,
+            "new_posts": [_new_row_json(r, board.as_of_ms) for r in board.new_posts]}
