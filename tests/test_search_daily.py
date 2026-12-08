@@ -152,6 +152,25 @@ def rate_limited(_request):
     return transport.Response(429, "application/json", "{}", retry_after=1.0)
 
 
+def page_2_fails(request):
+    return fail_500(request) if query(request)["page"] == "2" else by_page(request)
+
+
+class ResultWriteFails:
+    """「面板设置」照常读写，只有写日检结果那一格时飞书一时写不进。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def write_text(self, key, text, **kwargs):
+        if key == search_daily.KEY_RESULT:
+            raise RuntimeError("飞书一时写不进（测试造的）")
+        return self.inner.write_text(key, text, **kwargs)
+
+
 # ---------- 开关、几点、哪一天 ----------
 
 
@@ -368,8 +387,11 @@ class TestMatching(unittest.TestCase):
         self.assertEqual(day.state().data["passes"], 0)
         day.clock.at += 300
         third = day.run(tables)                                  # 限流过去了：只补没拿到的页
-        self.assertEqual(third.requests, 15 * 3 - 5)
+        # K02 被限流的那四次也是它的：1 + 2 + 1 + 2 = 6 次用满了，它的第 3 页今天不再补。
+        self.assertEqual(day.state().word_calls(visibility.keyword_hash(f"占位词{1:02d}")), 6)
+        self.assertEqual(third.requests, 15 * 3 - 5 - 1)
         self.assertTrue(day.mark()["done"])
+        self.assertIn("今天的请求次数用满了", day.result()["today"]["note"])
         self.assertEqual(day.result()["today"]["tables"][0]["counts"]["没查全"], 0)
 
     def test_a_run_that_keeps_stopping_at_tikhub_gives_up_for_the_day_after_six_tries(self):
@@ -500,6 +522,57 @@ class TestMoney(unittest.TestCase):
         self.assertEqual(day.state().calls, 3, "日检那本账里没有试跑的那一次")
         self.assertEqual(day.state().data["trial"], search_daily.NAME)
 
+    def test_a_word_that_keeps_failing_cannot_spend_the_other_words_allowance(self):
+        """「每个词一天最多 6 次」按词算：第一个词的第 1 页一直被限流，每次接着跑又从它开始，
+        它也只能花掉自己的 6 次，不能把后面几个词的次数花掉。按词的次数记在账本里，只有哈希。"""
+        day = Day()
+        day.sender = Sender(default=rate_limited)
+        tables = one_table(words=many_words(3))
+        for _ in range(search_daily.MAX_MISSES):
+            day.run(tables)
+        per_word = {}
+        for request in day.sender.requests:
+            word = query(request)["keyword"]
+            per_word[word] = per_word.get(word, 0) + 1
+        self.assertLessEqual(max(per_word.values()), search_daily.CALLS_PER_WORD_PER_DAY, per_word)
+        self.assertEqual(day.state().data["word_calls"],
+                         {visibility.keyword_hash(w): n for w, n in per_word.items()})
+
+    def test_the_per_word_count_is_in_the_table_before_the_request_leaves(self):
+        day = Day()
+        seen = []
+
+        def sender(request, timeout):
+            seen.append(day.state().data["word_calls"].get(visibility.keyword_hash(WORD_A)))
+            return by_page(request)
+        day.run(one_table(), send=sender)
+        self.assertEqual(seen, [1, 2, 3])
+
+    def test_a_run_crossing_beijing_midnight_stops_before_the_next_paid_request(self):
+        """跑到一半过了北京时间零点：零点以后发的请求不能记在前一天、前一个月的账上——下一次
+        换月时它们跟着上个月归档，新的一个月从 0 算，等于多花出去。下一轮按新的一天从头查。"""
+        day = Day(at=bj(31, 23, 59))
+        tables = [(LABEL_A, biz([record(105, f"{WORD_A}，{WORD_B}", 5, now=day.clock.at)]))]
+        sent_in = []
+
+        def slow(request, timeout):
+            sent_in.append(search_daily.beijing(day.clock())[0])
+            day.clock.at += 25                    # 23:59:00、:25、:50，第 4 次就过了零点
+            return by_page(request)
+        outcome = day.run(tables, send=slow)
+        self.assertEqual(sent_in, ["2026-12-31"] * len(sent_in), "零点以后不该再发")
+        self.assertEqual(outcome.requests, 3)
+        self.assertIn("零点", outcome.line)
+        self.assertFalse(day.mark()["done"])
+        state = day.state()
+        self.assertEqual((state.data["month"], state.calls), ("2026-12", 3))
+        day.clock.at = bj(1, 11, 0, month=1, year=2027)
+        again = day.run(tables)
+        self.assertEqual(again.requests, 6, "新的一天两个词从头查")
+        state = day.state()
+        self.assertEqual((state.data["month"], state.calls), ("2027-01", 6))
+        self.assertEqual(state.data["months"]["2026-12"]["calls"], 3)
+
 
 # ---------- 时间、两边同时跑 ----------
 
@@ -613,6 +686,60 @@ class TestTimeAndOverlap(unittest.TestCase):
             day.clock.at = NOON + offset * 86400
             self.assertEqual(day.run([]).status, "ran")
         self.assertLessEqual(len(day.leases()), 2)
+
+
+# ---------- 结果那一格一时写不进 ----------
+
+
+class TestUnpublishedResult(unittest.TestCase):
+    def test_a_capped_run_whose_result_was_not_written_writes_it_later_without_paying(self):
+        """撞上本月上限的那一次结果没写进去：之后的巡查先补写（不发请求），不能一直走「本月上限
+        到了」的快路，让策略面板整个月既看不到结果、也看不到「本月上限到了」。"""
+        day = Day(cap=round(PRICE * 2.5, 4))
+        first = day.run(one_table(), store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual(first.requests, 2)
+        self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+        self.assertEqual(day.state().data["capped"]["month"], "2026-12")
+        day.clock.at += 300                                       # 飞书好了
+        again = day.run(one_table())
+        self.assertEqual((again.status, again.requests), ("capped", 0))
+        self.assertEqual(len(day.sender.requests), 2, "补写结果不发请求")
+        self.assertIsNotNone(day.table.value(search_daily.KEY_RESULT), "补写了结果")
+        result = day.result()
+        self.assertTrue(result["month"]["capped"])
+        self.assertEqual(result["today"]["tables"][0]["words"][0]["pages"], 2)
+        writes = len(day.table.writes)
+        self.assertEqual(day.run(one_table()).status, "capped")
+        self.assertEqual(len(day.table.writes), writes, "补写成了以后回到只读一格的快路")
+
+    def test_a_capped_result_not_written_is_written_on_a_later_day_of_the_month(self):
+        day = Day(cap=round(PRICE * 2.5, 4))
+        day.run(one_table(), store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        day.clock.at = bj(9)
+        outcome = day.run(one_table((105, 6), ))
+        self.assertEqual((outcome.status, outcome.requests), ("capped", 0))
+        self.assertIsNotNone(day.table.value(search_daily.KEY_RESULT), "补写了结果")
+        self.assertTrue(day.result()["month"]["capped"])
+        self.assertEqual(len(day.sender.requests), 2)
+
+    def test_a_finished_day_whose_result_was_not_written_writes_it_later_without_a_third_pass(self):
+        """第二遍之后算查完，可结果那一格没写进去：下一轮只补写结果，不为了写结果再来第三遍
+        （第三遍会再花钱去补那一页）。"""
+        day = Day()
+        day.sender = Sender(default=page_2_fails)
+        tables = one_table((105, 5), (999, 5))
+        self.assertEqual(day.run(tables).requests, 3)             # 第一遍：第 2 页失败、重试一次
+        second = day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual(second.requests, 2)                      # 第二遍：第 2 页又失败、重试一次
+        self.assertFalse(day.result()["today"]["done"], "面板上还是第一遍那一份")
+        third = day.run(tables)
+        self.assertEqual((third.status, third.requests), ("done", 0))
+        self.assertEqual(len(day.sender.requests), 5, "补写结果不发请求")
+        self.assertTrue(day.result()["today"]["done"])
+        self.assertEqual(day.result()["today"]["passes"], 2)
+        writes = len(day.table.writes)
+        self.assertEqual(day.run(tables).status, "done")
+        self.assertEqual(len(day.table.writes), writes)
 
 
 # ---------- cli：只在 sweep 收尾、出错不改退出码 ----------

@@ -21,7 +21,9 @@
 * 账本是 `DailyState`：`visibility` 那套「先记账、存盘、再发；只有传输层明说没发出去才退；
   失败的照样算钱」一字不改，盘换成登记表 base 的「面板设置」（`trial.TrialStore`，前缀
   `visibility.daily.`）。再发一次会过本月上限就停，这个月剩下的日子都不查（把上限调高才接着查）。
-* 每个词一天最多 6 次请求（3 页 × 失败重试一次），一次运行最多 `REQUESTS_PER_RUN` 次。
+* 每个词一天最多 6 次请求（3 页 × 失败重试一次），按词记（账本里只有词的哈希）：一个词一直失败，
+  也只花掉它自己的 6 次。一次运行最多 `REQUESTS_PER_RUN` 次。跑到一半过了北京时间零点，下一个请求
+  之前就停：零点以后的请求不记在前一天、前一个月的账上。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
   每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个负责人
   开了日检就要删掉的功能，在花钱的路上多加一处竞争，不值。试跑只有人亲手点才花钱。
@@ -87,6 +89,7 @@ PAGES = 3
 WORDS_PER_TABLE = visibility.MAX_KEYWORDS
 WINDOW_DAYS = (3, 14)
 CALLS_PER_WORD_PER_DAY = 6
+USED_UP = f"今天的请求次数用满了（每个词一天最多 {CALLS_PER_WORD_PER_DAY} 次），没拿到的页今天不再补"
 # 第一遍查完以后，同一天最多再来一遍，只补没拿到的页。
 MAX_PASSES = 2
 # 同一天连着这么多次「拿到租约、一个请求都没花成、也没查完」（飞书读不到、表读不到、
@@ -184,7 +187,9 @@ class DailyState(trial.StoredState):
 
         "month": 现在这本账是哪个月, "months": {往前几个月: {"calls", "yuan"}}（最多 6 个月）,
         "day": 现在是哪一天的, "day_calls": 今天记了几次, "passes": 今天查过几遍,
-        "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）
+        "word_calls": {词的哈希: 今天这个词记了几次}（每个词一天最多 6 次就看它）,
+        "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）,
+        "unpublished": 查完了 / 本月上限到了的那一次，结果那一格还没写进去（写之前记上，写成了清掉）
 
     `calls` / `yuan` 是**这个月的**。页只留今天的（`roll`），词的编号每天从 K01 重新排。
     """
@@ -194,13 +199,25 @@ class DailyState(trial.StoredState):
     def __init__(self, store: "trial.TrialStore"):
         super().__init__(store)
         self.data.update({"month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
-                          "done": "", "capped": {}})
+                          "word_calls": {}, "done": "", "capped": {}, "unpublished": False})
         self.cap_yuan = 0.0          # 这一次按多少的上限查（不存，每次从环境变量来）
         self.capped_now = ""         # 这一次撞上上限了（原因）
+        self.word = ""               # 正在查的那个词的哈希（不存）：记账时记到它头上
+
+    def adopt(self, data: Any, where: str, remedy: str = "") -> None:
+        if isinstance(data, dict):
+            # 这两项是后加的：之前存的账本没有它们，不能因此整本账读不了。
+            data.setdefault("word_calls", {})
+            data.setdefault("unpublished", False)
+        super().adopt(data, where, remedy)
 
     @property
     def day_calls(self) -> int:
         return int(self.data["day_calls"])
+
+    def word_calls(self, digest: str) -> int:
+        """今天这个词记了几次（失败的也算，没发出去退了的不算）。"""
+        return int(self.data["word_calls"].get(digest) or 0)
 
     def blocked(self, price: float) -> str:
         """再发一次会不会过本月上限。试跑那个 280 次的总上限不管日检。"""
@@ -213,10 +230,14 @@ class DailyState(trial.StoredState):
     def charge(self, price: float) -> None:
         super().charge(price)
         self.data["day_calls"] = self.day_calls + 1
+        if self.word:
+            self.data["word_calls"][self.word] = self.word_calls(self.word) + 1
 
     def refund(self, price: float) -> None:
         super().refund(price)
         self.data["day_calls"] = max(0, self.day_calls - 1)
+        if self.word:
+            self.data["word_calls"][self.word] = max(0, self.word_calls(self.word) - 1)
 
     def register(self, words: list[str]) -> str:
         """今天的词编号（K01…）。不设总数：每张表 15 个的限制读表时就做了，钱由每月上限管。"""
@@ -248,7 +269,7 @@ class DailyState(trial.StoredState):
             data["rounds"] = {k: v for k, v in data["rounds"].items() if k == name}
             data["failures"] = [f for f in data["failures"]
                                 if isinstance(f, dict) and f.get("round") == name]
-            data.update(day=day, day_calls=0, passes=0, keywords={}, top={})
+            data.update(day=day, day_calls=0, passes=0, word_calls={}, keywords={}, top={})
         data["failures"] = data["failures"][-FAILURES_KEPT:]
         return ""
 
@@ -472,12 +493,13 @@ def _parse(text: Optional[str]) -> dict:
 
 
 def _write_mark(settings_store: Any, day: str, *, done: bool, capped: Any, misses: int,
-                now: float) -> None:
-    """「今天查完没有」：只是一份缓存（算数的是账本里的），写不进去不要紧。"""
+                now: float, unpublished: Any = False) -> None:
+    """「今天查完没有」：只是一份缓存（算数的是账本里的），写不进去不要紧。
+    `unpublished`：结果那一格还没写进去——这时候不走「查完了」「本月上限到了」的快路。"""
     mark = {"v": 1, "day": day, "done": bool(done),
             "capped": ({"month": capped.get("month"), "cap": capped.get("cap")}
                        if isinstance(capped, dict) and capped.get("month") else {}),
-            "misses": int(misses), "at": int(now)}
+            "unpublished": bool(unpublished), "misses": int(misses), "at": int(now)}
     try:
         settings_store.write_text(KEY_MARK, json.dumps(mark, separators=(",", ":")))
     except Exception:                                           # noqa: BLE001
@@ -522,9 +544,11 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
         log(f"⚠ 搜索可见日检：读不到「今天查完没有」（{type(exc).__name__}），这一次不查，下一轮再看")
         return Outcome("ledger_error")
     today_mark = mark.get("day") == day
-    if today_mark and mark.get("done"):
+    # 查完了 / 撞上本月上限的那一次结果没写进去：不走下面两条快路，进去先补写（不发请求）。
+    pending = bool(mark.get("unpublished"))
+    if today_mark and mark.get("done") and not pending:
         return Outcome("done")
-    if capped_for(mark.get("capped"), month, cap):
+    if capped_for(mark.get("capped"), month, cap) and not pending:
         if hourly:
             # 页面上红字说「本月上限到了」；cron 日志里也大约每小时说一句，两边对得上。
             log("⏸ 搜索可见日检：本月上限到了，这个月剩下的日子不再查（把上限调高，下一轮巡查起接着查）")
@@ -542,7 +566,7 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
     except visibility.StateError as exc:
         log(f"⚠ 搜索可见日检：{_daily(str(exc))}")
         _write_mark(settings_store, day, done=False, capped=mark.get("capped"),
-                    misses=misses + 1, now=now())
+                    misses=misses + 1, now=now(), unpublished=pending)
         return Outcome("ledger_error")
     run = _DayRun(cap=cap, settings_store=settings_store, store=store, lease=lease,
                   round_=round_, day=day, month=month, deadline=deadline, misses=misses,
@@ -587,11 +611,13 @@ class _DayRun:
     stop: Callable[[], bool]
     log: Callable[[str], None]
 
-    def _missed(self, capped: Any = None) -> Outcome:
+    def _missed(self, capped: Any = None, unpublished: Any = None) -> Outcome:
         """一个请求都没花成、也没查完：记一次「没进展」。"""
         _write_mark(self.settings_store, self.day, done=False,
                     capped=capped if capped is not None else self.mark.get("capped"),
-                    misses=self.misses + 1, now=self.now())
+                    misses=self.misses + 1, now=self.now(),
+                    unpublished=(unpublished if unpublished is not None
+                                 else self.mark.get("unpublished")))
         if self.misses + 1 >= MAX_MISSES:
             self.log(f"⚠ 搜索可见日检：今天连着 {MAX_MISSES} 次没进展，今天不再试，明天 11:00 以后重来")
         return Outcome("ledger_error")
@@ -611,14 +637,22 @@ class _DayRun:
         if problem:
             self.log(f"⚠ 搜索可见日检：{problem}")
             return self._missed()
-        if state.data["done"] == self.day:
+        done_today = state.data["done"] == self.day
+        capped = capped_for(state.data["capped"], self.month, self.cap)
+        if (done_today or capped) and state.data["unpublished"]:
+            # 查完了 / 撞上本月上限的那一次，结果那一格没写进去：先补写（不发请求）再走快路，
+            # 不然策略面板这一天（这个月）既看不到结果、也看不到「本月上限到了」。
+            missed = self._republish(state)
+            if missed is not None:
+                return missed
+        if done_today:
             # 账本说今天查完了（「今天查完没有」那一格没写上、或者被人删了）：补上那一格就走。
             _write_mark(self.settings_store, self.day, done=True, capped=state.data["capped"],
-                        misses=0, now=self.now())
+                        misses=0, now=self.now(), unpublished=state.data["unpublished"])
             return Outcome("done")
-        if capped_for(state.data["capped"], self.month, self.cap):
+        if capped:
             _write_mark(self.settings_store, self.day, done=False, capped=state.data["capped"],
-                        misses=self.misses, now=self.now())
+                        misses=self.misses, now=self.now(), unpublished=state.data["unpublished"])
             return Outcome("capped")
         # 走到这儿还记着「本月上限到了」= 负责人把上限调高了：那一条不再算，下一次存账本时清掉。
         state.data["capped"] = {}
@@ -626,8 +660,33 @@ class _DayRun:
             days = self._read()
         except _OutOfTime:
             self.log("⏸ 搜索可见日检：读表、展开短链就用完了这一次的 5 分钟，一个请求没发；下一轮接着来")
-            return self._missed(state.data["capped"])
+            return self._missed(state.data["capped"], state.data["unpublished"])
         return self._search(state, days)
+
+    def _republish(self, state: DailyState) -> Optional[Outcome]:
+        """补写上一次没写进去的结果：读表（免费）、拿账本里今天的页对名次、写那一格。**不发请求。**
+        写成了返回 None（接着走查完了 / 本月上限到了的路）；没写成算一次没进展，下一轮再补。"""
+        try:
+            days = self._read()
+        except _OutOfTime:
+            self.log("⏸ 搜索可见日检：读表就用完了这一次的 5 分钟，上一次没写进去的结果下一轮再补")
+            return self._missed(state.data["capped"], True)
+        ordered, selection = self._words(state, days)
+        price = trial.search_price()
+        today = self._today(state, days, selection, state.data["done"] == self.day,
+                            self._note(state, [d for _w, d in ordered]), price)
+        if not self._publish(today, self._month(state), price):
+            return self._missed(state.data["capped"], True)
+        state.data["unpublished"] = False
+        try:
+            state.save()
+        except visibility.StateError as exc:
+            if state.superseded or self.lease.lost:
+                self.log(f"⏹ 搜索可见日检：{_daily(str(exc))}")
+                return Outcome("lost")
+            # 结果写成了，只是账本里的记号没清掉：哪次再进来多写一遍（不花钱），不算没进展。
+        self.log("📝 搜索可见日检：上一次没写进去的结果补写好了（没发请求）")
+        return None
 
     # —— 读表（免费）——
 
@@ -668,7 +727,9 @@ class _DayRun:
 
     # —— 查（花钱）——
 
-    def _search(self, state: DailyState, days: list[TableDay]) -> Outcome:
+    def _words(self, state: DailyState,
+               days: list[TableDay]) -> tuple[list[tuple[str, str]], list[str]]:
+        """今天查哪些词 →（[(原词, 哈希)]，按编号排好；这一轮定下来的哈希）。编号记进账本（还没存）。"""
         words: list[tuple[str, str]] = []
         seen: set[str] = set()
         for entry in days:                         # 两张表写了同一个词：查一次，两边各自去对
@@ -678,6 +739,18 @@ class _DayRun:
                     words.append((word, digest))
         state.register([w for w, _d in words])
         ordered = sorted(words, key=lambda pair: state.number(pair[1]) or 0)
+        return ordered, visibility.select(self.round_, [d for _w, d in ordered], state)[0]
+
+    def _note(self, state: DailyState, digests: list[str]) -> str:
+        """有词今天的次数用满了、页还没拿全，别的词也没有今天还补得了的页：今天就到这儿。"""
+        left = {d: visibility.plan(self.round_, [d], state)[0] for d in digests}
+        full = {d for d, n in left.items() if n and state.word_calls(d) >= CALLS_PER_WORD_PER_DAY}
+        if full and not any(n for d, n in left.items() if d not in full):
+            return USED_UP
+        return ""
+
+    def _search(self, state: DailyState, days: list[TableDay]) -> Outcome:
+        ordered, selection = self._words(state, days)
         try:
             state.save()                           # 换天、编号先存
         except visibility.StateError as exc:
@@ -685,12 +758,12 @@ class _DayRun:
                 self.log(f"⏹ 搜索可见日检：{_daily(str(exc))}")
                 return Outcome("lost")
             self.log(f"⚠ 搜索可见日检：{_daily(str(exc))}")
-            return self._missed(state.data["capped"])
-        selection = visibility.select(self.round_, [d for _w, d in ordered], state)[0]
-        budget = CALLS_PER_WORD_PER_DAY * len(selection) - state.day_calls
+            return self._missed(state.data["capped"], state.data["unpublished"])
+        chosen = [(w, d) for w, d in ordered if d in selection]
         price = trial.search_price()
         fired = {"why": "", "kind": ""}
         start_calls = state.day_calls
+        word_full = [False]
 
         def guard() -> str:
             why = kind = ""
@@ -700,6 +773,12 @@ class _DayRun:
                 why, kind = "这一次的 5 分钟用完了，下一轮巡查接着查", "time"
             elif state.day_calls - start_calls >= REQUESTS_PER_RUN:
                 why, kind = f"这一次最多发 {REQUESTS_PER_RUN} 次，发满了，下一轮巡查接着查", "per_run"
+            elif beijing(self.now())[0] != self.day:
+                # 账本的日子、月份是开跑时定的：零点以后再发，就记到前一天、前一个月头上了。
+                why, kind = "过了北京时间零点，这一边停下；新的一天 11:00 以后从头查", "midnight"
+            elif state.word_calls(state.word) >= CALLS_PER_WORD_PER_DAY:
+                word_full[0] = True                # 只停这个词，下一个词接着查
+                return f"这个词今天的 {CALLS_PER_WORD_PER_DAY} 次用满了"
             else:
                 lost = self.lease.check()
                 if lost:
@@ -708,16 +787,26 @@ class _DayRun:
                 fired.update(why=why, kind=kind)
             return why
 
-        note = ""
-        used_up = f"今天的请求次数用满了（每个词一天最多 {CALLS_PER_WORD_PER_DAY} 次），没拿到的页今天不再补"
-        if budget <= 0 and selection:
-            note = used_up
-            result = visibility.RunResult(self.round_.name)
-        else:
-            result = visibility.run_round(
-                self.round_, ordered, state, self.api_key, send=self.send, sleep=self.sleep,
-                clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS, guard=guard,
-                budget=max(0, budget))
+        # 一个词一个词地查，每个词一天最多 6 次（按词记在账本里，发之前记上）：一个词一直失败、
+        # 每次接着跑又从它开始，也只花掉它自己的。两个词之间至少存两次账本（几趟飞书），
+        # 比 run_round 自己的发请求间隔长。
+        state.mark_round(self.round_.name, self.now(), selection)
+        result = visibility.RunResult(self.round_.name)
+        for word, digest in chosen:
+            if state.word_calls(digest) >= CALLS_PER_WORD_PER_DAY:
+                continue                           # 今天的次数用满了：没拿到的页今天不再补
+            state.word, word_full[0] = digest, False
+            part = visibility.run_round(
+                self.round_, [(word, digest)], state, self.api_key, send=self.send,
+                sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
+                guard=guard)
+            for name in ("fetched", "reused", "failed", "requests", "yuan"):
+                setattr(result, name, getattr(result, name) + getattr(part, name))
+            if part.stopped and not word_full[0]:
+                result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
+                break
+        state.word = ""
+        result.todo = visibility.plan(self.round_, [d for _w, d in chosen], state)[0]
         if self.lease.lost or state.superseded:
             # 手里这份账本是旧的（另一个日检接手了）：不再写账本、不出结果，以接手那一边的为准。
             self.log(f"⏹ 搜索可见日检：{_daily(result.stopped or self.lease.lost)}。这一边发了 "
@@ -725,17 +814,16 @@ class _DayRun:
             return Outcome("lost", result.requests, result.yuan)
 
         unreadable = any(t.column == trial.UNREADABLE for t in days)
+        note = "" if state.capped_now else self._note(state, [d for _w, d in chosen])
         # 中途停在 run_round 自己那几道上（被限流两次、Key 不对 / 余额不够、账本存不上、
         # 网络不通、第 1 页读不懂）：后面的词根本没试过，不能算「一遍」，不然两次短暂的限流
         # 就把一整天记成查完了。这一次又一页新的都没拿到的，算一次「没进展」（连着 6 次今天不再试）。
         upstream = bool(result.stopped) and not note and not fired["kind"] and not state.capped_now
-        if upstream and CALLS_PER_WORD_PER_DAY * len(selection) - state.day_calls <= 0:
-            note, upstream = used_up, False        # 停在「今天的次数用满了」：和开跑前就满了一样
         done = False
         if note:
             done = not unreadable
         elif fired["kind"]:
-            pass                                   # 时间到了 / 收到停止信号 / 这一次发满了：下一轮接着
+            pass                                   # 时间到了 / 收到停止信号 / 这一次发满了 / 过了零点：下一轮接着
         elif state.capped_now:
             state.data["capped"] = {"month": self.month, "cap": self.cap, "at": int(self.now())}
         elif upstream:
@@ -743,8 +831,12 @@ class _DayRun:
         else:
             state.data["passes"] = int(state.data["passes"]) + 1
             done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES or result.todo == 0)
+        if done or state.capped_now:
+            # 这之后走「查完了」「本月上限到了」的快路，不会顺手再写结果：写之前先记一笔
+            # 「结果还没写」，写成了再清；没写成，下一轮先补写（不发请求）再走快路。
+            state.data["unpublished"] = True
         try:
-            state.save()                           # 本月上限到了、第几遍：先进账本
+            state.save()                           # 本月上限到了、第几遍、结果还没写：先进账本
         except visibility.StateError as exc:
             self.log(f"⚠ 搜索可见日检：最后一次存账本没存上（{_daily(str(exc))}）；"
                      "发出去的每一次在发之前都已经记上了，下一轮接着查")
@@ -752,13 +844,18 @@ class _DayRun:
 
         today = self._today(state, days, selection, done, note, price)
         month = self._month(state)
-        # 先写结果、写成了才记「今天查完了」：结果没写成，下一轮再查一遍（页都在，不花钱）再写。
-        finished = False
-        if self._publish(today, month, price) and done:
+        changed = False
+        if self._publish(today, month, price) and state.data["unpublished"]:
+            state.data["unpublished"] = False
+            changed = True
+        if done:
             state.data["done"] = self.day
+            changed = True
+        finished = False
+        if changed:
             try:
                 state.save()
-                finished = True
+                finished = done
             except visibility.StateError:
                 pass
         if finished or result.fetched > 0 or (result.requests > 0 and not upstream):
@@ -768,7 +865,7 @@ class _DayRun:
         else:
             misses = self.misses + 1
         _write_mark(self.settings_store, self.day, done=finished, capped=state.data["capped"],
-                    misses=misses, now=self.now())
+                    misses=misses, now=self.now(), unpublished=state.data["unpublished"])
         today["done"] = finished
         line = count_line(today, month, {
             "requests": result.requests, "yuan": result.yuan, "why": fired["why"],
@@ -802,8 +899,8 @@ class _DayRun:
                 "prev": dict(state.data["months"])}
 
     def _publish(self, today: dict, month: dict, price: float) -> bool:
-        """写策略面板要的那一份。读不到上一份（历史会丢）或写不进去都算没写成：
-        今天不记查完，下一轮再写（页都在，不花钱）。"""
+        """写策略面板要的那一份。读不到上一份（历史会丢）或写不进去都算没写成：没查完的下一轮
+        查的时候再写；查完了 / 本月上限到了的，账本里记着「结果还没写」，下一轮先补写（都不花钱）。"""
         try:
             previous = _parse(self.settings_store.read_one(KEY_RESULT))
             text = fit(merge_result(previous, today, month, cap=self.cap, price=price,
