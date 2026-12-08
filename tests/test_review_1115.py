@@ -20,6 +20,7 @@ from tests.test_failover import (
     KEYS, NOW, FailoverTest, note_id, sdx_err, sdx_ok_comments, tikhub_err,
     tikhub_ok_comments, tikhub_ok_detail, xhs_row,
 )
+from tests import test_failover
 from tests.test_provision import full_meta
 
 
@@ -316,8 +317,12 @@ class TestWorstCaseCoversEveryChannelThatCanBill(FailoverTest):
 
     def test_the_difference_is_given_back_after_a_normal_row(self):
         """平常主通道一次就成：多预留的那一截跑完就退，不压后面的行。
-        三行实花 0.216；不退的话第三行预留时账上是 2 × 0.172，放不进 0.35。"""
-        self.settings.budget.max_yuan_per_run = 0.35
+
+        第一次看的小红书行每行预留 0.244：评论页悲观 0.172，或者 TikHub 回空壳 0.072
+        + 当场确认的 detail 悲观 0.172，取大的（runner._confirm_gone）。
+        三行实花 0.216；退了的话第三行预留时账上是 0.144 + 0.244 = 0.388，放得进 0.40；
+        不退的话第二行预留时账上已是 0.244 + 0.244，就放不进了。"""
+        self.settings.budget.max_yuan_per_run = 0.40
         batch = [xhs_row(f"r{i}") for i in range(3)]
         report = self.run_with(on_get=lambda i: tikhub_ok_comments(),
                                on_post=lambda i: self.fail("不该降级"), rows=batch)
@@ -352,12 +357,10 @@ class TestCountObservedAt(FailoverTest):
 
     def test_a_gone_round_does_not_write_it(self):
         f = self.settings.fields
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "comment_count_l1": 0,
-                "all_sort_strategies": [], "user_id": ""}}}), "th-gone")
-        report = self.run_with(on_get=lambda i: empty_shell,
-                               on_post=lambda i: self.fail("GONE 不该触发降级"))
+        report = self.run_with(
+            on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
+                                detail=test_failover.tikhub_dead_detail),
+            on_post=lambda i: self.fail("GONE 不该触发降级"))
         outcome = report.outcomes[0]
         self.assertIn(outcome.status, (runner.STATUS_SUSPECT, runner.STATUS_GONE))
         self.assertIn(f.last_updated, outcome.fields)

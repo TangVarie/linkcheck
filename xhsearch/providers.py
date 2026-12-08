@@ -183,6 +183,9 @@ TIKHUB_PATHS = {
 
 # 抽象的用途名（rows.PURPOSE_REPLIES 是同一个字符串；providers 不反过来 import rows）。
 REPLIES = "replies"
+# TikHub 小红书评论接口回空壳（无作者、无排序策略、无评论）时的错误码：启发式死讯。
+# runner._confirm_gone 认这个码，当场拿 detail 确认。
+EMPTY_SHELL = "empty_shell"
 SEARCH = "search"
 
 # 搜索排序：抽象名（和评论排序同一对名字）→ TikHub 的 sort_type。
@@ -912,7 +915,7 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
         # 不存在的笔记这两样都是空的。启发式，所以不 definitive——交给两击定罪。
         alive = bool(core.get("user_id")) or bool(core.get("all_sort_strategies"))
         if not alive and not comments:
-            return Err(Failure.GONE, "empty_shell",
+            return Err(Failure.GONE, EMPTY_SHELL,
                        "评论接口返回了空壳（无作者、无排序策略、无评论），疑似笔记已不存在",
                        http_status=http_status, request_id=request_id, definitive=False)
         return Ok({

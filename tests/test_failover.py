@@ -47,6 +47,31 @@ def tikhub_ok_detail() -> transport.Response:
     }), "th-2")
 
 
+def tikhub_empty_shell() -> transport.Response:
+    """TikHub 小红书评论接口对不存在的笔记回的空壳：无作者、无排序策略、无评论（实测形态）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "data": {"code": 0, "success": True, "data": {
+            "comments": [], "comment_count": 0, "comment_count_l1": 0,
+            "all_sort_strategies": [], "user_id": "",
+        }},
+    }), "th-gone")
+
+
+def tikhub_dead_detail() -> transport.Response:
+    """TikHub 小红书 detail 对不存在的笔记：data 直接是 []（实测，权威死讯 no_note）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "data": {"code": 0, "success": True, "data": []},
+    }), "th-dead")
+
+
+def tikhub_hidden_detail() -> transport.Response:
+    """detail 只回「Note is not available」占位：对外不可见（2026-09-14 实测形态）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "data": {"code": 0, "success": True, "data": [{"note_list": [{
+            "model_type": "error", "text": "Note is not available", "countdown": 3}]}]},
+    }), "th-hidden")
+
+
 def tikhub_err(status: int, message: str) -> transport.Response:
     return transport.Response(status, "application/json", json.dumps(
         {"detail": {"code": status, "message_zh": message, "request_id": "th-e"}},
@@ -139,6 +164,13 @@ class FailoverTest(unittest.TestCase):
              mock.patch("time.sleep"):
             return runner.refresh(rows or [xhs_row()], keys or KEYS,
                                   self.settings, now=NOW, **kwargs)
+
+    def by_path(self, *, comments, detail):
+        """on_get 按请求的接口分派（评论页 / detail），不按第几次调用——
+        多行、同篇共享时调用顺序不好数。"""
+        def answer(i):
+            return comments() if "get_note_comments" in self.get_calls[i] else detail()
+        return answer
 
 
 class TestHappyPathUsesPrimary(FailoverTest):
@@ -241,18 +273,22 @@ class TestFailover(FailoverTest):
 class TestNoPointlessFailover(FailoverTest):
     def test_gone_does_not_burn_a_second_channel(self):
         """「笔记没了」是行级结论。换一家只会再花一次钱换来同一个答案。"""
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "comment_count_l1": 0,
-                "all_sort_strategies": [], "user_id": "",
-            }},
-        }), "th-gone")
         report = self.run_with(
-            on_get=lambda i: empty_shell,
+            on_get=self.by_path(comments=tikhub_empty_shell, detail=tikhub_dead_detail),
             on_post=lambda i: self.fail("GONE 不该触发降级"),
         )
         self.assertEqual(self.post_calls, [])
-        # 第一次不定罪，只记一笔——两击定罪没有因为双通道被绕过。
+        # 一次判死靠的是 TikHub 自己的 detail 当场确认，不是降到备胎去问。
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_GONE)
+        self.assertEqual(report.failovers, 0)
+
+    def test_an_unconfirmed_shell_still_waits_for_the_second_look(self):
+        """确认没成（detail 只回「不可见」占位）：空壳仍是启发式，第一次不定罪。"""
+        report = self.run_with(
+            on_get=self.by_path(comments=tikhub_empty_shell, detail=tikhub_hidden_detail),
+            on_post=lambda i: self.fail("GONE 不该触发降级"),
+        )
+        self.assertEqual(self.post_calls, [])
         self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
         self.assertEqual(report.failovers, 0)
 
@@ -261,18 +297,13 @@ class TestNoPointlessFailover(FailoverTest):
 
         只记成功的调用，账面就会比账单少——少报成本的监控系统没有价值。
         """
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "comment_count_l1": 0,
-                "all_sort_strategies": [], "user_id": "",
-            }},
-        }), "th-gone")
         report = self.run_with(
-            on_get=lambda i: empty_shell,
+            on_get=self.by_path(comments=tikhub_empty_shell, detail=tikhub_dead_detail),
             on_post=lambda i: self.fail("GONE 不该触发降级"),
         )
         self.assertGreater(report.cost_yuan, 0.0)
-        self.assertEqual(report.used_providers, {"tikhub": 1})
+        # 空壳那一次 + 当场确认的 detail 那一次，两次都照扣。
+        self.assertEqual(report.used_providers, {"tikhub": 2})
 
     def test_an_unbilled_failure_does_not_show_up_on_the_bill(self):
         """401 根本没进业务层，对方明说不计费——算进去就是虚报。"""

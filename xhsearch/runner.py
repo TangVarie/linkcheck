@@ -6,7 +6,8 @@
 
 这个文件里有三处专门用来防「写坏表」的设计，改动时请先读懂它们：
 
-1. 两击定罪：第一次取不到内容不判失效，只计数。
+1. 两击定罪：第一次取不到内容不判失效，只计数。权威死讯（1008、抖音 filter_list、
+   TikHub 小红书空壳经 detail 当场确认的，见 _confirm_gone）一次就判。
 2. 全局熔断：一批里失效比例过高就整批作废标签写入。
 3. 失败不清空：任何失败路径都保留上一次的数据，只更新状态列。
 """
@@ -26,7 +27,8 @@ from . import analyze, feishu, protocol, providers, shortlink, tags, transport
 from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
-                   format_resolved_id, mark_kept, share_key)
+                   format_resolved_id, mark_kept, share_key,
+                   gone_check_call, gone_check_needed, gone_check_reserve)
 from .rows import post_aliases as rows_post_aliases
 from .rows import post_key as rows_post_key
 # 状态常量定义在 rows.py（选行也要认它），这里原样再导出，调用方照旧写 runner.STATUS_*。
@@ -846,6 +848,7 @@ def _fetch_one(
     watch: Optional[ContractWatch] = None,
     owned_key: Optional[tuple] = None,
     retry_rate_limit: bool = True,
+    gone_check: bool = False,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -889,7 +892,8 @@ def _fetch_one(
         fetched = _fetch_calls(calls, keys, settings, deadline=deadline, timeout=timeout,
                                disabled=disabled, tally=tally, lock=lock, watch=watch,
                                expand_failure=expand_failure,
-                               retry_rate_limit=retry_rate_limit)
+                               retry_rate_limit=retry_rate_limit,
+                               gone_check=gone_check)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -933,8 +937,13 @@ def _fetch_calls(
     watch: Optional[ContractWatch],
     expand_failure: str,
     retry_rate_limit: bool = True,
+    gone_check: bool = False,
 ) -> _Fetched:
-    """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。"""
+    """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
+
+    gone_check=True：小红书评论接口回启发式死讯（空壳）时，当场多发一次 detail
+    确认（_confirm_gone）。由行的失败计数决定（rows.gone_check_needed），预算已为它预留。
+    """
     out = _Fetched()
     guard = lock or threading.Lock()
 
@@ -1043,6 +1052,11 @@ def _fetch_calls(
                 # 但只在**没有活着的证据**时才认：评论接口刚拿回 200 条评论、
                 # detail 却说笔记不存在，那是上游自相矛盾，这时候信 detail
                 # 就是拿一次上游抖动去杀一条好帖子。
+                if call.purpose == "comments" and not result.definitive:
+                    # 评论接口的死讯是启发式的（TikHub 小红书的空壳）：当场拿 detail
+                    # 确认一次，确认了就这一轮定罪，不用等第二次复检。
+                    result = _confirm_gone(call, result, calls, attempt, deadline,
+                                           extra_allowed=gone_check)
                 out.snapshot = None
                 return done(result)
             if expand_failure and result.code not in ("deadline",):
@@ -1069,6 +1083,59 @@ def _fetch_calls(
             analyze.merge_detail(out.snapshot, result.data)
 
     return out
+
+
+CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
+SHELL_BUT_ALIVE = ("评论接口返回了空壳，但详情接口查得到这篇笔记：这一轮没取到评论，"
+                   "不算失效，下一轮再查")
+
+
+def _confirm_gone(comments: ToolCall, suspicion: protocol.Err, calls: list[ToolCall],
+                  attempt: Callable[[ToolCall], protocol.Result],
+                  deadline: Optional[float], *, extra_allowed: bool) -> protocol.Err:
+    """评论接口说「笔记像是没了」（启发式、非权威）时，用同一篇的小红书 detail 当场确认。
+
+    以前这里只记一次嫌疑（疑似受限），等下一档（8 / 24 / 72 小时）复检第二次才判
+    「已失效」；备用通道（SocialDataX）的 1008 却一次就判——同一篇死帖，走哪家
+    决定运营哪天才看到。TikHub 的 detail 对不存在的笔记回 `data: []`（实测），
+    那是权威信号（providers：no_note，definitive），拿它确认就和 1008 一样一次判死。
+
+    * detail 也说没了（权威）→ 换成那条权威死讯，runner 当场判「已失效」。
+      熔断照旧管它：比例熔断（一批里 >20% 取不到）对权威死讯同样拦一次，
+      和 1008 一个待遇；小样本「同码」熔断本来就不拦权威死讯。
+    * detail 查得到笔记 → 评论接口的空壳不可信：不记死讯（UNKNOWN → 刷新失败，
+      连续失败次数不动），下一轮照样再确认。
+    * detail 回「Note is not available」占位（对外不可见）、或者确认本身没成
+      （网络、限流、余额、软截止……）→ 原来的嫌疑原样往下走，按两次规则复检。
+
+    只做小红书：抖音评论接口本来不出启发式死讯，抖音 detail 在视频没了却没带
+    filter_list 时也只是非权威的 no_aweme，拿它当「还活着」的反证会出错。
+    用哪一次 detail 确认见 rows.gone_check_call：表开了 DETAIL_WITHIN_DAYS、计划里本来就有
+    detail 的，就用那一次（钱本来就要花）；没有的，只在 extra_allowed（这一次死讯单独
+    定不了罪，见 rows.gone_check_needed；预算已为它预留）时现做一次。
+    """
+    if comments.platform != "xhs" or suspicion.code != providers.EMPTY_SHELL:
+        # 只确认 TikHub 的空壳。备用通道自己的非权威码（1003 不存在或不可见、
+        # 1006 封控）各有含义，拿它家的 detail 再问一遍多半是同一个码，白花 ¥0.10。
+        return suspicion
+    check = gone_check_call(calls)
+    if check is None or (check not in calls and not extra_allowed):
+        return suspicion
+    if deadline is not None and time.monotonic() >= deadline:
+        return suspicion
+    answer = attempt(check)
+    if isinstance(answer, protocol.Err):
+        if answer.kind is protocol.Failure.GONE and answer.definitive:
+            return replace(answer, message=CONFIRMED_GONE)
+        return replace(suspicion, message=suspicion.message
+                       + f"；当场用详情接口确认没成（{answer.kind.value}/{answer.code}），按两次规则复检")
+    if answer.data.get("_censor_reason"):
+        # 详情接口只回「Note is not available」占位：笔记对外不可见，评论接口又是空壳。
+        # 不是权威死讯，也不是活着的证据——按原来的两次规则走，说一声看到了什么。
+        return replace(suspicion, message=suspicion.message
+                       + "；详情接口也只回「笔记不可见」占位，按两次规则复检")
+    return protocol.Err(protocol.Failure.UNKNOWN, "empty_shell_alive", SHELL_BUT_ALIVE,
+                        http_status=suspicion.http_status, request_id=suspicion.request_id)
 
 
 UNABLE_TO_EXPAND = ("这一轮能用的数据通道不支持展开楼中楼"
@@ -1622,8 +1689,21 @@ def refresh(
                 # 调用数同理：一个计划中的调用最多会打 len(order) 家。传输层的重试
                 # （最多 3 次，且只在网络/5xx 上发生）不预留，但会在 settle 里如实计入。
                 # 展开楼中楼是「最多 N 次」，按 N 次预留（ToolCall.requests）。
-                reserved_calls = sum(c.requests for c in planned) * max(1, len(
-                    providers.usable_order(settings.channels, platform, keys, disabled)))
+                channels = len(providers.usable_order(settings.channels, platform, keys,
+                                                      disabled))
+                reserved_calls = sum(c.requests for c in planned) * max(1, channels)
+                # 小红书评论接口回空壳时当场确认的那一次 detail（只有第一次看到死讯的行
+                # 才发，见 rows.gone_check_needed）：活帖不发，但预留时不知道这篇还在不在。
+                # 空壳只有 TikHub 会回：本轮用不上 TikHub 的（只配备胎、TikHub 已判死）不预留。
+                gone_check = (platform == "xhs" and gone_check_needed(row, settings)
+                              and providers.TIKHUB in providers.usable_order(
+                                  settings.channels, platform, keys, disabled))
+                if gone_check:
+                    extra_calls, extra_yuan = gone_check_reserve(
+                        planned, settings, keys, disabled, channels=channels,
+                        planned_calls=reserved_calls, planned_yuan=reserved_yuan)
+                    reserved_calls += extra_calls
+                    reserved_yuan += extra_yuan
                 if not budget.reserve(reserved_calls, reserved_yuan):
                     return Outcome(row.record_id, STATUS_DEFERRED, {},
                                    budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
@@ -1632,7 +1712,7 @@ def refresh(
                     row, keys, settings, now=now, deadline=deadline, timeout=timeout,
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
-                    retry_rate_limit=not single_attempt,
+                    retry_rate_limit=not single_attempt, gone_check=gone_check,
                 )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。
