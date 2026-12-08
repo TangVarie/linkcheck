@@ -5696,12 +5696,15 @@ def _comment_notes(settings: Settings, archived: int) -> str:
 
 
 def _comment_tally(board: "strategy_mod.Board", column: str, what: str, n: int) -> str:
-    """「有负面 N 篇」这类数：只数有那一列的表。读全了的表都缺那一列 = 整个数待核实；缺一部分 = 数后面
-    写哪几个项目待核实。不拿 0 冒充。"""
+    """「有负面 N 篇」这类数：只数读全了、有那一列的表。一张都没读全，或读全了的表都缺那一列 = 整个数待核实；
+    缺一部分或有项目没读全 = 数后面写哪几个项目待核实。不拿 0 冒充。"""
     lacking = board.comment_missing.get(column, [])
-    if lacking and len(lacking) >= board.read_tables:
+    if not board.read_tables or len(lacking) >= board.read_tables:
         return f"{what}待核实"
-    tail = f"（{'、'.join(_e(label) for label in lacking)}待核实）" if lacking else ""
+    # 没读全的项目也算待核实（它们的行不在这里），和清单④那句一样点名，不拿 0 冒充。
+    unread = [p.label for p in (*board.projects, *board.others) if p.error]
+    pending = [*lacking, *unread]
+    tail = f"（{'、'.join(_e(label) for label in pending)}待核实）" if pending else ""
     return f"{what} {n} 篇{tail}"
 
 

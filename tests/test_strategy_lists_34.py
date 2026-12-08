@@ -219,6 +219,16 @@ class TestCommentCells(unittest.TestCase):
         self.assertIn("暂时没查到有负面或评论没显示的帖子，但这不是结论："
                       "1 个项目这一趟没读全，它们的帖子不在这里：项目B。", text)
 
+    def test_heading_count_is_unknown_when_tables_were_not_read(self):
+        """表头那句：一张表都没读全 → 两个数都待核实，不写「有负面 0 篇」；读全一部分 → 数后面点名没读全的项目。"""
+        broken = summary.ProjectSnapshot(label="项目B", app_token="bascB", table_id="tblB",
+                                         error="读记录失败：超时")
+        text = visible_text(section(page(build(broken)), "s-cmt"))
+        self.assertIn("（有负面待核实、评论没显示待核实，", text)
+        self.assertNotIn(" 0 篇", text)
+        text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]), broken)), "s-cmt"))
+        self.assertIn("（有负面 1 篇（项目B待核实）、评论没显示 0 篇（项目B待核实），", text)
+
     def test_weekly_direction_has_no_home_yet(self):
         """本周方向没有地方登记（策略版本表是第 2 步）：只写一句，不放输入框、不编一个来源。"""
         html = section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt")
