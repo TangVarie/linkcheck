@@ -5294,9 +5294,9 @@ def _stale_banner(board: "strategy_mod.Board", offset_hours: float) -> str:
 
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
-                  settings: Optional[Settings] = None, csrf: str = "",
-                  offset_hours: float = 8.0) -> str:
-    """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。"""
+                  settings: Optional[Settings] = None, offset_hours: float = 8.0) -> str:
+    """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
+    不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -5319,7 +5319,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         body = (f"{problem}<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
                 "<div class=two>读表不花钱。</div></div>")
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
-        return _shell("策略面板", inner, csrf=csrf, theme_in_body=False, script=_STRATEGY_SCRIPT)
+        return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
     strip = (_strat_lines(board.projects, now_ms, offset_hours) if board.projects
              else f"<div class=empty>{_icon('inbox')}近 30 天没有哪个项目发过帖。</div>")
@@ -5367,4 +5367,4 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{douyin}{live}{archived}{_strat_notes(settings)}"
         f"{others}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
-    return _shell("策略面板", inner, csrf=csrf, theme_in_body=False, script=_STRATEGY_SCRIPT)
+    return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)

@@ -280,12 +280,23 @@ def build(overview: summary.Overview, settings: Settings,
     return board
 
 
+# 贴进表格时，开头是这几个字的格子会被当成公式（公式注入）。
+_FORMULA_LEAD = "=+-@"
+
+
+def copy_persona(persona: str) -> str:
+    """素人编号进「复制这几条」之前过一遍：空白（含换行、制表符）压成一个空格——一格里的换行
+    会把一条拆成两行，第二行看着像另一条「编号 链接」；开头的 = + - @ 剥掉，贴进表格不会变成公式。"""
+    return " ".join((persona or "").split()).lstrip(_FORMULA_LEAD + " ")
+
+
 def copy_text(rows: list[PinRow]) -> str:
-    """「复制这几条」：每行「素人编号 链接」，别的什么都不带。缺的那一格写明缺。"""
+    """「复制这几条」：每行「素人编号 链接」，别的什么都不带。缺的那一格写明缺。
+    链接就是 PinRow.post_url（只认这一行自己平台的域名，见 links.post_link），这里再核一遍 http(s)。"""
     lines = []
     for row in rows:
         url = row.post_url if row.post_url.lower().startswith(("http://", "https://")) else ""
-        lines.append(f"{row.persona or '（没填素人编号）'} {url or '（没有链接）'}")
+        lines.append(f"{copy_persona(row.persona) or '（没填素人编号）'} {url or '（没有链接）'}")
     return "\n".join(lines)
 
 

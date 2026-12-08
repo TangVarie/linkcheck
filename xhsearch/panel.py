@@ -3257,11 +3257,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         return board, error, fetched_at
 
     def _strategy_page(self) -> str:
+        # 不带 CSRF 令牌：这一页只看不改，脚本不发请求；「退出」是普通表单，不要这个头。
         board, error, fetched_at = self._strategy_board()
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
-            settings=self.deps.settings or Settings(),
-            csrf=csrf_token(self.deps.config, self._session_token()))
+            settings=self.deps.settings or Settings())
 
     def _strategy_payload(self) -> dict:
         board, error, fetched_at = self._strategy_board()

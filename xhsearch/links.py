@@ -329,3 +329,28 @@ def parse(cell: str) -> ParsedLink:
             return ParsedLink("douyin", bare_douyin.group(1), None, raw)
 
     return ParsedLink(None, None, None, raw)
+
+
+# post_link 只认的域名：和 parse 判平台是同一份白名单。
+_PLATFORM_DOMAINS = {"xhs": XHS_DOMAINS, "douyin": DOUYIN_DOMAINS}
+
+
+def post_link(cell: str, platform: Optional[str], content_id: Optional[str]) -> str:
+    """给人点开这篇帖子的链接：只认**这一行自己平台**的域名。**纯函数，不发请求。**
+
+    和 first_url 不一样：那个取一格里第一条 http(s) 链接，不管是谁家的。运营把
+    别的链接（表单、商品页、别家的帖子）贴在帖子链接前面时，点开的就不是这篇。
+    这里按 parse 同一个口径（hostname 是白名单域名本身或它的子域，见 _host_matches）
+    取这一格里第一条本平台的链接；一条都没有、又知道小红书笔记 ID 的（裸 ID、
+    没写协议头的、短链展开过的），拼成 `https://www.xiaohongshu.com/explore/<ID>`。
+    都不行返回空串（页面上写「—」）。`platform` / `content_id` 传 Row.parsed 的。
+    """
+    domains = _PLATFORM_DOMAINS.get(platform or "")
+    if domains:
+        text = (cell or "").replace("：", ":").replace("／", "/").replace("？", "?")
+        found = _first_url(text, domains)
+        if found:
+            return found
+    if platform == "xhs" and content_id and re.fullmatch(_XHS_NOTE_ID, content_id, re.I):
+        return "https://www.xiaohongshu.com/explore/" + content_id
+    return ""

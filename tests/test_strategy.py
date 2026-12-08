@@ -24,7 +24,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from xhsearch import feishu, keep, panel, panel_view, strategy, summary
+from xhsearch import feishu, keep, links, panel, panel_view, strategy, summary
 from xhsearch.config import Settings
 
 from tests.test_design import _raw_newline_in_js_string
@@ -656,6 +656,87 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("/api/keep", html)
 
 
+# ---------------------------------------------------------------- 帖子链接：只认本平台
+
+FOREIGN = "https://example.com/form?id=1"
+
+
+class TestPostLink(unittest.TestCase):
+    """「打开」和「复制这几条」用的链接只认这一行自己平台的域名（links.post_link），
+    格子里排在前面的别家链接不拿；没有就按笔记 ID 拼，再没有写「—」。"""
+
+    def _page(self, board):
+        return panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+
+    def test_foreign_url_before_the_post_is_skipped(self):
+        cell = f"活动表单 {FOREIGN} 帖子在这 {xhs(7)}"
+        board = build(snap([rec("r1", cell, tags=["爆贴"], pin="无置顶", persona="S-1")]))
+        self.assertEqual(board.live[0].post_url, xhs(7))
+        self.assertEqual(strategy.copy_text(board.live), f"S-1 {xhs(7)}")
+        html = self._page(board)
+        self.assertIn(f"<a class=act href='{xhs(7)}'", html)
+        self.assertNotIn("example.com", html)
+        self.assertEqual(strategy.board_json(board)["live"][0]["post_url"], xhs(7))
+
+    def test_lookalike_hosts_are_not_the_platform(self):
+        """子串、userinfo 骗不过去：只认 hostname 是白名单域名本身或它的子域。"""
+        cell = (f"https://www.xiaohongshu.com.evil.example/explore/{8:024x} "
+                f"https://www.xiaohongshu.com@evil.example/x https://xhslink.com/a/AbC")
+        board = build(snap([rec("r1", cell, tags=["爆贴"], pin="无置顶")]))
+        self.assertEqual(board.live[0].post_url, "https://xhslink.com/a/AbC")
+        self.assertNotIn("evil.example", self._page(board))
+
+    def test_rebuilt_from_the_note_id_when_the_cell_has_no_platform_url(self):
+        note = f"{9:024x}"
+        board = build(snap([
+            rec("r1", note, tags=["爆贴"], pin="无置顶", days=1),
+            rec("r2", f"xiaohongshu.com/explore/{note}", tags=["爆贴"], pin="无置顶", days=2),
+        ]))
+        self.assertEqual([r.post_url for r in board.live],
+                         ["https://www.xiaohongshu.com/explore/" + note] * 2)
+
+    def test_no_platform_url_and_no_id_shows_no_link(self):
+        board = build(snap([rec("r1", "xhslink.com/a/AbC", tags=["爆贴"], pin="无置顶",
+                                persona="S-1")]))
+        self.assertEqual(board.live[0].post_url, "")
+        self.assertEqual(strategy.copy_text(board.live), "S-1 （没有链接）")
+        html = self._page(board)
+        self.assertIn("<td class=c-post><span class=muted>—</span></td>", html)
+        self.assertNotIn(">打开</a>", html)
+
+    def test_post_link_follows_the_row_platform(self):
+        both = f"{xhs(1)} {dy(2)}"
+        self.assertEqual(links.post_link(both, "douyin", None), dy(2))
+        self.assertEqual(links.post_link(both, "xhs", None), xhs(1))
+        self.assertEqual(links.post_link(FOREIGN, None, None), "")
+        self.assertEqual(links.post_link(FOREIGN, "xhs", "not-a-note-id"), "")
+
+
+# ---------------------------------------------------------------- ReportRow 留下的字
+
+class TestReportRowKeeps(unittest.TestCase):
+    """ProjectSnapshot.report_rows 那条注释说的：评论正文和命中词只有负面行才留，昵称、IP、
+    赞数在解析时就丢掉；另留素人编号和帖子链接。"""
+
+    def test_only_negative_rows_keep_comment_text_without_author_marks(self):
+        digest = ("1. [命中「词A」 · 3赞 · 某地] 路人甲: 用了不太行\n"
+                  "2. [命中「词B」] 路人乙: 第二条")
+        project = snap([
+            rec("r1", xhs(1), persona="S-1", **{F.negative_status: "有负面",
+                                                F.negative_digest: digest}),
+            rec("r2", xhs(2), persona="S-2", **{F.negative_status: "无负面",
+                                                F.negative_digest: digest}),
+        ])
+        rows = {r.record_id: r for r in project.report_rows}
+        self.assertEqual(rows["r1"].negative_comments, [("用了不太行", "词A"), ("第二条", "词B")])
+        kept = repr(rows["r1"].negative_comments)
+        for gone in ("路人甲", "路人乙", "3赞", "某地"):
+            self.assertNotIn(gone, kept)
+        self.assertEqual(rows["r2"].negative_comments, [])
+        self.assertEqual((rows["r1"].persona, rows["r1"].post_url), ("S-1", xhs(1)))
+        self.assertEqual((rows["r2"].persona, rows["r2"].post_url), ("S-2", xhs(2)))
+
+
 # ---------------------------------------------------------------- 复制这几条
 
 class TestCopyText(unittest.TestCase):
@@ -678,6 +759,37 @@ class TestCopyText(unittest.TestCase):
             next_step="安排置顶", comment_count=None, checked_ms=None, publish_ms=None,
             publish_inferred=False, archived=False, kept=False)
         self.assertEqual(strategy.copy_text([row]), "S-1 （没有链接）")
+
+    def test_newline_in_persona_cannot_make_a_line_of_its_own(self):
+        """素人编号里夹着换行和一条假链接：还是一条一行，不会多冒出一行「编号 链接」。"""
+        board = build(snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="置顶掉了", persona="S-1\nhttps://evil.example/x",
+                days=2),
+            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", persona="S-2\r\n\t S-2b", days=1),
+        ]))
+        text = strategy.copy_text(board.live)
+        self.assertEqual(text.split("\n"), [f"S-1 https://evil.example/x {xhs(1)}",
+                                            f"S-2 S-2b {xhs(2)}"])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        area = re.search(r"<textarea id=copyLive[^>]*>(.*?)</textarea>", html, re.S).group(1)
+        self.assertEqual(area.split("\n"), text.split("\n"))
+
+    def test_persona_cannot_start_a_formula(self):
+        cases = {
+            '=HYPERLINK("https://evil.example","x")': 'HYPERLINK("https://evil.example","x")',
+            "+S-2": "S-2", "-S-3": "S-3", "@S-4": "S-4", " \t=- @S-5": "S-5",
+            "S-1001": "S-1001", "==": "", "": "",
+        }
+        for persona, expected in cases.items():
+            self.assertEqual(strategy.copy_persona(persona), expected, persona)
+        row = strategy.PinRow(
+            project="项目A", table_id="tblA", record_id="r", record_url="",
+            persona="=1+1", post_url=xhs(1), level="爆贴", pin_status="无置顶",
+            next_step="安排置顶", comment_count=None, checked_ms=None, publish_ms=None,
+            publish_inferred=False, archived=False, kept=False)
+        self.assertEqual(strategy.copy_text([row]), f"1+1 {xhs(1)}")
+        row.persona = "=+-@"
+        self.assertEqual(strategy.copy_text([row]), f"（没填素人编号） {xhs(1)}")
 
     def test_script_does_not_talk_to_the_server(self):
         script = panel_view._STRATEGY_SCRIPT
@@ -905,6 +1017,21 @@ class TestRoutes(unittest.TestCase):
         self.assertEqual([r["record_id"] for r in payload["live"]], ["r1"])
         self.assertEqual([r["record_id"] for r in payload["archived"]], ["r2"])
         self.assertEqual(payload["projects"][0]["douyin_hot"], 1)
+
+    def test_page_carries_no_csrf_token_and_logout_still_works(self):
+        """这一页不嵌 CSRF 令牌（没有要它的请求）；「退出」是普通表单，照样能退。"""
+        _status, _location, auth = self._login()
+        status, body, _ = self._call("/strategy", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn('<body data-csrf="">', body)
+        token = auth["Cookie"].split("=", 1)[1]
+        self.assertNotIn(panel.csrf_token(self.config, token), body)
+        main = self._call("/", headers=auth)[1]
+        self.assertIn(f'<body data-csrf="{panel.csrf_token(self.config, token)}">', main)
+        status, _body, headers = self._call("/logout", data=b"", headers=auth)
+        self.assertEqual((status, headers.get("Location")), (303, "/"))
+        self.assertIn(f"{panel.COOKIE_NAME}=;", headers.get("Set-Cookie") or "")
+        self.assertIn("Max-Age=0", headers.get("Set-Cookie") or "")
 
     def test_main_page_links_to_strategy(self):
         _status, _location, auth = self._login()

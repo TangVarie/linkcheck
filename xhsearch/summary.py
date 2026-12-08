@@ -211,8 +211,11 @@ class ProjectSnapshot:
     # adhoc_todos 按条数上限截掉了多少条（for_display 填）。和 todos_dropped
     # 分开记：那个说的是项目卡上「要人管」准不准，这个不进项目卡。
     adhoc_dropped: int = 0
-    # 后端统计专用，包含正常行并在显示截断前采集；不保存评论正文和昵称。
-    # 策略面板（strategy.py）也从这里取素人编号和帖子链接，和待办里那两栏同一份，只在登录后显示。
+    # 后端统计用（日报、结算、策略面板），包含正常行并在显示截断前采集。每行留下的字：
+    # 内容标题；**只有负面行**留评论正文和命中词（negative_comments，昵称、IP、赞数在解析
+    # 快照时就丢掉，见 negative_digest_comments），给日报归纳「仍有负面的帖子」用；素人编号和
+    # 帖子链接（策略面板 strategy.py 用，链接只取这一行自己平台的，见 ReportRow.post_url），
+    # 只在登录后显示。
     # None 表示不是完整业务表采集结果，不能据此把缺失数据报成零。
     report_rows: Optional[list["ReportRow"]] = None
     report_checked_available: bool = True
@@ -267,6 +270,8 @@ class ReportRow:
     # 空着用链接 ID 里的时刻（publish_inferred，**最早可能**的那一刻）。line_publish_ms 是分层和
     # 归档线用的那个（Row.schedule_publish_ms，空着时是**最晚可能**的那一刻）；表里填了两个一样。
     # 推出来的行两头都要：past_line 按 line_publish_ms 判，只拿 publish_ms 算「第几天」会对不上。
+    # post_url 和 TodoRow.post_url 不是一个东西：那个是格子里第一条链接（谁家的都算），这个只认
+    # 这一行自己平台的域名，没有就按笔记 ID 拼（links.post_link）——策略面板「打开」「复制」用的。
     # kept = 在「老帖继续查」名单上；interval_hours = 这一行现在按几小时查（None = 不自动查），
     # 按这张表自己的参数算（Row.refresh_interval_hours），判「该查没查」用。
     platform: str = ""
@@ -727,7 +732,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     return ReportRow(
         platform=row.parsed.platform or "",
         persona=clean(feishu.read_text(cells.get(PERSONA_COLUMN)).strip()),
-        post_url=links.first_url(row.link_cell),
+        post_url=links.post_link(row.link_cell, row.parsed.platform, row.parsed.content_id),
         publish_ms=published,
         publish_inferred=row.publish_time_ms is None and published is not None,
         line_publish_ms=row.schedule_publish_ms(settings, now),
