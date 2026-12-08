@@ -1182,7 +1182,7 @@ class TestJson(unittest.TestCase):
                             rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", days=31)]))
         payload = json.loads(json.dumps(strategy.board_json(board)))
         self.assertEqual(set(payload), {"as_of_ms", "projects", "others", "quiet", "live",
-                                        "archived", "incomplete"})
+                                        "archived", "incomplete", "close_ms", "close_settling"})
         self.assertEqual(payload["incomplete"], [])
         self.assertEqual(payload["as_of_ms"], NOW_MS)
         live = payload["live"][0]

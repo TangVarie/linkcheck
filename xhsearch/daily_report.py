@@ -849,7 +849,35 @@ def _current_negative_line(snapshot: dict) -> str:
             + _state_counts(snapshot.get("post_states") or {}) + "。")
 
 
-FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost")
+# 和 summary.FLAG_KEYS 是同一份（这个模块不 import summary，cron 也用它），两处一起改，tests 钉着。
+# 第六样「爆了没置顶」按归档线拆成 no_pin（归档线以内）和 no_pin_archived（已归档）两个键。
+FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost", "no_pin", "no_pin_archived")
+# 「新出现」要合起来比的几个键：一行在两次结算之间从归档线以内走到已归档，还是同一笔老账，不算新出现。
+_SAME_FLAG = {"no_pin": ("no_pin", "no_pin_archived"),
+              "no_pin_archived": ("no_pin", "no_pin_archived")}
+
+
+def new_flags(now_ids: Any, base_ids: Any) -> Optional[dict]:
+    """此刻的名单比上一次结算记下的名单，每一样新出现几行：{键: 行数或 None}。**纯函数。**
+
+    日报正文（_flag_lines）、每期结算（panel.PeriodCloses）和策略面板项目条都用这一个，
+    所以三处的「新出现」是同一个数。新出现 = 现在挂着、那一次结算时没挂着的 record_id；
+    摘掉了的不算负的。「爆了没置顶」线内和已归档两个键合起来当一份旧名单比（_SAME_FLAG）。
+    那一次结算没记下名单（base_ids 不是 dict）→ None，整句写待核实；某一样此刻读不到、
+    或那一次没记这一样（列缺着，或这一样上线之前记的结算）→ 那一样是 None，写待核实，
+    不把整张名单都当成新出现的。"""
+    if not isinstance(base_ids, dict):
+        return None
+    now_ids = now_ids if isinstance(now_ids, dict) else {}
+    out: dict = {}
+    for key in FLAG_KEYS:
+        ids = now_ids.get(key)
+        old = [base_ids.get(k) for k in _SAME_FLAG.get(key, (key,))]
+        if not isinstance(ids, list) or not all(isinstance(o, list) for o in old):
+            out[key] = None
+            continue
+        out[key] = len(set(ids) - {i for o in old for i in o})
+    return out
 
 
 def _counted(items: list[tuple[str, Optional[int]]]) -> str:
@@ -866,7 +894,7 @@ def _ids(record: Any) -> Optional[dict]:
 
 
 def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tuple[list[str], dict]:
-    """链接失效、风控中、爆贴、大爆、置顶掉了各几条，其中几条是上一期结算后新出现的。
+    """链接失效、风控中、爆贴、大爆、置顶掉了、爆了没置顶各几条，其中几条是上一期结算后新出现的。
 
     当期预览：数取此刻的表（snapshot_report 的 flags），新出现 = 此刻的名单减去本期开始
     那次结算（= 上一期结算）记下的名单。已结算的期：数和新出现都取本期截止那次结算
@@ -878,12 +906,7 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
             return ["失效、风控、爆贴、置顶掉了的条数待核实（现有表暂未读到）。"], {"at": None}
         counts = dict.fromkeys(FLAG_KEYS)
         counts.update(snapshot.get("flags") or {})
-        now_ids, base = snapshot.get("flag_ids") or {}, _ids(close_flags.get("start"))
-        new = None
-        if base is not None:
-            new = {key: (len(set(now_ids[key]) - set(base[key]))
-                         if isinstance(now_ids.get(key), list) and isinstance(base.get(key), list)
-                         else None) for key in FLAG_KEYS}
+        new = new_flags(snapshot.get("flag_ids"), _ids(close_flags.get("start")))
         lead, suspect = "此刻", snapshot.get("suspect_rows")
         dead_by_status = bool(snapshot.get("flags_dead_by_status"))
     else:
@@ -917,13 +940,25 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
     lines = [first + since([("link_dead", "失效"), ("risk", "风控")], True) + "。",
              _counted([("爆贴", counts["hot"]), ("大爆", counts["super_hot"])])
              + since([("hot", "爆贴"), ("super_hot", "大爆")], False) + "。"]
+
+    def with_new(text: str, key: str) -> str:
+        """「置顶掉了 1 条」+「，新出现 1 条」/「，新出现的待核实」；没有上一次的名单就不接。"""
+        if new is None:
+            return text
+        return text + ("，新出现" + (f" {new[key]} 条" if new[key] is not None else "的待核实"))
+
     if counts["pin_lost"] is None:
         lines.append("置顶掉了的条数待核实。")
     else:
-        lines.append(f"置顶掉了 {counts['pin_lost']} 条"
-                     + ("" if new is None else "，新出现" + (
-                         f" {new['pin_lost']} 条" if new["pin_lost"] is not None else "的待核实"))
-                     + "。")
+        lines.append(with_new(f"置顶掉了 {counts['pin_lost']} 条", "pin_lost") + "。")
+    # 第六样：小红书爆贴里置顶状态是「无置顶」的，归档线以内和已归档分开写（和「置顶掉了」不重叠）。
+    if counts["no_pin"] is None and counts["no_pin_archived"] is None:
+        lines.append("爆了没置顶（只算小红书）的条数待核实。")
+    else:
+        lines.append("爆了没置顶（只算小红书）：" + "；".join(
+            with_new(f"{label} {counts[key]} 条", key) if counts[key] is not None
+            else f"{label}待核实"
+            for key, label in (("no_pin", "归档线内"), ("no_pin_archived", "已归档"))) + "。")
     if new is None and any(v is not None for v in counts.values()):
         settling = live and close_flags.get("start") is None and close_flags.get("start_settling")
         lines.append("面板还在记上一期结算时的名单，新出现几条稍后再看。" if settling

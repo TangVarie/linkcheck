@@ -19,6 +19,11 @@
   `pin_lost_all`，页面上数不一样时用小字写在旁边。失效、风控只有日报那一个数（全表）。
 * 发布第几天：表里填了发布时间就是一个数；没填、按链接 ID 推的只知道一个范围——最晚可能是
   `line_publish_ms`（归档线按它算），最早可能是链接 ID 的时刻——两头都写（`PinRow.age_span`）。
+* 「爆了没置顶」（日报第六样，`summary.flag_tests` 的 no_pin / no_pin_archived）= 清单①里
+  「安排置顶」的那几行（置顶状态「无置顶」）；「补置顶」的那几行是「置顶掉了」，不算在里面。
+* 项目条「比上次结算新出现」：此刻的名单（`summary.report_flags`）减去上一次结算（北京时间 16:00，
+  `PeriodCloses` 记的）的名单，用的是日报、结算同一个函数 `daily_report.new_flags`，所以和日报
+  「上一期结算后新出现」是同一个数（全表，不只是线内的小红书爆贴）。
 
 「该查没查」：一行此刻的间隔（这张表自己的分层间隔，`ReportRow.interval_hours`）再加
 OVERDUE_GRACE_HOURS 还没查过，就算。从没查过的行不算（刚贴进表、cron 五分钟内会来）；
@@ -31,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from . import summary
+from . import daily_report, summary
 from .config import Settings
 
 XHS = "xhs"
@@ -131,9 +136,14 @@ class ProjectLine:
     # 归档线内的小红书爆贴里「置顶掉了」的（= 清单①线内这个项目「补置顶」的行数）。
     pin_lost: Optional[int] = None
     pin_lost_archived: int = 0  # 清单①已归档那一块里「补置顶」的
-    pin_lost_all: Optional[int] = None  # 以下三个就是日报的数（summary.report_flags，全表）
+    pin_lost_all: Optional[int] = None  # 以下五个就是日报的数（summary.report_flags，全表）
     link_dead: Optional[int] = None
     risk: Optional[int] = None
+    no_pin: Optional[int] = None        # 日报第六样：归档线内爆了没置顶（= 线内「安排置顶」的行数）
+    no_pin_archived: Optional[int] = None  # 已归档那一块里「安排置顶」的行数
+    # 比上一次结算新出现几行：{FLAG_KEYS 的键: 行数或 None}（daily_report.new_flags）。
+    # None = 上一次结算的名单没有（没记下、还在记、表这一趟没读全），写「待核实」。
+    new: Optional[dict] = None
     latest_checked_ms: Optional[int] = None
     overdue_rows: int = 0
     # 该查没查的那几行（overdue_rows 数的就是它们），最久没查的在前。
@@ -168,6 +178,20 @@ class Board:
     # 数据不全的项目（项目名, 缺什么）：表没读全、缺「流量状态」或「置顶状态」那一列。
     # 这些项目的行进不了清单①，所以清单空着不等于「没有爆了没置顶的」，页面要说明。
     incomplete: list[tuple[str, str]] = field(default_factory=list)
+    # 「比上次结算新出现」比的是哪一次结算（毫秒）；None = 面板没接结算记录（没配登记表）。
+    close_ms: Optional[int] = None
+    # 那一次结算刚过、面板还在记（或刚起来还没读进来）：没有名单不等于没记下。
+    close_settling: bool = False
+
+
+@dataclass
+class LastClose:
+    """上一次结算（北京时间 16:00）面板记下的东西（panel.PeriodCloses.get_flags）。panel 取好传进来，
+    build 只读它。records：{table_id: 那一次记下的 {at, n, new, ids}}，没记下的表不在里面。"""
+
+    at_ms: int
+    records: dict = field(default_factory=dict)
+    settling: bool = False
 
 
 def hot_level(row: Any, settings: Settings, tests: Optional[dict] = None) -> str:
@@ -213,11 +237,13 @@ def _sort_key(row: PinRow, order: dict) -> tuple:
 
 
 def build(overview: summary.Overview, settings: Settings,
-          now: Optional[datetime] = None) -> Board:
-    """缓存里的 Overview → 整页要的东西。**只读 Overview，不碰飞书。**"""
+          now: Optional[datetime] = None, *, last_close: Optional[LastClose] = None) -> Board:
+    """缓存里的 Overview → 整页要的东西。**只读 Overview 和传进来的上一次结算，不碰飞书。**"""
     now = now or datetime.now(timezone.utc)
     now_ms = int(now.timestamp() * 1000)
     board = Board(as_of_ms=now_ms)
+    if last_close is not None:
+        board.close_ms, board.close_settling = last_close.at_ms, last_close.settling
     pin = settings.pin_status
     tests = summary.flag_tests(settings)
     order = {p.table_id: i for i, p in enumerate(overview.projects)}
@@ -232,9 +258,15 @@ def build(overview: summary.Overview, settings: Settings,
             board.projects.append(line)
             board.incomplete.append((project.label, "这张表这一趟没读全"))
             continue
-        flags = summary.report_flags(project, settings)["counts"]
+        report = summary.report_flags(project, settings)
+        flags = report["counts"]
         line.pin_lost_all, line.link_dead, line.risk = (
             flags["pin_lost"], flags["link_dead"], flags["risk"])
+        line.no_pin, line.no_pin_archived = flags["no_pin"], flags["no_pin_archived"]
+        if last_close is not None:
+            base = last_close.records.get(project.table_id)
+            line.new = daily_report.new_flags(
+                report["ids"], base.get("ids") if isinstance(base, dict) else None)
         tags_known = project.report_tags_available
         pins_known = project.report_pin_available
         if not tags_known:
@@ -358,6 +390,8 @@ def _line_json(line: ProjectLine) -> dict:
             "douyin_hot_archived": line.douyin_hot_archived, "pin_lost": line.pin_lost,
             "pin_lost_archived": line.pin_lost_archived, "pin_lost_all": line.pin_lost_all,
             "link_dead": line.link_dead, "risk": line.risk,
+            "no_pin": line.no_pin, "no_pin_archived": line.no_pin_archived,
+            "new_since_close": dict(line.new) if line.new is not None else None,
             "latest_checked_ms": line.latest_checked_ms, "overdue_rows": line.overdue_rows,
             "overdue_list": [{"record_id": r.record_id, "record_url": r.record_url,
                               "persona": r.persona, "checked_ms": r.checked_ms}
@@ -369,6 +403,7 @@ def _line_json(line: ProjectLine) -> dict:
 def board_json(board: Board) -> dict:
     """/api/strategy 的回包（不含 error / fetched_at，那两个 panel 加）。"""
     return {"as_of_ms": board.as_of_ms,
+            "close_ms": board.close_ms, "close_settling": board.close_settling,
             "projects": [_line_json(p) for p in board.projects],
             "others": [_line_json(p) for p in board.others],
             "quiet": list(board.quiet),

@@ -547,7 +547,7 @@ class TestReportFlags(unittest.TestCase):
         ], settings)
         item = self.flags(snap, settings)
         self.assertEqual(item["flags"], {"link_dead": 1, "risk": 1, "hot": 1, "super_hot": 1,
-                                         "pin_lost": 1})
+                                         "pin_lost": 1, "no_pin": 0, "no_pin_archived": 0})
         card = snap.traffic_tag_counts
         self.assertEqual([item["flags"][k] for k in ("link_dead", "risk", "hot", "super_hot")],
                          [card["链接失效"], card["风控中"], card["爆贴"], card["大爆"]])
@@ -569,12 +569,15 @@ class TestReportFlags(unittest.TestCase):
         snap.report_tags_available = False
         item = self.flags(snap)
         self.assertEqual(item["flags"], {"link_dead": None, "risk": None, "hot": None,
-                                         "super_hot": None, "pin_lost": 0})
+                                         "super_hot": None, "pin_lost": 0, "no_pin": None,
+                                         "no_pin_archived": None})
         snap.report_tags_available, snap.report_pin_available = True, False
         item = self.flags(snap)
         self.assertEqual(item["flags"]["hot"], 1)
         self.assertIsNone(item["flags"]["pin_lost"])
         self.assertIsNone(item["flag_ids"]["pin_lost"])
+        self.assertIsNone(item["flags"]["no_pin"], "缺置顶状态：爆了没置顶待核实，不写 0")
+        self.assertIsNone(item["flag_ids"]["no_pin_archived"])
         broken = summary.ProjectSnapshot("坏表", "x", "y", error="读不到")
         self.assertEqual(set(self.flags(broken)["flags"].values()), {None})
 

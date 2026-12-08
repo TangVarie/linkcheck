@@ -507,17 +507,18 @@ class TestFlagLines(unittest.TestCase):
                 "as_of_ms": self.NOW, "window_negative_posts": 0, "negative_posts": 0,
                 "post_states": dict.fromkeys(d.STATES, 0),
                 "flags": {"link_dead": 3, "risk": 1, "hot": 5, "super_hot": 2, "pin_lost": 4,
-                          **(flags or {})},
+                          "no_pin": 2, "no_pin_archived": 6, **(flags or {})},
                 "flag_ids": ids, **snapshot}
         return d.present_report(report([COVERED, scan()], as_of=self.NOW), snap, self.NOW,
                                 close_flags={"start": base, "end": None})
 
     def test_numbers_come_right_after_the_title_and_zero_is_written(self):
         lines = self.present({"risk": 0})["text"].split("\n")
-        self.assertEqual(lines[1:4], ["此刻链接失效 3 条、风控中 0 条。", "爆贴 5 条、大爆 2 条。",
-                                      "置顶掉了 4 条。"])
-        self.assertEqual(lines[4 + 0], "上一期结算时面板没记下名单，新出现几条待核实。")
-        self.assertIn("上述时段已检查 5 篇", lines[6])
+        self.assertEqual(lines[1:5], ["此刻链接失效 3 条、风控中 0 条。", "爆贴 5 条、大爆 2 条。",
+                                      "置顶掉了 4 条。",
+                                      "爆了没置顶（只算小红书）：归档线内 2 条；已归档 6 条。"])
+        self.assertEqual(lines[5], "上一期结算时面板没记下名单，新出现几条待核实。")
+        self.assertIn("上述时段已检查 5 篇", lines[7])
 
     def test_new_since_the_last_close_is_a_name_difference(self):
         ids = {"link_dead": ["a", "b", "c"], "risk": ["a"], "hot": ["h1"], "super_hot": [],
