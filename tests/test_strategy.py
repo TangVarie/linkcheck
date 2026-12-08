@@ -352,6 +352,13 @@ class TestArchiveSplit(unittest.TestCase):
         for record_id in ("a31", "a40", "b11", "b20"):
             self.assertIn(f"&amp;record={record_id}'", fold.group(1))
         self.assertNotIn("&amp;record=a30'", fold.group(1))
+        # 这一块开头写着「补不补置顶，策略定」：下一步是给策略的问句，不是直接交给执行的词。
+        self.assertIn("<td class='nowrap c-next'><b>策略定：安排置顶？</b></td>", fold.group(1))
+        self.assertIn("<td class='nowrap c-next'><b>策略定：补置顶？</b></td>", fold.group(1))
+        self.assertNotIn("<b>安排置顶</b>", fold.group(1))
+        live = html[html.index("id=s-pin"):html.index("<details class=fold>")]
+        self.assertIn("<td class='nowrap c-next'><b>补置顶</b></td>", live)
+        self.assertNotIn("策略定：", live)
 
 
 # ---------------------------------------------------------------- 排序
@@ -441,7 +448,8 @@ class TestStaleFlag(unittest.TestCase):
         html = panel_view.strategy_page(board=stale, error="", fetched_at=NOW.timestamp())
         text = visible_text(html)
         self.assertIn("这些项目的数是旧的，比它们自己的间隔多出 12 小时还没查："
-                      "项目B 有 1 行该查没查（最近一次是 12-07 08:00），它的数先别用。", text)
+                      "项目B 有 1 行该查没查（最近一次是 12-07 08:00），它的数先别用："
+                      "S-1001 表里这一行。", text)
         self.assertNotIn("项目A 有", text)
         self.assertLess(html.index("这些项目的数是旧的"), html.index("id=s-proj"))
         self.assertEqual(html.count("<tr class=strat-stale>"), 1)
@@ -459,6 +467,62 @@ class TestStaleFlag(unittest.TestCase):
         self.assertIn("<span class=num>66</span><span class=muted>（11:00）</span>", html)
         self.assertEqual({r["record_id"]: r["overdue"] for r in strategy.board_json(board)["live"]},
                          {"old": True, "new": False})
+
+    def _banner(self, html):
+        start = html.index("<div class=problem>")
+        return html[start:html.index("</div>", start)]
+
+    def test_banner_links_every_overdue_row_even_when_it_is_not_listed(self):
+        """该查没查的行置顶好好的（不在名单里）：页头那块逐行给素人编号和「表里这一行」，
+        再说怎么办。只是普通链接，不是按钮、不是表单。"""
+        board = build(snap([rec("ok", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
+                                pin="置顶成功", persona="S-1007"),
+                            rec("fresh", xhs(2), days=1, checked_hours=3, persona="S-1008")]))
+        self.assertEqual(board.live, [])
+        self.assertEqual([(r.record_id, r.persona) for r in board.projects[0].overdue_list],
+                         [("ok", "S-1007")])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        banner = self._banner(html)
+        self.assertIn("&amp;record=ok' target=_blank rel='noopener noreferrer'>表里这一行</a>",
+                      banner)
+        self.assertNotIn("record=fresh", banner)
+        self.assertNotRegex(banner, r"<(button|form|input)\b")
+        self.assertIn("项目A 有 1 行该查没查（最近一次是 12-08 11:00），它的数先别用：S-1007 表里这一行。"
+                      "机器会自己补查；急的话点上面的「表里这一行」，在飞书里勾上「排队刷新」"
+                      "（每行约 ¥0.07 起）。过了半天这里还红着，告诉工程，多半是机器没按时跑。",
+                      visible_text(banner))
+
+    def test_banner_lists_at_most_five_rows_per_project_oldest_first(self):
+        records = [rec(f"r{i}", xhs(i), days=1, checked_hours=30 + i, persona=f"S-10{i:02d}")
+                   for i in range(7)]
+        records[2]["fields"][PERSONA] = ""
+        board = build(snap(records))
+        self.assertEqual([r.record_id for r in board.projects[0].overdue_list],
+                         ["r6", "r5", "r4", "r3", "r2", "r1", "r0"])
+        text = visible_text(self._banner(panel_view.strategy_page(
+            board=board, error="", fetched_at=NOW.timestamp())))
+        self.assertIn("项目A 有 7 行该查没查（最近一次是 12-07 08:00），它的数先别用："
+                      "S-1006 表里这一行、S-1005 表里这一行、S-1004 表里这一行、"
+                      "S-1003 表里这一行、（没填素人编号） 表里这一行，另有 2 行没列出。", text)
+
+    def test_banner_without_a_table_link_says_where_to_find_the_row(self):
+        project = snap([rec("r1", xhs(1), days=1, checked_hours=30)])
+        project.table_url = ""
+        html = panel_view.strategy_page(board=build(project), error="",
+                                        fetched_at=NOW.timestamp())
+        banner = self._banner(html)
+        self.assertNotIn("<a ", banner)
+        self.assertIn("它的数先别用：S-1001。机器会自己补查；急的话在飞书里打开这个项目的表，"
+                      "找到这一行勾上「排队刷新」", visible_text(banner))
+
+    def test_all_clear_answer_says_some_numbers_are_old(self):
+        """名单空着、但有项目的数是旧的：标题下面那句不给光秃秃的「没有」。"""
+        board = build(snap([rec("r1", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
+                                pin="置顶成功")]))
+        text = visible_text(panel_view.strategy_page(board=board, error="",
+                                                     fetched_at=NOW.timestamp()))
+        self.assertIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子（有 1 个项目的数是旧的，见下）。", text)
+        self.assertNotIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子。", text)
 
     def test_no_banner_without_stale_rows(self):
         board = build(snap([rec("r1", xhs(1), days=1, checked_hours=3)]))
@@ -545,22 +609,42 @@ class TestProjectGroups(unittest.TestCase):
         self.assertEqual(stale_labels & set(board.quiet), set())
         text = visible_text(panel_view.strategy_page(board=board, error="",
                                                      fetched_at=NOW.timestamp()))
-        self.assertIn("项目G 有 1 行该查没查（最近一次是 12-04 10:00），它的数先别用。", text)
-        self.assertIn("项目H 有 1 行该查没查（最近一次是 12-04 10:00），它的数先别用。", text)
+        # 它们那一句没有数（什么都没挂着），页头那块不说「数先别用」，说「没有」先别当真；
+        # 那一行置顶好好的、不在名单里，页头那块给它的「表里这一行」。
+        self.assertIn("项目G 有 1 行该查没查（最近一次是 12-04 10:00），"
+                      "它那边「没有要处理的」先别当真：S-1001 表里这一行。", text)
+        self.assertIn("项目H 有 1 行该查没查（最近一次是 12-04 10:00），"
+                      "它那边「没有要处理的」先别当真：S-1001 表里这一行。", text)
         self.assertIn("近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行：项目C。", text)
 
     def test_stale_only_other_line_says_why_it_is_there(self):
         """只因为该查没查才在「其他项目」的：不写「挂着要处理的行」（什么都没挂着），
-        写没查到要处理的、但不能当成没有，后面红字写几行该查没查。"""
+        写眼下没看到、但这个「没有」不作数，红字写几行该查没查；时刻只写一次。"""
         html = panel_view.strategy_page(board=build(*self._stale_but_nothing_open()), error="",
                                         fetched_at=NOW.timestamp())
-        self.assertIn("<li><b>项目G</b>：没查到挂着要处理的行，但数是旧的，不能当成没有；"
-                      "最近查到 12-04 10:00；<span class=bad>有 1 行该查没查，最近一次是 "
-                      "12-04 10:00，先别按这个数下判断</span>。</li>", html)
+        self.assertIn("<li><b>项目G</b>：眼下没看到要处理的行，但这个「没有」不作数："
+                      "<span class=bad>有 1 行该查没查，最近一次是 12-04 10:00</span>。</li>", html)
         other = html[html.index("id=s-other"):]
         self.assertNotIn("：挂着要处理的行", other)
-        self.assertIn("近 30 天没有新帖，但还挂着要处理的行、表里缺列，或者有行该查没查。"
+        self.assertNotIn("先别按这个数下判断", other)
+        self.assertIn("近 30 天没有新帖，但还挂着要处理的行、有爆贴的置顶状态还空着、"
+                      "表里少了「流量状态」或「置顶状态」那一列，或者有行该查没查。"
                       "一个项目一句：为什么在这里、最近查到几点。", visible_text(other))
+
+    def test_blank_pin_status_keeps_a_project_out_of_the_quiet_line(self):
+        """45 天归档线的表，发了 35 天的爆贴置顶状态还空着（机器还没判过）、刚查过：
+        置顶上没上不知道，不能和「什么都没有」的项目放一起。"""
+        long_line = Settings()
+        long_line.refresh.archive_after_days = 45
+        project = snap([rec("k", xhs(9), days=35, checked_hours=2, tags=["爆贴"])],
+                       label="项目K", table_id="tblK", settings=long_line)
+        board = build(project, snap([rec("c", xhs(3), days=40)], label="项目C", table_id="tblC"))
+        self.assertEqual(board.quiet, ["项目C"])
+        self.assertEqual([(p.label, p.pin_blank, p.overdue_rows) for p in board.others],
+                         [("项目K", 1, 0)])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<li><b>项目K</b>：归档线内 1 篇小红书爆贴置顶状态空着（机器还没判过）；"
+                      "最近查到 12-08 12:00。</li>", html)
 
     def test_strip_says_archived_unpinned(self):
         board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功", days=2),
@@ -636,7 +720,8 @@ class TestPageText(unittest.TestCase):
         self.assertIn("「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
                       "还是第一次检查之前就掉了", text)
         self.assertIn("默认发布 0～2 天的 8 小时内，3～7 天的 24 小时内，8 天到归档的 72 小时内", text)
-        self.assertIn("每行至少约 ¥0.07", text)
+        self.assertIn("每行约 ¥0.07 起", text)
+        self.assertNotIn("至少约", text)
         self.assertIn("过了归档线的不会自己更新", text)
 
     def test_answer_line_under_the_title(self):
@@ -657,11 +742,29 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("看名单", text)
 
     def test_says_who_acts(self):
+        """第一屏那句：谁动手、这一页不花钱、想马上刷新去哪里勾、多少钱；手机上没有那个链接。"""
         text = visible_text(self._page())
-        self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改。"
-                      "想马上看到某一篇的新状态，点它那一行的「表里这一行」，在飞书里勾上"
-                      "「排队刷新」（花钱，见名单下面的小字）。", text)
+        self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改、不花钱。"
+                      "想马上看某一篇的新状态：用电脑点名单那一行的「表里这一行」，在飞书里勾上"
+                      "「排队刷新」，每行约 ¥0.07 起（手机上没有这个链接，办法见名单下面的小字）。", text)
         self.assertIn("下一步交给执行：安排置顶 / 补置顶。", text)
+
+    def test_lede_does_not_point_at_rows_that_are_not_there(self):
+        """名单两块都空：第一屏那句不指着不存在的行和链接说话。只有已归档的：指到那一块。"""
+        empty = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶成功")]))
+        lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
+            board=empty, error="", fetched_at=NOW.timestamp())).group(1)
+        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改、不花钱。")
+        only_old = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=40)]))
+        lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
+            board=only_old, error="", fetched_at=NOW.timestamp())).group(1)
+        self.assertEqual(visible_text(lede),
+                         "名单空着；这一页只看不改、不花钱。想马上看某一篇的新状态：用电脑点"
+                         "已归档那一块里它那一行的「表里这一行」，在飞书里勾上「排队刷新」，每行约 ¥0.07 起"
+                         "（手机上没有这个链接，办法见名单下面的小字）。")
+        first = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
+            board=None, error="", fetched_at=0)).group(1)
+        self.assertEqual(first, "这一页只看不改、不花钱。")
 
     def test_phone_layout_turns_tables_into_cards(self):
         """手机上两张表都变卡片，不用横滑就看得到置顶状态和下一步。"""
@@ -743,24 +846,55 @@ class TestRefreshAdvice(unittest.TestCase):
         self.assertEqual(html.count(">表里这一行</a>"), 4)
         self.assertNotIn("去监控面板排队刷新", text)
         self.assertNotIn("去监控面板勾「排队刷新」", text)
-        self.assertIn("想马上确认某一篇：点它那一行的「表里这一行」（手机卡片里没有这个链接，用电脑开），"
-                      "在飞书里勾上「排队刷新」。机器一般 5～10 分钟内查一次，查完那个勾自己消失；"
-                      "每行至少约 ¥0.07。过了归档线的也照查，只是查完这一次之后照旧不自动查。"
-                      "这一页不排队、不花钱。", text)
-        self.assertIn("监控面板上，「置顶掉了」的行能直接勾「排队刷新」：它们在「要人管的行」里，"
-                      "已归档的在那个项目底下折叠的老帖里（有人点过「已处理」收起来的除外）。"
-                      "「无置顶」本身不算要人管的事，这一行没别的问题时，监控面板上找不到它的勾选框，"
-                      "只能去飞书表里勾。", text)
-        self.assertIn("过了归档线的不会自己更新。要么像上面那样在飞书表里勾「排队刷新」查一次，"
-                      "要么点名「老帖继续查」", text)
+        self.assertIn("想马上确认某一篇：用电脑点它那一行的「表里这一行」（手机卡片里没有这个链接），"
+                      "在飞书里勾上「排队刷新」。机器一般 5～10 分钟内查完，勾会自己消失，"
+                      "再过一分钟刷新这一页就是新状态；每行约 ¥0.07 起。已归档的也能这样查一次，"
+                      "之后照旧不自动查。这一页本身不排队、不花钱。", text)
+        # 手机上的那条路：监控面板「要人管的行」（「置顶掉了」有勾选框，「无置顶」一般没有）。
+        self.assertIn("手机上也能刷「置顶掉了」的行：去监控面板「要人管的行」，切到那个项目，"
+                      "勾上这一行，再点上面的「排队刷新（N）」按钮（已归档的在列表里带「老帖·不自动查」，"
+                      "或在那个项目最下面「还有 N 行老帖也有异常」里；有人点过「已处理」的、"
+                      "超过条数上限的不在）。「无置顶」的行一般不在那张清单里，没有勾选框，"
+                      "只能在飞书表里勾。", text)
+        self.assertIn("<a href='/#s-todo'>监控面板</a>「要人管的行」", html)
+        self.assertNotIn("不算要人管的事", text)
+        # 「老帖继续查」：在哪里点、每次都花钱、花到什么时候。
+        self.assertIn("过了归档线的不会自己更新。只想看一次，就照上面在飞书里勾「排队刷新」；"
+                      "想让机器接着查，去监控面板「老帖继续查」那一栏把链接贴进去（全部项目加起来最多 "
+                      "20 篇，每 3 天查一次，每次每篇约 ¥0.07 起，一直花到有人在那一栏点「停止」）。",
+                      text)
+        self.assertIn("<a href='/#s-keep'>监控面板</a>「老帖继续查」", html)
+
+    def test_main_panel_labels_named_on_this_page_exist(self):
+        """小字里点名的监控面板上的字（按钮、标记、折叠区、两个锚点）真的在主页上。"""
+        project = self._project()
+        cfg = panel.PanelConfig.from_env({"PANEL_PASSWORD": "a-long-enough-password"})
+        html = panel_view.overview_page(
+            overview=summary.Overview(projects=[project], generated_at=NOW), error="",
+            fetched_at=NOW.timestamp(), config=cfg, runs=[])
+        for label in ("id=s-todo", "id=s-keep", "排队刷新（<span id=pickN>0</span>）",
+                      "行老帖也有异常（不再自动查）", ">老帖·不自动查</span>"):
+            self.assertIn(label, html)
+
+    def test_keep_note_when_nothing_is_checked_automatically(self):
+        settings = Settings()
+        settings.refresh.tiers = []
+        text = visible_text(self._page(settings))
+        self.assertIn("（全部项目加起来最多 20 篇；眼下的默认参数不自动查，放进去也不会查）", text)
+        self.assertNotIn("一直花到", text)
 
     def test_column_and_status_names_follow_settings(self):
+        """飞书那一列的名字跟着设置走；监控面板那个按钮的字是写死的「排队刷新（N）」，照写。"""
         settings = Settings()
         settings.fields.queued = "马上刷新"
+        settings.pin_status.pinned_lost = "置顶丢了"
+        settings.pin_status.never_pinned = "没置顶"
         text = visible_text(self._page(settings))
         self.assertIn("在飞书里勾上「马上刷新」", text)
-        self.assertIn("监控面板上，「置顶掉了」的行能直接勾「马上刷新」", text)
-        self.assertNotIn("排队刷新", text)
+        self.assertIn("就照上面在飞书里勾「马上刷新」", text)
+        self.assertIn("手机上也能刷「置顶丢了」的行", text)
+        self.assertIn("「没置顶」的行一般不在那张清单里", text)
+        self.assertNotIn("排队刷新", text.replace("「排队刷新（N）」按钮", ""))
 
 
 # ---------------------------------------------------------------- 数据不全时不下「没有」的结论
@@ -1060,6 +1194,16 @@ class TestJson(unittest.TestCase):
         self.assertEqual((line["hot"], line["pinned"], line["unpinned"],
                           line["unpinned_archived"], line["overdue_grace_hours"]),
                          (1, 0, 1, 1, 12))
+        self.assertEqual(line["overdue_list"], [])
+
+    def test_overdue_rows_are_in_the_json(self):
+        board = build(snap([rec("r1", xhs(1), days=1, checked_hours=30, persona="S-1003")]))
+        line = json.loads(json.dumps(strategy.board_json(board)))["projects"][0]
+        self.assertEqual(line["overdue_rows"], 1)
+        self.assertEqual([(r["record_id"], r["persona"], r["checked_ms"])
+                          for r in line["overdue_list"]],
+                         [("r1", "S-1003", NOW_MS - 30 * 3_600_000)])
+        self.assertTrue(line["overdue_list"][0]["record_url"].endswith("&record=r1"))
 
     def test_inferred_publish_is_marked(self):
         """链接 ID 3 天前：最晚可能是此刻才发（第 0 天），最早是 3 天前（第 3 天）。"""

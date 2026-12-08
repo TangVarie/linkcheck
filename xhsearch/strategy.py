@@ -90,6 +90,17 @@ class PinRow:
         return (low, max(low, high if high is not None else low))
 
 
+@dataclass
+class StaleRow:
+    """项目里该查没查的一行。页头那块「数是旧的」逐行列出它的素人编号和「表里这一行」：
+    这一行不一定在清单①里（置顶好好的、没爆的都不在），不列出来读的人没地方点。"""
+
+    record_id: str
+    record_url: str
+    persona: str
+    checked_ms: Optional[int]
+
+
 def _whole_days(published_ms: Optional[int], now_ms: int) -> Optional[int]:
     if published_ms is None or now_ms < published_ms:
         return None
@@ -125,6 +136,8 @@ class ProjectLine:
     risk: Optional[int] = None
     latest_checked_ms: Optional[int] = None
     overdue_rows: int = 0
+    # 该查没查的那几行（overdue_rows 数的就是它们），最久没查的在前。
+    overdue_list: list[StaleRow] = field(default_factory=list)
     auto_rows: int = 0          # 机器还会自己去查的行（有间隔的：线内的、名单上的老帖）
 
     @property
@@ -143,7 +156,8 @@ class ProjectLine:
 @dataclass
 class Board:
     """整页：项目条（最近有发帖的 / 其他项目 / 什么都没有的名字）+ 清单①两块。
-    其他项目 = 近 30 天没发帖，但挂着要处理的行、缺列，或者有行该查没查；quiet 只是名字。"""
+    其他项目 = 近 30 天没发帖，但挂着要处理的行、线内爆贴的置顶状态还空着、缺列，或者有行该查没查；
+    quiet 只是名字。"""
 
     as_of_ms: int
     projects: list[ProjectLine] = field(default_factory=list)
@@ -240,7 +254,11 @@ def build(overview: summary.Overview, settings: Settings,
                 age_ms = now_ms - row.publish_ms
                 line.posted_recent += age_ms < RECENT_DAYS * _DAY_MS
                 line.posted_quiet_window += age_ms < QUIET_DAYS * _DAY_MS
-            line.overdue_rows += overdue(row, now_ms)
+            if overdue(row, now_ms):
+                line.overdue_rows += 1
+                line.overdue_list.append(StaleRow(
+                    record_id=row.record_id, record_url=_record_url(project, row.record_id),
+                    persona=row.persona, checked_ms=row.last_checked_ms))
             line.auto_rows += row.interval_hours is not None
             level = hot_level(row, settings, tests) if tags_known else ""
             if not level:
@@ -280,12 +298,15 @@ def build(overview: summary.Overview, settings: Settings,
             else:
                 line.unpinned += 1
                 board.live.append(item)
+        line.overdue_list.sort(key=lambda r: (r.checked_ms or 0, r.record_id))
         if line.posted_quiet_window:
             board.projects.append(line)
-        elif line.open_items or line.overdue_rows or not (tags_known and pins_known):
-            # 这几种都不能算「什么都没有」：缺列的项目，它的爆贴和置顶根本没法判；有行该查没查的
-            # 项目，它的数是旧的（页头那块「数是旧的」只看项目条和这一块，进了 quiet 就丢了）。
-            # 读不全的表上面已经进了项目条。所以 quiet 里只有数全、不旧、什么都没挂着的项目。
+        elif (line.open_items or line.overdue_rows or line.pin_blank
+              or not (tags_known and pins_known)):
+            # 这几种都不能算「什么都没有」：缺列的项目，它的爆贴和置顶根本没法判；线内爆贴的置顶状态
+            # 还空着（机器还没判过）的，置顶上没上不知道；有行该查没查的项目，它的数是旧的（页头那块
+            # 「数是旧的」只看项目条和这一块，进了 quiet 就丢了）。读不全的表上面已经进了项目条。
+            # 所以 quiet 里只有数全、不旧、什么都没挂着的项目。
             board.others.append(line)
         else:
             board.quiet.append(line.label)
@@ -338,6 +359,9 @@ def _line_json(line: ProjectLine) -> dict:
             "pin_lost_archived": line.pin_lost_archived, "pin_lost_all": line.pin_lost_all,
             "link_dead": line.link_dead, "risk": line.risk,
             "latest_checked_ms": line.latest_checked_ms, "overdue_rows": line.overdue_rows,
+            "overdue_list": [{"record_id": r.record_id, "record_url": r.record_url,
+                              "persona": r.persona, "checked_ms": r.checked_ms}
+                             for r in line.overdue_list],
             "auto_rows": line.auto_rows,
             "overdue_grace_hours": OVERDUE_GRACE_HOURS}
 
