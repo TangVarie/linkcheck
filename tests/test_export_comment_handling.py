@@ -224,7 +224,7 @@ class TestRunWritesSpreadsheets(unittest.TestCase):
                          "11-01 首次扫到的那条，11-02 之后再扫到也不算进这一段")
 
     def test_scans_from_before_the_window_stay_out_of_the_export(self):
-        """走真的 Journal。留痕清理滞后，100 天以外的旧扫描还没删；这篇帖子那时候转交过、
+        """走真的 Journal。留痕清理滞后，保留期以外的旧扫描还没删；这篇帖子那时候转交过、
         验收过，窗口里又点了一次「已处理」——read_window 为了给日报判那次验收结清没有，
         会把那一期的扫描也读回来。窗口外的旧评论不进导出，也不把还在的那条评论的发现
         时间拉回到窗口之前。"""
