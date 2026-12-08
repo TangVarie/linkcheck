@@ -1028,11 +1028,7 @@ p.strat-group{margin-top:24px}
 .bd th,.bd td{height:auto;padding:8px 14px;border:1px solid var(--border-strong)}
 .bd thead th{font-size:var(--sm);font-weight:700;color:var(--t1);text-align:center;white-space:normal;
   min-width:6.5em;max-width:12em;line-height:1.4}
-.bd thead tr.bd-grp th{background:var(--tint-primary);color:var(--primary)}
-.bd thead tr.bd-grp th.ended{background:var(--bg2);color:var(--t2)}
-.bd thead tr.bd-grp th.corner{background:var(--surface);color:var(--t2)}
-.bd thead .per{display:block;font-family:var(--f-num);font-size:var(--mi);font-weight:600;color:var(--t3);
-  white-space:nowrap}
+.bd thead th.corner{font-size:var(--mi);font-weight:600;color:var(--t2);text-align:left}
 .bd tbody th{height:auto;font-size:var(--sm);font-weight:600;color:var(--t1);text-align:left;
   white-space:nowrap}
 .bd tbody tr.sub th{padding-left:28px;font-weight:400;color:var(--t2)}
@@ -1050,14 +1046,7 @@ p.strat-group{margin-top:24px}
 .bd-notes{margin:16px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;color:var(--t3)}
 .bd-notes li{margin:4px 0}
 .bd-notes b{color:var(--t1)}
-/* 改执行期：一列一行的小表单。 */
-.bd-edit td{vertical-align:middle}
-.bd-edit input[type=text]{height:36px;min-width:9em}
-.bd-edit select{max-width:14em}
-.bd-edit td.ops{white-space:nowrap}
-.bd-edit td.ops button{margin-right:4px}
-.bd-edit .todo-meta{display:block;margin-top:4px}
-.bd-save{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0 0}
+.bd-body{margin:24px 0 0}
 /* 数据大库的筛选：几组「标题 + 控件」排成网格，项目、状态这几组是一排可勾的小块。 */
 .dl-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px 24px;margin:0;
   padding:16px;background:var(--surface);border-radius:var(--radius-container)}
@@ -6213,64 +6202,11 @@ _BOARD_SCRIPT = r"""
       }).catch(manual);
     });
   });
-  // 改执行期：一列一行，存的时候整份发过去（带上读到的那一份是哪一刻写的，别人刚改过会被拦下）。
-  var rows = document.getElementById("bdRows");
-  var tpl = document.getElementById("bdRowTpl");
-  var add = document.getElementById("bdAdd");
-  var save = document.getElementById("bdSave");
-  var msg = document.getElementById("bdMsg");
-  if (!rows || !save) return;
-  function say(text){ if (msg) msg.textContent = text; }
-  rows.addEventListener("click", function(ev){
-    var b = ev.target.closest("button");
-    if (!b) return;
-    var tr = b.closest("tr");
-    if (b.hasAttribute("data-del")) { tr.remove(); say("还没存"); return; }
-    var mv = Number(b.getAttribute("data-mv"));
-    if (mv < 0 && tr.previousElementSibling) rows.insertBefore(tr, tr.previousElementSibling);
-    if (mv > 0 && tr.nextElementSibling) rows.insertBefore(tr.nextElementSibling, tr);
-    say("还没存");
-  });
-  rows.addEventListener("input", function(){ say("还没存"); });
-  if (add && tpl) add.addEventListener("click", function(){
-    rows.appendChild(tpl.content.cloneNode(true));
-    say("还没存");
-  });
-  save.addEventListener("click", function(){
-    var columns = [];
-    Array.prototype.forEach.call(rows.querySelectorAll("tr"), function(tr){
-      var c = {};
-      Array.prototype.forEach.call(tr.querySelectorAll("[data-k]"), function(el){
-        c[el.getAttribute("data-k")] = el.value;
-      });
-      columns.push(c);
-    });
-    var base = save.getAttribute("data-base");
-    save.disabled = true;
-    say("正在存……");
-    fetch("/api/board/columns", {
-      method: "POST", credentials: "same-origin",
-      headers: {"Content-Type": "application/json",
-                "X-Panel-Token": document.body.dataset.csrf || ""},
-      body: JSON.stringify({base: base === "" ? null : Number(base), columns: columns})
-    }).then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(j){
-        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-        return j;
-      });
-    }).then(function(){
-      say("存好了，正在刷新");
-      location.reload();
-    }).catch(function(err){
-      save.disabled = false;
-      say("没存上：" + err.message);
-    });
-  });
 })();
 """
 
-_BD_LINKS = (("/", "监控面板"), ("/strategy", "策略面板"), ("/board", "流量看板"), ("/data", "数据大库"),
-             ("/people", "素人发帖"))
+# 监控这边几页的顶栏。不链策略面板：监控和策略分开（2026-12-08），策略面板从它自己那边进。
+_BD_LINKS = (("/", "监控面板"), ("/board", "流量看板"), ("/data", "数据大库"), ("/people", "素人发帖"))
 
 
 def _bd_top(here: str, when: str) -> str:
@@ -6281,7 +6217,7 @@ def _bd_top(here: str, when: str) -> str:
             "</span></div>")
 
 
-def _bd_cell(col: "board_mod.BoardColumn", cat: str) -> str:
+def _bd_cell(col: "board_mod.BoardColumn", cat: str, query: "board_mod.BoardQuery") -> str:
     if col.error:
         return "<td class=na>读表失败</td>"
     cell = col.cells.get(cat)
@@ -6291,42 +6227,28 @@ def _bd_cell(col: "board_mod.BoardColumn", cat: str) -> str:
         return "<td class=zero>0</td>"
     frozen = (f"<span class=fz title='只剩没勾「是否巡查」的行，状态停在最后一次检查'>"
               f"含 {cell.frozen} 篇没勾巡查</span>" if cell.frozen else "")
-    link = board_mod.data_link(col.column, cat)
+    link = board_mod.data_link(col.table_id, query, cat)
     return (f"<td><a href='{_e(link)}' title='看是哪几篇'>{cell.count}</a>{frozen}</td>")
 
 
 def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float) -> str:
-    year = board_mod.today(board.as_of_ms).year
-    runs: list = []
-    for col in board.columns:
-        if runs and runs[-1][0] == col.column.group:
-            runs[-1][1] += 1
-        else:
-            runs.append([col.column.group, 1])
-    groups = "".join(
-        f"<th colspan={n} class={group}>{_e(board_mod.GROUP_NAMES[group])}</th>" for group, n in runs)
-    titles = "".join(
-        f"<th scope=col>{_e(col.column.name or col.label)}"
-        + (f"<span class=per>({_e(col.column.period_text(year))})</span>"
-           if col.column.limited else "") + "</th>"
-        for col in board.columns)
+    titles = "".join(f"<th scope=col>{_e(col.label)}</th>" for col in board.columns)
     body = []
     for cat, label, sub in board_mod.board_rows(settings):
-        cells = "".join(_bd_cell(col, cat) for col in board.columns)
+        cells = "".join(_bd_cell(col, cat, board.query) for col in board.columns)
         body.append(f"<tr{' class=sub' if sub else ''}><th scope=row>{_e(label)}</th>{cells}</tr>")
     when = "".join(f"<td>{_e(_clock(col.latest_checked_ms, board.as_of_ms, offset_hours))}</td>"
                    for col in board.columns)
     body.append(f"<tr class=bd-when><th scope=row>最近查到</th>{when}</tr>")
     return (f"<div class=tablewrap><table class=bd><thead>"
-            f"<tr class=bd-grp><th class=corner rowspan=2>分类</th>{groups}</tr>"
-            f"<tr>{titles}</tr></thead><tbody>{''.join(body)}</tbody></table></div>")
+            f"<tr><th class=corner scope=col>{_e(board.range_text)}</th>{titles}</tr>"
+            f"</thead><tbody>{''.join(body)}</tbody></table></div>")
 
 
 def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
     tags = settings.tags
     notes = [
-        "执行期按<b>发布时间</b>算（北京时间，含头含尾）；表里没填发布时间的按链接 ID 推。"
-        "没设执行期的列不限时间。",
+        "时间范围按<b>发布时间</b>算（北京时间，含头含尾；「最近 N 天」含今天）；表里没填发布时间的按链接 ID 推。",
         "<b>同一篇只算一篇</b>：同一张表里同一篇有几行也只算一次；链接那一格空着的行不算。",
         f"「疑似受限 / 已失效 / 刷新失败」= 巡查状态是这三样之一，或流量状态挂着"
         f"「{_e(tags.link_dead)}」（算已失效）。三样都沾也只算一篇，下面三行细分按 已失效 &gt; 疑似受限 &gt; "
@@ -6338,77 +6260,54 @@ def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
         "不管爆没爆；机器不打也不摘。表里还没有「建议投流」这个选项的，在飞书那一格里直接新建一个就行。",
         "没勾「是否巡查」的行也算：那几篇的状态<b>停在最后一次检查</b>那一刻，不会自己更新，"
         "格子里写着「含 N 篇没勾巡查」。",
-        "数的是表里<b>此刻</b>的值，不是执行期里某一天的历史值。点格子里的数字，到数据大库看是哪几篇。",
+        "数的是表里<b>此刻</b>的值，不是那段时间里某一天的历史值。点格子里的数字，到数据大库看是哪几篇。",
     ]
     for col in board.columns:
-        name = _e(col.column.name or col.label)
+        name = _e(col.label)
         if col.no_time:
             notes.append(f"<b>{name}</b>：{col.no_time} 篇算不出发布时间（表里空着、链接里也解不出），"
-                         "没算进这个执行期。")
+                         "没算进来。")
         if col.dead_but_risk:
             notes.append(f"<b>{name}</b>：另有 {col.dead_but_risk} 篇也是疑似受限 / 已失效 / 刷新失败，"
                          f"带着「{_e(tags.risk)}」，只算在「{_e(tags.risk)}」那一行。")
-    if board.hidden:
-        notes.append("设成不显示的列：" + "、".join(_e(c.name or c.table_id) for c in board.hidden) + "。")
-    if board.missing:
-        notes.append("这几列选的表面板上没有了（停用了、或者从面板删了），没摆出来："
-                     + "、".join(_e(c.name or c.table_id) for c in board.missing)
-                     + "。不要了就在下面「改执行期」里删掉。")
+    if board.empty:
+        notes.append("这段时间一篇都没有、没摆出来的项目：" + "、".join(_e(n) for n in board.empty)
+                     + "。要看就在上面勾上，或者把时间放宽。")
+    if board.unknown_tables:
+        notes.append(f"链接里指名的 {board.unknown_tables} 个项目面板上没有了（停用了、或者从面板删了）。")
     return "<ul class=bd-notes>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
 
 
-def _bd_edit_row(column: Optional["board_mod.Column"], tables: list) -> str:
-    column = column or board_mod.Column(table_id="", stored=False)
-    options = []
-    ids = [t for t, _ in tables]
-    if column.table_id and column.table_id not in ids:
-        options.append(f"<option value='{_e(column.table_id)}' selected>（面板上没有了）"
-                       f"{_e(column.name or column.table_id)}</option>")
-    for table_id, label in tables:
-        chosen = " selected" if table_id == column.table_id else ""
-        options.append(f"<option value='{_e(table_id)}'{chosen}>{_e(label)}</option>")
-    groups = "".join(
-        f"<option value={g}{' selected' if g == column.group else ''}>{_e(name)}</option>"
-        for g, name in board_mod.GROUP_NAMES.items())
-    meta = ("<span class=todo-meta>还没存过，按默认摆的</span>"
-            if column.table_id and not column.stored else "")
-    return ("<tr>"
-            f"<td><input type=text data-k=name maxlength={board_mod.MAX_NAME} "
-            f"value='{_e(column.name)}' placeholder='不填 = 项目名' aria-label=列名>{meta}</td>"
-            f"<td><select data-k=table_id aria-label=表>{''.join(options)}</select></td>"
-            f"<td><input type=date data-k=from value='{_e(column.start)}' aria-label=从></td>"
-            f"<td><input type=date data-k=to value='{_e(column.end)}' aria-label=到></td>"
-            f"<td><select data-k=group aria-label=放在>{groups}</select></td>"
-            "<td class=ops><button type=button class=sm data-mv=-1>上移</button>"
-            "<button type=button class=sm data-mv=1>下移</button>"
-            "<button type=button class=sm data-del>删掉</button></td></tr>")
-
-
-def _bd_editor(board: "board_mod.Board") -> str:
-    rows = "".join(_bd_edit_row(c, board.tables) for c in board.editable)
-    base = "" if board.stored_at is None else str(board.stored_at)
+def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
+    """看板的筛选：发布时间（默认最近 30 天）和项目。普通 GET 表单，链接能收藏、能发给同事。"""
+    days = [(str(d), f"最近 {d} 天") for d in board_mod.BOARD_DAYS]
+    if query.days and query.days not in board_mod.BOARD_DAYS:
+        days.append((str(query.days), f"最近 {query.days} 天"))
+    days.append((board_mod.ALL_TIME, "不限"))
+    if query.start or query.end:
+        chosen = ""
+        days.insert(0, ("", "按右边的日期"))
+    else:
+        chosen = str(query.days) if query.days else board_mod.ALL_TIME
+    params = board_mod.board_params(query)
+    export = "/board.csv?" + _urlencode(params)
     return (
-        "<details class=fold id=bdEdit><summary>"
-        f"{_icon('pin')}<span class=fold-t>改执行期、列名、放在哪一组</span>"
-        "<span class=fold-hint><span class=fold-open>点开改</span>"
-        "<span class=fold-close>收起</span></span></summary>"
-        "<p class=fold-why>每一列是<b>一个项目的一个执行期</b>，按发布时间算。同一个项目要分两期看"
-        "（比如第 1 期、第 2 期），就加两列、选同一张表。存在「面板设置」里，大家看到的是同一份；"
-        "只改看板怎么数，不碰业务表、不花钱。</p>"
-        "<div class=tablewrap><table class=bd-edit><thead><tr><th>列名</th><th>表</th>"
-        "<th>从（发布时间）</th><th>到</th><th>放在</th><th></th></tr></thead>"
-        f"<tbody id=bdRows>{rows}</tbody></table></div>"
-        f"<template id=bdRowTpl>{_bd_edit_row(None, board.tables)}</template>"
-        "<div class=bd-save><button type=button class=sm id=bdAdd>加一列</button>"
-        f"<button type=button class=primary id=bdSave data-base='{_e(base)}'>保存</button>"
-        "<span id=bdMsg class=muted role=status></span></div></details>")
+        "<form class=dl-form method=get action=/board>"
+        f"<div><span class=lbl>发布时间</span>{_dl_select('days', days, chosen, '发布时间')}</div>"
+        "<div class=two-col><span class=lbl>或者按日期（填了就不看左边）</span><div class=pair>"
+        f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
+        f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
+        f"<div class=wide><span class=lbl>项目（都不勾 = 这段时间有帖子的项目）</span>"
+        f"{_dl_picks('t', [t for t, _ in board.tables], query.tables, dict(board.tables))}</div>"
+        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        "<a href='/board'>清空（回到最近 30 天）</a>"
+        f"<a class=act href='{_e(export)}'>导出明细 CSV</a></div></form>")
 
 
-def board_page(*, board: Optional["board_mod.Board"], error: str, fetched_at: float,
-               settings_error: str = "", editable: bool = False,
-               settings: Optional[Settings] = None, csrf: str = "",
-               offset_hours: float = 8.0) -> str:
-    """/board 整页。来自飞书和「面板设置」的字一律 _e；数字链接是服务端拼的 /data 查询串。"""
+def board_page(*, query: "board_mod.BoardQuery", problems: list,
+               board: Optional["board_mod.Board"], error: str, fetched_at: float,
+               settings: Optional[Settings] = None, offset_hours: float = 8.0) -> str:
+    """/board 整页。来自飞书的字一律 _e；数字链接是服务端拼的 /data 查询串。只读，不带 CSRF 令牌。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(
@@ -6416,42 +6315,37 @@ def board_page(*, board: Optional["board_mod.Board"], error: str, fetched_at: fl
     read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     top = _bd_top("/board", "流量看板 · 只读表，不花钱")
     header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
-              "<h1>流量看板</h1><p class=lede>每个项目按自己的执行期（按<b>发布时间</b>）数帖子，"
-              "<b>同一篇只算一篇</b>。直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；"
+              "<h1>流量看板</h1><p class=lede>一列一个项目，数这段时间（按<b>发布时间</b>，默认最近 30 天）"
+              "发的帖子，<b>同一篇只算一篇</b>。直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；"
               "点格子里的数字，看是哪几篇。</p></header>")
     problem = ""
     if error:
         problem += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
                     "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
-    if settings_error:
-        problem += (f"<div class=note>{_icon('alert-triangle')}<span>执行期设置读不到"
-                    f"（{_e(settings_error)}），下面每个项目按不限时间摆，这会儿也改不了。</span></div>")
+    for text in problems:
+        problem += f"<div class=note>{_icon('alert-triangle')}<span>{_e(text)}</span></div>"
     if board is None:
         body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
                 "<div class=two>读表不花钱。</div></div>")
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{body}</div></div>"
-        return _shell("流量看板", inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT)
+        return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    form = _bd_form(query, board)
     if board.columns:
         tsv = board_mod.board_tsv(board, settings)
         tools = ("<div class=bd-tools><button type=button class=sm data-copy=bdTsv>复制数字</button>"
-                 "<a class=act href='/board.csv'>导出明细 CSV</a>"
                  "<span class=muted>复制的是下面这张表（制表符分隔），粘进飞书表格、Excel 一格一个数</span>"
                  "</div><label class=sr-only for=bdTsv>看板数字</label>"
                  f"<textarea id=bdTsv class=daily-text readonly hidden>{_e(tsv)}</textarea>")
         shot = (f"<div class=bd-shot><p class=bd-cap>截至 <b>{_e(_stamp(board.as_of_ms, offset_hours))}</b>"
-                " · 执行期按发布时间 · 同一篇只算一次</p>"
+                f" · 发布时间 <b>{_e(board.range_text)}</b> · 同一篇只算一次</p>"
                 f"{_bd_table(board, settings, offset_hours)}</div>")
         main = f"{tools}{shot}{_bd_notes(board, settings)}"
     else:
-        main = (f"<div class=empty>{_icon('inbox')}看板上一列都没有：面板上没有在读的表，"
-                "或者每一列都设成了不显示。</div>" + _bd_notes(board, settings))
-    if editable:
-        main += _bd_editor(board)
-    else:
-        main += ("<p class=foot-note>执行期这会儿改不了：" + _e(settings_error or "面板没接登记表，没地方存")
-                 + "。</p>")
-    inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{main}</div></div>"
-    return _shell("流量看板", inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT)
+        main = (f"<div class=empty>{_icon('inbox')}这段时间一篇帖子都没有。把时间放宽，或者勾上要看的项目。</div>"
+                + _bd_notes(board, settings))
+    inner = (f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{form}"
+             f"<div class=bd-body>{main}</div></div></div>")
+    return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 
 
 _DL_DAYS = (3, 7, 14, 30)

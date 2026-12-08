@@ -1,18 +1,21 @@
 """流量看板（/board）和数据大库（/data）。**纯函数，不发请求。**
 
 读的是面板缓存里那份 Overview（panel.Cache，有人看时 60 秒一趟），和策略面板一样不另读飞书、
-不写业务表：每个项目在管的行是 `ProjectSnapshot.report_rows`（adhoc 为假），没勾「是否巡查」的行
-是 `ProjectSnapshot.unmonitored_rows`（全部，不只是最近 24 小时临时查过的）。唯一写的东西是
-「面板设置」里 KEY 那一格：每一列（一个项目的一个执行期）叫什么、从哪天到哪天、放在哪一组。
+什么都不写：每个项目在管的行是 `ProjectSnapshot.report_rows`（adhoc 为假），没勾「是否巡查」的行
+是 `ProjectSnapshot.unmonitored_rows`（全部，不只是最近 24 小时临时查过的）。
+
+看板就是一个筛选（2026-12-08 运营定「各项目的执行期默认就是最近 30 天那种，筛选就行」）：一列一个项目，
+时间范围是页面上的筛选条件（`BoardQuery`：默认最近 30 天，可以换最近几天、不限、或者从哪天到哪天），
+不另存每个项目的执行期。
 
 口径（2026-12-08 运营定）：
 
 * **按帖子数，不按表行数。** 同一张表里同一篇（`ReportRow.post_key`）有几行只算一篇；链接那一格空着的
   行（`row:rec…`，多半是还没发的草稿）不算。一篇有在管的行就只看在管的那几行；只剩没勾巡查的行，
   就看那几行，它的状态停在最后一次检查（`Post.watched` 为假，页面和导出都写明）。
-* **执行期按发布时间。** 表里「发布时间」填了用表里的，空着用链接 ID 里的时刻（`ReportRow.publish_ms`，
-  和策略面板一个口径）。日期按北京时间，含头含尾。设了执行期、又算不出发布时间的帖子不算进来，
-  页面上单说一句几篇。没设执行期 = 不限时间，全算。
+* **时间范围按发布时间。** 表里「发布时间」填了用表里的，空着用链接 ID 里的时刻（`ReportRow.publish_ms`，
+  和策略面板一个口径）。日期按北京时间，含头含尾；「最近 N 天」含今天（和数据大库一个算法）。
+  限了时间、又算不出发布时间的帖子不算进来，页面上单说一句几篇。选「不限」= 全算。
 * **失效类** = 巡查状态是「已失效」「疑似受限」「刷新失败」，或流量状态挂着「链接失效」（算已失效）。
   一篇只算一次（三样都沾的也是一篇），细分按 已失效 > 疑似受限 > 刷新失败 取第一个；带「风控中」的
   不算进失效类（算在风控中那一行里），页面上单说一句几篇。
@@ -44,19 +47,11 @@ from .config import Settings
 SHANGHAI = timezone(timedelta(hours=8), "Asia/Shanghai")
 _DAY_MS = 86_400_000
 
-# 「面板设置」里的键（panel_settings 文档里有一条）。
-KEY = "board.columns"   # == panel_settings.KEY_BOARD_COLUMNS
+# 看板默认看最近几天（含今天），和页面上「最近几天」那几个选项。
+DEFAULT_DAYS = 30
+BOARD_DAYS = (7, 14, 30, 60, 90)
+ALL_TIME = "all"          # 查询串 days=all：不限时间
 
-GROUP_ENDED = "ended"
-GROUP_CURRENT = "current"
-GROUP_HIDDEN = "hidden"
-GROUP_NAMES = {GROUP_ENDED: "已结束项目", GROUP_CURRENT: "当前执行期项目", GROUP_HIDDEN: "不显示"}
-# 页面上从左到右（和运营自己那张表一样，已结束的在左）。不显示的不上看板。
-GROUP_ORDER = (GROUP_ENDED, GROUP_CURRENT)
-
-MAX_COLUMNS = 100
-MAX_NAME = 40
-_TABLE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # 失效类的三种（巡查状态的原值）。一篇只归一种，按这个顺序取第一个沾上的。
@@ -147,131 +142,94 @@ def _short_day(day: date, this_year: int) -> str:
     return f"{day.month}.{day.day}" if day.year == this_year else f"{day.year}.{day.month}.{day.day}"
 
 
-# ---------- 列（一个项目的一个执行期）----------
+# ---------- 看板的时间范围（筛选条件）----------
 
 @dataclass(frozen=True)
-class Column:
-    table_id: str
-    name: str = ""
-    start: str = ""            # 「YYYY-MM-DD」（北京时间），空 = 不限
+class BoardQuery:
+    """看板的筛选：时间范围（默认最近 DEFAULT_DAYS 天）和项目（空 = 所有这段时间有帖子的项目）。"""
+
+    days: Optional[int] = DEFAULT_DAYS      # 最近 N 天（含今天）；None + 没有日期 = 不限
+    start: str = ""                         # 从哪天到哪天（北京时间，含头含尾）；填了就不看 days
     end: str = ""
-    group: str = GROUP_CURRENT
-    stored: bool = True        # False = 设置里还没有这一列，按默认补上的（不限时间、当前执行期）
-
-    @property
-    def start_day(self) -> Optional[date]:
-        return parse_day(self.start)
-
-    @property
-    def end_day(self) -> Optional[date]:
-        return parse_day(self.end)
+    tables: tuple = ()
 
     @property
     def limited(self) -> bool:
-        return bool(self.start_day or self.end_day)
+        return bool(self.days or self.start or self.end)
 
-    def window(self) -> tuple[Optional[int], Optional[int]]:
-        return window_ms(self.start_day, self.end_day)
+    def window(self, now_ms: int) -> tuple[Optional[int], Optional[int]]:
+        if self.start or self.end:
+            return window_ms(parse_day(self.start), parse_day(self.end))
+        if self.days:
+            end = today(now_ms)
+            return window_ms(end - timedelta(days=self.days - 1), end)
+        return None, None
 
-    def period_text(self, this_year: int) -> str:
-        """表头括号里那一段：「11.13-」「11.9-12.8」「-12.8」；不限 = 空。"""
-        start, end = self.start_day, self.end_day
-        if not (start or end):
-            return ""
-        return ((_short_day(start, this_year) if start else "")
-                + "-" + (_short_day(end, this_year) if end else ""))
+    def range_text(self, now_ms: int) -> str:
+        """「最近 30 天（11.9-12.8）」「11.13-12.8」「11.13 以后」「不限时间」。"""
+        year = today(now_ms).year
+        if self.start or self.end:
+            start, end = parse_day(self.start), parse_day(self.end)
+            if start and end:
+                return f"{_short_day(start, year)}-{_short_day(end, year)}"
+            return f"{_short_day(start, year)} 以后" if start else f"{_short_day(end, year)} 以前"
+        if self.days:
+            end = today(now_ms)
+            start = end - timedelta(days=self.days - 1)
+            return f"最近 {self.days} 天（{_short_day(start, year)}-{_short_day(end, year)}）"
+        return "不限时间"
 
-    def as_json(self) -> dict:
-        return {"table_id": self.table_id, "name": self.name, "from": self.start,
-                "to": self.end, "group": self.group, "stored": self.stored}
-
-
-def stored_at(raw: Any) -> Optional[int]:
-    """存着的那一份是哪一刻写的（保存时拿它判「别人刚改过」）。没存过 = None。"""
-    if isinstance(raw, dict) and isinstance(raw.get("at"), int) and not isinstance(raw.get("at"), bool):
-        return raw["at"]
-    return None
-
-
-def stored_columns(raw: Any) -> list[Column]:
-    """「面板设置」那一格 → 列。认不出的条目跳过（有人手改坏了也不让整页挂掉）。"""
-    entries = raw.get("columns") if isinstance(raw, dict) else None
-    out: list[Column] = []
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        table_id = entry.get("table_id")
-        if not isinstance(table_id, str) or not _TABLE_ID.match(table_id):
-            continue
-        name = entry.get("name") if isinstance(entry.get("name"), str) else ""
-        start = entry.get("from") if parse_day(entry.get("from")) else ""
-        end = entry.get("to") if parse_day(entry.get("to")) else ""
-        group = entry.get("group") if entry.get("group") in GROUP_NAMES else GROUP_CURRENT
-        out.append(Column(table_id=table_id, name=name.strip()[:MAX_NAME], start=start,
-                          end=end, group=group))
-    return out[:MAX_COLUMNS]
+    def time_params(self) -> list[tuple[str, str]]:
+        """时间那几样的查询串。看板和数据大库认同一套（days / from / to），数字点过去时间对得上；
+        不限 = 什么都不带（数据大库没写时间就是不限）。"""
+        if self.start or self.end:
+            return [(k, v) for k, v in (("from", self.start), ("to", self.end)) if v]
+        return [("days", str(self.days))] if self.days else []
 
 
-def effective_columns(overview: summary.Overview, raw: Any) -> list[Column]:
-    """存着的列，加上面板上有、设置里一列都没有的表（按默认：项目名、不限时间、当前执行期）——
-    新加的表不用先去设置里登记就能在看板上看到。"""
-    stored = stored_columns(raw)
-    seen = {c.table_id for c in stored}
-    extra = [Column(table_id=p.table_id, name=p.label, stored=False)
-             for p in overview.projects if p.table_id not in seen]
-    return stored + extra
+def parse_board_query(params: dict) -> tuple[BoardQuery, list[str]]:
+    """查询串 → BoardQuery。什么都没写 = 最近 DEFAULT_DAYS 天、所有项目。看不懂的照数据大库的样子说出来。"""
+    def one(key: str) -> str:
+        values = params.get(key) or [""]
+        return (values[-1] or "").strip()
+
+    problems = []
+    tables = []
+    for value in params.get("t") or []:
+        value = (value or "").strip()[:64]
+        if value and value not in tables:
+            tables.append(value)
+    start, end = one("from"), one("to")
+    for word, value in (("开始", start), ("结束", end)):
+        if value and parse_day(value) is None:
+            problems.append(f"{word}日期「{value[:20]}」看不懂，要写成 YYYY-MM-DD，没用上")
+    start = start if parse_day(start) else ""
+    end = end if parse_day(end) else ""
+    if start and end and start > end:
+        problems.append("开始日期晚于结束日期，两头对调了")
+        start, end = end, start
+    days: Optional[int] = DEFAULT_DAYS
+    raw = one("days")
+    if raw == ALL_TIME:
+        days = None
+    elif raw:
+        days = _int(raw, 1, MAX_DAYS)
+        if days is None:
+            problems.append(f"「最近几天」要是 1～{MAX_DAYS} 的整数，按最近 {DEFAULT_DAYS} 天看")
+            days = DEFAULT_DAYS
+    if start or end:
+        days = None
+    return BoardQuery(days=days, start=start, end=end, tables=tuple(tables[:200])), problems
 
 
-class Conflict(Exception):
-    """保存时，那一格已经被别人改过了（base 对不上）。"""
-
-
-def clean_columns(entries: Any, known: dict) -> list[dict]:
-    """保存的请求体里那一串列 → 要存的样子。不对就抛 ValueError（中文，原样给人看）。
-    known = {table_id: 项目名}：面板上此刻有的表，加上设置里原来就有的（停用了的表那几列可以留着）。"""
-    if not isinstance(entries, list):
-        raise ValueError("columns 要是一串列")
-    if len(entries) > MAX_COLUMNS:
-        raise ValueError(f"最多 {MAX_COLUMNS} 列")
-    out = []
-    for index, entry in enumerate(entries, 1):
-        if not isinstance(entry, dict):
-            raise ValueError(f"第 {index} 列格式不对")
-        table_id = entry.get("table_id")
-        if not isinstance(table_id, str) or table_id not in known:
-            raise ValueError(f"第 {index} 列选的表面板上没有")
-        name = entry.get("name", "")
-        if not isinstance(name, str):
-            raise ValueError(f"第 {index} 列的名字格式不对")
-        name = " ".join(name.split())
-        if len(name) > MAX_NAME:
-            raise ValueError(f"第 {index} 列的名字超过 {MAX_NAME} 个字")
-        days = []
-        for key, word in (("from", "开始"), ("to", "结束")):
-            value = entry.get(key) or ""
-            if value and parse_day(value) is None:
-                raise ValueError(f"第 {index} 列的{word}日期要写成 YYYY-MM-DD")
-            days.append(value.strip() if value else "")
-        if days[0] and days[1] and days[0] > days[1]:
-            raise ValueError(f"第 {index} 列的开始日期晚于结束日期")
-        group = entry.get("group", GROUP_CURRENT)
-        if group not in GROUP_NAMES:
-            raise ValueError(f"第 {index} 列的分组不对")
-        out.append({"table_id": table_id, "name": name or str(known[table_id]),
-                    "from": days[0], "to": days[1], "group": group})
+def board_params(query: BoardQuery) -> list[tuple[str, str]]:
+    """BoardQuery → 看板自己的查询串（导出链接用）。和 parse_board_query 互逆。"""
+    out = [("t", t) for t in query.tables]
+    if query.start or query.end or query.days:
+        out += query.time_params()
+    else:
+        out.append(("days", ALL_TIME))
     return out
-
-
-def save_value(current: Any, payload: Any, known: dict, now_ms: int) -> dict:
-    """「面板设置」update_json 里那一步：base 对得上才写。payload = {"base": 毫秒|null, "columns": [...]}。"""
-    if not isinstance(payload, dict):
-        raise ValueError("要 {\"base\": …, \"columns\": [...]}")
-    base = payload.get("base")
-    at = stored_at(current)
-    if base != at:
-        raise Conflict("执行期刚被别人改过，刷新这一页再改")
-    columns = clean_columns(payload.get("columns"), known)
-    return {"at": max(now_ms, (at or 0) + 1), "columns": columns}
 
 
 # ---------- 帖子 ----------
@@ -392,7 +350,7 @@ def board_rows(settings: Settings) -> list[tuple[str, str, bool]]:
     """看板的行：(分类键, 名字, 是不是失效类底下的细分)。名字跟着 settings 里的标签名走。"""
     tags = settings.tags
     return [
-        (CAT_ALL, "执行期内帖子", False),
+        (CAT_ALL, "这段时间发的帖子", False),
         (CAT_DEAD, "疑似受限 / 已失效 / 刷新失败", False),
         (CAT_GONE, GONE_LABEL, True),
         (CAT_SUSPECT, rows_mod.STATUS_SUSPECT, True),
@@ -413,11 +371,13 @@ class Cell:
 
 @dataclass
 class BoardColumn:
-    column: Column
+    """看板的一列 = 一个项目在这段时间里的帖子。"""
+
+    table_id: str
     label: str                      # 面板上这张表的项目名
     error: str = ""                 # 读表失败
-    posts: list = field(default_factory=list)       # 执行期内的帖子
-    no_time: int = 0                # 设了执行期、算不出发布时间、没算进来的帖子
+    posts: list = field(default_factory=list)       # 这段时间里的帖子
+    no_time: int = 0                # 限了时间、算不出发布时间、没算进来的帖子
     dead_but_risk: int = 0          # 失效类因为带风控中没算的帖子
     cells: dict = field(default_factory=dict)
     latest_checked_ms: Optional[int] = None
@@ -426,12 +386,15 @@ class BoardColumn:
 @dataclass
 class Board:
     as_of_ms: int
-    columns: list                   # 上看板的列（已结束在左、当前在右，组内按设置里的顺序）
-    hidden: list                    # 设成不显示的列
-    missing: list                   # 设置里有、面板上没有这张表（停用了、从面板删了）
-    editable: list                  # 改执行期那一块要摆的全部列（含不显示的、表没了的）
-    tables: list                    # [(table_id, 项目名)]：改执行期时能选的表
-    stored_at: Optional[int] = None
+    query: BoardQuery
+    columns: list                   # 上看板的列，按面板上项目的顺序
+    tables: list                    # [(table_id, 项目名)]：面板上所有项目，给筛选框用
+    empty: list = field(default_factory=list)       # 没勾项目时，这段时间一篇都没有、没摆上来的项目名
+    unknown_tables: int = 0         # 查询串里指名、面板上没有的表
+
+    @property
+    def range_text(self) -> str:
+        return self.query.range_text(self.as_of_ms)
 
 
 def _cell(posts: list, cat: str, known: bool) -> Cell:
@@ -441,29 +404,29 @@ def _cell(posts: list, cat: str, known: bool) -> Cell:
     return Cell(count=len(hit), frozen=sum(not p.watched for p in hit))
 
 
-def build(overview: summary.Overview, settings: Settings, raw: Any, *, now_ms: int) -> Board:
-    projects = {p.table_id: p for p in overview.projects}
-    columns = effective_columns(overview, raw)
-    cache: dict[str, list] = {}
-    shown, hidden, missing = [], [], []
-    for column in columns:
-        project = projects.get(column.table_id)
-        if project is None:
-            missing.append(column)
+def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQuery] = None, *,
+          now_ms: int) -> Board:
+    """一列一个项目。勾了项目就摆勾的那几个；没勾就摆所有这段时间有帖子的（读表失败的也摆，写明），
+    一篇都没有的在页面下面点名。"""
+    query = query or BoardQuery()
+    wanted = set(query.tables)
+    start_ms, end_ms = query.window(now_ms)
+    shown, empty = [], []
+    for project in overview.projects:
+        if wanted and project.table_id not in wanted:
             continue
-        if column.group == GROUP_HIDDEN:
-            hidden.append(column)
+        everything = posts_of(project, settings)
+        posts = [p for p in everything if p.in_window(start_ms, end_ms)]
+        no_time = sum(p.publish_ms is None for p in everything) if query.limited else 0
+        # 算不出发布时间的也摆出来（格子是 0，下面说几篇没算），不当成「一篇都没有」藏掉
+        if not wanted and not posts and not no_time and not project.error:
+            empty.append(project.label)
             continue
-        if column.table_id not in cache:
-            cache[column.table_id] = posts_of(project, settings)
-        start_ms, end_ms = column.window()
-        posts = [p for p in cache[column.table_id] if p.in_window(start_ms, end_ms)]
         status_known = project.report_checked_available
         tags_known = project.report_tags_available
         col = BoardColumn(
-            column=column, label=project.label, error=project.error, posts=posts,
-            no_time=(sum(p.publish_ms is None for p in cache[column.table_id])
-                     if column.limited else 0),
+            table_id=project.table_id, label=project.label, error=project.error, posts=posts,
+            no_time=no_time,
             dead_but_risk=sum(p.dead_but_risk for p in posts),
             latest_checked_ms=project.latest_checked_ms)
         for cat, _, _ in board_rows(settings):
@@ -473,48 +436,23 @@ def build(overview: summary.Overview, settings: Settings, raw: Any, *, now_ms: i
                 or (cat not in (CAT_ALL, *TAG_CATS) and status_known))
             col.cells[cat] = _cell(posts, cat, known)
         shown.append(col)
-    order = {g: i for i, g in enumerate(GROUP_ORDER)}
-    shown.sort(key=lambda c: order.get(c.column.group, len(order)))   # sort 是稳定的：组内照设置顺序
-    known_tables = [(p.table_id, p.label) for p in overview.projects]
-    return Board(as_of_ms=now_ms, columns=shown, hidden=hidden, missing=missing,
-                 editable=columns, tables=known_tables, stored_at=stored_at(raw))
+    names = {p.table_id for p in overview.projects}
+    return Board(as_of_ms=now_ms, query=query, columns=shown,
+                 tables=[(p.table_id, p.label) for p in overview.projects], empty=empty,
+                 unknown_tables=len(wanted - names))
 
 
-def known_tables(overview: summary.Overview, raw: Any) -> dict:
-    """保存时认得的表：面板上此刻有的，加上设置里原来就有的（停用了的表那几列可以原样留着）。"""
-    known = {c.table_id: c.name or c.table_id for c in stored_columns(raw)}
-    known.update({p.table_id: p.label for p in overview.projects})
-    return known
-
-
-def column_title(column: BoardColumn, this_year: int) -> str:
-    period = column.column.period_text(this_year)
-    name = column.column.name or column.label
-    return f"{name}({period})" if period else name
-
-
-def data_link(column: Column, cat: str) -> str:
-    """看板上一个数字点过去：数据大库里筛出的就是这几篇。"""
-    params = [("t", column.table_id)]
-    if column.start_day:
-        params.append(("from", column.start))
-    if column.end_day:
-        params.append(("to", column.end))
+def data_link(table_id: str, query: BoardQuery, cat: str) -> str:
+    """看板上一个数字点过去：数据大库里筛出的就是这几篇（同一个项目、同一段时间、同一类）。"""
+    params = [("t", table_id), *query.time_params()]
     if cat != CAT_ALL:
         params.append(("cat", cat))
     return "/data?" + urlencode(params)
 
 
 def board_tsv(board: Board, settings: Settings) -> str:
-    """「复制数字」：粘到飞书表格、Excel 里正好是一格一个数。待核实写「待核实」。"""
-    year = today(board.as_of_ms).year
-    groups, titles = [""], [""]
-    last = None
-    for col in board.columns:
-        groups.append(GROUP_NAMES[col.column.group] if col.column.group != last else "")
-        last = col.column.group
-        titles.append(column_title(col, year))
-    lines = ["\t".join(_tsv(v) for v in groups), "\t".join(_tsv(v) for v in titles)]
+    """「复制数字」：粘到飞书表格、Excel 里正好是一格一个数。左上角写时间范围；待核实写「待核实」。"""
+    lines = ["\t".join(_tsv(v) for v in [board.range_text, *(c.label for c in board.columns)])]
     for cat, label, sub in board_rows(settings):
         cells = []
         for col in board.columns:
@@ -756,23 +694,20 @@ def data_csv(posts: list) -> str:
 
 
 def board_csv(board: Board, settings: Settings) -> str:
-    """看板明细：每一列、每一类各是哪几篇（一篇沾了几类就出现几次）。不含「执行期内帖子」那一行。"""
-    year = today(board.as_of_ms).year
+    """看板明细：每个项目、每一类各是哪几篇（一篇沾了几类就出现几次）。不含「这段时间发的帖子」那一行。"""
     rows = []
     for col in board.columns:
-        period = col.column.period_text(year) or "不限"
         for cat, label, _ in board_rows(settings):
             if cat == CAT_ALL:
                 continue
             for post in col.posts:
                 if post.has(cat):
-                    rows.append([col.column.name or col.label, GROUP_NAMES[col.column.group],
-                                 period, label, *post_cells(post)])
-    return _csv(("看板列", "分组", "执行期", "分类", *CSV_HEAD), rows)
+                    rows.append([board.range_text, label, *post_cells(post)])
+    return _csv(("时间范围", "分类", *CSV_HEAD), rows)
 
 
 def column_json(col: BoardColumn, settings: Settings) -> dict:
-    return {"column": col.column.as_json(), "label": col.label, "error": col.error,
+    return {"table_id": col.table_id, "label": col.label, "error": col.error,
             "no_time": col.no_time, "dead_but_risk": col.dead_but_risk,
             "latest_checked_ms": col.latest_checked_ms,
             "cells": {cat: {"count": col.cells[cat].count, "frozen": col.cells[cat].frozen}
@@ -780,12 +715,12 @@ def column_json(col: BoardColumn, settings: Settings) -> dict:
 
 
 def board_json(board: Board, settings: Settings) -> dict:
-    return {"as_of_ms": board.as_of_ms, "stored_at": board.stored_at,
+    start_ms, end_ms = board.query.window(board.as_of_ms)
+    return {"as_of_ms": board.as_of_ms, "range": board.range_text,
+            "query": board_params(board.query), "from_ms": start_ms, "until_ms": end_ms,
             "rows": [{"key": c, "label": l, "sub": s} for c, l, s in board_rows(settings)],
             "columns": [column_json(c, settings) for c in board.columns],
-            "hidden": [c.as_json() for c in board.hidden],
-            "missing": [c.as_json() for c in board.missing],
-            "tables": [{"table_id": t, "label": l} for t, l in board.tables]}
+            "empty": board.empty, "tables": [{"table_id": t, "label": l} for t, l in board.tables]}
 
 
 def post_json(post: Post) -> dict:
