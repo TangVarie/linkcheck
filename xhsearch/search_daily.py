@@ -384,14 +384,14 @@ def summarize(state: visibility.State, round_: visibility.Round,
 def merge_result(previous: Optional[dict], today: dict, month: dict, *, cap: float,
                  price: float, now: float) -> dict:
     """今天这一块 + 上一份结果的历史 → 要存的那一份。历史只留计数（没有词、没有帖子），
-    最新的在前，最多 14 天。"""
+    最新的在前，最多 14 天。这一次没读到的表不进历史：进了就是一行全 0，像是真查过、什么都没有。"""
     history = []
     if isinstance(previous, dict) and isinstance(previous.get("history"), list):
         history = [h for h in previous["history"]
                    if isinstance(h, dict) and h.get("day") != today["day"]]
     entry = {"day": today["day"], "done": bool(today.get("done")),
              "tables": {f"{t['app_token']}|{t['table_id']}": {"label": t["label"], **t["counts"]}
-                        for t in today["tables"]}}
+                        for t in today["tables"] if t.get("column") != trial.UNREADABLE}}
     history = sorted([entry, *history], key=lambda h: str(h.get("day")), reverse=True)
     return {"v": 1, "at": int(now), "cap": cap, "price": round(price, 4), "month": month,
             "today": today, "history": history[:HISTORY_DAYS]}
@@ -683,12 +683,13 @@ class _DayRun:
         except _OutOfTime:
             self.log("⏸ 搜索可见日检：读表就用完了这一次的 5 分钟，上一次没写进去的结果下一轮再补")
             return self._missed(state.data["capped"], True)
-        if past is None and state.data["done"] == self.day \
-                and any(t.column == trial.UNREADABLE for t in days):
+        if any(t.column == trial.UNREADABLE for t in days) \
+                and (state.data["done"] == self.day if past is None else self.misses < 2):
             # 查完了的那一天有表这一次没读到：写进去就是一块「这张表没读到、下一轮再读」，可写完
             # 以后走「查完了」的快路，再也不会重读。和 `_search` 一样不拿它当查完了的结果写。
-            # 前一天的不管这条：那一天反正不会再重读，等它读得到才写，一张一直读不到的表
-            # 就把以后每一天都卡住。读到的照写，读不到的那张表标「没读到」。
+            # 前一天的只多等两轮（`misses` 是今天的，从 0 起）：一时读不到的，等一等那张表那一天
+            # 付了钱的页就写得进去；一直读不到的，一直等就把以后每一天都卡住。两轮以后读到的
+            # 照写，读不到的那张表标「没读到」。
             self.log("⏸ 搜索可见日检：有表这一次没读到，上一次没写进去的结果下一轮再补（不发请求）")
             return self._missed(state.data["capped"], True)
         ordered, selection = run._words(state, days)
@@ -704,7 +705,13 @@ class _DayRun:
             if state.superseded or self.lease.lost:
                 self.log(f"⏹ 搜索可见日检：{_daily(str(exc))}")
                 return Outcome("lost")
-            # 结果写成了，只是账本里的记号没清掉：哪次再进来多写一遍（不花钱），不算没进展。
+            # 结果写成了，只是账本里的记号没清掉：记号照实留着，下一轮再补写一遍（不花钱）、再存。
+            # 不然「本月上限到了」的快路把它藏一整个月，下个月再按那时候的表把那一天重写一遍。
+            # 当天的不算没进展；前一天的就不换天（换了天还记着，下面就把清零以后的新的一天
+            # 当成那一份补写了），算今天一次没进展。
+            state.data["unpublished"] = True
+            if past is not None:
+                return self._missed(state.data["capped"], True)
         self.log("📝 搜索可见日检：上一次没写进去的结果补写好了（没发请求）")
         return None
 

@@ -906,9 +906,10 @@ class TestUnpublishedResult(unittest.TestCase):
 
     def test_a_finished_days_result_is_written_before_the_next_day_searches(self):
         """查完了的那一天结果没写进去，第二天才补：先按前一天写那一格（不发请求），再查新的
-        一天；新的一天写完以后，前一天那一条还在历史里。"""
+        一天；新的一天写完以后，前一天那一条还在历史里。哪些帖子算进去也按前一天：12-08 发布
+        满 14 天的那篇，12-09 已经出了 3–14 天，补写的那一份里还得有它。"""
         day = Day()
-        tables = one_table()
+        tables = one_table((105, 5), (110, 14))
         day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
         self.assertEqual(len(day.sender.requests), 3)
         day.clock.at = bj(9)
@@ -918,12 +919,13 @@ class TestUnpublishedResult(unittest.TestCase):
         self.assertIsNotNone(seen[0], "新的一天发第一次之前，前一天的结果已经写进去了")
         old = seen[0]["today"]
         self.assertEqual((old["day"], old["done"], old["requests_today"]), ("2026-12-08", True, 3))
-        self.assertEqual(old["tables"][0]["counts"]["前20"], 1)
+        self.assertEqual((old["tables"][0]["counts"]["帖子"], old["tables"][0]["counts"]["前20"]),
+                         (2, 2))
         result = day.result()
         self.assertEqual(result["today"]["day"], "2026-12-09")
         self.assertEqual([h["day"] for h in result["history"]], ["2026-12-09", "2026-12-08"])
         self.assertTrue(result["history"][1]["done"])
-        self.assertEqual(result["history"][1]["tables"]["bascnA|tblA"]["前20"], 1)
+        self.assertEqual(result["history"][1]["tables"]["bascnA|tblA"]["前20"], 2)
         self.assertFalse(day.state().data["unpublished"])
 
     def test_a_past_days_result_that_still_cannot_be_written_holds_the_new_day_without_paying(self):
@@ -973,17 +975,24 @@ class TestUnpublishedResult(unittest.TestCase):
         self.assertEqual([h["day"] for h in result["history"]], ["2026-12-01", "2026-11-30"])
 
     def test_a_finished_past_day_is_written_even_if_a_table_cannot_be_read_now(self):
-        """前一天查完了、结果没写进去，第二天补写时有一张表读不到：照样按前一天写（那张表标
-        「没读到」）。那一天以后不会再重读，等它读得到才写，一张一直读不到的表就把以后每一天都卡住。"""
+        """前一天查完了、结果没写进去，第二天补写时有一张表一直读不到：多等两轮（不发请求），
+        还读不到就照样按前一天写（那张表标「没读到」，历史里不记它那一行，不记成一行 0）。
+        那一天以后不会再重读，一直等下去，一张一直读不到的表就把以后每一天都卡住。"""
         day = Day()
         tables = [*one_table(), *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
         day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
         self.assertEqual(len(day.sender.requests), 6)
         day.clock.at = bj(9)
         (label_a, table_a), (label_b, table_b) = tables
+        flaky = [(label_a, table_a), (label_b, TableReadFails(table_b))]
+        for misses in (1, 2):
+            waited = day.run(flaky)
+            self.assertEqual((waited.status, waited.requests), ("ledger_error", 0))
+            self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+            self.assertEqual((day.mark()["unpublished"], day.mark()["misses"]), (True, misses))
+            day.clock.at += 300
         seen = []
-        outcome = day.run([(label_a, table_a), (label_b, TableReadFails(table_b))],
-                          send=watching(day, seen))
+        outcome = day.run(flaky, send=watching(day, seen))
         self.assertEqual(outcome.requests, 3, "新的一天照常查读得到的那张表")
         self.assertIsNotNone(seen[0], "新的一天发第一次之前，前一天的结果已经写进去了")
         old = seen[0]["today"]
@@ -991,8 +1000,59 @@ class TestUnpublishedResult(unittest.TestCase):
         first, second = old["tables"]
         self.assertEqual((first["column"], first["counts"]["前20"]), (trial.COLUMN_OK, 1))
         self.assertEqual(second["column"], trial.UNREADABLE)
-        self.assertEqual([h["day"] for h in day.result()["history"]], ["2026-12-09", "2026-12-08"])
+        history = day.result()["history"]
+        self.assertEqual([h["day"] for h in history], ["2026-12-09", "2026-12-08"])
+        self.assertEqual(list(history[1]["tables"]), ["bascnA|tblA"], "读不到的那张表不记一行 0")
         self.assertFalse(day.state().data["unpublished"])
+
+    def test_a_past_day_waits_a_round_for_a_table_that_cannot_be_read_for_a_moment(self):
+        """补写前一天时有一张表一时读不到（飞书一时出错）：不发请求、先不写，下一轮读到了，
+        那张表前一天付了钱的页照样写进那一天，不留一行 0。"""
+        day = Day()
+        tables = [*one_table(), *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        day.clock.at = bj(9)
+        (label_a, table_a), (label_b, table_b) = tables
+        waited = day.run([(label_a, table_a), (label_b, TableReadFails(table_b))])
+        self.assertEqual((waited.status, waited.requests), ("ledger_error", 0))
+        self.assertEqual(len(day.sender.requests), 6)
+        self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+        day.clock.at += 300                                       # 读得到了
+        seen = []
+        outcome = day.run(tables, send=watching(day, seen))
+        self.assertEqual(outcome.requests, 6)
+        old = seen[0]["today"]
+        self.assertEqual(old["day"], "2026-12-08")
+        self.assertEqual([(t["column"], t["counts"]["帖子"]) for t in old["tables"]],
+                         [(trial.COLUMN_OK, 1), (trial.COLUMN_OK, 1)])
+        entry = day.result()["history"][1]
+        self.assertEqual((entry["day"], entry["tables"]["bascnA|tblB"]["21到40"]), ("2026-12-08", 1))
+
+    def test_a_republish_whose_ledger_save_fails_is_not_hidden_by_a_capped_month(self):
+        """补写成了、之后存账本没存上（不是被接手）：「结果还没写」照实留着，下一轮再补写一遍
+        （不花钱）、再存。不然「本月上限到了」的快路把它藏一整个月，下个月按那时候的表把那一天
+        重写一遍（这期间表里的词改过，那一天就成了另一份数）。当天补写、第二天补写都一样。"""
+        for later in (bj(10, 12, 5, month=11), bj(11, month=11)):
+            with self.subTest(later=later):
+                day = Day(at=bj(10, month=11), cap=round(PRICE * 2.5, 4))
+                posts = [record(105, WORD_A, 5, now=day.clock.at)]
+                day.run([(LABEL_A, biz(posts))],
+                        store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+                day.clock.at = later
+                store = LedgerWriteFailsAfterResult(logged_store(day.table, day.store_logs))
+                day.run([(LABEL_A, biz(posts))], store=store)
+                self.assertTrue(store.result_written)
+                self.assertTrue(day.mark()["unpublished"], "没存上就照实记着")
+                day.clock.at += 300                               # 飞书好了
+                self.assertEqual(day.run([(LABEL_A, biz(posts))]).status, "capped")
+                self.assertFalse(day.state().data["unpublished"])
+                edited = [record(105, WORD_B, 5, now=bj(10, month=11))]
+                day.clock.at = bj(1)
+                day.run([(LABEL_A, biz(edited))])
+                history = day.result()["history"]
+                self.assertEqual([h["day"] for h in history], ["2026-12-01", "2026-11-10"])
+                self.assertEqual(history[1]["tables"]["bascnA|tblA"]["前20"], 1, "11-10 没被重写")
+                self.assertEqual(len(day.sender.requests), 2)
 
     def test_a_past_days_result_whose_ledger_save_fails_never_covers_the_new_day(self):
         """补写了前一天，之后存账本没存上：账本还是前一天的、还记着「结果还没写」。新的一天要先
