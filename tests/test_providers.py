@@ -52,7 +52,7 @@ PINNED_COMMENT = {
         {"style_id": "red", "type": "user_top", "pos": "cmt_bottom", "text": "Pinned"},
         {"text": "Author", "pos": "post_name", "type": "is_author", "style_id": "red"},
     ],
-    "user": {"nickname": "思念食品", "userid": "u1"},
+    "user": {"nickname": "某品牌官号", "userid": "u1"},
 }
 
 PLAIN_COMMENT = {
@@ -128,7 +128,7 @@ class TestTikhubXhsComments(unittest.TestCase):
         self.assertEqual(snap.comment_count, 193)
         self.assertEqual(snap.top_level_comment_count, 154)
         self.assertIsNotNone(snap.pinned)
-        self.assertEqual(snap.pinned.author_name, "思念食品")
+        self.assertEqual(snap.pinned.author_name, "某品牌官号")
         self.assertTrue(snap.pinned.is_author)
         self.assertFalse(snap.comments[1].is_pinned)
 
@@ -188,10 +188,10 @@ class TestTikhubXhsDetail(unittest.TestCase):
         译成审核/受限标记而不是 GONE：runner 在评论接口有活证据时会把 detail
         的死讯当上游自相矛盾丢掉，而这里两个接口都没说错。"""
         res = self.parse(wrap({"code": 0, "success": True, "data": [{"note_list": [{
-            "id": "6a8538d6000000003300c037", "text": "Note is not available",
+            "id": "6a8538d60000000000000006", "text": "Note is not available",
             "image": "https://picasso-static.xiaohongshu.com/x.png",
             "countdown": 3, "model_type": "error",
-            "user_id": "6936454000000000320164b4",
+            "user_id": "693645400000000000000007",
         }]}]}))
         self.assertIsInstance(res, Ok)
         snap = analyze.Snapshot(platform="xhs", comment_count=1)

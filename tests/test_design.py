@@ -454,7 +454,7 @@ class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
                    "hits": [{"id": "c1", "content": "x", "keywords": ["踩雷"]}]}]
         start, end = d.window_for_date("2026-10-28")
         report = d.aggregate([{**events[0], "at": start + 1000}], start, end,
-                             "tbl1", "途鸽", as_of_ms=end)
+                             "tbl1", "TUGE", as_of_ms=end)
         self.assertNotIn("待人工复核填写", report["text"])
         self.assertIn("主要命中词", report["text"])
 

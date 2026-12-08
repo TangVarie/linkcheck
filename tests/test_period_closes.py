@@ -446,7 +446,7 @@ process.stdout.write(JSON.stringify({values: values, classes: classes}));
                latest=True, checked=62):
         # 后端给的形状：结算了的期 complete=True 而 window_is_current=False，两个不会同时为真。
         closes = {"start": before, "latest": latest}
-        return {"label": "途鸽", "display_mode": "snapshot", "scanned_posts": 0,
+        return {"label": "TUGE", "display_mode": "snapshot", "scanned_posts": 0,
                 "closes": closes,
                 "window": {"start_ms": 1, "end_ms": 2, "complete": complete,
                            "coverage_started_at_ms": None, "coverage_complete": False},

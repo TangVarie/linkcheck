@@ -31,9 +31,9 @@ from tests.test_failover import (KEYS, LANDING, expand_ok, sdx_ok_comments,
 
 UTC = timezone.utc
 NOW = datetime(2026, 10, 16, 12, 0, tzinfo=UTC)
-XHS_ID = "6a8538d6000000003300c037"                       # 2026-08-19 05:02:14 UTC
+XHS_ID = "6a8538d60000000000000006"                       # 2026-08-19 05:02:14 UTC
 XHS_LINK = "https://www.xiaohongshu.com/explore/" + XHS_ID
-DY_ID = "7683833454907837105"                             # 2026-09-10
+DY_ID = "7683833454756102145"                             # 2026-09-10
 SHORT_DY = "https://v.douyin.com/iRxYzAb/"
 
 
@@ -244,7 +244,7 @@ class TestSameNoteIsPaidOnce(SharingTest):
         self.assertEqual(report.outcomes[1].fields[f.comment_status], cs.not_displayed)
 
     def test_different_notes_are_not_shared(self):
-        other = "6a8538d7000000003300c037"
+        other = "6a8538d70000000000000003"
         report = self.run_rows([xhs("a"), xhs("b", note=other)])
         self.assertEqual(len(self.get_calls), 2)
         self.assertEqual(report.shared_rows, 0)
@@ -289,7 +289,7 @@ class TestRideAlong(SharingTest):
             f.last_updated: ms(NOW - timedelta(hours=checked_hours_ago))}}
 
     def test_a_not_yet_due_sibling_rides_along_at_the_end(self):
-        other = "6a8538d7000000003300c037"
+        other = "6a8538d70000000000000003"
         picked = runner.load_rows(self.table([
             self.record("sibling", checked_hours_ago=1),            # 同篇，没到期
             self.record("due", checked_hours_ago=9),                # 到期了
@@ -330,7 +330,7 @@ class TestRideAlong(SharingTest):
         rider = xhs("rider")
         rider.ride_along = True
         batch = [xhs("a", token="1"), xhs("b", token="2"), rider,
-                 xhs("c", note="6a8538d7000000003300c037")]
+                 xhs("c", note="6a8538d70000000000000003")]
         self.assertEqual([r.record_id for r in rows.paying_rows(batch, self.settings, NOW)],
                          ["a", "c"])
 
@@ -581,8 +581,8 @@ class TestResolvedId(unittest.TestCase):
 
 
 class TestResolvedXhsId(unittest.TestCase):
-    SHORT = "xhslink.cn/o/8BQXAJqCggS"
-    NOTE = "6ad8209b000000003300aac2"
+    SHORT = "xhslink.cn/o/ExAmPlE1"
+    NOTE = "6ad8209b0000000000000001"
 
     def test_a_known_note_id_turns_the_row_into_id_form(self):
         row = Row("r", self.SHORT,
@@ -638,7 +638,7 @@ class TestWasteReport(unittest.TestCase):
             xhs("dup1"), xhs("dup2", token="x"),
             Row("blind", "http://xhslink.com/a/AbC"),
             Row("inferred", XHS_LINK.replace("6a8538d6", "6a8538d5")),
-            Row("dead", "https://www.xiaohongshu.com/explore/6a8538d4000000003300c037",
+            Row("dead", "https://www.xiaohongshu.com/explore/6a8538d40000000000000002",
                 publish_time_ms=ms(NOW - timedelta(days=3)),
                 refresh_status=runner.STATUS_GONE, consecutive_failures=2),
         ]
@@ -939,7 +939,7 @@ class TestClaimsAreMadeBeforeDispatch(SharingTest):
             return real(row, settings, now)
 
         with mock.patch.object(runner, "plan_calls", side_effect=flaky):
-            report = self.run_rows([xhs("a"), xhs("boom", note="6a8538d7000000003300c037")])
+            report = self.run_rows([xhs("a"), xhs("boom", note="6a8538d70000000000000003")])
         self.assertEqual([o.status for o in report.outcomes],
                          [runner.STATUS_OK, runner.STATUS_FAILED])
 
@@ -1057,7 +1057,7 @@ class TestConcurrentResumeWaitsForFreshData(unittest.TestCase):
 
 class TestBlindRowsAreNotPatrolled(unittest.TestCase):
     """「发布时间」空着、链接里也解不出发布时刻的行：sweep 不查、不搭车，
-    排队刷新照常（Ziao 2026-10-16 拍板）。面板的「到期 / 预计花费」和 sweep
+    排队刷新照常（owner 2026-10-16 拍板）。面板的「到期 / 预计花费」和 sweep
     同一个口径，项目卡上「没填发布时间」数的就是它们。"""
 
     SHORT = "http://xhslink.com/a/AbC"

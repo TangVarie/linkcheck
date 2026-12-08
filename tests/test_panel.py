@@ -251,12 +251,12 @@ class TestConfigRefusesToStartUnsafe(unittest.TestCase):
         """建完表给谁开权限：逗号 / 分号分隔都认，两头空白去掉，空就是空元组。"""
         cfg = panel.PanelConfig.from_env({
             "PANEL_PASSWORD": GOOD_PASSWORD,
-            "FEISHU_TABLE_MANAGERS": "ziao@example.com, ou_abc；ou_def",
+            "FEISHU_TABLE_MANAGERS": "owner@example.com, ou_abc；ou_def",
             "FEISHU_TABLE_EDITOR_CHATS": " oc_1 ; oc_2 ",
-            "FEISHU_TABLE_OWNER": " ziao@example.com "})
-        self.assertEqual(cfg.table_managers, ("ziao@example.com", "ou_abc", "ou_def"))
+            "FEISHU_TABLE_OWNER": " owner@example.com "})
+        self.assertEqual(cfg.table_managers, ("owner@example.com", "ou_abc", "ou_def"))
         self.assertEqual(cfg.table_editor_chats, ("oc_1", "oc_2"))
-        self.assertEqual(cfg.table_owner, "ziao@example.com")
+        self.assertEqual(cfg.table_owner, "owner@example.com")
         bare = panel.PanelConfig.from_env({"PANEL_PASSWORD": GOOD_PASSWORD})
         self.assertEqual((bare.table_managers, bare.table_editor_chats, bare.table_owner),
                          ((), (), ""))
@@ -266,10 +266,10 @@ class TestConfigRefusesToStartUnsafe(unittest.TestCase):
         管理员的手机号不是密钥，但同样不该出现在这个共用口令的页面上。"""
         cfg = panel.PanelConfig.from_env({
             "PANEL_PASSWORD": GOOD_PASSWORD,
-            "FEISHU_TABLE_MANAGERS": "13800008888, ziao@example.com",
+            "FEISHU_TABLE_MANAGERS": "13800008888, manager@example.com",
             "FEISHU_TABLE_OWNER": "ou_boss_identifier"})
         self.assertIn("13800008888", cfg.secrets)
-        self.assertIn("ziao@example.com", cfg.secrets)
+        self.assertIn("manager@example.com", cfg.secrets)
         self.assertIn("ou_boss_identifier", cfg.secrets)
         scrubbed = railway.redact("给 13800008888 开可管理失败", cfg.secrets)
         self.assertNotIn("13800008888", scrubbed)
@@ -444,11 +444,11 @@ class TestCollect(unittest.TestCase):
         meta = healthy_meta(settings)
         meta["下次巡查时间"] = {"type": 20, "result_type": 5,
                               "formula": provision.next_check_formula(settings)}
-        overview = panel.collect([("途鸽", FakeTable(meta, []))], settings, {}, now=NOW,
+        overview = panel.collect([("TUGE", FakeTable(meta, []))], settings, {}, now=NOW,
                                  settings_for=lambda _t: tuned)
         self.assertTrue(any("「下次巡查时间」的公式和这张表现在的刷新频率对不上" in p
                             for p in overview.projects[0].health))
-        in_step = panel.collect([("途鸽", FakeTable(meta, []))], settings, {}, now=NOW)
+        in_step = panel.collect([("TUGE", FakeTable(meta, []))], settings, {}, now=NOW)
         self.assertFalse(any("刷新频率对不上" in p for p in in_step.projects[0].health),
                          "对得上就不报")
 
@@ -460,13 +460,13 @@ class TestCollect(unittest.TestCase):
         current = provision.next_check_formula(settings)
         meta["下次检查时间"] = {"type": 20, "result_type": 5, "formula": current}
         meta["下次巡查时间"] = {"type": 20, "result_type": 5, "formula": "[最近检查时间] + 3"}
-        overview = panel.collect([("途鸽", FakeTable(meta, []))], settings, {}, now=NOW)
+        overview = panel.collect([("TUGE", FakeTable(meta, []))], settings, {}, now=NOW)
         health = overview.projects[0].health
         self.assertTrue(any("机器只更新「下次检查时间」" in p for p in health))
         self.assertFalse(any("刷新频率对不上" in p for p in health),
                          "机器那一列本身是对的，不报频率问题")
         del meta["下次巡查时间"]
-        alone = panel.collect([("途鸽", FakeTable(meta, []))], settings, {}, now=NOW)
+        alone = panel.collect([("TUGE", FakeTable(meta, []))], settings, {}, now=NOW)
         self.assertFalse(any("机器只更新" in p for p in alone.projects[0].health),
                          "删掉另一列之后提示就消失")
 
@@ -786,7 +786,7 @@ class TestRendering(unittest.TestCase):
                                link_cell="http://xhslink.com/a/Zx9", reasons=["有负面"],
                                label=long, persona="K02",
                                post_url="https://www.xiaohongshu.com/explore/6aa7?xsec_token=t",
-                               post_key="xhs:6aa74952000000000a0256a2")
+                               post_key="xhs:6aa749520000000000000005")
         page = self._page(self._snap(todos=[todo]))
         work = page[page.index("id=s-work"):page.index("id=s-todo")]
         self.assertIn("id=filter", work)
@@ -794,7 +794,7 @@ class TestRendering(unittest.TestCase):
         self.assertNotIn("id=filter", page[page.index("class=top"):page.index("id=s-work")])
         row = page[page.index("data-rec='recX1'"):]
         row = row[:row.index(">")]
-        for key in (long, "K02", "xhslink.com/a/Zx9", "6aa74952000000000a0256a2", "recX1",
+        for key in (long, "K02", "xhslink.com/a/Zx9", "6aa749520000000000000005", "recX1",
                     "explore/6aa7"):
             self.assertIn(key, row, key)
 
@@ -1678,11 +1678,11 @@ class TestShareSettings(unittest.TestCase):
     def test_the_browser_never_learns_who_the_managers_are(self):
         """手机号 / 邮箱是个人信息，面板口令又是运营共用的。share_state 是原样
         送进浏览器的 JSON——里面只能有数量，不能有号码、邮箱、open_id。"""
-        projects, _ = self._projects(table_managers=("13800008888", "ziao@x.com"),
+        projects, _ = self._projects(table_managers=("13800008888", "manager@x.com"),
                                      table_owner="ou_boss")
         state = projects.share_state()
         dumped = json.dumps(state, ensure_ascii=False)
-        for secret in ("13800008888", "ziao@x.com", "ou_boss"):
+        for secret in ("13800008888", "manager@x.com", "ou_boss"):
             self.assertNotIn(secret, dumped, f"{secret} 被送到了浏览器")
         self.assertEqual(state["managers_count"], 2)
         self.assertTrue(state["owner_configured"])
@@ -1693,10 +1693,10 @@ class TestShareSettings(unittest.TestCase):
         """同一个人写了两遍时，面板说「已配 2 人」而实际只开一个——
         数数和真正开权限必须用同一份清单。"""
         projects, _ = self._projects(
-            table_managers=("13800008888", "13800008888", "ziao@x.com"))
+            table_managers=("13800008888", "13800008888", "manager@x.com"))
         self.assertEqual(projects.share_state()["managers_count"], 2)
         self.assertEqual(projects.share_plan().managers,
-                         ("13800008888", "ziao@x.com"))
+                         ("13800008888", "manager@x.com"))
 
     def test_managers_come_only_from_the_backend(self):
         """面板口令是运营共用的：面板上要是能加可管理的人，谁拿到口令谁就能给
@@ -1854,17 +1854,17 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
 
     def test_blue_word_excludes_are_saved_from_the_panel(self):
         self.actions.set_blue_word_excludes.return_value = {
-            "words": ["奥佳华", "sis"], "created_columns": []}
+            "words": ["竞品K", "rivalb"], "created_columns": []}
         status, body = self._call("/api/projects/excludes",
-                                  data=json.dumps({"record_id": "rec9", "text": "奥佳华、sis"}).encode(),
+                                  data=json.dumps({"record_id": "rec9", "text": "竞品K、rivalb"}).encode(),
                                   headers=self._login(), method="POST")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["words"], ["奥佳华", "sis"])
-        self.actions.set_blue_word_excludes.assert_called_with("rec9", "奥佳华、sis")
+        self.assertEqual(json.loads(body)["words"], ["竞品K", "rivalb"])
+        self.actions.set_blue_word_excludes.assert_called_with("rec9", "竞品K、rivalb")
 
     def test_blue_word_excludes_must_be_text(self):
         status, _ = self._call("/api/projects/excludes",
-                               data=json.dumps({"record_id": "rec9", "text": ["奥佳华"]}).encode(),
+                               data=json.dumps({"record_id": "rec9", "text": ["竞品K"]}).encode(),
                                headers=self._login(), method="POST")
         self.assertEqual(status, 400)
 
@@ -2063,10 +2063,10 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
 
         它是**幂等语义的种子**，不是 token 本身——原样透传给飞书就是这次的错。
         """
-        raw = ("add-https://piqijafyg8a.feishu.cn/base/S72ObviZAa7P0AsueX1cpsYRnN6"
-               "?table=tblXXXX-Hatherine 素人执行表单")
+        raw = ("add-https://example.feishu.cn/base/bascnEXAMPLE"
+               "?table=tblXXXX-HATHERINE 素人执行表单")
         token = self._token_of(json.dumps(
-            {"label": "Hatherine 素人执行表单", "target": "a:b",
+            {"label": "HATHERINE 素人执行表单", "target": "a:b",
              "client_token": raw}).encode())
         self.assertCanonicalUuid(token)
         self.assertNotEqual(token, raw)
@@ -3062,17 +3062,17 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
             at = end
 
     def _two_projects(self):
-        a = summary.ProjectSnapshot(label="途鸽", app_token="t", table_id="a", todos=[
-            self._todo("a0", "途鸽", reasons=("有负面",)),
-            self._todo("a1", "途鸽", archived=True),
-            self._todo("a2", "途鸽", archived=True, reasons=("有负面",))])
-        b = summary.ProjectSnapshot(label="西屋", app_token="t", table_id="b", todos=[
-            self._todo("b1", "西屋", archived=True, table_id="b")])
+        a = summary.ProjectSnapshot(label="TUGE", app_token="t", table_id="a", todos=[
+            self._todo("a0", "TUGE", reasons=("有负面",)),
+            self._todo("a1", "TUGE", archived=True),
+            self._todo("a2", "TUGE", archived=True, reasons=("有负面",))])
+        b = summary.ProjectSnapshot(label="XIWU", app_token="t", table_id="b", todos=[
+            self._todo("b1", "XIWU", archived=True, table_id="b")])
         return [a, b]
 
     def test_the_fold_lives_under_its_own_project_tab(self):
         page = self._page(self._two_projects())
-        tugo, xiwu = self._panel(page, "途鸽"), self._panel(page, "西屋")
+        tugo, xiwu = self._panel(page, "TUGE"), self._panel(page, "XIWU")
         self.assertIn("<details class=fold>", tugo)
         self.assertIn("还有 <b class=foldN>2</b> 行老帖也有异常（不再自动查）", tugo)
         self.assertIn("还有 <b class=foldN>1</b> 行老帖也有异常（不再自动查）", xiwu)
@@ -3083,7 +3083,7 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
 
     def test_the_fold_is_closed_by_default_but_says_what_is_inside(self):
         page = self._page(self._two_projects())
-        tugo = self._panel(page, "途鸽")
+        tugo = self._panel(page, "TUGE")
         self.assertNotIn("<details class=fold open", page, "默认收起")
         summary_line = tugo[tugo.index("<details class=fold>"):tugo.index("</summary>")]
         self.assertIn("风控中 1", summary_line, "条上就写着各是什么问题")
@@ -3095,20 +3095,20 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
 
     def test_a_project_with_only_old_problems_still_gets_a_tab(self):
         page = self._page(self._two_projects())
-        tab = re.search(r"data-project='西屋'[^>]*><span class=tab-name>西屋</span>"
+        tab = re.search(r"data-project='XIWU'[^>]*><span class=tab-name>XIWU</span>"
                         r"<span class=tab-count[^>]*><span class='cnt[^']*'>(\d+)</span> 行还没处理完"
                         r"<span class=more[^>]*>其中 (\d+) 行是老帖<span class=nw>（不再自动查）</span></span>", page)
         self.assertIsNotNone(tab, "只有老帖的项目也要有 tab，上面写着其中几行是老帖")
         self.assertEqual(tab.groups(), ("1", "1"),
                          "左边的数连老帖一起算：和进度条后面的待处理 + 正在处理对得上")
-        self.assertIn("class=tab-empty", self._panel(page, "西屋"))
+        self.assertIn("class=tab-empty", self._panel(page, "XIWU"))
         self.assertNotIn("没有需要处理的行", page)
 
     def test_fold_rows_can_be_picked_one_by_one_but_not_select_all(self):
         """2026-11-18 运营要的：刷新失败的老帖，在面板上直接勾、直接排队刷新。
         单独勾是人对这一行拿了主意；全选还是不带它们（排队刷新绕过归档线，花钱）。"""
         page = self._page(self._two_projects())
-        fold = self._panel(page, "途鸽")
+        fold = self._panel(page, "TUGE")
         fold = fold[fold.index("<details class=fold>"):]
         rows = dict(re.findall(r"<tr data-rec='(\w+)'.*?<input type=checkbox class='?([^ >']+(?: solo)?)", fold))
         self.assertEqual(rows, {"a1": "todoPick solo", "a2": "todoPick solo"})
@@ -3117,7 +3117,7 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertNotIn("data-key=", fold, "「新」标记只说主列表")
 
     def test_fold_checkbox_column_lines_up_with_its_header(self):
-        fold = self._panel(self._page(self._two_projects()), "途鸽")
+        fold = self._panel(self._page(self._two_projects()), "TUGE")
         fold = fold[fold.index("<details class=fold>"):]
         head = fold[fold.index("<thead>"):fold.index("</thead>")]
         first_row = fold[fold.index("<tbody>"):fold.index("</tr>", fold.index("<tbody>"))]
@@ -3143,12 +3143,12 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertIn(".todos tbody td:first-child{grid-column:1;grid-row:1", page)
 
     def test_recent_archived_and_adhoc_rows_join_the_main_list_but_not_select_all(self):
-        p = summary.ProjectSnapshot(label="途鸽", app_token="t", table_id="a", todos=[
-            self._todo("n", "途鸽"),
-            self._todo("old", "途鸽", archived=True, recent=True)],
-            adhoc_todos=[self._todo("ad", "途鸽", adhoc=True, reasons=("有负面",))])
+        p = summary.ProjectSnapshot(label="TUGE", app_token="t", table_id="a", todos=[
+            self._todo("n", "TUGE"),
+            self._todo("old", "TUGE", archived=True, recent=True)],
+            adhoc_todos=[self._todo("ad", "TUGE", adhoc=True, reasons=("有负面",))])
         page = self._page([p])
-        main = self._panel(page, "途鸽")
+        main = self._panel(page, "TUGE")
         self.assertNotIn("<details class=fold", main, "24 小时内查过的不进折叠区")
         rows = dict(re.findall(r"<tr data-rec='(\w+)'.*?<input type=checkbox class='?([^ >']+(?: solo)?)", main))
         self.assertEqual(rows, {"n": "todoPick", "old": "todoPick solo", "ad": "todoPick solo"})
@@ -3180,16 +3180,16 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
     def test_resolve_buttons_only_when_there_is_somewhere_to_store_them(self):
         self.assertNotIn("class='resolve'", self._page(self._two_projects()))
         page = self._page(self._two_projects(), resolvable=True)
-        tugo = self._panel(page, "途鸽")
+        tugo = self._panel(page, "TUGE")
         self.assertEqual(tugo.count("class='resolve'"), 3, "主列表和折叠区都有")
         self.assertIn("data-reasons='[&quot;有负面&quot;]'", tugo)
         self.assertIn(f"data-checked='{int(NOW.timestamp() * 1000)}'", tugo)
 
     def test_resolved_rows_are_listed_with_an_undo(self):
-        gone = summary.TodoRow(record_id="z", project="途鸽", record_url="https://x/z",
+        gone = summary.TodoRow(record_id="z", project="TUGE", record_url="https://x/z",
                                link_cell=self.LINK, label="帖子z", table_id="a",
                                reasons=["有负面"], resolved_at_ms=int(NOW.timestamp() * 1000))
-        page = self._page([summary.ProjectSnapshot(label="途鸽", app_token="t", table_id="a")],
+        page = self._page([summary.ProjectSnapshot(label="TUGE", app_token="t", table_id="a")],
                           resolvable=True, resolved=[gone])
         self.assertIn("没有需要处理的行", page)
         self.assertIn("1 行标了「已解决」", page)
@@ -3665,10 +3665,10 @@ class TestResolveRoute(unittest.TestCase):
         cls.projects.enabled = True
         cls.projects._store.return_value = cls.store
         cls.resolutions = panel.Resolutions(cls.projects, log=lambda *a: None)
-        todo = summary.TodoRow(record_id="rec1", project="途鸽", record_url="https://x/1",
+        todo = summary.TodoRow(record_id="rec1", project="TUGE", record_url="https://x/1",
                                link_cell="", label="那条笔记", app_token="bas", table_id="tblA",
                                reasons=["有负面"], checked_at_ms=cls.TS)
-        snap = summary.ProjectSnapshot(label="途鸽", app_token="bas", table_id="tblA",
+        snap = summary.ProjectSnapshot(label="TUGE", app_token="bas", table_id="tblA",
                                        todos=[todo])
         cache = panel.Cache(lambda: summary.Overview(projects=[snap]), ttl=999)
         cache.refresh()

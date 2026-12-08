@@ -87,7 +87,7 @@ SDX_SORTS = {"default": "default", "latest": "time_descending"}
 # ⚠️ 这不是「响应里有没有这个字段」。能力必须由通道**声明**，不能从响应里推断，
 # 因为推断只认得出「这家不说话」，认不出「这家说了假话」——而后者正是实测到的：
 #
-#   2026-09-21，同一条笔记、同一条 comment_id `6aa74952000000000a0256a3`：
+#   2026-09-21，同一条笔记、同一条 comment_id `6aa749520000000000000004`：
 #     TikHub       show_tags_v2: [{"type": "user_top", "text": "Pinned"}]   ← 置顶
 #     SocialDataX  "is_pinned": false                                        ← 说没置顶
 #   整页 10 条，SocialDataX 的 is_pinned 全是 false。字段在、值是错的。
@@ -101,8 +101,8 @@ SDX_SORTS = {"default": "default", "latest": "time_descending"}
 # 这一轮分不出对错。同一家已经在另一个字段上给过错值，在拿到反证之前按不可信
 # 算——代价只是负面判定多一句「自家回复没被排除」的提醒，比静默误报便宜得多。
 # blue_words：评论正文里的蓝词标记 `#词[搜索高亮]#` 还在不在。同一次实测
-# （2026-09-21）里，同一条评论 TikHub 给 `#sportsix[搜索高亮]#`、SocialDataX
-# 给光秃秃的 `sportsix` —— 它把上游的富文本标记归一化掉了。
+# （2026-09-21）里，同一条评论 TikHub 给 `#SPX[搜索高亮]#`、SocialDataX
+# 给光秃秃的 `SPX` —— 它把上游的富文本标记归一化掉了。
 # 这一维也进判定：通道声明不报时那一轮整个不扫蓝词（analyze.Snapshot.
 # blue_words_reported）——不然爆贴/大爆那一次复扫会被记成「扫过了、没有新词」，
 # 从此不再扫。面板也拿它说清「降到备胎之后到底丢了什么」，不在那边再硬编一份清单。
@@ -629,7 +629,7 @@ def _xhs_comment_items(comments: list[Any], *, with_replies: bool = True) -> lis
     with_replies：一级评论下面**跟着露出来**的那几条楼中楼（原始的 `sub_comments`，
     App 里不用点「展开」就看得到的 1–3 条）也收进来，放在 `replies` 里，形状和
     一级评论一样。这一页本来就带着它们，不多花一分钱；以前全丢了，负面藏在别人
-    评论下面的回复里时（途鸽，2026-11）一条都查不到。`reply_count` 是上游报的这条
+    评论下面的回复里时（TUGE，2026-11）一条都查不到。`reply_count` 是上游报的这条
     下面一共几条回复，比露出来的多 = 还有折叠的（要不要展开见 runner）。
     回复下面不再有楼中楼，只收一层。
     """

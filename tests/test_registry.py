@@ -163,7 +163,7 @@ class TestWrites(unittest.TestCase):
         """新加的表体检多半还没过。默认启用的话，一张缺「最近检查时间」列的表
         会在下一轮 sweep 全表判到期。"""
         table = FakeTable([])
-        registry.add(table, label="途鸽三期", target="bascnA:tbl1",
+        registry.add(table, label="TUGE_phase3", target="bascnA:tbl1",
                      client_token="uuid-1")
         fields = table.created[0][0][0]["fields"]
         self.assertIs(fields[registry.COL_ENABLED], False)
@@ -215,13 +215,13 @@ class TestBlueWordExcludes(unittest.TestCase):
     COL = registry.COL_BLUE_WORD_EXCLUDES
 
     def test_parse_splits_like_the_reader_and_dedupes(self):
-        self.assertEqual(registry.parse_blue_word_excludes("奥佳华，maurten、 sis\n奥佳华；"),
-                         ["奥佳华", "maurten", "sis"])
+        self.assertEqual(registry.parse_blue_word_excludes("竞品K，rivala、 rivalb\n竞品K；"),
+                         ["竞品K", "rivala", "rivalb"])
         self.assertEqual(registry.parse_blue_word_excludes("  "), [])
 
     def test_parse_refuses_what_would_not_take_effect_or_looks_pasted(self):
         with self.assertRaisesRegex(ValueError, "不到 2 个字.*S"):
-            registry.parse_blue_word_excludes("奥佳华、S")
+            registry.parse_blue_word_excludes("竞品K、S")
         with self.assertRaisesRegex(ValueError, "超过"):
             registry.parse_blue_word_excludes("长" * (registry.MAX_EXCLUDE_WORD_CHARS + 1))
         with self.assertRaisesRegex(ValueError, "最多"):
@@ -230,16 +230,16 @@ class TestBlueWordExcludes(unittest.TestCase):
 
     def test_saved_words_read_back_exactly(self):
         table = ColumnMakingTable([], columns=FULL + (self.COL,))
-        made = registry.set_blue_word_excludes(table, "rec1", ["奥佳华", "sis"])
+        made = registry.set_blue_word_excludes(table, "rec1", ["竞品K", "rivalb"])
         self.assertEqual(made, [])
-        self.assertEqual(table.updated, [{"record_id": "rec1", "fields": {self.COL: "奥佳华、sis"}}])
+        self.assertEqual(table.updated, [{"record_id": "rec1", "fields": {self.COL: "竞品K、rivalb"}}])
         written = table.updated[0]["fields"][self.COL]
         entry = registry.read(FakeTable([row(**{self.COL: written})], columns=FULL + (self.COL,)))[0]
-        self.assertEqual(entry.blue_word_excludes, ["奥佳华", "sis"], "存进去什么，下一轮读出来就是什么")
+        self.assertEqual(entry.blue_word_excludes, ["竞品K", "rivalb"], "存进去什么，下一轮读出来就是什么")
 
     def test_an_old_registry_gets_the_column_made_but_clearing_makes_nothing(self):
         table = ColumnMakingTable([])
-        self.assertEqual(registry.set_blue_word_excludes(table, "rec1", ["奥佳华"]), [self.COL])
+        self.assertEqual(registry.set_blue_word_excludes(table, "rec1", ["竞品K"]), [self.COL])
         self.assertEqual(table.made, [{"field_name": self.COL, "type": 1}])
         empty = ColumnMakingTable([])
         self.assertEqual(registry.set_blue_word_excludes(empty, "rec1", []), [])
@@ -255,7 +255,7 @@ class TestBlueWordExcludes(unittest.TestCase):
         meta[self.COL] = {"type": 4, "ui_type": "MultiSelect", "options": []}
         table = ColumnMakingTable([], meta=meta)
         with self.assertRaisesRegex(registry.RegistryError, "不是文本列"):
-            registry.set_blue_word_excludes(table, "rec1", ["奥佳华"])
+            registry.set_blue_word_excludes(table, "rec1", ["竞品K"])
         self.assertEqual(table.updated, [])
 
 

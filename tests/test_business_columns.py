@@ -3,8 +3,8 @@
 2026-12-01 负责人定：表要求统一，新建能建齐的，补齐也要补得齐。盯四件事：
 
 * 业务列（素人编号、文案、随贴评论……）缺了体检要说、补齐要建，定义只有一份；
-* 「标准」是线上在跑的表都有的那几列，不是西屋模板的全部；线上两套叫法
-  （文案 / 笔记内容……）都算有——第一版照西屋模板报，把途鸽、sportsix、百健士
+* 「标准」是线上在跑的表都有的那几列，不是XIWU模板的全部；线上两套叫法
+  （文案 / 笔记内容……）都算有——第一版照XIWU模板报，把TUGE、SPX、BJS
   这些一直正常跑的表全报成了缺列；
 * 缺「文案」、表里有「正文」这种，**不直接建**（照建就成了两列），交回去问人：
   改名、另建、先不动；没人选就一个字不碰；
@@ -94,8 +94,8 @@ class TestBusinessColumnsAreStandard(unittest.TestCase):
         self.assertIn("父记录", [c.name for c in schema.TEMPLATE_ONLY_COLUMNS])
 
     def test_the_other_naming_family_counts_as_present(self):
-        """线上两套叫法并存（truth-vault 映射，2026-12-01）：安深、百健士、Hatherine、
-        sportsix、途鸽用「笔记内容」「笔记配图」「随贴评论配图」。不缺、不建、不问改名
+        """线上两套叫法并存（truth-vault 映射，2026-12-01）：ANSHEN、BJS、HATHERINE、
+        SPX、TUGE用「笔记内容」「笔记配图」「随贴评论配图」。不缺、不建、不问改名
         ——改了名 truth-vault 的夜里同步就对不上了。"""
         meta = full_meta(self.settings, drop=("文案", "内容配图", "评论配图"))
         for name in ("笔记内容", "笔记配图", "随贴评论配图"):
@@ -106,7 +106,7 @@ class TestBusinessColumnsAreStandard(unittest.TestCase):
         self.assertEqual(plan.similar, {})
 
     def test_the_tables_that_were_flagged_by_mistake_are_clean(self):
-        """途鸽第一期、sportsix、百健士-成人款：第一版把它们报成缺八列。照 truth-vault
+        """TUGE_phase1、SPX、BJS-成人款：第一版把它们报成缺八列。照 truth-vault
         映射里它们的业务列搭一张表，体检一条都不该报。"""
         meta = full_meta(self.settings)
         for column in schema.BUSINESS_COLUMNS:

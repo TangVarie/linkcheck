@@ -80,13 +80,13 @@ class TestProbeUsesTheSameRoutingAsProduction(unittest.TestCase):
              "reply_comment": [{"text": "谢谢", "label_text": "作者", "text_extra": [],
                                 "user": {"nickname": "作者本人", "sec_uid": "MS4w",
                                          "avatar_thumb": {"url_list": ["https://x/b.heic"]}}}]},
-            {"text": "买了 协春堂", "text_extra": [{"hashtag_name": "协春堂", "type": 1}],
+            {"text": "买了 示例品牌", "text_extra": [{"hashtag_name": "示例品牌", "type": 1}],
              "digg_count": 0, "user": {"nickname": "乙", "sec_uid": "MS4w"}},
             {"text": "@丙 看", "digg_count": 0, "user": {"nickname": "丁"},
              "text_extra": [{"start": 0, "end": 2, "user_id": "9", "type": 0,
                              "hashtag_name": "", "hashtag_id": ""}]},
         ], "total": 2, "cursor": 20, "has_more": 0, "extra": {"now": 0, "fatal_item_ids": []},
-            "comment_search_words": [{"word": "协春堂", "cid": "1"}]}})
+            "comment_search_words": [{"word": "示例品牌", "cid": "1"}]}})
         comments = transport.Response(200, "application/json", body, "r1")
         detail = transport.Response(200, "application/json", json.dumps({
             "code": 200, "data": {"aweme_detail": {"statistics": {"digg_count": 1,
@@ -97,7 +97,7 @@ class TestProbeUsesTheSameRoutingAsProduction(unittest.TestCase):
                                       Settings(), raw=True)
         self.assertIn("共 3 条", output)
         self.assertIn("#3 ", output)                       # 后面的条目也打了
-        self.assertIn('"hashtag_name": "协春堂"', output)   # 有值的富文本结构保留
+        self.assertIn('"hashtag_name": "示例品牌"', output)   # 有值的富文本结构保留
         self.assertNotIn("avatar_thumb", output)           # 头像杂项去掉
         self.assertNotIn("sec_uid", output)
         self.assertNotIn('"label_type"', output)           # -1 这种占位去掉
@@ -113,7 +113,7 @@ class TestProbeUsesTheSameRoutingAsProduction(unittest.TestCase):
         # 每条评论上，就只可能在这里。
         self.assertIn("页级字段", output)
         self.assertIn('"comments": "（3 条评论，见上）"', output)
-        self.assertIn('"comment_search_words": [{"word": "协春堂"', output)
+        self.assertIn('"comment_search_words": [{"word": "示例品牌"', output)
         self.assertIn('"total": 2', output)
         self.assertNotIn('"has_more"', output)              # 0 这种占位去掉
         self.assertNotIn('"extra"', output)                 # 全空的子对象整个去掉

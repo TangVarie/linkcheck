@@ -4,7 +4,7 @@
     python3 tools/purge_blue_word_excludes.py                       # 只看，不改
     python3 tools/purge_blue_word_excludes.py --table SPX           # 只看这几张
     python3 tools/purge_blue_word_excludes.py --table SPX --apply   # 真删
-    python3 tools/purge_blue_word_excludes.py --table SPX --exclude 康比特,迈胜,maurten,sis
+    python3 tools/purge_blue_word_excludes.py --table SPX --exclude 竞品J,竞品H,rivala,rivalb
 
 **默认只读**：逐表逐行列出「要删哪些词、因为哪个排除词、删完剩什么」，一个字
 都不写。把这份清单给运营确认过，再加 `--apply` 跑一次才真删。不发任何付费请求。
@@ -12,7 +12,7 @@
 排除词默认取登记表里这张表的「蓝词排除词」那一格；`--exclude` 临时指定一份
 （逗号分隔），只能和 `--table` 一起用——一份竞品名单套到所有表上多半是填错了。
 匹配规则和机器回填时一样（analyze.excluded_by）：带中文的按子串，纯英文按整词
-（以字母结尾的词后面紧跟型号数字也算：maurten 排得掉 Maurten320），
+（以字母结尾的词后面紧跟型号数字也算：rivala 排得掉 Rivala320），
 都不分大小写，不到 2 个字的词不生效。
 
 为什么机器自己不删、要单独跑这个：机器回填蓝词只加不减，格子里的词分不清是

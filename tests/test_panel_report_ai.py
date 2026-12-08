@@ -78,7 +78,7 @@ class TestReportAIRoute(unittest.TestCase):
         """AI 归纳的是正文那 N 篇仍有负面的帖子，**含已处理的**——所以拿原样那份，
         不再先套「已解决」把处理完的帖子拿掉（那正是「正文 7 篇、AI 只讲 1 篇」的来源）。"""
         overview = summary.Overview(projects=[summary.ProjectSnapshot(
-            label="途鸽", app_token="app", table_id="tbl1")])
+            label="TUGE", app_token="app", table_id="tbl1")])
         drafts = FakeDrafts()
         status, _ = handler(drafts=drafts, overview=overview,
                             body={"date": "2026-10-28", "table_id": "tbl1"})._report_ai_action()

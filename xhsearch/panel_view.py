@@ -2641,9 +2641,9 @@ _SCRIPT = r"""
       "<div style='margin:0 0 4px'><b>蓝词排除词</b></div>" +
       "<div class=muted style='font-size:12px;max-width:560px;margin-bottom:8px'>" +
       "竞品名等不往「蓝词字段」里记的词，扫到也不记、不叫截图。逗号或顿号分隔，每个至少 2 个字。" +
-      "中文按包含算（「奥佳华」也排掉「奥佳华7598vpro」），英文按整个单词、不分大小写" +
-      "（「sis」排掉「sis黑胶」，不排「analysis」）。已经记进「蓝词字段」的词不会自动删，要清理找技术。" +
-      "</div><textarea data-excl rows=2 style='max-width:560px' placeholder='比如：奥佳华、maurten'>" +
+      "中文按包含算（「竞品K」也排掉「竞品K某型号」），英文按整个单词、不分大小写" +
+      "（「rival」排掉「rival黑胶」，不排「arrival」）。已经记进「蓝词字段」的词不会自动删，要清理找技术。" +
+      "</div><textarea data-excl rows=2 style='max-width:560px' placeholder='比如：竞品K、rivala'>" +
       esc(words) + "</textarea>" +
       "<div style='margin-top:8px'><button type=button data-excl-save>保存排除词</button></div>" +
       "<div class='out exclOut'></div></div>";
@@ -4365,14 +4365,14 @@ def _projects_section(config) -> str:
   <div class=addbox-t>加一张表</div>
   <div class=row>
     <label class=sr-only for=addLabel>项目名</label>
-    <input type=text id=addLabel placeholder='项目名，比如 途鸽三期'>
+    <input type=text id=addLabel placeholder='项目名，比如 TUGE_phase3'>
     <label class=sr-only for=addTarget>飞书表格链接</label>
     <input type=text id=addTarget placeholder='粘表格链接（/base/ 或 /wiki/ 都行）'>
     <button type=button id=btnCheck>体检一下</button>
   </div>
   <div class=muted>体检不花钱。也可以 <button type=button id=btnCreate>直接新建一张</button>
     —— 连类型带选项一次建齐，一次飞书都不用点。按标准业务表建：素人编号、文案、
-    配图、截图、蓝词、笔记状态……照西屋表的结构和顺序，六十多列。表要统一，
+    配图、截图、蓝词、笔记状态……照XIWU表的结构和顺序，六十多列。表要统一，
     接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>

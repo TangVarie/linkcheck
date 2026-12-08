@@ -415,7 +415,7 @@ class TestCreatedTableLink(unittest.TestCase):
         """base 级链接点进去是飞书自动建的那张默认表——
         运营可能直接在里面填数据，而注册表监控的是另一张。"""
         made = provision.create_monitored_table(
-            self.FakeWorkspace(), Settings(), "途鸽三期")
+            self.FakeWorkspace(), Settings(), "TUGE_phase3")
         self.assertEqual(made["table_id"], "tblNEW")
         self.assertIn("table=tblNEW", made["url"])
         self.assertTrue(made["note"])

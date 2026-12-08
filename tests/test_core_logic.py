@@ -194,8 +194,8 @@ class TestBlueWords(unittest.TestCase):
     """蓝词：小红书评论正文里 `#词[搜索高亮]#` 的原始标记（TikHub 透传）。
 
     2026-09 实测能稳定看到：
-        1. [1赞] MOMO: #快充小片是什么[搜索高亮]#
-        3. [2赞] 点兵点将能咋办: 是我理解的这个 #快充小片[搜索高亮]# 吗，笑死
+        1. [1赞] 路人甲: #OKMAN是什么[搜索高亮]#
+        3. [2赞] 某账号: 是我理解的这个 #OKMAN[搜索高亮]# 吗，笑死
     """
 
     def _snap(self, *contents, platform="xhs"):
@@ -205,14 +205,14 @@ class TestBlueWords(unittest.TestCase):
         return analyze.read_comment_page(platform, {"items": items, "comment_count": len(items)})
 
     def test_extracts_highlighted_words_in_order(self):
-        snap = self._snap("#快充小片是什么[搜索高亮]#",
+        snap = self._snap("#OKMAN是什么[搜索高亮]#",
                           "比起这个还是关注你老公吧",
-                          "是我理解的这个 #快充小片[搜索高亮]# 吗，笑死")
-        self.assertEqual(analyze.highlighted_words(snap), ["快充小片是什么", "快充小片"])
+                          "是我理解的这个 #OKMAN[搜索高亮]# 吗，笑死")
+        self.assertEqual(analyze.highlighted_words(snap), ["OKMAN是什么", "OKMAN"])
 
     def test_same_word_twice_is_listed_once(self):
-        snap = self._snap("#GT33[搜索高亮]# 好用", "买了 #gt33[搜索高亮]#", "# GT33 [搜索高亮]#")
-        self.assertEqual(analyze.highlighted_words(snap), ["GT33"])
+        snap = self._snap("#型号A[搜索高亮]# 好用", "买了 #型号a[搜索高亮]#", "# 型号A [搜索高亮]#")
+        self.assertEqual(analyze.highlighted_words(snap), ["型号A"])
 
     def test_topic_tags_are_not_blue_words(self):
         """话题也是蓝色链接，但那是发评论的人自己打的，不是平台判定的搜索词。"""
@@ -220,21 +220,21 @@ class TestBlueWords(unittest.TestCase):
         self.assertEqual(analyze.highlighted_words(snap), [])
 
     def test_two_words_in_one_comment(self):
-        snap = self._snap("#西屋按摩椅[搜索高亮]# 和 #GT33白色款[搜索高亮]# 都不错")
-        self.assertEqual(analyze.highlighted_words(snap), ["西屋按摩椅", "GT33白色款"])
+        snap = self._snap("#XIWU按摩椅[搜索高亮]# 和 #型号A白色款[搜索高亮]# 都不错")
+        self.assertEqual(analyze.highlighted_words(snap), ["XIWU按摩椅", "型号A白色款"])
 
     def test_new_words_ignore_case_and_spacing(self):
-        """表里人工填的「gt33」和评论里高亮的「GT33」是同一个词，不该再提醒。"""
-        self.assertEqual(analyze.new_blue_words(["GT33", "西屋按摩椅"], ["gt33", "西屋GT33"]),
-                         ["西屋按摩椅"])
-        self.assertEqual(analyze.new_blue_words(["西屋按摩椅"], []), ["西屋按摩椅"])
-        self.assertEqual(analyze.new_blue_words([], ["gt33"]), [])
+        """表里人工填的「型号a」和评论里高亮的「型号A」是同一个词，不该再提醒。"""
+        self.assertEqual(analyze.new_blue_words(["型号A", "XIWU按摩椅"], ["型号a", "XIWU型号A"]),
+                         ["XIWU按摩椅"])
+        self.assertEqual(analyze.new_blue_words(["XIWU按摩椅"], []), ["XIWU按摩椅"])
+        self.assertEqual(analyze.new_blue_words([], ["型号a"]), [])
 
     def test_decide_carries_the_words_only_when_the_page_was_seen(self):
         settings = Settings()
-        snap = self._snap("#快充小片[搜索高亮]#")
+        snap = self._snap("#OKMAN[搜索高亮]#")
         verdict = analyze.decide(snap, settings, previous_comment_count=None, age_hours=30)
-        self.assertEqual(verdict.blue_words, ["快充小片"])
+        self.assertEqual(verdict.blue_words, ["OKMAN"])
         # 空壳轮：一条评论都没看到、评论数也没拿到 → 不下任何结论
         empty = analyze.read_comment_page("xhs", {"items": [], "comment_count": None})
         verdict = analyze.decide(empty, settings, previous_comment_count=None, age_hours=30)
@@ -242,20 +242,20 @@ class TestBlueWords(unittest.TestCase):
 
     def test_digest_keeps_the_raw_marker_so_operators_can_see_it(self):
         """快照里保留原始标记：运营正是靠它一眼看出哪个词变蓝了。"""
-        snap = self._snap("是我理解的这个 #快充小片[搜索高亮]# 吗")
-        self.assertIn("#快充小片[搜索高亮]#", analyze.format_digest(snap, Settings().digest))
+        snap = self._snap("是我理解的这个 #OKMAN[搜索高亮]# 吗")
+        self.assertIn("#OKMAN[搜索高亮]#", analyze.format_digest(snap, Settings().digest))
 
     def test_each_word_remembers_the_first_comment_it_appeared_in(self):
-        snap = self._snap("#GT33[搜索高亮]# 好用", "又是 #gt33[搜索高亮]#",
-                          "换行的\n#西屋\n按摩椅[搜索高亮]#")
+        snap = self._snap("#型号A[搜索高亮]# 好用", "又是 #型号a[搜索高亮]#",
+                          "换行的\n#XIWU\n按摩椅[搜索高亮]#")
         found = analyze.highlighted(snap)
-        self.assertEqual([s.word for s in found], ["GT33", "西屋 按摩椅"])
-        self.assertEqual(found[0].comment.content, "#GT33[搜索高亮]# 好用")
-        self.assertEqual(found[1].text, "换行的 #西屋 按摩椅[搜索高亮]#")   # 空白收成一个空格
+        self.assertEqual([s.word for s in found], ["型号A", "XIWU 按摩椅"])
+        self.assertEqual(found[0].comment.content, "#型号A[搜索高亮]# 好用")
+        self.assertEqual(found[1].text, "换行的 #XIWU 按摩椅[搜索高亮]#")   # 空白收成一个空格
 
     def test_a_channel_that_strips_the_markers_is_not_read_as_no_blue_words(self):
         """SocialDataX 把标记抹平了：那一轮蓝词判定不做（不是「没有蓝词」）。"""
-        items = [{"content": "#快充小片[搜索高亮]#", "is_pinned": False}]
+        items = [{"content": "#OKMAN[搜索高亮]#", "is_pinned": False}]
         snap = analyze.read_comment_page("xhs", {
             "items": items, "comment_count": 1,
             "_capabilities": {"pinned": False, "author": False, "blue_words": False}})
@@ -272,7 +272,7 @@ class TestBlueWordScanPlan(unittest.TestCase):
     def setUp(self):
         self.settings = Settings()
 
-    def plan(self, *, words=("GT33",), log="", read=None, landed=None):
+    def plan(self, *, words=("型号A",), log="", read=None, landed=None):
         return analyze.plan_blue_word_scan(self.settings, known_words=list(words),
                                            log_text=log, read_tier=read, landed_tier=landed)
 
@@ -292,11 +292,11 @@ class TestBlueWordScanPlan(unittest.TestCase):
 
     def test_captured_and_still_below_hot_stops(self):
         self.assertIsNone(self.plan(read="评估中", landed="评估中"))
-        self.assertIsNone(self.plan(log="2026-08-20 10:00 【观察中】GT33 ← …",
+        self.assertIsNone(self.plan(log="2026-08-20 10:00 【观察中】型号A ← …",
                                     read="观察中", landed="评估中"))
 
     def test_each_milestone_is_scanned_once(self):
-        log = "2026-08-20 10:00 【评估中】GT33 ← …"
+        log = "2026-08-20 10:00 【评估中】型号A ← …"
         self.assertTrue(self.plan(log=log, read="评估中", landed="爆贴").rescan)
         log += "\n2026-08-21 10:00 【爆贴】复扫：没有新蓝词，评论里也没看到蓝词"
         self.assertIsNone(self.plan(log=log, read="爆贴", landed="爆贴"))
@@ -306,7 +306,7 @@ class TestBlueWordScanPlan(unittest.TestCase):
 
     def test_the_ledger_wins_over_the_tier_in_the_table(self):
         """「流量状态」已经升到爆贴、账上还没有爆贴那一次（那一轮没扫成）→ 补扫。"""
-        log = "2026-08-20 10:00 【评估中】GT33 ← …"
+        log = "2026-08-20 10:00 【评估中】型号A ← …"
         self.assertTrue(self.plan(log=log, read="爆贴", landed="爆贴").rescan)
 
     def test_without_a_ledger_the_tier_in_the_table_is_the_ledger(self):
@@ -316,12 +316,12 @@ class TestBlueWordScanPlan(unittest.TestCase):
         self.assertTrue(self.plan(read=None, landed="大爆").rescan)
 
     def test_only_line_heads_count_as_the_ledger(self):
-        log = "2026-08-20 10:00 【评估中】GT33 ← 路人: 必须 【大爆】"
+        log = "2026-08-20 10:00 【评估中】型号A ← 路人: 必须 【大爆】"
         self.assertEqual(analyze.scanned_tier_rank(log, self.settings),
                          self.settings.tags.rank("评估中"))
         self.assertIsNone(analyze.scanned_tier_rank("", self.settings))
         # 不认识的档位按最低算：最坏多扫一次，不会少扫
-        self.assertEqual(analyze.scanned_tier_rank("2026-08-20 10:00 【未定档】GT33 ← …",
+        self.assertEqual(analyze.scanned_tier_rank("2026-08-20 10:00 【未定档】型号A ← …",
                                                    self.settings), -1)
 
 
@@ -333,17 +333,17 @@ class TestBlueWordSourceLine(unittest.TestCase):
 
     def test_line_shape(self):
         line = analyze.blue_word_source_line(
-            self._sighting("是我理解的这个 #快充小片[搜索高亮]# 吗"),
+            self._sighting("是我理解的这个 #OKMAN[搜索高亮]# 吗"),
             when="2026-10-22 14:05", stage="评估中", fmt=Settings().digest)
-        self.assertEqual(line, "2026-10-22 14:05 【评估中】快充小片 ← 路人: "
-                               "是我理解的这个 #快充小片[搜索高亮]# 吗")
+        self.assertEqual(line, "2026-10-22 14:05 【评估中】OKMAN ← 路人: "
+                               "是我理解的这个 #OKMAN[搜索高亮]# 吗")
 
     def test_long_comment_is_cut_around_the_marker(self):
-        content = "前" * 150 + "#西屋911GT[搜索高亮]#" + "后" * 150
+        content = "前" * 150 + "#XIWU型号B[搜索高亮]#" + "后" * 150
         line = analyze.blue_word_source_line(
             self._sighting(content), when="2026-10-22 14:05", stage="爆贴",
             fmt=Settings().digest)
-        self.assertIn("#西屋911GT[搜索高亮]#", line)
+        self.assertIn("#XIWU型号B[搜索高亮]#", line)
         self.assertIn("← 路人: …", line)
         self.assertTrue(line.endswith("…"))
         self.assertLess(len(line), 140)
@@ -352,7 +352,7 @@ class TestBlueWordSourceLine(unittest.TestCase):
         fmt = Settings().digest
         fmt.show_author_name = False
         line = analyze.blue_word_source_line(
-            self._sighting("#GT33[搜索高亮]#", author="张三"), when="2026-10-22 14:05",
+            self._sighting("#型号A[搜索高亮]#", author="张三"), when="2026-10-22 14:05",
             stage="爆贴", fmt=fmt)
         self.assertNotIn("张三", line)
 
@@ -392,14 +392,14 @@ class TestSeedKeywordMatch(unittest.TestCase):
                  for t in texts]
         return analyze.read_comment_page("xhs", {"items": items, "comment_count": len(items)})
 
-    KEYWORDS = ["西地那非口溶膜", "艾时达口溶膜", "cGMP因子"]
+    KEYWORDS = ["西地那非口溶膜", "OKMAN口溶膜", "cGMP因子"]
 
     def test_any_keyword_in_any_comment_hits(self):
-        snap = self._snap(["路过", "朋友推荐了艾时达口溶膜，用着还行", "求链接"])
+        snap = self._snap(["路过", "朋友推荐了OKMAN口溶膜，用着还行", "求链接"])
         hit = analyze.match_seed_keywords(snap, self.KEYWORDS)
         self.assertIsNotNone(hit)
-        self.assertEqual(hit.keyword, "艾时达口溶膜")
-        self.assertIn("艾时达口溶膜", hit.comment)
+        self.assertEqual(hit.keyword, "OKMAN口溶膜")
+        self.assertIn("OKMAN口溶膜", hit.comment)
 
     def test_case_insensitive(self):
         """实际表里「cGMP因子」和「cgmp因子」混着写，必须都能命中。"""
@@ -407,7 +407,7 @@ class TestSeedKeywordMatch(unittest.TestCase):
         self.assertIsNotNone(analyze.match_seed_keywords(snap, ["cgmp因子"]))
 
     def test_keyword_order_decides_which_hit_is_reported(self):
-        snap = self._snap(["西地那非口溶膜和艾时达口溶膜都见过"])
+        snap = self._snap(["西地那非口溶膜和OKMAN口溶膜都见过"])
         hit = analyze.match_seed_keywords(snap, self.KEYWORDS)
         self.assertEqual(hit.keyword, "西地那非口溶膜")
 
@@ -1077,11 +1077,11 @@ class TestCommentStatusColumn(unittest.TestCase):
         return analyze.comment_status_value(v, self.settings)
 
     def test_hit_means_displayed(self):
-        snap = self._snap(("路过", "艾时达口溶膜真不错"))
-        self.assertEqual(self.value(snap, ["艾时达口溶膜"]), self.cs.displayed)
+        snap = self._snap(("路过", "OKMAN口溶膜真不错"))
+        self.assertEqual(self.value(snap, ["OKMAN口溶膜"]), self.cs.displayed)
 
     def test_miss_means_not_displayed(self):
-        self.assertEqual(self.value(self._snap(("路过",)), ["艾时达口溶膜"]),
+        self.assertEqual(self.value(self._snap(("路过",)), ["OKMAN口溶膜"]),
                          self.cs.not_displayed)
 
     def test_no_keywords_returns_none(self):
@@ -1097,13 +1097,13 @@ class TestCommentStatusColumn(unittest.TestCase):
         """评论页空壳（没有评论、评论数也没拿到）：拿上游缺数当「没有显示」
         的证据会诱导运营去无谓补评论——这一轮必须不碰这一列。"""
         snap = analyze.read_comment_page("douyin", {"items": [], "comment_count": None})
-        self.assertIsNone(self.value(snap, ["艾时达口溶膜"]))
+        self.assertIsNone(self.value(snap, ["OKMAN口溶膜"]))
 
     def test_zero_comments_is_evidence_of_not_displayed(self):
         """评论数确认为 0 的空页不是空壳——第一页真的什么都没有，
         「没有显示」是可靠结论。"""
         snap = analyze.read_comment_page("xhs", {"items": [], "comment_count": 0})
-        self.assertEqual(self.value(snap, ["艾时达口溶膜"]), self.cs.not_displayed)
+        self.assertEqual(self.value(snap, ["OKMAN口溶膜"]), self.cs.not_displayed)
 
 
 class TestPinStatusColumn(unittest.TestCase):
@@ -1514,7 +1514,7 @@ class TestRefreshTiering(unittest.TestCase):
         self.assertTrue(row.is_due(self.settings, self.now))
 
     def test_unknown_publish_time_is_not_patrolled(self):
-        """发布时间空着、链接里也解不出：不巡查（Ziao 2026-10-16 拍板）。"""
+        """发布时间空着、链接里也解不出：不巡查（owner 2026-10-16 拍板）。"""
         self.assertFalse(rows.Row(record_id="r", link_cell="x").is_due(self.settings, self.now))
 
 
@@ -1645,7 +1645,7 @@ class TestUnknownAgeIsNotPatrolled(unittest.TestCase):
     这个口径改过两次：最早是「每一轮都重刷」（is_due 在看「最近检查时间」
     之前就 return True，一条小红书一天 ¥20）；后来兜底成最快一档——有了上界，
     但这种行永远跨不过归档线，按 8 小时一直刷、没有尽头。现在干脆不查，
-    补上发布时间才开始（Ziao 2026-10-16 拍板）。面板项目卡会数出来。
+    补上发布时间才开始（owner 2026-10-16 拍板）。面板项目卡会数出来。
     """
 
     def setUp(self):
@@ -2409,33 +2409,33 @@ class TestBlueWordExcludes(unittest.TestCase):
     """蓝词排除词（竞品名）：中文按子串、英文按整词，都不分大小写，至少 2 个字。"""
 
     def test_chinese_terms_match_as_substrings(self):
-        self.assertEqual(analyze.excluded_by("奥佳华7598vpro", ["奥佳华"]), "奥佳华")
-        self.assertEqual(analyze.excluded_by("荣康按摩椅", ["荣康"]), "荣康")
-        self.assertIsNone(analyze.excluded_by("西屋911GT", ["奥佳华"]))
+        self.assertEqual(analyze.excluded_by("竞品K某型号", ["竞品K"]), "竞品K")
+        self.assertEqual(analyze.excluded_by("竞品L按摩椅", ["竞品L"]), "竞品L")
+        self.assertIsNone(analyze.excluded_by("XIWU型号B", ["竞品K"]))
 
     def test_english_terms_match_whole_words_ignoring_case(self):
-        self.assertEqual(analyze.excluded_by("sis黑胶", ["sis"]), "sis")
-        self.assertEqual(analyze.excluded_by("SiS 能量胶", ["sis"]), "sis")
-        self.assertEqual(analyze.excluded_by("maurten 320", ["MAURTEN"]), "MAURTEN")
-        self.assertIsNone(analyze.excluded_by("analysis", ["sis"]))
-        self.assertIsNone(analyze.excluded_by("careplus", ["are"]))
-        self.assertIsNone(analyze.excluded_by("OliveYoung", ["live"]))
+        self.assertEqual(analyze.excluded_by("rival黑胶", ["rival"]), "rival")
+        self.assertEqual(analyze.excluded_by("Rival 能量胶", ["rival"]), "rival")
+        self.assertEqual(analyze.excluded_by("rivala 320", ["RIVALA"]), "RIVALA")
+        self.assertIsNone(analyze.excluded_by("arrival", ["rival"]))
+        self.assertIsNone(analyze.excluded_by("skincare", ["are"]))
+        self.assertIsNone(analyze.excluded_by("delivery", ["live"]))
 
     def test_a_model_number_right_after_the_name_is_still_excluded(self):
-        """2026-10-26 运营定：「Maurten320」「sis2」也排掉。"""
-        self.assertEqual(analyze.excluded_by("Maurten320", ["maurten"]), "maurten")
-        self.assertEqual(analyze.excluded_by("sis2", ["sis"]), "sis")
-        self.assertEqual(analyze.excluded_by("UCAN能量粉", ["ucan"]), "ucan")
-        # 前面挨着字母照旧不算：analysis 不是 sis，basis2 也不是。
-        self.assertIsNone(analyze.excluded_by("basis2", ["sis"]))
+        """2026-10-26 运营定：「Rivala320」「rival2」也排掉。"""
+        self.assertEqual(analyze.excluded_by("Rivala320", ["rivala"]), "rivala")
+        self.assertEqual(analyze.excluded_by("rival2", ["rival"]), "rival")
+        self.assertEqual(analyze.excluded_by("RIVALI能量粉", ["rivali"]), "rivali")
+        # 前面挨着字母照旧不算：arrival 不是 rival，arrival2 也不是。
+        self.assertIsNone(analyze.excluded_by("arrival2", ["rival"]))
         # 型号后面再接数字就是另一个型号了，不排。
         self.assertIsNone(analyze.excluded_by("C3000", ["C300"]))
         self.assertEqual(analyze.excluded_by("C300按摩椅", ["C300"]), "C300")
-        # 后面接字母仍然不算（sister 不是 sis）。
-        self.assertIsNone(analyze.excluded_by("sister", ["sis"]))
+        # 后面接字母仍然不算（rivalry 不是 rival）。
+        self.assertIsNone(analyze.excluded_by("rivalry", ["rival"]))
 
     def test_mixed_terms_match_as_substrings_ignoring_case(self):
-        self.assertEqual(analyze.excluded_by("西屋911gt按摩椅", ["西屋911GT"]), "西屋911GT")
+        self.assertEqual(analyze.excluded_by("XIWU型号b按摩椅", ["XIWU型号B"]), "XIWU型号B")
 
     def test_terms_shorter_than_two_characters_do_nothing(self):
         self.assertIsNone(analyze.excluded_by("S码", ["S"]))
@@ -2443,30 +2443,30 @@ class TestBlueWordExcludes(unittest.TestCase):
 
     def test_registry_reads_the_list_and_reports_short_terms(self):
         from xhsearch import registry
-        entry = registry.Entry(label="SPX", blue_word_excludes=["康比特", "迈胜", "S", "maurten"])
+        entry = registry.Entry(label="SPX", blue_word_excludes=["竞品J", "竞品H", "S", "rivala"])
         kept, problems = registry.read_blue_word_excludes(entry)
-        self.assertEqual(kept, ["康比特", "迈胜", "maurten"])
+        self.assertEqual(kept, ["竞品J", "竞品H", "rivala"])
         self.assertEqual(len(problems), 1)
         self.assertIn("S", problems[0])
         logged = []
         settings = registry.apply_overrides(Settings(), entry, log=logged.append)
-        self.assertEqual(settings.blue_word_excludes, ("康比特", "迈胜", "maurten"))
+        self.assertEqual(settings.blue_word_excludes, ("竞品J", "竞品H", "rivala"))
         self.assertTrue(any("不到 2 个字" in line for line in logged))
         self.assertEqual(Settings().blue_word_excludes, (), "不能串到全局那一份上")
 
     def test_registry_splits_a_comma_separated_cell(self):
         from xhsearch import feishu
-        self.assertEqual(feishu.read_keywords("康比特,迈胜，maurten、sis"),
-                         ["康比特", "迈胜", "maurten", "sis"])
+        self.assertEqual(feishu.read_keywords("竞品J,竞品H，rivala、rivalb"),
+                         ["竞品J", "竞品H", "rivala", "rivalb"])
 
     def test_decide_drops_excluded_words_before_anything_else(self):
         settings = Settings()
-        settings.blue_word_excludes = ("康比特",)
-        items = [{"content": c} for c in ("#康比特[搜索高亮]# 也不错", "#SPX[搜索高亮]# 好用")]
+        settings.blue_word_excludes = ("竞品J",)
+        items = [{"content": c} for c in ("#竞品J[搜索高亮]# 也不错", "#SPX[搜索高亮]# 好用")]
         snap = analyze.read_comment_page("xhs", {"items": items, "comment_count": 2})
         verdict = analyze.decide(snap, settings, previous_comment_count=None, age_hours=30)
         self.assertEqual(verdict.blue_words, ["SPX"])
-        self.assertEqual(verdict.blue_words_excluded, ["康比特"])
+        self.assertEqual(verdict.blue_words_excluded, ["竞品J"])
 
 
 class TestDueSlack(unittest.TestCase):

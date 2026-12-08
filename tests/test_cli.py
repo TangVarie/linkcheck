@@ -830,11 +830,11 @@ class TestMistypedWarning(unittest.TestCase):
     def test_it_names_the_column_the_actual_type_and_the_wanted_type(self):
         meta = {self.f.traffic_status: {"type": 3, "ui_type": "", "options": []}}
         text = cli._mistyped_warning({self.f.traffic_status}, meta,
-                                     self.settings, "西屋第一期")
+                                     self.settings, "XIWU_phase1")
         self.assertIn(self.f.traffic_status, text)
         self.assertIn("单选", text)      # 现在建成了什么
         self.assertIn("多选", text)      # 应该是什么
-        self.assertIn("doctor --table 西屋第一期", text)
+        self.assertIn("doctor --table XIWU_phase1", text)
 
     def test_it_survives_a_column_missing_from_the_meta(self):
         text = cli._mistyped_warning({self.f.traffic_status}, None, self.settings)

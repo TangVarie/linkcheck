@@ -104,7 +104,7 @@ class PanelConfig:
     port: int = 8080
     cache_seconds: float = 60.0
     # 最后一个请求之后多久没人来，后台就停止整表拉取（见 Cache）。0 = 永不停。
-    # 默认 0（Ziao 2026-10-16 拍板）：停过之后每次打开都要先等一趟整表取数，
+    # 默认 0（owner 2026-10-16 拍板）：停过之后每次打开都要先等一趟整表取数，
     # 进来看一眼就得干等；后台一直刷只花飞书的免费读额度，不花钱。
     idle_minutes: float = 0.0
     show_digest: bool = False

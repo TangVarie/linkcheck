@@ -1,4 +1,4 @@
-"""楼中楼（2026-11-05）：负面藏在别人评论下面的回复里（途鸽）。
+"""楼中楼（2026-11-05）：负面藏在别人评论下面的回复里（TUGE）。
 
 * 跟着评论页露出来的那几条回复（原始 `sub_comments`）每张表都查，不花钱；
 * 开了「楼中楼展开条数」的表，回复比露出来的多的评论再各取一页回复（TikHub）。
@@ -19,7 +19,7 @@ from xhsearch.rows import Row
 
 NOW = datetime(2026, 11, 5, 8, tzinfo=timezone.utc)
 NOW_MS = int(NOW.timestamp() * 1000)
-POST_ID = "6aa74952000000000a0256a3"
+POST_ID = "6aa749520000000000000004"
 LINK = "https://www.xiaohongshu.com/explore/" + POST_ID
 
 
@@ -55,7 +55,7 @@ class TestInlineReplies(unittest.TestCase):
     def page(self):
         return tikhub_page([
             raw_comment("c1", "随便艾特王嫂", count=1, subs=[
-                raw_comment("r1", "途鸽....和我知道的有出入")]),
+                raw_comment("r1", "TUGE....和我知道的有出入")]),
             raw_comment("c2", "好用", count="5", more=True, subs=[
                 raw_comment("r2", "有出入？不会的，正品", author=True)]),
         ])
@@ -85,7 +85,7 @@ class TestInlineReplies(unittest.TestCase):
         self.assertIn("其中 1 条在楼中楼回复里", "；".join(verdict.notes))
         # 日报那边按标记段拆，命中词和正文都还拆得出来
         self.assertEqual(summary.negative_digest_comments(line, Settings()),
-                         [("途鸽....和我知道的有出入", "有出入")])
+                         [("TUGE....和我知道的有出入", "有出入")])
 
     def test_replies_do_not_count_for_seed_keywords_or_pins(self):
         snap = analyze.read_comment_page("xhs", tikhub_page([
@@ -104,7 +104,7 @@ class TestInlineReplies(unittest.TestCase):
 
     def test_reply_excerpt_cannot_break_the_digest_marks(self):
         self.assertEqual(analyze.reply_excerpt("[笑哭R]「好」 用  的]"), "好 用 的")
-        self.assertEqual(analyze.reply_excerpt("#sis[搜索高亮]# 好用"), "sis 好用")
+        self.assertEqual(analyze.reply_excerpt("#rivalb[搜索高亮]# 好用"), "rivalb 好用")
         self.assertEqual(analyze.reply_excerpt("一二三四五六七八九十十一"), "一二三四五六七八九…")
 
 
@@ -223,7 +223,7 @@ class TestPlanAndCost(unittest.TestCase):
         self.assertEqual(replies[0].max_calls, 3)
         self.assertEqual(replies[0].requests, 3)
         self.assertFalse(any(c.reply_pages for c in rows.plan_calls(xhs_row(), Settings(), NOW)))
-        douyin = Row("rec2", "https://www.douyin.com/video/7448118827402972455",
+        douyin = Row("rec2", "https://www.douyin.com/video/7448118824848588801",
                      publish_time_ms=NOW_MS - 86_400_000)
         self.assertEqual([c.purpose for c in rows.plan_calls(douyin, self.on, NOW)],
                          ["comments", "replies", "detail"], "抖音一样排上")
@@ -338,7 +338,7 @@ class TestParameter(unittest.TestCase):
     def test_registry_column_sets_the_cap_for_that_table_only(self):
         base = Settings()
         per_table = registry.apply_overrides(base, registry.Entry(
-            record_id="recP", label="途鸽", thresholds={registry.COL_REPLY_PAGES: 3}))
+            record_id="recP", label="TUGE", thresholds={registry.COL_REPLY_PAGES: 3}))
         self.assertEqual(per_table.reply_pages_per_post, 3)
         self.assertEqual(base.reply_pages_per_post, 0)
         self.assertTrue(negatives.accumulates(per_table), "每轮展开的不一定是同几条，要攒")
@@ -375,7 +375,7 @@ class TestLedger(unittest.TestCase):
         self.assertIn("这一轮没再看到", text)
 
 
-DOUYIN_ID = "7448118827402972455"
+DOUYIN_ID = "7448118824848588801"
 
 
 def douyin_raw(cid, text, *, uid="u" , sec="s", replies=None, total=None):

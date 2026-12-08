@@ -42,7 +42,7 @@ def status(when, state, record="rec1", post="xhs:abc", **extra):
     return event
 
 
-C1 = ("c1", "邦乐健 比这个好用多了", "邦乐健", at(1, 8))
+C1 = ("c1", "竞品N 比这个好用多了", "竞品N", at(1, 8))
 C2 = ("c2", "用了过敏，智商税", "过敏", None)
 
 
@@ -76,15 +76,15 @@ class TestSla(unittest.TestCase):
 class TestCompetitors(unittest.TestCase):
 
     def test_chinese_ignores_spaces_and_punctuation(self):
-        self.assertEqual(ex.competitors_in("邦 乐健，荣康都试过", [], ["邦乐健", "荣康", "东方神"]),
-                         ["邦乐健", "荣康"])
+        self.assertEqual(ex.competitors_in("竞品 N，竞品L都试过", [], ["竞品N", "竞品L", "竞品M"]),
+                         ["竞品N", "竞品L"])
 
     def test_english_is_whole_word(self):
-        self.assertEqual(ex.competitors_in("analysis 一下", [], ["sis"]), [])
-        self.assertEqual(ex.competitors_in("SiS 能量胶更好", [], ["sis"]), ["sis"])
+        self.assertEqual(ex.competitors_in("arrival 一下", [], ["rival"]), [])
+        self.assertEqual(ex.competitors_in("Rival 能量胶更好", [], ["rival"]), ["rival"])
 
     def test_keyword_counts_when_text_was_cut(self):
-        self.assertEqual(ex.competitors_in("用这个不如用", ["东方神"], ["东方神"]), ["东方神"])
+        self.assertEqual(ex.competitors_in("用这个不如用", ["竞品M"], ["竞品M"]), ["竞品M"])
 
 
 class TestCollectComments(unittest.TestCase):
@@ -139,13 +139,13 @@ class TestCollectComments(unittest.TestCase):
     def test_ledger_fills_earlier_discovery_and_per_comment_handling(self):
         events = [scan(at(1, 10), hits=[C1])]
         ledger = {"rec1": {"p": "xhs:abc", "i": [
-            {"k": "id:c1", "t": at(1, 9), "w": "邦乐健", "c": "邦乐健 比这个", "d": at(1, 20)},
-            {"k": "id:c9", "t": at(1, 9, 30), "w": "荣康", "c": "荣康更便宜"}]}}
+            {"k": "id:c1", "t": at(1, 9), "w": "竞品N", "c": "竞品N 比这个", "d": at(1, 20)},
+            {"k": "id:c9", "t": at(1, 9, 30), "w": "竞品L", "c": "竞品L更便宜"}]}}
         c1, c9 = ex.collect_comments(events, ledger_rows=ledger, accumulating=True)
         self.assertEqual(c1["first_seen_ms"], at(1, 9))
         self.assertEqual((c1["handled_ms"], c1["handled_source"]), (at(1, 20), ex.SOURCE_LEDGER))
         self.assertTrue(c9["from_ledger_only"])
-        self.assertEqual((c9["comment_id"], c9["content"]), ("c9", "荣康更便宜"))
+        self.assertEqual((c9["comment_id"], c9["content"]), ("c9", "竞品L更便宜"))
 
 
 class FakeJournal:
@@ -194,9 +194,9 @@ class TestRunWritesSpreadsheets(unittest.TestCase):
     def test_end_to_end(self):
         events = [{"type": "coverage", "at": at(1, 0), "table_id": "tbl1"},
                   scan(at(1, 10), hits=[C1, C2]), status(at(1, 15), "resolved"),
-                  scan(at(3, 10), hits=[("c3", "荣康便宜", "荣康", None)])]
+                  scan(at(3, 10), hits=[("c3", "竞品L便宜", "竞品L", None)])]
         code, files, printed = self._run([("项目A", FakeTable("tbl1"))], events,
-                                         competitors=["邦乐健", "荣康", "东方神"])
+                                         competitors=["竞品N", "竞品L", "竞品M"])
         self.assertEqual(code, 0)
         detail = files["评论明细.csv"]
         self.assertEqual([r["评论ID"] for r in detail], ["c1", "c2", "c3"])
@@ -207,13 +207,13 @@ class TestRunWritesSpreadsheets(unittest.TestCase):
         self.assertEqual(detail[0]["24小时内标已处理"], "是")
         self.assertEqual(detail[2]["24小时内标已处理"], "未标已处理（已过 50 小时）")
         by_name = {r["竞品"]: r for r in files["按竞品汇总.csv"]}
-        self.assertEqual(by_name["邦乐健"]["评论条数"], "1")
-        self.assertEqual(by_name["荣康"]["还没标已处理"], "1")
+        self.assertEqual(by_name["竞品N"]["评论条数"], "1")
+        self.assertEqual(by_name["竞品L"]["还没标已处理"], "1")
         self.assertEqual(by_name[ex.NO_COMPETITOR]["评论条数"], "1")
-        self.assertNotIn("东方神", by_name, "一条都没有的竞品不出空行")
+        self.assertNotIn("竞品M", by_name, "一条都没有的竞品不出空行")
         [post] = files["帖子汇总.csv"]
         self.assertEqual(post["全部24小时内标已处理"], "有还没标已处理的")
-        self.assertIn("按竞品：邦乐健 1 条，荣康 1 条，东方神 0 条", printed)
+        self.assertIn("按竞品：竞品N 1 条，竞品L 1 条，竞品M 0 条", printed)
 
     def test_window_filters_on_discovery(self):
         events = [scan(at(1, 10), hits=[C1]), scan(at(3, 10), hits=[C2])]
@@ -224,7 +224,7 @@ class TestRunWritesSpreadsheets(unittest.TestCase):
                          "11-01 首次扫到的那条，11-02 之后再扫到也不算进这一段")
 
     def test_scans_from_before_the_window_stay_out_of_the_export(self):
-        """走真的 Journal。留痕清理滞后，100 天以外的旧扫描还没删；这篇帖子那时候转交过、
+        """走真的 Journal。留痕清理滞后，保留期以外的旧扫描还没删；这篇帖子那时候转交过、
         验收过，窗口里又点了一次「已处理」——read_window 为了给日报判那次验收结清没有，
         会把那一期的扫描也读回来。窗口外的旧评论不进导出，也不把还在的那条评论的发现
         时间拉回到窗口之前。"""
