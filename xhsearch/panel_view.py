@@ -893,6 +893,15 @@ ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);li
   color:var(--t2)}
 ul.strat-others li{margin:4px 0}
 ul.strat-others b{color:var(--t1)}
+/* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行，「下一步」（每行一样，表头上面
+ * 加粗写着）折成两行。笔记本上框比表窄时，要横滑才看全的只剩「下一步」。 */
+.strat-new th{white-space:normal}
+.strat-new td.which{min-width:0}
+.strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}
+.strat-new td.c-next{min-width:8.5em}
+.strat-fixed{margin:12px 0 0;max-width:60em;font-size:var(--sm);color:var(--t3)}
+.strat-fixed+.strat-fixed{margin-top:4px}
+.strat-fixed b{color:var(--t1)}
 /* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
 @media (max-width:700px){
   .tablewrap.strat-wrap{overflow-x:visible}
@@ -936,7 +945,8 @@ ul.strat-others b{color:var(--t1)}
   .strat-pin td.c-next{order:80}
   .strat-pin td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单②：「项目 · 素人编号 · 撰稿人 …… 打开」/「第 N 天 · 评论 87（09:40）上次 60 · 增量 +27 · 起量 … ·
-   * 评估中 · 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「起量、离线不到 20 条 → 策略定：…」。 */
+   * 档位 评估中 · 离爆贴线 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「为什么在这 起量、离线不到 20 条 →
+   * 策略定：…」。 */
   .strat-new tbody tr::before,.strat-new tbody tr::after{content:"";flex-basis:100%;height:0}
   .strat-new tbody tr::before{order:35}
   .strat-new tbody tr::after{order:65}
@@ -951,12 +961,14 @@ ul.strat-others b{color:var(--t1)}
   .strat-new td.c-surge,.strat-new td.c-tier,.strat-new td.c-line,.strat-new td.c-shown,
   .strat-new td.c-neg,.strat-new td.c-exp{order:60}
   .strat-new td.c-surge::before{content:"· 起量 ";color:var(--t3)}
-  .strat-new td.c-tier::before,.strat-new td.c-line::before{content:"· ";color:var(--t3)}
+  .strat-new td.c-tier::before{content:"· 档位 ";color:var(--t3)}
+  .strat-new td.c-line::before{content:"· 离爆贴线 ";color:var(--t3)}
   .strat-new td.c-tier .chip{margin:0}
   .strat-new td.c-shown::before{content:"· 评论显示 ";color:var(--t3)}
   .strat-new td.c-neg::before{content:"· 负面 ";color:var(--t3)}
   .strat-new td.c-exp::before{content:"· 曝光 ";color:var(--t3)}
   .strat-new td.c-why{order:70}
+  .strat-new td.c-why::before{content:"为什么在这 ";color:var(--t3)}
   .strat-new td.c-next{order:80}
   .strat-new td.c-next::before{content:"→ ";color:var(--t3)}
 }
@@ -5422,7 +5434,8 @@ def _new_count(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float,
 
 
 def _new_status(value: str, missing: bool, bad: str) -> str:
-    """评论显示了没有 / 负面：缺列待核实，空着「没判」（没填关键词机器不判），bad 那个值红字，别的原样。"""
+    """评论显示了没有 / 负面：缺列待核实，空着「没判」（没填关键词、或还没看到过评论页，机器不判），
+    bad 那个值红字，别的原样。"""
     if missing:
         return _UNKNOWN
     if not value:
@@ -5439,6 +5452,13 @@ def _new_exposure(r: "strategy_mod.NewRow", settings: Settings) -> str:
     return _muted("截图没读出" if r.screenshot else "没截图")
 
 
+def _new_lacking(r: "strategy_mod.NewRow", settings: Settings) -> str:
+    """「为什么在这」要用、这一行的表里没有的列（起量时间 / 评论状态），写成「「起量时间」「评论状态」」；
+    都有 = 空串。缺了的那样判不出，不能当成「没有」。"""
+    f = settings.fields
+    return "".join(f"「{c}」" for c in (f.surge_time, f.comment_status) if c in r.missing)
+
+
 def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, settings: Settings,
              writer_column: bool) -> str:
     f = settings.fields
@@ -5453,7 +5473,7 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
         writer = ""
     post = _post_cell(r.post_url)
     if r.platform == strategy_mod.DOUYIN:
-        post += "<span class=strat-also>抖音</span>"
+        post += " <span class=chip>抖音</span>"
     day = _day_cell(r.age_span(now_ms), r.publish_inferred, r.kept, r.archived)
     if f.surge_time in r.missing:
         surge = _UNKNOWN
@@ -5472,16 +5492,21 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
                         settings.comment_status.not_displayed)
     negative = _new_status(r.negative_status, f.negative_status in r.missing,
                            settings.negative_status.found)
-    why = "、".join(f"<span class=chip>{_e(x)}</span>" for x in r.reasons) or _muted("—")
+    why = "、".join(f"<span class=chip>{_e(x)}</span>" for x in r.reasons)
+    if not why:
+        lacking = _new_lacking(r, settings)
+        why = (f"<span class=muted title='这张表缺{_e(lacking)}，判不全'>待核实</span>" if lacking
+               else _muted("—"))
     return (f"<tr>{_record_cell(r)}"
             f"<td class='num c-persona'>{_e(r.persona) or _muted('—')}</td>{writer}"
-            f"<td class=c-post>{post}</td><td class='nowrap c-day'>{day}</td>"
+            f"<td class=c-post>{post}</td><td class=c-why>{why}</td>"
+            f"<td class='nowrap c-day'>{day}</td>"
             f"<td class='nowrap c-count'>{_new_count(r, now_ms, offset_hours, settings)}</td>"
             f"<td class='nowrap c-surge'>{surge}</td><td class=c-tier>{tier}</td>"
             f"<td class='nowrap c-line'>{line}</td><td class='nowrap c-shown'>{shown}</td>"
             f"<td class='nowrap c-neg'>{negative}</td><td class='nowrap c-exp'>"
-            f"{_new_exposure(r, settings)}</td><td class=c-why>{why}</td>"
-            f"<td class='nowrap c-next'><b>{_e(strategy_mod.NEXT_NEW)}</b></td></tr>")
+            f"{_new_exposure(r, settings)}</td>"
+            f"<td class=c-next><b>{_e(strategy_mod.NEXT_NEW)}</b></td></tr>")
 
 
 def _new_notes(settings: Settings) -> str:
@@ -5489,9 +5514,11 @@ def _new_notes(settings: Settings) -> str:
     f = settings.fields
     hours = strategy_mod.NEW_POST_HOURS
     notes = [
-        f"新帖怎么算：表里填了发布时间的按它；没填的按链接 ID 的时刻（帖子最早可能的发布时刻）算，只收"
-        f"确定不满 {hours} 小时的，发布第几天写成「约第 0～2 天」这样的范围。发布时间没填、链接里也解不出"
-        "时刻的不在这里（机器也不查它们）。",
+        f"新帖怎么算：表里填了发布时间的按它。只填了日期的（格子里是当天 0 点），链接 ID 的时刻落在那一天里，"
+        f"就按 ID 的时刻判满没满 {hours} 小时（那是帖子最早可能的发布时刻，这样收进来的一定不满）；链接里解不出"
+        "时刻的只能从当天 0 点算，上午看时，大前天发的这种帖不在这里。发布第几天照旧按表里的日期数，所以也会有"
+        f"「第 3 天」。没填发布时间的按链接 ID 的时刻算，只收确定不满 {hours} 小时的，发布第几天写成"
+        "「约第 0～2 天」这样的范围；链接里也解不出时刻的不在这里（机器也不查它们）。",
         f"评论数旁边括号里是那个数量到的时刻（「{_e(f.count_observed_at)}」）；那一格空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」（查失败的轮次也推进检查时刻，评论数还是上一次的）。上次评论数是再前"
         "一次量到的数，增量是两个相减，里面都有我们铺的评论。红字「该查没查」和上面名单一个意思。",
@@ -5501,7 +5528,8 @@ def _new_notes(settings: Settings) -> str:
         f"和机器打「{_e(tags.hot)}」是同一条线；已经是{_e(tags.hot)}、{_e(tags.super_hot)}，或评论数已经到线的"
         "写「已过线」。档位是「流量状态」里最高的那一档。",
         f"评论显示了没有、负面是机器按第一页评论判的（「{_e(f.comment_status)}」「{_e(f.negative_status)}」"
-        "两列）。这一行没填关键词机器就不判，写「没判」；手填的值照原样写。「为什么在这」里的"
+        "两列）。这一行没填关键词，或机器还没看到过它的评论页，就不判，写「没判」；手填的值照原样写。"
+        "「为什么在这」里的"
         f"「{strategy_mod.REASON_HIDDEN}」只认机器写的「{_e(settings.comment_status.not_displayed)}」。",
         "曝光是运营传截图、AI 读出来的，和表里「曝光量」那一列同一个拆法；截图是哪一刻截的没记，"
         "当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
@@ -5519,10 +5547,15 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     hours = strategy_mod.NEW_POST_HOURS
     reasons = (strategy_mod.REASON_SURGE, strategy_mod.REASON_NEAR, strategy_mod.REASON_HIDDEN)
     tally = "、".join(f"{x} {sum(x in r.reasons for r in rows)} 篇" for x in reasons)
+    f = settings.fields
+    lacking = sum(1 for r in rows if _new_lacking(r, settings))
+    if lacking:
+        tally += (f"；{lacking} 篇的表缺「{_e(f.surge_time)}」或「{_e(f.comment_status)}」那一列，"
+                  "判不全（一样都没判出来的写「待核实」）")
     head = (f"<h2 id=s-new>近 {hours} 小时的新帖（投流、加评论用） <span class=n>{len(rows)}</span></h2>"
-            f"<p class=sub><b>下一步由策略定：投流 / 加评论 / 不动。</b>勾了「{_e(settings.fields.monitoring)}」、"
-            f"发布不满 {hours} 小时的帖子，小红书和抖音都在（抖音的在「打开」下面写着），按评论数从高到低排，"
-            f"不设行数上限。「为什么在这」：{tally}；写「—」的只是新帖，这三样都没有。</p>")
+            f"<p class=sub><b>下一步由策略定：投流 / 加评论 / 不动。</b>勾了「{_e(f.monitoring)}」、"
+            f"发布不满 {hours} 小时的帖子，小红书和抖音都在（抖音的标着「抖音」），按评论数从高到低排，"
+            f"不设行数上限。「为什么在这」：{tally}；写「—」的三样都没见到，只是新帖。</p>")
     failed = [p.label for p in (*board.projects, *board.others) if p.error]
     gaps = (f"{len(failed)} 个项目这一趟没读全，它们的新帖不在这里："
             f"{'、'.join(_e(n) for n in failed)}" if failed else "")
@@ -5532,14 +5565,14 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
                 else f"<div class=empty>{_icon('inbox')}近 {hours} 小时没有新帖。</div>")
         return head + body
     writer = "<th>撰稿人</th>" if board.writer_column else ""
-    table_head = (f"<tr><th>项目</th><th>素人编号</th>{writer}<th>帖子（打开）</th><th>发布第几天</th>"
-                  "<th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th><th>档位</th>"
-                  "<th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th>"
-                  "<th>为什么在这</th><th>下一步</th></tr>")
+    table_head = (f"<tr><th>项目</th><th>素人编号</th>{writer}<th>帖子（打开）</th><th>为什么在这</th>"
+                  "<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
+                  "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th>"
+                  "<th>下一步</th></tr>")
     body = "".join(_new_row(r, now_ms, offset_hours, settings, board.writer_column) for r in rows)
     flag = f"<p class=strat-flag>{gaps}。</p>" if gaps else ""
-    fixed = ("<p class=sub><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
-             "<p class=sub>要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上"
+    fixed = ("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
+             "<p class=strat-fixed>要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上"
              f"「{_e(settings.fields.queued)}」，一般 5～10 分钟内查完，每行约 "
              "<span class=num>¥0.07</span> 起。</p>")
     return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-new'>"
@@ -5578,6 +5611,9 @@ def _strat_answer(board: "strategy_mod.Board") -> str:
     archived = (f"；已归档的另有 {len(board.archived)} 条，在名单下面收着"
                 if board.archived else "")
     gaps = _incomplete_text(board)
+    # 清单②在页面靠下（手机上排在项目卡、名单、小字后面）：给一个普通链接跳过去，不是按钮。
+    new = (f" <a href='#s-new'>近 {strategy_mod.NEW_POST_HOURS} 小时新帖 "
+           f"{len(board.new_posts)} 篇 ↓</a>")
     if not board.live:
         jump = " <a href='#s-pin'>看名单 ↓</a>" if board.archived else ""
         # 有项目的数是旧的（页头下面那块红底）：「没有」后面跟一句，免得光看这一句当成全清了。
@@ -5586,15 +5622,15 @@ def _strat_answer(board: "strategy_mod.Board") -> str:
         if gaps:
             return (f"<p class=strat-answer>归档线内暂时没查到爆了没置顶、置顶掉了的小红书帖子{archived}，"
                     f"<span class=bad>但这不是结论：{gaps}。这几个项目的帖子进不了名单，先别当成没有。</span>"
-                    f"{jump}</p>")
+                    f"{jump}{new}</p>")
         return (f"<p class=strat-answer>归档线内没有爆了没置顶、置顶掉了的小红书帖子{old}{archived}。"
-                f"{jump}</p>")
+                f"{jump}{new}</p>")
     repin = sum(r.next_step == strategy_mod.NEXT_REPIN for r in board.live)
     pin = len(board.live) - repin
     more = (f"<span class=bad>名单可能不全，{gaps}。</span> " if gaps else "")
     return (f"<p class=strat-answer>要交给执行的：归档线内 <b class=num>{len(board.live)}</b> 篇"
             f"小红书爆贴没置顶或置顶掉了（{strategy_mod.NEXT_REPIN} {repin} 篇、{strategy_mod.NEXT_PIN} "
-            f"{pin} 篇）{archived} · {more}<a href='#s-pin'>看名单 ↓</a></p>")
+            f"{pin} 篇）{archived} · {more}<a href='#s-pin'>看名单 ↓</a>{new}</p>")
 
 
 # 页头那块「数是旧的」每个项目最多列几行（机器整个停了的时候每张表都是一大片，列全了没法看）。

@@ -5,10 +5,12 @@
 
 钉的几件事：
 * 窗口：勾了巡查、发布不满 72 小时（满 72 小时整就不算）；没填发布时间的按链接 ID 的时刻（最早可能的
-  发布时刻）算，只收确定在窗口里的；小红书、抖音都算，认不出平台的、读不全的表不算；
+  发布时刻）算，只收确定在窗口里的；发布时间只填了日期（北京 0 点）的，链接 ID 的时刻落在那一天里就按它判；
+  小红书、抖音都算，认不出平台的、读不全的表不算；
 * 评论数从高到低，没有评论数的排最后；
 * 「为什么在这」三样：起量（起量时间有值）、离线不到 20 条（还没爆、离这张表自己的爆贴线差 1～19 条）、
-  评论没显示（只认机器写的「没有显示」）；一样都没有的照样列着，写「—」；
+  评论没显示（只认机器写的「没有显示」）；一样都没有的照样列着，写「—」；表里缺「起量时间」「评论状态」
+  判不全的写「待核实」；
 * 表里没有的列写「待核实」，空着的格子写没记 / 没判 / 没截图 / —，从不写 0；
 * 多读的列跟着同一趟 search（表里没有就不请求），曝光从「数据整理」按「曝光量」公式的算法拆；
 * 页面还是只读：不多按钮、不多表单、不多读飞书。
@@ -19,7 +21,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from xhsearch import panel, panel_view, readout, strategy, summary
@@ -32,6 +34,12 @@ from tests.test_strategy import (F, NOW, NOW_MS, PERSONA, FrozenDatetime, SpyTab
 
 WRITER = "撰稿人"   # 写作台导出时建的那一列（summary.WRITER_COLUMN）
 HOUR = timedelta(hours=1)
+BEIJING = timezone(timedelta(hours=8))
+
+
+def midnight(day: int) -> int:
+    """北京时间 12 月 day 日 0 点（运营只填日期时，「发布时间」那一格就是这个）。"""
+    return ms(datetime(2026, 12, day, tzinfo=BEIJING))
 
 
 def ago(hours: float) -> int:
@@ -165,13 +173,35 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(row.age_span(NOW_MS), (0, 2))
         self.assertIn("约第 0～2 天", section(page(board)))
 
+    def test_date_only_rows_use_the_link_id_time_of_that_day(self):
+        """发布时间只填了日期（北京 0 点）：只按 0 点算，窗口只剩三个日子（NOW 是 12-08 14:00，12-05 发的
+        全不在）。链接 ID 的时刻落在那一天里就按它判——它是最早可能的发布时刻，按它收的一定不满 72 小时。"""
+        on_day = {F.publish_time: midnight(5)}
+        board = build(snap([
+            rec("id71", id_link(71 / 24, 1), **on_day),            # 12-05 15:00 建的 ID：71 小时
+            rec("id73", id_link(73 / 24, 2), **on_day),            # 12-05 13:00：73 小时，不收
+            rec("before", id_link(90 / 24, 3), **on_day),          # ID 在 12-04：不是这一天的，按 0 点
+            rec("no-id", xhs(4), **on_day),                        # 链接里解不出时刻：按 0 点
+            rec("timed", id_link(71 / 24, 5),                      # 填了时分的不换（12-05 13:00）
+                **{F.publish_time: midnight(5) + 13 * 3_600_000}),
+            rec("today", xhs(6), **{F.publish_time: midnight(8)}),
+        ]))
+        self.assertEqual(sorted(r.record_id for r in board.new_posts), ["id71", "today"])
+        row = next(r for r in board.new_posts if r.record_id == "id71")
+        self.assertEqual((row.publish_ms, row.publish_inferred), (midnight(5), False))
+        # 发布第几天照旧按表里的日期，和清单①同一个数。
+        self.assertEqual(row.age_span(NOW_MS), (3, 3))
+        text = visible_text(section(page(board)))
+        self.assertIn("第 3 天", text)
+        self.assertIn("只填了日期的（格子里是当天 0 点），链接 ID 的时刻落在那一天里", text)
+
     def test_both_platforms_but_not_unknown_links(self):
         board = build(snap([rec("x", xhs(1), days=1, comments=5),
                             rec("d", dy(2), days=1, comments=9),
                             rec("u", "https://example.com/post/1", days=1, comments=99)]))
         self.assertEqual([(r.record_id, r.platform) for r in board.new_posts],
                          [("d", "douyin"), ("x", "xhs")])
-        self.assertIn("打开</a><span class=strat-also>抖音</span>", section(page(board)))
+        self.assertIn("打开</a> <span class=chip>抖音</span>", section(page(board)))
 
     def test_only_monitored_rows(self):
         project = snap([rec("a", xhs(1), days=1)])
@@ -230,7 +260,9 @@ class TestSortAndReasons(unittest.TestCase):
                          ["起量", "离线不到 20 条", "评论没显示"])
         html = section(page(build(snap([rec("r", xhs(1), days=1, comments=5)]))))
         self.assertIn("<td class=c-why><span class=muted>—</span></td>", html)
-        self.assertIn("起量 0 篇、离线不到 20 条 0 篇、评论没显示 0 篇；写「—」的只是新帖", visible_text(html))
+        self.assertIn("起量 0 篇、离线不到 20 条 0 篇、评论没显示 0 篇；写「—」的三样都没见到，只是新帖。",
+                      visible_text(html))
+        self.assertNotIn("判不全", visible_text(html))
 
     def test_hot_flag_is_the_report_definition(self):
         """「已经爆了」和清单①、日报一个判法：只认精确的「爆贴」「大爆」。"""
@@ -265,10 +297,28 @@ class TestCells(unittest.TestCase):
         columns = frozenset({F.link, F.publish_time, F.comment_count, F.last_updated, PERSONA})
         html = self.row_html(rec("r", xhs(1), days=1, comments=7), columns=columns)
         text = visible_text(html)
-        self.assertEqual(text.count("待核实"), 6)  # 上次、起量、档位、评论显示、负面、曝光
+        self.assertEqual(text.count("待核实"), 7)  # 上次、起量、档位、评论显示、负面、曝光、为什么在这
         self.assertIn("上次 待核实", text)
         self.assertNotIn("增量", text)
         self.assertNotIn(">0<", html)
+        self.assertIn("<td class=c-why><span class=muted title='这张表缺「起量时间」「评论状态」，判不全'>"
+                      "待核实</span></td>", html)
+
+    def test_why_is_unknown_only_when_nothing_fired_and_a_column_is_missing(self):
+        """缺「起量时间」或「评论状态」那一列，三样判不全：一样都没判出来的写「待核实」，不写「—」（那是
+        「都没有」）；判出来的照写。页头另数一句判不全的有几篇。"""
+        columns = frozenset({F.link, F.publish_time, F.comment_count, F.last_updated, PERSONA,
+                             F.traffic_status, F.comment_status})
+        project = snap([rec("near", xhs(1), days=1, comments=40),
+                        rec("far", xhs(2), days=1, comments=3)])
+        project.columns = columns
+        html = section(page(build(project)))
+        self.assertIn("<td class=c-why><span class=chip>离线不到 20 条</span></td>", html)
+        self.assertIn("<td class=c-why><span class=muted title='这张表缺「起量时间」，判不全'>待核实</span>"
+                      "</td>", html)
+        self.assertNotIn("<td class=c-why><span class=muted>—</span>", html)
+        self.assertIn("2 篇的表缺「起量时间」或「评论状态」那一列，判不全（一样都没判出来的写「待核实」）",
+                      visible_text(html))
 
     def test_blank_cells_have_their_own_words(self):
         text = visible_text(self.row_html(rec("r", xhs(1), days=1, comments=7)))
@@ -322,10 +372,15 @@ class TestCells(unittest.TestCase):
 
     def test_header_and_fixed_sentences(self):
         html = section(page(build(snap([full("r", xhs(1))]))))
-        self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子（打开）</th>"
+        # 「为什么在这」紧跟在帖子后面：笔记本屏幕上表比框宽时，横滑才看得到的只剩固定的「下一步」。
+        self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子（打开）</th><th>为什么在这</th>"
                       "<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
                       "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th>"
-                      "<th>曝光</th><th>为什么在这</th><th>下一步</th>", html)
+                      "<th>曝光</th><th>下一步</th>", html)
+        self.assertIn("<td class=c-next><b>策略定：投流 / 加评论 / 不动</b></td>", html)
+        # 两句固定的话不用 .sub（那个上边距是负的，会压到表的下边框）。
+        self.assertIn("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
+                      "<p class=strat-fixed>要更新的数：", html)
         text = visible_text(html)
         self.assertIn("近 72 小时的新帖（投流、加评论用）", text)
         self.assertIn("评论数里有我们铺的，进这张表不等于会爆。", text)
@@ -346,8 +401,25 @@ class TestCells(unittest.TestCase):
         phone = style[style.index(".tablewrap.strat-wrap{overflow-x:visible}"):]
         phone = phone[:phone.index("@media print")]
         for rule in (".strat-new td.c-next{order:80}", ".strat-new td.c-proj .todo-meta{display:none}",
-                     ".strat-new td.c-count::before"):
+                     ".strat-new td.c-count::before", '.strat-new td.c-tier::before{content:"· 档位 "',
+                     '.strat-new td.c-line::before{content:"· 离爆贴线 "',
+                     '.strat-new td.c-why::before{content:"为什么在这 "'):
             self.assertIn(rule, phone)
+
+    def test_laptop_width(self):
+        """列多：表头可以折行、项目那一格不占 190px，素人编号和撰稿人不拆行，「下一步」不缩成一个字宽。"""
+        desktop = panel_view._STYLE[:panel_view._STYLE.index(".tablewrap.strat-wrap{overflow-x:visible}")]
+        for rule in (".strat-new th{white-space:normal}", ".strat-new td.which{min-width:0}",
+                     ".strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}",
+                     ".strat-new td.c-next{min-width:8.5em}"):
+            self.assertIn(rule, desktop)
+
+    def test_jump_link_to_the_list(self):
+        board = build(snap([full("r", xhs(1)), full("s", xhs(2))]))
+        answer = page(board)
+        answer = answer[answer.index("<p class=strat-answer>"):]
+        answer = answer[:answer.index("</p>")]
+        self.assertIn("<a href='#s-new'>近 72 小时新帖 2 篇 ↓</a>", answer)
 
 
 # ---------------------------------------------------------------- JSON

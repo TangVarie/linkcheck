@@ -302,6 +302,9 @@ class ReportRow:
     writer: str = ""
     exposure: Optional[float] = None
     screenshot: bool = False
+    # 链接 ID 里的时刻（Row.id_publish_ms，**最早可能**的发布时刻；解不出 = None）。表里的发布时间只填了
+    # 日期（当地 0 点）时，清单②拿它判「不满 72 小时」（strategy._window_ms），发布第几天照旧按表里的。
+    id_ms: Optional[int] = None
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -752,8 +755,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
     refresh_status = feishu.read_text(cells.get(f.refresh_status))
-    published = (row.publish_time_ms if row.publish_time_ms is not None
-                 else row.id_publish_ms(now))
+    id_ms = row.id_publish_ms(now)
+    published = row.publish_time_ms if row.publish_time_ms is not None else id_ms
     return ReportRow(
         platform=row.parsed.platform or "",
         persona=clean(feishu.read_text(cells.get(PERSONA_COLUMN)).strip()),
@@ -780,7 +783,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),
         exposure=readout.exposure(row.collation_text),
         screenshot=not (readout.blank(cells.get(readout.SCREENSHOT_COLUMN))
-                        and readout.blank(row.collation_text)))
+                        and readout.blank(row.collation_text)),
+        id_ms=id_ms)
 
 
 def build_report_rows(records: list[dict], settings: Settings, *,

@@ -30,7 +30,8 @@
   （无置顶 + 置顶掉了）；日报第六样「爆了没置顶」只是无置顶那一样，页面上两种说法分开写。
 
 清单②（NewRow）：勾了巡查、发布不满 NEW_POST_HOURS 小时的小红书和抖音行（这张表不看置顶，别的几样两个平台
-机器都判），评论数从高到低。没填发布时间的按链接 ID 的时刻（最早可能）算，只收确定在窗口里的。「已经爆了」用
+机器都判），评论数从高到低。没填发布时间的按链接 ID 的时刻（最早可能）算，只收确定在窗口里的；发布时间只填了
+日期（当地 0 点）的，链接 ID 的时刻落在那一天里就按它判（_window_ms），解不出的按 0 点。「已经爆了」用
 上面那个 hot_level；爆贴线是这张表自己的「爆贴门槛」（ProjectSnapshot.hot_line，机器打「爆贴」的那条线）；档位
 是 Tags.top_tier；「为什么在这」见 new_reasons。表里没有的列记在 NewRow.missing，页面写「待核实」。
 
@@ -215,6 +216,21 @@ def new_reasons(row: NewRow, settings: Settings) -> list[str]:
     return out
 
 
+def _window_ms(row: Any, offset_ms: int) -> int:
+    """判「不满 NEW_POST_HOURS 小时」用的发布时刻（调用方先确定 publish_ms 不是空的、不在未来）。
+
+    运营多半只填发布日期，格子里是当地 0 点：只按它算，窗口实际只有「今天、昨天、前天」三个日子，上午看时
+    大前天发的整天都不在。所以表里的值正好是当地 0 点、链接 ID 的时刻又落在那一天里的，用 ID 的时刻——它是
+    最早可能的发布时刻（ID 先有、帖子后发），按它收进来的一定在窗口里。别的照 publish_ms（没填发布时间的
+    它已经是 ID 的时刻）。发布第几天照旧按表里的，和清单①同一个数。"""
+    published, created = row.publish_ms, row.id_ms
+    if (created is not None and not row.publish_inferred
+            and (published + offset_ms) % _DAY_MS == 0
+            and published <= created < published + _DAY_MS):
+        return created
+    return published
+
+
 @dataclass
 class ProjectLine:
     """项目条上的一行。None = 表里缺那一列，算不出（写「待核实」，不写 0）。"""
@@ -360,6 +376,7 @@ def build(overview: summary.Overview, settings: Settings,
     pin = settings.pin_status
     tests = summary.flag_tests(settings)
     order = {p.table_id: i for i, p in enumerate(overview.projects)}
+    offset_ms = round(settings.display.utc_offset_hours * _HOUR_MS)
     for project in overview.projects:
         line = ProjectLine(
             label=project.label, table_id=project.table_id, table_url=project.table_url,
@@ -410,7 +427,8 @@ def build(overview: summary.Overview, settings: Settings,
             line.auto_rows += row.interval_hours is not None
             level = hot_level(row, settings, tests) if tags_known else ""
             if (row.platform in (XHS, DOUYIN) and row.publish_ms is not None
-                    and 0 <= now_ms - row.publish_ms < NEW_POST_HOURS * _HOUR_MS):
+                    and 0 <= now_ms - row.publish_ms
+                    and now_ms - _window_ms(row, offset_ms) < NEW_POST_HOURS * _HOUR_MS):
                 board.new_posts.append(_new_row(project, row, settings, level, hot_line,
                                                 missing, now_ms))
             if not level:
