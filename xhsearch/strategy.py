@@ -14,6 +14,11 @@
   → `RefreshTiers.interval_hours_for_age`，按完整天数，满 30 天整还算 30 天内）。在「老帖继续查」
   名单上的老帖照常在查，和面板主页一样不算已归档。
 * 只算勾了「是否巡查」的行（`ReportRow.adhoc` 为假）；按表行数，不按帖子去重（和日报一个口径）。
+* 项目条上「置顶掉了」和清单①一个范围：归档线内的小红书爆贴里置顶掉了的（就是这个项目「补置顶」
+  那几行）。日报那个数（`summary.report_flags`，全表：含已归档、没爆的、手填了的抖音行）另记在
+  `pin_lost_all`，页面上数不一样时用小字写在旁边。失效、风控只有日报那一个数（全表）。
+* 发布第几天：表里填了发布时间就是一个数；没填、按链接 ID 推的只知道一个范围——最晚可能是
+  `line_publish_ms`（归档线按它算），最早可能是链接 ID 的时刻——两头都写（`PinRow.age_span`）。
 
 「该查没查」：一行此刻的间隔（这张表自己的分层间隔，`ReportRow.interval_hours`）再加
 OVERDUE_GRACE_HOURS 还没查过，就算。从没查过的行不算（刚贴进表、cron 五分钟内会来）；
@@ -60,16 +65,35 @@ class PinRow:
     next_step: str              # NEXT_REPIN / NEXT_PIN
     comment_count: Optional[int]
     checked_ms: Optional[int]   # 这一行最近一次检查（「最近检查时间」）
-    publish_ms: Optional[int]
+    publish_ms: Optional[int]   # 表里的发布时间；没填 = 链接 ID 的时刻（最早可能）
     publish_inferred: bool      # 表里没填发布时间，按链接 ID 推的
     archived: bool              # 过了归档线、不在「老帖继续查」名单上
     kept: bool                  # 过了归档线、在名单上（照常在查）
+    # 归档线用的发布时刻（Row.schedule_publish_ms：没填时是最晚可能的那一刻）。None = 同 publish_ms。
+    line_publish_ms: Optional[int] = None
+    overdue: bool = False       # 这一行按它自己的间隔该查没查（见 overdue()）
 
     def age_days(self, now_ms: int) -> Optional[int]:
-        """发布第几天：完整天数，和归档线同一个算法（刚发是第 0 天）。算不出或在未来 = None。"""
-        if self.publish_ms is None or now_ms < self.publish_ms:
+        """发布第几天，和归档线同一个算法（完整天数，刚发是第 0 天；按 line_publish_ms）。
+        推出来的行这是**最小**的可能值，见 age_span。算不出或在未来 = None。"""
+        return _whole_days(self.line_publish_ms if self.line_publish_ms is not None
+                           else self.publish_ms, now_ms)
+
+    def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
+        """（最小, 最大）可能的「第几天」。表里填了发布时间的两个一样；按链接 ID 推的，最小那头
+        按最晚可能的发布时刻（归档线也按它判，所以线内的行最小那头一定不过线），最大那头按链接 ID
+        的时刻（可能已经过了线）。算不出 = None。"""
+        low = self.age_days(now_ms)
+        if low is None:
             return None
-        return (now_ms - self.publish_ms) // _DAY_MS
+        high = _whole_days(self.publish_ms, now_ms)
+        return (low, max(low, high if high is not None else low))
+
+
+def _whole_days(published_ms: Optional[int], now_ms: int) -> Optional[int]:
+    if published_ms is None or now_ms < published_ms:
+        return None
+    return (now_ms - published_ms) // _DAY_MS
 
 
 @dataclass
@@ -93,17 +117,27 @@ class ProjectLine:
     unpinned_archived: int = 0  # 清单①已归档那一块里这个项目的行数
     douyin_hot: int = 0         # 归档线内的抖音爆贴 / 大爆
     douyin_hot_archived: int = 0
-    pin_lost: Optional[int] = None   # 以下三个就是日报的数（summary.report_flags）
+    # 归档线内的小红书爆贴里「置顶掉了」的（= 清单①线内这个项目「补置顶」的行数）。
+    pin_lost: Optional[int] = None
+    pin_lost_archived: int = 0  # 清单①已归档那一块里「补置顶」的
+    pin_lost_all: Optional[int] = None  # 以下三个就是日报的数（summary.report_flags，全表）
     link_dead: Optional[int] = None
     risk: Optional[int] = None
     latest_checked_ms: Optional[int] = None
     overdue_rows: int = 0
+    auto_rows: int = 0          # 机器还会自己去查的行（有间隔的：线内的、名单上的老帖）
 
     @property
     def open_items(self) -> int:
         """还挂着要处理的：清单①两块、置顶掉了、失效、风控。"""
-        return (self.unpinned + self.unpinned_archived + (self.pin_lost or 0)
+        return (self.unpinned + self.unpinned_archived + (self.pin_lost_all or 0)
                 + (self.link_dead or 0) + (self.risk or 0))
+
+    @property
+    def pin_lost_elsewhere(self) -> int:
+        """日报数了、清单①两块都没有的「置顶掉了」：没爆的、抖音行上手填的、标签列缺的。"""
+        listed = (self.pin_lost or 0) + self.pin_lost_archived
+        return max(0, (self.pin_lost_all or 0) - listed)
 
 
 @dataclass
@@ -180,12 +214,13 @@ def build(overview: summary.Overview, settings: Settings,
             board.projects.append(line)
             continue
         flags = summary.report_flags(project, settings)["counts"]
-        line.pin_lost, line.link_dead, line.risk = (
+        line.pin_lost_all, line.link_dead, line.risk = (
             flags["pin_lost"], flags["link_dead"], flags["risk"])
         tags_known = project.report_tags_available
         pins_known = project.report_pin_available
         line.hot = 0 if tags_known else None
         line.pinned = 0 if (tags_known and pins_known) else None
+        line.pin_lost = 0 if (tags_known and pins_known) else None
         for row in project.report_rows:
             if row.adhoc:
                 continue
@@ -195,6 +230,7 @@ def build(overview: summary.Overview, settings: Settings,
                 line.posted_recent += age_ms < RECENT_DAYS * _DAY_MS
                 line.posted_quiet_window += age_ms < QUIET_DAYS * _DAY_MS
             line.overdue_rows += overdue(row, now_ms)
+            line.auto_rows += row.interval_hours is not None
             level = hot_level(row, settings, tests) if tags_known else ""
             if not level:
                 continue
@@ -211,7 +247,10 @@ def build(overview: summary.Overview, settings: Settings,
                 line.hot += 1
                 if pins_known:
                     line.pinned += row.pin_status == pin.pinned_ok
+                    line.pin_lost += tests["pin_lost"](row)
                     line.pin_blank += not row.pin_status
+            elif pins_known:
+                line.pin_lost_archived += tests["pin_lost"](row)
             step = next_step(row.pin_status, settings) if pins_known else ""
             if not step:
                 continue
@@ -222,7 +261,8 @@ def build(overview: summary.Overview, settings: Settings,
                 next_step=step, comment_count=row.comment_count,
                 checked_ms=row.last_checked_ms, publish_ms=row.publish_ms,
                 publish_inferred=row.publish_inferred, archived=archived,
-                kept=row.past_line and row.kept)
+                kept=row.past_line and row.kept, line_publish_ms=row.line_publish_ms,
+                overdue=overdue(row, now_ms))
             if archived:
                 line.unpinned_archived += 1
                 board.archived.append(item)
@@ -250,12 +290,15 @@ def copy_text(rows: list[PinRow]) -> str:
 
 
 def _pin_row_json(row: PinRow, now_ms: int) -> dict:
+    span = row.age_span(now_ms)
     return {"project": row.project, "table_id": row.table_id, "record_id": row.record_id,
             "record_url": row.record_url, "persona": row.persona, "post_url": row.post_url,
             "level": row.level, "pin_status": row.pin_status, "next_step": row.next_step,
             "comment_count": row.comment_count, "checked_ms": row.checked_ms,
             "publish_ms": row.publish_ms, "publish_inferred": row.publish_inferred,
-            "age_days": row.age_days(now_ms), "archived": row.archived, "kept": row.kept}
+            "line_publish_ms": row.line_publish_ms,
+            "age_days": span[0] if span else None, "age_days_max": span[1] if span else None,
+            "archived": row.archived, "kept": row.kept, "overdue": row.overdue}
 
 
 def _line_json(line: ProjectLine) -> dict:
@@ -267,8 +310,10 @@ def _line_json(line: ProjectLine) -> dict:
             "pin_blank": line.pin_blank, "unpinned": line.unpinned,
             "unpinned_archived": line.unpinned_archived, "douyin_hot": line.douyin_hot,
             "douyin_hot_archived": line.douyin_hot_archived, "pin_lost": line.pin_lost,
+            "pin_lost_archived": line.pin_lost_archived, "pin_lost_all": line.pin_lost_all,
             "link_dead": line.link_dead, "risk": line.risk,
             "latest_checked_ms": line.latest_checked_ms, "overdue_rows": line.overdue_rows,
+            "auto_rows": line.auto_rows,
             "overdue_grace_hours": OVERDUE_GRACE_HOURS}
 
 

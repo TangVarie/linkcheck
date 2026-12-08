@@ -879,6 +879,61 @@ tr.resolvedNote button.link{margin-left:8px}
 .strat-dy b{color:var(--t1)}
 ul.foot-note{padding-left:20px}
 ul.foot-note li{margin:4px 0}
+/* h1 下面那一句：要交给执行的有几篇，跳到名单（项目一多，名单会被项目条挤到第二屏）。 */
+.strat-answer{margin:12px 0 0;max-width:44em;font-size:var(--body);font-weight:600;line-height:1.6;
+  color:var(--t1)}
+.strat-answer b{color:var(--danger-deep)}
+.strat-answer a{white-space:nowrap}
+/* 改过参数的表：一行灰字，写不下就省略号，全文在 title 里。默认参数的表不写，行矮一点。 */
+.strat .strat-meta{display:block;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 该查没查：整行浅红底 +「最近查到」红字，和 x/y 那个红数字分得开。
+ * 不加状态色的边线（线只有三种，见上面「留在出事的地方」）。 */
+.strat tbody tr.strat-stale,.strat tbody tr.strat-stale:hover{background:var(--tint-danger)}
+ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;
+  color:var(--t2)}
+ul.strat-others li{margin:4px 0}
+ul.strat-others b{color:var(--t1)}
+/* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
+@media (max-width:700px){
+  .tablewrap.strat-wrap{overflow-x:visible}
+  .tablewrap table.strat{display:block;min-width:0;border:0;background:transparent}
+  .strat thead{display:none}
+  .strat tbody{display:grid;gap:8px}
+  .strat tbody tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:16px;
+    background:var(--surface);border-radius:var(--radius-container)}
+  .strat tbody tr:hover{background:var(--surface)}
+  .strat tbody td{display:block;border:0;padding:0;min-width:0;max-width:none;text-align:left}
+  .strat td.which b{display:inline}
+  .strat .strat-also{display:inline;margin:0 0 0 4px}
+  .strat .strat-meta{max-width:none;white-space:normal}
+  /* 项目条：名字一行，下面「近 7 天 12 篇 · 置顶 3/13 · 掉了 1 · 失效 1、风控 0 · 最近查到 12:00」 */
+  .strat-strip td.which{flex-basis:100%;margin-bottom:4px}
+  .strat-strip td.c-hot{display:none}
+  .strat-strip td.c-recent::before{content:"近 7 天 "}
+  .strat-strip td.c-pinned::before{content:"· 置顶 "}
+  .strat-strip td.c-lost::before{content:"· 掉了 "}
+  .strat-strip td.c-dead::before{content:"· "}
+  .strat-strip td.c-when::before{content:"· 最近查到 "}
+  .strat-strip td::before{color:var(--t3)}
+  /* 清单①：「项目 · 素人编号 …… 打开」/「第 N 天 · 爆贴 · 评论 87（09:40）」/「无置顶 → 安排置顶」。
+   * 两个空的伪元素占满一行当换行；「表里这一行」在手机上不放（帖子链接在右上）。 */
+  .strat-pin tbody tr::before,.strat-pin tbody tr::after{content:"";flex-basis:100%;height:0}
+  .strat-pin tbody tr::before{order:35}
+  .strat-pin tbody tr::after{order:65}
+  .strat-pin td.c-proj{order:10}
+  .strat-pin td.c-proj .todo-meta{display:none}
+  .strat-pin td.c-persona{order:20;flex:1}
+  .strat-pin td.c-persona::before{content:"· ";color:var(--t3)}
+  .strat-pin td.c-post{order:30;margin-left:auto}
+  .strat-pin td.c-day{order:40}
+  .strat-pin td.c-level{order:50}
+  .strat-pin td.c-level .chip{margin:0}
+  .strat-pin td.c-count{order:60}
+  .strat-pin td.c-count::before{content:"评论 ";color:var(--t3)}
+  .strat-pin td.c-pin{order:70;font-weight:700;color:var(--t1)}
+  .strat-pin td.c-next{order:80}
+  .strat-pin td.c-next::before{content:"→ ";color:var(--t3)}
+}
 @media print{.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 """
 
@@ -5031,27 +5086,38 @@ def _count(value: Optional[int], unit: str = "") -> str:
     return f"{value}{' ' + unit if unit else ''}"
 
 
+def _strat_meta(p: "strategy_mod.ProjectLine") -> str:
+    """项目名下的灰字：只在这张表改过参数时写（默认的不占一行），一行写不下就省略号，全文在 title 里。"""
+    if not p.refresh_custom:
+        return ""
+    text = f"本表参数改过：{p.refresh_text or f'满 {p.archive_days} 天不再自动查'}"
+    return f"<span class='todo-meta strat-meta' title='{_e(text)}'>{_e(text)}</span>"
+
+
+def _stale_text(p: "strategy_mod.ProjectLine", offset_hours: float) -> str:
+    return (f"有 {p.overdue_rows} 行该查没查，最近一次是 "
+            f"{_e(_stamp(p.latest_checked_ms, offset_hours))}，先别按这个数下判断")
+
+
 def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float) -> str:
-    """项目条的一行。数字旁边的时刻、标红的几种情况见 docs/面板.md「策略面板」。"""
+    """项目条的一行。数字旁边的时刻、标红的几种情况见 docs/面板.md「策略面板」。
+    有该查没查的行：整行浅红底、「最近查到」红字，和「有爆了没置顶」那种红字分得开。"""
     notes = []
     if p.error:
         notes.append(f"<span class=strat-flag>读不到这张表，下面的数待核实：{_e(p.error)}</span>")
     if p.overdue_rows:
-        notes.append(
-            f"<span class=strat-flag>有 {p.overdue_rows} 行该查没查，最近一次是 "
-            f"{_e(_stamp(p.latest_checked_ms, offset_hours))}，先别按这个数下判断</span>")
-    if p.pin_blank:
-        notes.append(f"<span class=strat-also>其中 {p.pin_blank} 篇置顶状态空着（机器还没判过）</span>")
-    meta = f"归档线 {p.archive_days} 天"
-    if p.refresh_custom and p.refresh_text:
-        meta += f" · 本表间隔：{p.refresh_text}"
-    name = (f"<b>{_e(p.label)}</b><span class=todo-meta>{_e(meta)}</span>{''.join(notes)}")
+        notes.append(f"<span class=strat-flag>{_stale_text(p, offset_hours)}</span>")
+    name = f"<td class=which><b>{_e(p.label)}</b>{_strat_meta(p)}{''.join(notes)}</td>"
+    when = _e(_clock(p.latest_checked_ms, now_ms, offset_hours))
+    when = (f"<td class='nowrap num c-when'><span class=bad>{when}</span></td>" if p.overdue_rows
+            else f"<td class='nowrap num c-when'>{when}</td>")
+    row_cls = " class=strat-stale" if p.overdue_rows else ""
     if p.error:
         dash = "<span class=muted>—</span>"
-        return (f"<tr><td class=which>{name}</td><td class=right>{dash}</td>"
-                f"<td class=right>{dash}</td><td>{dash}</td><td class=right>{dash}</td>"
-                f"<td>{dash}</td><td class=nowrap>{_e(_clock(p.latest_checked_ms, now_ms, offset_hours))}"
-                "</td></tr>")
+        return (f"<tr{row_cls}>{name}<td class='right c-recent'>{dash}</td>"
+                f"<td class='right c-hot'>{dash}</td><td class=c-pinned>{dash}</td>"
+                f"<td class='right c-lost'>{dash}</td><td class=c-dead>{dash}</td>{when}</tr>")
+    also = []
     if p.hot is None:
         pinned = "<span class=muted>待核实</span>"
     elif p.pinned is None:
@@ -5059,29 +5125,64 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float)
     else:
         cls = " class=bad" if p.unpinned else ""
         pinned = f"<span{cls}><span class=num>{p.pinned}/{p.hot}</span></span>"
+        if p.pin_blank:
+            also.append(f"{p.pin_blank} 篇置顶状态空着（机器还没判过）")
+    if p.unpinned_archived:
+        also.append(f"已归档没置顶 {p.unpinned_archived}")
+    pinned += "".join(f"<span class=strat-also>{_e(a)}</span>" for a in also)
+    lost = _count(p.pin_lost)
+    if p.pin_lost_all is not None and p.pin_lost_all != (p.pin_lost or 0):
+        lost += f"<span class=strat-also>全表 {p.pin_lost_all}，同日报</span>"
     dead_risk = f"失效 {_count(p.link_dead)}、风控 {_count(p.risk)}"
-    return (f"<tr><td class=which>{name}</td>"
-            f"<td class='right num'>{p.posted_recent} 篇</td>"
-            f"<td class='right num'>{_count(p.hot, '篇')}</td>"
-            f"<td class=nowrap>{pinned}</td>"
-            f"<td class='right num'>{_count(p.pin_lost)}</td>"
-            f"<td class=nowrap>{dead_risk}</td>"
-            f"<td class='nowrap num'>{_e(_clock(p.latest_checked_ms, now_ms, offset_hours))}</td></tr>")
+    return (f"<tr{row_cls}>{name}"
+            f"<td class='right num c-recent'>{p.posted_recent} 篇</td>"
+            f"<td class='right num c-hot'>{_count(p.hot, '篇')}</td>"
+            f"<td class='nowrap c-pinned'>{pinned}</td>"
+            f"<td class='right num c-lost'>{lost}</td>"
+            f"<td class='nowrap c-dead'>{dead_risk}</td>{when}</tr>")
 
 
 def _strat_lines(lines, now_ms: int, offset_hours: float) -> str:
     head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
             "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
-            "<th class=right>置顶掉了</th><th>失效 · 风控</th><th>最近查到</th></tr>")
+            "<th class=right>其中置顶掉了</th><th>失效 · 风控（全表，同日报）</th>"
+            "<th>最近查到</th></tr>")
     rows = "".join(_strat_line(p, now_ms, offset_hours) for p in lines)
-    return (f"<div class=tablewrap><table class=strat><thead>{head}</thead>"
+    return (f"<div class='tablewrap strat-wrap'><table class='strat strat-strip'><thead>{head}</thead>"
             f"<tbody>{rows}</tbody></table></div>")
 
 
+def _other_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float) -> str:
+    """「其他项目」一个项目一句话：为什么还在这一块（挂着什么）、最近查到几点、之后还查不查。"""
+    parts = []
+    if p.unpinned:
+        parts.append(f"归档线内 {p.unpinned} 篇小红书爆贴没置顶")
+    if p.unpinned_archived:
+        parts.append(f"已归档的小红书爆贴里 {p.unpinned_archived} 篇没置顶")
+    if p.pin_lost_elsewhere:
+        parts.append(f"另有 {p.pin_lost_elsewhere} 行标着置顶掉了（不是小红书爆贴，同日报）")
+    if p.link_dead:
+        parts.append(f"失效 {p.link_dead}")
+    if p.risk:
+        parts.append(f"风控 {p.risk}")
+    when = f"最近查到 {_e(_stamp(p.latest_checked_ms, offset_hours))}"
+    if not p.auto_rows:
+        when += "，之后不再自动查，状态停在那时"
+    stale = f"；<span class=bad>{_stale_text(p, offset_hours)}</span>" if p.overdue_rows else ""
+    what = "、".join(parts) or "挂着要处理的行"
+    return f"<li><b>{_e(p.label)}</b>：{_e(what)}；{when}{stale}。</li>"
+
+
 def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
-    age = r.age_days(now_ms)
-    day = "<span class=muted>—</span>" if age is None else (
-        f"{'约' if r.publish_inferred else ''}第 {age} 天")
+    span = r.age_span(now_ms)
+    if span is None:
+        day = "<span class=muted>—</span>"
+    elif r.publish_inferred:
+        low, high = span
+        day = (f"<span title='表里没填发布时间，按链接 ID 推的范围'>约第 "
+               f"{low if low == high else f'{low}～{high}'} 天</span>")
+    else:
+        day = f"第 {span[0]} 天"
     if r.kept:
         day += "<span class=strat-also>老帖·继续查</span>"
     record = (f"<span class=todo-meta><a href='{_e(r.record_url)}' target=_blank "
@@ -5092,15 +5193,17 @@ def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
             "rel='noopener noreferrer'>打开</a>"
             if url.lower().startswith(("http://", "https://")) else "<span class=muted>—</span>")
     count = "—" if r.comment_count is None else str(r.comment_count)
-    checked = _clock(r.checked_ms, now_ms, offset_hours)
-    return (f"<tr><td class=which><b>{_e(r.project)}</b>{record}</td>"
-            f"<td class=num>{_e(r.persona) or '<span class=muted>—</span>'}</td>"
-            f"<td>{post}</td><td class=nowrap>{day}</td>"
-            f"<td><span class=chip>{_e(r.level)}</span></td>"
-            f"<td class=nowrap><span class=num>{_e(count)}</span>"
-            f"<span class=muted>（{_e(checked)}）</span></td>"
-            f"<td class=nowrap>{_e(r.pin_status)}</td>"
-            f"<td class=nowrap><b>{_e(r.next_step)}</b></td></tr>")
+    checked = _e(_clock(r.checked_ms, now_ms, offset_hours))
+    # 这一行比它自己的间隔多出 12 小时还没查：查的时刻标红，免得旧数当今天的数。
+    checked = (f"<span class=bad>（{checked}，该查没查）</span>" if r.overdue
+               else f"<span class=muted>（{checked}）</span>")
+    return (f"<tr><td class='which c-proj'><b>{_e(r.project)}</b>{record}</td>"
+            f"<td class='num c-persona'>{_e(r.persona) or '<span class=muted>—</span>'}</td>"
+            f"<td class=c-post>{post}</td><td class='nowrap c-day'>{day}</td>"
+            f"<td class=c-level><span class=chip>{_e(r.level)}</span></td>"
+            f"<td class='nowrap c-count'><span class=num>{_e(count)}</span>{checked}</td>"
+            f"<td class='nowrap c-pin'>{_e(r.pin_status)}</td>"
+            f"<td class='nowrap c-next'><b>{_e(r.next_step)}</b></td></tr>")
 
 
 def _pin_table(rows, copy_id: str, now_ms: int, offset_hours: float) -> str:
@@ -5112,8 +5215,8 @@ def _pin_table(rows, copy_id: str, now_ms: int, offset_hours: float) -> str:
              f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
              f"<textarea id={copy_id} class=daily-text readonly hidden>"
              f"{_e(strategy_mod.copy_text(rows))}</textarea>")
-    return (f"{tools}<div class=tablewrap><table class=strat><thead>{head}</thead>"
-            f"<tbody>{body}</tbody></table></div>")
+    return (f"{tools}<div class='tablewrap strat-wrap'><table class='strat strat-pin'>"
+            f"<thead>{head}</thead><tbody>{body}</tbody></table></div>")
 
 
 def _refresh_rule(settings: Settings) -> str:
@@ -5142,20 +5245,52 @@ def _strat_notes(settings: Settings) -> str:
         kept_text = f"每 {kept // 24} 天查一次"
     else:
         kept_text = f"每 {kept:g} 小时查一次"
+    grace = strategy_mod.OVERDUE_GRACE_HOURS
     notes = [
         "「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
         "还是第一次检查之前就掉了。这张名单是去问执行的起点，不是结论。",
         f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
-        "（改过间隔的项目，项目条上写着它自己的）。",
+        "（改过参数的项目，项目名下面写着它自己的）。",
         "想马上确认，就去<a href='/'>监控面板</a>勾「排队刷新」：每行至少约 "
         "<span class=num>¥0.07</span>，5～10 分钟内更新。这一页不排队、不花钱。",
         "过了归档线的不会自己更新。要么手动排队刷新，要么点名「老帖继续查」"
         f"（全部项目加起来最多 {keep_mod.MAX_POSTS} 篇，{kept_text}）。",
-        "发布第几天按完整天数算，和归档线同一个算法：刚发的是第 0 天；表里没填发布时间的按链接里的"
-        "时间推，前面写「约」。评论数旁边括号里是那一行最近一次检查的时刻。",
+        "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
+        "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
+        "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
+        "评论数旁边括号里是那一行最近一次检查的时刻；红字「该查没查」是它比自己的间隔多出 "
+        f"{grace} 小时还没查，那一行的数是旧的。",
         "只算勾了「是否巡查」的行，按表行数数（同一篇登记两行算两行），和日报一个口径。",
     ]
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
+
+
+def _strat_answer(board: "strategy_mod.Board") -> str:
+    """h1 下面那一句：要交给执行的是哪些，跳到名单。项目一多，名单会被项目条挤出第一屏。"""
+    archived = (f"；已归档的另有 {len(board.archived)} 条，在名单下面收着"
+                if board.archived else "")
+    if not board.live:
+        return (f"<p class=strat-answer>归档线内没有爆了没置顶、置顶掉了的小红书帖子{archived}。"
+                + (" <a href='#s-pin'>看名单 ↓</a>" if board.archived else "") + "</p>")
+    repin = sum(r.next_step == strategy_mod.NEXT_REPIN for r in board.live)
+    pin = len(board.live) - repin
+    return (f"<p class=strat-answer>要交给执行的：归档线内 <b class=num>{len(board.live)}</b> 篇"
+            f"小红书爆贴没置顶（{strategy_mod.NEXT_REPIN} {repin} 篇、{strategy_mod.NEXT_PIN} "
+            f"{pin} 篇）{archived} · <a href='#s-pin'>看名单 ↓</a></p>")
+
+
+def _stale_banner(board: "strategy_mod.Board", offset_hours: float) -> str:
+    """有该查没查的项目，页头下面先说一句：这几个项目的数是旧的，别拿来下判断。"""
+    stale = [p for p in (*board.projects, *board.others) if p.overdue_rows]
+    if not stale:
+        return ""
+    items = "".join(
+        f"<li><b>{_e(p.label)}</b> 有 {p.overdue_rows} 行该查没查（最近一次是 "
+        f"{_e(_stamp(p.latest_checked_ms, offset_hours))}），它的数先别用。</li>"
+        for p in stale)
+    return (f"<div class=problem>{_icon('alert-triangle')}<span>这些项目的数是旧的，"
+            f"比它们自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查："
+            f"<ul>{items}</ul></span></div>")
 
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
@@ -5172,9 +5307,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            f"<a href='/'>回监控面板</a>{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
-    header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>"
-              "<p class=lede>每个项目一行，下面是「爆了没置顶、置顶掉了」的名单。"
-              "这一页只看不改：处理、排队刷新都在<a href='/'>监控面板</a>上做。</p></header>")
+    answer = _strat_answer(board) if board is not None else ""
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>{answer}"
+              "<p class=lede>下面名单里的帖子交给执行去补置顶；这一页只看不改。"
+              "想马上看到新状态，去<a href='/'>监控面板</a>排队刷新（花钱）。</p></header>")
     problem = ""
     if error:
         problem = (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
@@ -5208,24 +5344,26 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     others = ""
     if board.others:
         others = (f"<h2 id=s-other>其他项目 <span class=n>{len(board.others)}</span></h2>"
-                  "<p class=sub>近 30 天没有新帖，但还挂着要处理的行。状态多半停在最后一次检查，"
-                  "看清「最近查到」。</p>"
-                  f"{_strat_lines(board.others, now_ms, offset_hours)}")
+                  "<p class=sub>近 30 天没有新帖，但还挂着要处理的行。一个项目一句：挂着什么、"
+                  "最近查到几点。爆了没置顶的那几篇在上面名单里（已归档的在折叠那一块）。</p>"
+                  "<ul class=strat-others>"
+                  + "".join(_other_line(p, now_ms, offset_hours) for p in board.others)
+                  + "</ul>")
     quiet = ""
     if board.quiet:
         quiet = (f"<p class=foot-note>近 30 天没有新帖、也没有挂着要处理的行："
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
     content = (
-        f"{header}{problem}"
+        f"{header}{_stale_banner(board, offset_hours)}{problem}"
         f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"
-        "<p class=sub>近 30 天有发帖的项目，每个一行。爆了、置顶只算小红书，"
-        "归档线按每张表自己设的天数；置顶掉了、失效、风控和日报是同一个数。"
-        f"<b>红字</b>：有爆了没置顶的，或者有该查没查的行（比这张表自己的间隔多出 "
-        f"{strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查）。</p>"
+        "<p class=sub>近 30 天有发帖的项目。爆了、置顶、置顶掉了只算归档线以内（每张表自己的天数）的"
+        "小红书爆贴，和下面名单一个范围；失效、风控是全表的数，同日报。<b>红字</b>：有爆了没置顶的。"
+        f"<b>整行浅红</b>：有行比这张表自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查，"
+        "这一行的数先别用。</p>"
         f"{strip}"
         f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
-        "<p class=sub>只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。"
-        "不设行数上限。</p>"
+        f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
+        "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
         f"{douyin}{live}{archived}{_strat_notes(settings)}"
         f"{others}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"

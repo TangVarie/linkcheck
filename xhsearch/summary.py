@@ -264,7 +264,9 @@ class ReportRow:
     # 策略面板（strategy.py）用：都是读表时这一行已经有的东西，不多读一列。
     # platform 按链接认（"xhs" / "douyin" / ""），和机器判不判置顶是同一个口径
     # （analyze.Snapshot.supports_pinned）。publish_ms 是给人看的发布时刻：表里填了用表里的，
-    # 空着用链接 ID 里的时刻（publish_inferred）——不是分层和归档用的那个「最晚可能」的时刻。
+    # 空着用链接 ID 里的时刻（publish_inferred，**最早可能**的那一刻）。line_publish_ms 是分层和
+    # 归档线用的那个（Row.schedule_publish_ms，空着时是**最晚可能**的那一刻）；表里填了两个一样。
+    # 推出来的行两头都要：past_line 按 line_publish_ms 判，只拿 publish_ms 算「第几天」会对不上。
     # kept = 在「老帖继续查」名单上；interval_hours = 这一行现在按几小时查（None = 不自动查），
     # 按这张表自己的参数算（Row.refresh_interval_hours），判「该查没查」用。
     platform: str = ""
@@ -272,6 +274,7 @@ class ReportRow:
     post_url: str = ""
     publish_ms: Optional[int] = None
     publish_inferred: bool = False
+    line_publish_ms: Optional[int] = None
     comment_count: Optional[int] = None
     kept: bool = False
     interval_hours: Optional[float] = None
@@ -727,6 +730,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         post_url=links.first_url(row.link_cell),
         publish_ms=published,
         publish_inferred=row.publish_time_ms is None and published is not None,
+        line_publish_ms=row.schedule_publish_ms(settings, now),
         comment_count=row.previous_comment_count,
         kept=row.keep_watching,
         interval_hours=row.refresh_interval_hours(settings, now),

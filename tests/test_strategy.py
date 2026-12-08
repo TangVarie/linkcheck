@@ -10,6 +10,8 @@
 * 归档线按每张表自己的天数，满 N 天整还在线内，「老帖继续查」名单上的不算归档；
 * 名单先「置顶掉了」再「无置顶」，同组新发的在前，不设上限；
 * 「该查没查」= 比这一行自己的间隔多出 12 小时，红字开关；
+* 项目条「置顶掉了」和清单①一个范围（线内小红书爆贴），日报那个全表的数另写；
+* 没填发布时间的行写「约第 x～y 天」，小的那头和归档线同一个发布时刻；
 * 两个路由都要登录；飞书来的字一律转义；整页不写飞书、不多读一趟。
 """
 
@@ -48,6 +50,12 @@ def xhs(n: int) -> str:
 
 def dy(n: int) -> str:
     return f"https://www.douyin.com/video/{7300000000000000000 + n}"
+
+
+def id_link(days: float, n: int = 0) -> str:
+    """作品 ID 里编着「days 天前」那一刻的小红书链接（发布时间那一格留空时，机器按它推）。"""
+    seconds = int((NOW - timedelta(days=days)).timestamp())
+    return "https://www.xiaohongshu.com/explore/" + f"{seconds:08x}" + f"{n:016x}"
 
 
 def rec(record_id, link, *, days=3.0, checked_hours=2.0, tags=(), pin="",
@@ -132,7 +140,7 @@ class TestHotTags(unittest.TestCase):
     def test_flag_tests_cover_exactly_the_report_keys(self):
         self.assertEqual(set(summary.flag_tests(Settings())), set(summary.FLAG_KEYS))
 
-    def test_pin_lost_dead_and_risk_are_the_daily_report_numbers(self):
+    def test_dead_risk_and_all_pin_lost_are_the_daily_report_numbers(self):
         project = snap([
             rec("r1", xhs(1), tags=["爆贴"], pin="置顶掉了"),
             rec("r2", xhs(2), tags=["风控中"]),
@@ -141,9 +149,49 @@ class TestHotTags(unittest.TestCase):
         ])
         counts = summary.report_flags(project, Settings())["counts"]
         line = build(project).projects[0]
-        self.assertEqual((line.pin_lost, line.link_dead, line.risk),
+        self.assertEqual((line.pin_lost_all, line.link_dead, line.risk),
                          (counts["pin_lost"], counts["link_dead"], counts["risk"]))
-        self.assertEqual((line.pin_lost, line.link_dead, line.risk), (1, 2, 2))
+        self.assertEqual((line.pin_lost, line.pin_lost_all, line.link_dead, line.risk),
+                         (1, 1, 2, 2))
+
+    def _lost_everywhere(self):
+        # 同一个项目四行「置顶掉了」：线内小红书爆贴、已归档的小红书爆贴、没爆的小红书、手填的抖音爆贴。
+        return snap([
+            rec("in", xhs(1), tags=["爆贴"], pin="置顶掉了", days=5),
+            rec("old", xhs(2), tags=["大爆"], pin="置顶掉了", days=50, checked_hours=900),
+            rec("cold", xhs(3), tags=["评估中"], pin="置顶掉了", days=6),
+            rec("dy", dy(4), tags=["爆贴"], pin="置顶掉了", days=4),
+            rec("ok", xhs(5), tags=["爆贴"], pin="置顶成功", days=3),
+        ])
+
+    def test_strip_pin_lost_matches_list_one(self):
+        """项目条「其中置顶掉了」= 清单①线内这个项目「补置顶」的行数；日报那个全表的数另记。"""
+        project = self._lost_everywhere()
+        board = build(project)
+        line = board.projects[0]
+        repin_live = [r.record_id for r in board.live if r.next_step == "补置顶"]
+        repin_archived = [r.record_id for r in board.archived if r.next_step == "补置顶"]
+        self.assertEqual(repin_live, ["in"])
+        self.assertEqual(repin_archived, ["old"])
+        self.assertEqual(line.pin_lost, len(repin_live))
+        self.assertEqual(line.pin_lost_archived, len(repin_archived))
+        self.assertEqual(line.pin_lost_all,
+                         summary.report_flags(project, Settings())["counts"]["pin_lost"])
+        self.assertEqual((line.pin_lost, line.pin_lost_archived, line.pin_lost_all,
+                          line.pin_lost_elsewhere), (1, 1, 4, 2))
+        self.assertEqual((line.hot, line.pinned), (2, 1))
+
+    def test_strip_cell_shows_the_report_number_only_when_different(self):
+        html = panel_view.strategy_page(board=build(self._lost_everywhere()), error="",
+                                        fetched_at=NOW.timestamp())
+        self.assertIn("<td class='right num c-lost'>1<span class=strat-also>全表 4，同日报</span>"
+                      "</td>", html)
+        self.assertIn("<th class=right>其中置顶掉了</th>", html)
+        self.assertIn("<th>失效 · 风控（全表，同日报）</th>", html)
+        same = build(snap([rec("in", xhs(1), tags=["爆贴"], pin="置顶掉了")]))
+        html = panel_view.strategy_page(board=same, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<td class='right num c-lost'>1</td>", html)
+        self.assertNotIn("同日报</span>", html)
 
     def test_only_monitored_rows_count(self):
         """没勾「是否巡查」的行（临时查过的 adhoc 行）不进名单、不进数。"""
@@ -271,6 +319,29 @@ class TestArchiveSplit(unittest.TestCase):
         self.assertFalse(inside["a40"].archived)
         self.assertNotIn("a40", [r.record_id for r in board.archived])
 
+    def test_inferred_rows_use_the_lines_publish_time_for_the_day(self):
+        """没填发布时间、链接 ID 31～44 天前的行：归档线按最晚可能的发布时刻（ID + 14 天）判，
+        还在 30 天的线内；「第几天」小的那头和它同一个时刻，不会写出一个线内的「第 40 天」。"""
+        records = [rec(f"id{d}", id_link(d, d), tags=["爆贴"], pin="无置顶", published=False,
+                       checked_hours=1) for d in (31, 40, 44, 45)]
+        board = build(snap(records))
+        inside = {r.record_id: r for r in board.live}
+        self.assertEqual(sorted(inside), ["id31", "id40", "id44"])
+        self.assertEqual([r.record_id for r in board.archived], ["id45"])
+        self.assertEqual(inside["id31"].age_span(NOW_MS), (17, 31))
+        self.assertEqual(inside["id40"].age_span(NOW_MS), (26, 40))
+        self.assertEqual(inside["id44"].age_span(NOW_MS), (30, 44))  # 正好在线上
+        self.assertEqual(board.archived[0].age_span(NOW_MS), (31, 45))
+        line = board.projects[0] if board.projects else board.others[0]
+        for row in board.live:
+            low, _high = row.age_span(NOW_MS)
+            self.assertLessEqual(low, line.archive_days, row.record_id)
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("约第 26～40 天", html)
+        self.assertIn("约第 30～44 天", html)
+        self.assertNotIn(">约第 40 天<", html)
+        self.assertIn("小的那头按最晚可能的发布时刻算，归档线也按它判", visible_text(html))
+
     def test_archived_rows_render_in_a_collapsed_block(self):
         board = self._overview()
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
@@ -361,6 +432,40 @@ class TestStaleFlag(unittest.TestCase):
         html = panel_view.strategy_page(board=fresh, error="", fetched_at=NOW.timestamp())
         self.assertNotIn("该查没查，最近一次是", html)
 
+    def test_stale_project_looks_different_from_unpinned(self):
+        """该查没查：页头下面一句、整行浅红、「最近查到」红字；只是有爆了没置顶的不这样。"""
+        stale = build(snap([rec("r1", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
+                                pin="无置顶")], label="项目B", table_id="tblB"),
+                      snap([rec("r2", xhs(2), days=1, checked_hours=3, tags=["爆贴"],
+                                pin="无置顶")], label="项目A", table_id="tblA"))
+        html = panel_view.strategy_page(board=stale, error="", fetched_at=NOW.timestamp())
+        text = visible_text(html)
+        self.assertIn("这些项目的数是旧的，比它们自己的间隔多出 12 小时还没查："
+                      "项目B 有 1 行该查没查（最近一次是 12-07 08:00），它的数先别用。", text)
+        self.assertNotIn("项目A 有", text)
+        self.assertLess(html.index("这些项目的数是旧的"), html.index("id=s-proj"))
+        self.assertEqual(html.count("<tr class=strat-stale>"), 1)
+        self.assertIn("<td class='nowrap num c-when'><span class=bad>12-07 08:00</span></td>", html)
+        self.assertIn("<td class='nowrap num c-when'>11:00</td>", html)
+
+    def test_list_rows_from_overdue_checks_say_so(self):
+        board = build(snap([rec("old", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
+                                pin="无置顶", comments=55),
+                            rec("new", xhs(2), days=1, checked_hours=3, tags=["爆贴"],
+                                pin="无置顶", comments=66)]))
+        self.assertEqual({r.record_id: r.overdue for r in board.live}, {"old": True, "new": False})
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<span class=num>55</span><span class=bad>（12-07 08:00，该查没查）</span>", html)
+        self.assertIn("<span class=num>66</span><span class=muted>（11:00）</span>", html)
+        self.assertEqual({r["record_id"]: r["overdue"] for r in strategy.board_json(board)["live"]},
+                         {"old": True, "new": False})
+
+    def test_no_banner_without_stale_rows(self):
+        board = build(snap([rec("r1", xhs(1), days=1, checked_hours=3)]))
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertNotIn("这些项目的数是旧的", html)
+        self.assertNotIn("<tr class=strat-stale>", html)
+
 
 # ---------------------------------------------------------------- 项目条的分组
 
@@ -382,6 +487,58 @@ class TestProjectGroups(unittest.TestCase):
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
         self.assertIn("<h2 id=s-other>其他项目", html)
         self.assertLess(html.index("id=s-pin"), html.index("id=s-other"))
+
+    def test_other_projects_are_one_sentence_each(self):
+        """「其他项目」不套七列的项目条（那几列在这一块总是 0），一个项目一句话说挂着什么。"""
+        records = [rec(f"d{i}", xhs(400 + i), days=50 + i, checked_hours=24 * 20 + 6,
+                       tags=["爆贴"], pin="无置顶", persona=f"S-40{i}") for i in range(3)]
+        records += [rec(f"x{i}", xhs(450 + i), days=60, checked_hours=24 * 20 + 6,
+                        tags=["链接失效"]) for i in range(4)]
+        records.append(rec("c", xhs(460), days=40, checked_hours=24 * 20 + 6, tags=["评估中"],
+                           pin="置顶掉了"))
+        board = build(snap([rec("r1", xhs(1), days=2)], label="项目A", table_id="tblA"),
+                      snap(records, label="项目D", table_id="tblD"))
+        self.assertEqual([p.label for p in board.others], ["项目D"])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        other = html[html.index("id=s-other"):]
+        self.assertNotIn("<table", other)
+        self.assertIn("<li><b>项目D</b>：已归档的小红书爆贴里 3 篇没置顶、"
+                      "另有 1 行标着置顶掉了（不是小红书爆贴，同日报）、失效 4；"
+                      "最近查到 11-18 08:00，之后不再自动查，状态停在那时。</li>", other)
+
+    def test_other_project_still_checked_and_stale(self):
+        """45 天归档线的表：发了 35 天的爆贴还在线内、还在查，只是没按时查。"""
+        long_line = Settings()
+        long_line.refresh.archive_after_days = 45
+        project = snap([rec("r", xhs(1), days=35, checked_hours=200, tags=["爆贴"],
+                            pin="无置顶")], label="项目F", table_id="tblF", settings=long_line)
+        board = build(project)
+        self.assertEqual([p.label for p in board.others], ["项目F"])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<li><b>项目F</b>：归档线内 1 篇小红书爆贴没置顶；最近查到 11-30 06:00；"
+                      "<span class=bad>有 1 行该查没查，最近一次是 11-30 06:00，"
+                      "先别按这个数下判断</span>。</li>", html)
+
+    def test_strip_says_archived_unpinned(self):
+        board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功", days=2),
+                            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", days=40),
+                            rec("r3", xhs(3), tags=["爆贴"], pin="置顶掉了", days=41)]))
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<span><span class=num>1/1</span></span>"
+                      "<span class=strat-also>已归档没置顶 2</span>", html)
+
+    def test_strip_meta_only_for_tables_with_their_own_settings(self):
+        plain = snap([rec("r1", xhs(1), days=2)], label="项目A", table_id="tblA")
+        custom = snap([rec("r2", xhs(2), days=2)], label="项目B", table_id="tblB")
+        custom.refresh_custom = True
+        custom.archive_days = 45
+        custom.refresh_text = "0–2 天每 8 小时 · 3 天起每 72 小时 · 满 45 天不再自动查"
+        html = panel_view.strategy_page(board=build(plain, custom), error="",
+                                        fetched_at=NOW.timestamp())
+        self.assertEqual(html.count("class='todo-meta strat-meta'"), 1)
+        self.assertIn("title='本表参数改过：0–2 天每 8 小时 · 3 天起每 72 小时 · 满 45 天不再自动查'",
+                      html)
+        self.assertNotIn("归档线 30 天", visible_text(html))
 
     def test_a_table_that_failed_to_read_still_shows_up(self):
         broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
@@ -429,7 +586,7 @@ class TestPageText(unittest.TestCase):
         # 评论数旁边写那一行几点查的（北京时间；今天的只写时分）。
         self.assertIn("<span class=num>120</span><span class=muted>（09:00）</span>", html)
         self.assertIn(f"href='{xhs(2)}'", html)
-        self.assertIn("<td class=nowrap>第 3 天</td>", html)
+        self.assertIn("<td class='nowrap c-day'>第 3 天</td>", html)
 
     def test_small_print(self):
         text = visible_text(self._page())
@@ -438,6 +595,43 @@ class TestPageText(unittest.TestCase):
         self.assertIn("默认发布 0～2 天的 8 小时内，3～7 天的 24 小时内，8 天到归档的 72 小时内", text)
         self.assertIn("每行至少约 ¥0.07", text)
         self.assertIn("过了归档线的不会自己更新", text)
+
+    def test_answer_line_under_the_title(self):
+        """h1 下面一句：要交给执行的有几篇，跳到名单（项目一多名单就到第二屏了）。"""
+        board = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶掉了", days=2),
+                            rec("b", xhs(2), tags=["爆贴"], pin="无置顶", days=3),
+                            rec("c", xhs(3), tags=["大爆"], pin="无置顶", days=4),
+                            rec("d", xhs(4), tags=["爆贴"], pin="无置顶", days=40)]))
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("要交给执行的：归档线内 3 篇小红书爆贴没置顶（补置顶 1 篇、安排置顶 2 篇）；"
+                      "已归档的另有 1 条，在名单下面收着 · 看名单 ↓", visible_text(html))
+        self.assertIn("<a href='#s-pin'>看名单 ↓</a>", html)
+        self.assertLess(html.index("class=strat-answer"), html.index("id=s-proj"))
+        empty = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶成功")]))
+        text = visible_text(panel_view.strategy_page(board=empty, error="",
+                                                     fetched_at=NOW.timestamp()))
+        self.assertIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子。", text)
+        self.assertNotIn("看名单", text)
+
+    def test_says_who_acts(self):
+        text = visible_text(self._page())
+        self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改。"
+                      "想马上看到新状态，去监控面板排队刷新（花钱）。", text)
+        self.assertIn("下一步交给执行：安排置顶 / 补置顶。", text)
+
+    def test_phone_layout_turns_tables_into_cards(self):
+        """手机上两张表都变卡片，不用横滑就看得到置顶状态和下一步。"""
+        style = panel_view._STYLE
+        phone = style[style.index(".tablewrap.strat-wrap{overflow-x:visible}"):]
+        phone = phone[:phone.index("@media print")]
+        for rule in (".strat thead{display:none}", ".strat-strip td.c-hot{display:none}",
+                     ".strat-pin td.c-pin{order:70", ".strat-pin td.c-next{order:80}"):
+            self.assertIn(rule, phone)
+        self.assertIn("@media (max-width:700px){\n  .tablewrap.strat-wrap", style)
+        html = self._page()
+        for cell in ("c-proj", "c-persona", "c-post", "c-day", "c-level", "c-count", "c-pin",
+                     "c-next", "c-recent", "c-hot", "c-pinned", "c-lost", "c-dead", "c-when"):
+            self.assertIn(cell, html)
 
     def test_failed_read_says_so(self):
         html = self._page(error="读注册表失败")
@@ -556,13 +750,15 @@ class TestJson(unittest.TestCase):
                          (1, 0, 1, 1, 12))
 
     def test_inferred_publish_is_marked(self):
-        seconds = int((NOW - timedelta(days=3)).timestamp())
-        link = "https://www.xiaohongshu.com/explore/" + f"{seconds:08x}" + "a" * 16
-        board = build(snap([rec("r1", link, tags=["爆贴"], pin="无置顶", published=False)]))
+        """链接 ID 3 天前：最晚可能是此刻才发（第 0 天），最早是 3 天前（第 3 天）。"""
+        board = build(snap([rec("r1", id_link(3), tags=["爆贴"], pin="无置顶", published=False)]))
         self.assertTrue(board.live[0].publish_inferred)
-        self.assertEqual(board.live[0].age_days(NOW_MS), 3)
+        self.assertEqual(board.live[0].age_span(NOW_MS), (0, 3))
+        self.assertEqual(board.live[0].age_days(NOW_MS), 0)
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
-        self.assertIn("约第 3 天", html)
+        self.assertIn("约第 0～3 天", html)
+        live = strategy.board_json(board)["live"][0]
+        self.assertEqual((live["age_days"], live["age_days_max"]), (0, 3))
 
 
 # ---------------------------------------------------------------- 不写飞书、不多读
