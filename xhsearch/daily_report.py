@@ -866,6 +866,16 @@ def new_flags(now_ids: Any, base_ids: Any) -> Optional[dict]:
     那一次结算没记下名单（base_ids 不是 dict）→ None，整句写待核实；某一样此刻读不到、
     或那一次没记这一样（列缺着，或这一样上线之前记的结算）→ 那一样是 None，写待核实，
     不把整张名单都当成新出现的。"""
+    fresh = new_ids(now_ids, base_ids)
+    if fresh is None:
+        return None
+    return {key: None if ids is None else len(ids) for key, ids in fresh.items()}
+
+
+def new_ids(now_ids: Any, base_ids: Any) -> Optional[dict]:
+    """new_flags 的逐行版：{键: 新出现的 record_id 集合，或 None}。口径和 None 的意思同 new_flags
+    （new_flags 就是数它）。策略面板清单④拿它给每一行标「上次结算后新出现」，所以标出来的行数和
+    项目条、日报的「新出现」是同一个数。**纯函数。**"""
     if not isinstance(base_ids, dict):
         return None
     now_ids = now_ids if isinstance(now_ids, dict) else {}
@@ -876,7 +886,7 @@ def new_flags(now_ids: Any, base_ids: Any) -> Optional[dict]:
         if not isinstance(ids, list) or not all(isinstance(o, list) for o in old):
             out[key] = None
             continue
-        out[key] = len(set(ids) - {i for o in old for i in o})
+        out[key] = set(ids) - {i for o in old for i in o}
     return out
 
 
