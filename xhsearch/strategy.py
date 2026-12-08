@@ -38,8 +38,9 @@
 清单③（CommentRow）：勾了巡查、归档线以内（和清单①同一条线：过了线、不在「老帖继续查」名单上的才算已归档）、
 有负面（ReportRow.negative_found：负面状态是「有负面」，日报「仍有负面的帖子」同一个判法）或我们铺的评论没显示
 （comment_hidden：评论状态是机器写的「没有显示」，和清单②「评论没显示」同一个判法）的行。两个平台都在（这两列机器
-两个平台都判），按表行数。下一步见 comment_steps。先有负面的、再只是评论没显示的，同一组里新发的在前。已归档的
-同样的行只数个数（comment_archived），不列。
+两个平台都判），按表行数。下一步见 comment_steps。先有负面的、再只是评论没显示的，同一组里新发的在前；挂着链接失效的
+排最后（失效那一趟机器取不到评论页，评论状态、负面状态停在失效之前，下一步只写「链接失效，见掉了的帖」，不叫人去
+补评、转交）。已归档的同样的行只数个数（comment_archived），不列。
 
 清单④（DropRow）：勾了巡查、挂着链接失效、风控中或疑似限流的行（一行可以挂几样）。失效、风控就是日报那两样
 （flag_tests 的 link_dead / risk，全表：两个平台、含已归档），疑似限流是 Tags.throttled 在流量状态里（监控面板
@@ -82,9 +83,12 @@ REASON_SURGE = "起量"
 REASON_NEAR = f"离线不到 {NEAR_LINE} 条"
 REASON_HIDDEN = "评论没显示"
 # 清单③「下一步」只写这两个词：有负面 → 转交评论区（监控面板上那个转交）；评论没显示 → 补评或改评；
-# 两样都有两个都写（comment_steps）。
+# 两样都有两个都写（comment_steps）。挂着链接失效的帖子没法补评、转交，只写 NEXT_DEAD。
 NEXT_HANDOFF = "转交评论区"
 NEXT_RECOMMENT = "补评或改评"
+NEXT_DEAD = "链接失效，见掉了的帖"
+# 清单③那一行也挂着清单④的哪几样就标出来（失效、风控这两样归执行管）。
+COMMENT_DROP_KEYS = ("link_dead", "risk")
 # 清单④：三样的键（失效、风控是 summary.FLAG_KEYS 里的，疑似限流不在那里）；比得了「上次结算后新出现」的
 # 只有前两样；页面上每个项目先显示几行，其余收起来。
 DROP_KEYS = ("link_dead", "risk", "throttled")
@@ -248,7 +252,8 @@ def comment_hidden(row: Any, settings: Settings) -> bool:
 @dataclass
 class CommentRow:
     """清单③的一行：归档线以内、有负面或我们铺的评论没显示的一篇（两个平台都算）。
-    missing = 这张表里没有的列（只看评论状态、负面状态）：那一格写「待核实」。"""
+    missing = 这张表里没有的列（只看评论状态、负面状态）：那一格写「待核实」。drops = 这一行同时挂着的
+    清单④那几样里的失效、风控（COMMENT_DROP_KEYS 的键）；挂着失效的，评论状态、负面状态停在失效之前。"""
 
     project: str
     table_id: str
@@ -261,6 +266,7 @@ class CommentRow:
     publish_inferred: bool
     line_publish_ms: Optional[int]
     comment_count: Optional[int]
+    observed_ms: Optional[int]      # 「评论数观测时间」：评论数是哪一刻量到的（查失败的轮次不写它）
     checked_ms: Optional[int]
     kept: bool
     overdue: bool
@@ -269,17 +275,25 @@ class CommentRow:
     negative: bool              # 负面状态是「有负面」（ReportRow.negative_found）
     hidden: bool                # 评论状态是机器写的「没有显示」（comment_hidden）
     missing: frozenset = frozenset()
+    drops: list = field(default_factory=list)
 
     def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
         return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
 
     @property
+    def dead(self) -> bool:
+        return "link_dead" in self.drops
+
+    @property
     def next_steps(self) -> list[str]:
-        return comment_steps(self.negative, self.hidden)
+        return comment_steps(self.negative, self.hidden, self.dead)
 
 
-def comment_steps(negative: bool, hidden: bool) -> list[str]:
-    """清单③「下一步」：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写（负面在前）。"""
+def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]:
+    """清单③「下一步」：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写（负面在前）。
+    挂着链接失效的（dead）：帖子没了，补评、转交都做不了，只写 NEXT_DEAD。"""
+    if dead:
+        return [NEXT_DEAD]
     return [step for step, on in ((NEXT_HANDOFF, negative), (NEXT_RECOMMENT, hidden)) if on]
 
 
@@ -300,6 +314,7 @@ class DropRow:
     publish_inferred: bool
     line_publish_ms: Optional[int]
     comment_count: Optional[int]
+    observed_ms: Optional[int]
     checked_ms: Optional[int]
     kept: bool
     overdue: bool
@@ -432,6 +447,10 @@ class Board:
     comments: list[CommentRow] = field(default_factory=list)
     comment_archived: int = 0
     comment_gaps: list[tuple[str, str]] = field(default_factory=list)
+    # 读全了的表里，缺「负面状态」/「评论状态」那一列的项目：{列名: [项目名]}；read_tables = 读全了几张表。
+    # 页面上「有负面 N 篇」这类数只数有那一列的表，缺列的项目写待核实（都缺就整个数待核实，不写 0）。
+    comment_missing: dict = field(default_factory=dict)
+    read_tables: int = 0
     # 清单④：归档线以内（按项目，项目里新出现的在前）/ 已归档（页面上收起来）。
     dropped: list[DropRow] = field(default_factory=list)
     dropped_archived: list[DropRow] = field(default_factory=list)
@@ -548,6 +567,9 @@ def build(overview: summary.Overview, settings: Settings,
         comment_missing = frozenset(
             c for c in (settings.fields.comment_status, settings.fields.negative_status)
             if project.columns is not None and c not in project.columns)
+        board.read_tables += 1
+        for column in comment_missing:
+            board.comment_missing.setdefault(column, []).append(project.label)
         if comment_missing:
             board.comment_gaps.append(
                 (project.label, "表里没有" + "".join(f"「{c}」" for c in sorted(comment_missing))
@@ -589,7 +611,9 @@ def build(overview: summary.Overview, settings: Settings,
             archived = row.past_line and not row.kept
             states = [k for k in DROP_KEYS if drop_known[k] and drop_tests[k](row)]
             if states:
-                line.throttled += "throttled" in states
+                # 挂着疑似限流 → 那一列读得到（drop_known），line.throttled 是 0 不是 None。
+                if "throttled" in states:
+                    line.throttled += 1
                 item = DropRow(**_basics(project, row, now_ms), states=states,
                                names=[names[k] for k in states], archived=archived,
                                new=drop_new(row.record_id, states, fresh))
@@ -602,7 +626,8 @@ def build(overview: summary.Overview, settings: Settings,
                     board.comments.append(CommentRow(
                         **_basics(project, row, now_ms), comment_status=row.comment_status,
                         negative_status=row.negative_status, negative=row.negative_found,
-                        hidden=hidden, missing=comment_missing))
+                        hidden=hidden, missing=comment_missing,
+                        drops=[k for k in states if k in COMMENT_DROP_KEYS]))
             if not level:
                 continue
             if row.platform == DOUYIN:
@@ -655,7 +680,7 @@ def build(overview: summary.Overview, settings: Settings,
     board.archived.sort(key=lambda r: _sort_key(r, order))
     board.new_posts.sort(key=lambda r: _new_sort_key(r, order))
     board.writer_column = any(summary.WRITER_COLUMN not in r.missing for r in board.new_posts)
-    board.comments.sort(key=lambda r: (not r.negative, *_newest_first(r, order)))
+    board.comments.sort(key=lambda r: (r.dead, not r.negative, *_newest_first(r, order)))
     for rows in (board.dropped, board.dropped_archived):
         rows.sort(key=lambda r: (order.get(r.table_id, 0), r.new is not True,
                                  *_newest_first(r, order)))
@@ -674,8 +699,9 @@ def _basics(project: summary.ProjectSnapshot, row: Any, now_ms: int) -> dict:
                 record_url=_record_url(project, row.record_id), persona=row.persona,
                 platform=row.platform, post_url=row.post_url, publish_ms=row.publish_ms,
                 publish_inferred=row.publish_inferred, line_publish_ms=row.line_publish_ms,
-                comment_count=row.comment_count, checked_ms=row.last_checked_ms,
-                kept=row.past_line and row.kept, overdue=overdue(row, now_ms))
+                comment_count=row.comment_count, observed_ms=row.observed_ms,
+                checked_ms=row.last_checked_ms, kept=row.past_line and row.kept,
+                overdue=overdue(row, now_ms))
 
 
 def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, level: str,
@@ -774,15 +800,15 @@ def _basics_json(row: Any, now_ms: int) -> dict:
             "post_url": row.post_url, "publish_ms": row.publish_ms,
             "publish_inferred": row.publish_inferred, "line_publish_ms": row.line_publish_ms,
             "age_days": span[0] if span else None, "age_days_max": span[1] if span else None,
-            "comment_count": row.comment_count, "checked_ms": row.checked_ms, "kept": row.kept,
-            "overdue": row.overdue}
+            "comment_count": row.comment_count, "observed_ms": row.observed_ms,
+            "checked_ms": row.checked_ms, "kept": row.kept, "overdue": row.overdue}
 
 
 def _comment_row_json(row: CommentRow, now_ms: int) -> dict:
     return {**_basics_json(row, now_ms), "comment_status": row.comment_status,
             "negative_status": row.negative_status, "negative": row.negative,
             "hidden": row.hidden, "missing_columns": sorted(row.missing),
-            "next_steps": row.next_steps}
+            "drops": list(row.drops), "next_steps": row.next_steps}
 
 
 def _drop_row_json(row: DropRow, now_ms: int) -> dict:

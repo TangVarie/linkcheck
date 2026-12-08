@@ -874,8 +874,9 @@ def new_flags(now_ids: Any, base_ids: Any) -> Optional[dict]:
 
 def new_ids(now_ids: Any, base_ids: Any) -> Optional[dict]:
     """new_flags 的逐行版：{键: 新出现的 record_id 集合，或 None}。口径和 None 的意思同 new_flags
-    （new_flags 就是数它）。策略面板清单④拿它给每一行标「上次结算后新出现」，所以标出来的行数和
-    项目条、日报的「新出现」是同一个数。**纯函数。**"""
+    （new_flags 就是数它）。策略面板清单④拿它给每一行标「上次结算后新出现」：每一样里标出来的行数和
+    项目条、日报那一样的「新出现」是同一个数；一行失效、风控两样都是新挂上的只标一次，所以标了几行
+    可以比「失效 + 风控」少。**纯函数。**"""
     if not isinstance(base_ids, dict):
         return None
     now_ids = now_ids if isinstance(now_ids, dict) else {}

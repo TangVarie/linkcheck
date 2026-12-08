@@ -7,13 +7,16 @@
 * ③ 范围：勾了巡查、归档线以内（「老帖继续查」名单上的算线内），负面状态是「有负面」（日报「仍有负面」同一个
   判法），或评论状态**精确**是机器写的「没有显示」（和清单②「评论没显示」同一个判法）；两个平台都在；
   已归档的只数不列；
-* ③ 下一步：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写；
+* ③ 下一步：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写；挂着链接失效的只写「链接失效，
+  见掉了的帖」、排最后（评论状态停在失效之前）；表头那句的数缺列写待核实，不写 0；
 * ③ 本周方向只写一句「还没有地方登记」，没有输入框；
 * ④ 范围：链接失效、风控中（日报那两样，全表）、疑似限流（流量状态里的标签）；两个平台都在；归档线以内的
   按项目分块、每个项目先显示 5 行、其余收进 <details>；已归档的整块收起来；两块加起来就是日报的数；
 * ④ 「上次结算后新出现」：只比失效、风控，和项目条、日报同一份名单（daily_report.new_ids / new_flags）；
   没有名单写待核实、刚结算写还在记，不写 0；疑似限流比不了；
-* 缺列写「待核实」，空着写「没判」，从不写 0；
+* 缺列写「待核实」，空着写「没判」，从不写 0；评论数后面写那个数量到的时刻（评论数观测时间），没有就写检查时刻
+  加「或更早」，不给旧数盖新时间；
+* 「链接失效」按巡查状态判、又没有「流量状态」那一列时不炸（疑似限流判不了，line.throttled 留 None）；
 * 页面还是只读：不多按钮、表单、fetch，不多读飞书；第一屏那句话多两个跳转链接。
 """
 
@@ -30,8 +33,10 @@ from xhsearch.config import Settings
 
 from tests.test_no_pin import CLOSE_MS, stored
 from tests.test_panel import GOOD_PASSWORD
-from tests.test_strategy import (F, NOW, NOW_MS, PERSONA, FrozenDatetime, SpyTable, build, dy, rec,
-                                 snap, visible_text, xhs)
+from datetime import timedelta
+
+from tests.test_strategy import (F, NOW, NOW_MS, PERSONA, FrozenDatetime, SpyTable, build, dy, ms,
+                                 rec, snap, visible_text, xhs)
 
 NEG = {F.negative_status: "有负面"}
 HIDDEN = {F.comment_status: "没有显示"}
@@ -139,13 +144,39 @@ class TestCommentScope(unittest.TestCase):
         self.assertEqual([r.record_id for r in board.comments],
                          ["b-neg", "both", "n-old", "h-new", "h-old"])
 
+    def test_dead_posts_stay_counted_but_get_no_comment_work(self):
+        """失效那一趟取不到评论页，评论状态、负面停在失效之前：照样列、照样算进有负面（和日报对得上），
+        下一步换成「链接失效，见掉了的帖」，排最后；同时挂着风控中的标出来，下一步照常。"""
+        board = build(snap([rec("dead", xhs(1), days=1, tags=["链接失效", "风控中"], **NEG, **HIDDEN),
+                            rec("risk", xhs(2), days=6, tags=["风控中"], **NEG),
+                            rec("ok", xhs(3), days=9, **HIDDEN)]))
+        self.assertEqual([r.record_id for r in board.comments], ["risk", "ok", "dead"])
+        rows = {r.record_id: r for r in board.comments}
+        self.assertEqual((rows["dead"].drops, rows["dead"].next_steps),
+                         (["link_dead", "risk"], ["链接失效，见掉了的帖"]))
+        self.assertEqual((rows["risk"].drops, rows["risk"].next_steps), (["risk"], ["转交评论区"]))
+        self.assertEqual(rows["ok"].drops, [])
+        self.assertEqual(strategy.comment_steps(True, True, dead=True), ["链接失效，见掉了的帖"])
+        html = section(page(board), "s-cmt")
+        self.assertIn("<td class='nowrap c-next'><b>链接失效，见掉了的帖</b> "
+                      "<span class=chip>风控中</span></td>", html)
+        self.assertIn("<td class='nowrap c-next'><b>转交评论区</b> <span class=chip>风控中</span></td>",
+                      html)
+        text = visible_text(html)
+        self.assertIn("（有负面 2 篇、评论没显示 2 篇，其中 1 篇链接失效，一篇可以两样都有）", text)
+        self.assertNotIn("补评或改评</b> <span class=chip>链接失效", html)
+        payload = strategy.board_json(board)
+        self.assertEqual(payload["comments"][-1]["drops"], ["link_dead", "risk"])
+        self.assertEqual(payload["comments"][-1]["next_steps"], ["链接失效，见掉了的帖"])
+
 
 # ---------------------------------------------------------------- 清单③：格子和页面
 
 class TestCommentCells(unittest.TestCase):
     def test_row_cells(self):
         board = build(snap([rec("r", xhs(1), days=2, persona="S-1001", comments=40,
-                                checked_hours=2, **NEG, **{F.comment_status: "显示评论"})]))
+                                checked_hours=2, **NEG, **{F.comment_status: "显示评论"},
+                                **{F.count_observed_at: ms(NOW - timedelta(hours=2))})]))
         html = section(page(board), "s-cmt")
         self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>发布第几天</th>"
                       "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th>",
@@ -171,6 +202,13 @@ class TestCommentCells(unittest.TestCase):
                       "</span></td>", html)
         self.assertIn("名单可能不全，项目A表里没有「负面状态」那一列，判不全。", visible_text(html))
         self.assertNotIn(">0<", html)
+        # 表头那句：唯一一张表没有「负面状态」→ 有负面整个待核实，不写「有负面 0 篇」。
+        self.assertIn("（有负面待核实、评论没显示 1 篇，", visible_text(html))
+        self.assertNotIn("有负面 0 篇", visible_text(html))
+        # 两张表一张缺：只数有那一列的，缺的那个项目写出来。
+        other = snap([rec("b", xhs(2), days=1, **NEG)], label="项目B", table_id="tblB")
+        text = visible_text(section(page(build(project, other)), "s-cmt"))
+        self.assertIn("（有负面 1 篇（项目A待核实）、评论没显示 1 篇，", text)
 
     def test_empty_list_is_only_a_conclusion_with_complete_data(self):
         clean = visible_text(section(page(build(snap([rec("r", xhs(1))]))), "s-cmt"))
@@ -190,7 +228,9 @@ class TestCommentCells(unittest.TestCase):
 
     def test_says_what_the_next_steps_mean(self):
         text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt"))
-        self.assertIn("下一步：有负面的转交评论区，我们铺的评论没显示的补评或改评，两样都有的两样都写。", text)
+        self.assertIn("下一步：有负面的转交评论区，我们铺的评论没显示的补评或改评，两样都有的两样都写；"
+                      "链接失效的不动评论区。", text)
+        self.assertIn("这一页不读转交记录：已经转交过、还在等评论区处理的照样列着", text)
         self.assertIn("「转交评论区」就是监控面板上那个转交", text)
 
     def test_escaped(self):
@@ -269,6 +309,20 @@ class TestDropScope(unittest.TestCase):
         board = build(snap([rec("g", xhs(1), **{F.refresh_status: "已失效"})], settings=settings),
                       settings=settings)
         self.assertEqual(board.dropped[0].names, ["已失效（巡查状态）"])
+
+    def test_dead_by_status_without_the_tag_column_does_not_crash(self):
+        """失效按巡查状态判（读得到）、表里又没有「流量状态」（疑似限流判不了）：失效照列，疑似限流的数留
+        None（待核实），不拿 None 去加。"""
+        settings = Settings()
+        settings.tags.link_dead = ""
+        project = snap([rec("g", xhs(1), **{F.refresh_status: "已失效"})], settings=settings)
+        project.report_tags_available = False
+        board = build(project, settings=settings)
+        self.assertEqual([(r.record_id, r.states) for r in board.dropped], [("g", ["link_dead"])])
+        self.assertIsNone(board.projects[0].throttled)
+        self.assertEqual(board.projects[0].link_dead, 1)
+        self.assertIn("已失效（巡查状态）", section(page(board, settings), "s-drop"))
+        json.dumps(strategy.board_json(board))
 
     def test_monitored_only(self):
         project = snap([rec("a", xhs(1), tags=["链接失效"])])
@@ -358,10 +412,29 @@ class TestDropNew(unittest.TestCase):
         half = with_close(project, other, base={"tblA": base_without(project, "d1")})
         self.assertIn("比 12-07 16:00 结算新出现：失效 1 条、风控 0 条（项目B待核实，没算进来）。",
                       visible_text(section(page(half), "s-drop")))
-        partial = base_without(project)
+        partial = base_without(project, "d1")
         partial.pop("risk")
-        rows = {r.record_id: r.new for r in with_close(project, base={"tblA": partial}).dropped}
-        self.assertEqual((rows["d1"], rows["d2"], rows["d4"]), (False, None, None))
+        board = with_close(project, other, base={"tblA": partial, "tblB": base_without(other, "b1")})
+        rows = {r.record_id: r.new for r in board.dropped}
+        self.assertEqual((rows["d1"], rows["d2"], rows["d4"]), (True, None, None))
+        # 项目A知道新失效 1 条、不知道风控：整个项目不算进合计，免得一边算进、一边写待核实。
+        text = visible_text(section(page(board), "s-drop"))
+        self.assertIn("比 12-07 16:00 结算新出现：失效 0 条、风控 1 条（项目A待核实，没算进来）。", text)
+
+    def test_unread_projects_are_named_not_silently_dropped(self):
+        project = dropping()
+        broken = summary.ProjectSnapshot(label="项目B", app_token="bascB", table_id="tblB",
+                                         error="读记录失败：超时")
+        board = with_close(project, broken, base={"tblA": base_without(project, "d1")})
+        text = visible_text(section(page(board), "s-drop"))
+        self.assertIn("比 12-07 16:00 结算新出现：失效 1 条、风控 0 条（项目B这一趟没读全，没算进来）。", text)
+        alone = visible_text(section(page(with_close(broken)), "s-drop"))
+        self.assertIn("比 12-07 16:00 结算新出现几条待核实（项目B这一趟没读全）。", alone)
+
+    def test_only_nonzero_parts_are_red(self):
+        project = dropping()
+        html = section(page(with_close(project, base={"tblA": base_without(project, "d1")})), "s-drop")
+        self.assertIn("结算新出现：<span class=bad>失效 1 条</span>、风控 0 条。", html)
 
 
 # ---------------------------------------------------------------- 清单④：页面
@@ -392,8 +465,26 @@ class TestDropPage(unittest.TestCase):
         self.assertIn("<td class=c-state><span class=chip>链接失效</span><span class=chip>风控中</span>"
                       "</td>", html)
         self.assertIn("打开</a> <span class=chip>抖音</span>", html)
-        self.assertIn("<span class=bad>（12-07 08:00，该查没查）</span>", html)
+        self.assertIn("<span class=bad>（12-07 08:00 或更早，该查没查）</span>", html)
         self.assertIn("第 3 天", visible_text(html))
+
+    def test_count_time_is_when_the_count_was_read(self):
+        """失效的帖子每一趟都取不到，检查时刻往前走、评论数不动：时刻写「评论数观测时间」，没有那一格写检查时刻
+        加「或更早」，不给旧数盖新时间（和清单②同一个写法）。"""
+        stale = rec("r", xhs(1), days=5, comments=80, checked_hours=1, tags=["链接失效"],
+                    **{F.count_observed_at: ms(NOW - timedelta(days=2))})
+        html = section(page(build(snap([stale]))), "s-drop")
+        self.assertIn("<span class=num>80</span><span class=muted>（12-06 14:00）</span>", html)
+        self.assertNotIn("（13:00）", html)
+        blank = section(page(build(snap([rec("r", xhs(1), comments=80, checked_hours=1,
+                                             tags=["链接失效"])]))), "s-drop")
+        self.assertIn("<span class=num>80</span><span class=muted>（13:00 或更早）</span>", blank)
+        cmt = section(page(build(snap([rec("r", xhs(1), comments=80, checked_hours=1, **NEG,
+                                           **{F.count_observed_at: ms(NOW - timedelta(days=2))})]))),
+                      "s-cmt")
+        self.assertIn("<span class=num>80</span><span class=muted>（12-06 14:00）</span>", cmt)
+        payload = strategy.board_json(build(snap([stale])))
+        self.assertEqual(payload["dropped"][0]["observed_ms"], ms(NOW - timedelta(days=2)))
 
     def test_read_only_said_once(self):
         html = page(build(dropping()))
@@ -427,7 +518,10 @@ class TestPageWide(unittest.TestCase):
         phone = style[style.index(".tablewrap.strat-wrap{overflow-x:visible}"):]
         phone = phone[:phone.index("@media print")]
         for rule in (".strat-cmt td.c-next{order:80}", ".strat-drop td.c-state{order:40}",
-                     '.strat-cmt td.c-neg::before{content:"· 负面 "'):
+                     '.strat-cmt td.c-neg::before{content:"· 负面 "',
+                     # 项目名长时素人编号整个换行，不缩成「S-」「1001」两截。
+                     ".strat-cmt td.c-persona,.strat-drop td.c-persona{order:20;flex:1 0 auto;"
+                     "white-space:nowrap}"):
             self.assertIn(rule, phone)
         desktop = style[:style.index(".tablewrap.strat-wrap{overflow-x:visible}")]
         self.assertIn(".strat-drop{table-layout:fixed}", desktop)
