@@ -22,7 +22,7 @@ from typing import Any, Optional
 from .config import Settings
 from .links import ParsedLink, id_timestamp, parse
 # 直接导名字并写成一行（理由同 providers.py 顶部的历史说明）。
-from .providers import get_provider, is_disabled  # noqa: F401
+from .providers import TIKHUB, get_provider, is_disabled  # noqa: F401
 
 # 「巡查状态」那一列的取值。放在这里而不是 runner 里，是因为**选行**也要认它
 # （熔断记过失败的行要提前复查），而 rows 不能反过来依赖 runner。
@@ -527,6 +527,65 @@ def plan_calls(row: Row, settings: Settings, now: Optional[datetime] = None) -> 
         calls.append(ToolCall("douyin", "detail", dict(target)))
 
     return calls
+
+
+def gone_check_needed(row: Row, settings: Settings) -> bool:
+    """评论接口回空壳时，这一行要不要当场多花一次小红书 detail 去确认（runner._confirm_gone）。
+
+    只给「这一次死讯单独定不了罪」的行：连续失败次数 + 1 还没到定罪线。
+    到了线的（已失效之后的复查、熔断挡过一次之后的复查、上一轮疑似受限的）
+    这一次空壳本来就定罪，再花一次 detail 买不到新结论。
+    「刷新失败」不动这个计数（runner 只在死讯路径上 +1），所以 detail 说笔记
+    还在的那一轮之后，下一轮照样会再确认。
+    """
+    return (row.consecutive_failures or 0) + 1 < settings.safety.strikes_before_gone
+
+
+def gone_check_call(calls: list[ToolCall]) -> Optional[ToolCall]:
+    """拿哪一次 detail 去确认小红书评论接口的死讯。
+
+    计划里本来就有 xhs detail（表开了 DETAIL_WITHIN_DAYS）就用它；没有就照评论页的
+    参数（去掉排序）现做一次。不是小红书、没有评论页 → None。
+    **不进 plan_calls**：活帖不发它，放进计划会让预估、成本模型和探测都按每轮多一次算。
+    """
+    planned = next((c for c in calls if c.platform == "xhs" and c.purpose == "detail"), None)
+    if planned is not None:
+        return planned
+    comments = next((c for c in calls if c.platform == "xhs" and c.purpose == "comments"
+                     and c.min_count is None), None)
+    if comments is None:
+        return None
+    return ToolCall("xhs", "detail",
+                    {k: v for k, v in comments.arguments.items() if k != "sort"})
+
+
+def gone_check_reserve(calls: list[ToolCall], settings: Settings,
+                       keys: Optional[dict[str, str]], disabled: set[str], *,
+                       channels: int, planned_calls: int,
+                       planned_yuan: float) -> tuple[int, float]:
+    """预算闸门为「死讯当场确认」那一次 detail **额外**预留多少：(调用数, 元)。
+
+    计划里已经有 detail 的不用加（已经按它预留过了）。没有的，这一行最坏要花的是
+    两条路里大的那条：
+      * 计划里的调用照常走（planned_calls / planned_yuan，悲观口径）；
+      * 评论页在 TikHub 回了空壳（只收 TikHub 一次，空壳不降级，后面「最新」那一页、
+        楼中楼也不发）+ 确认的 detail（悲观口径：TikHub 收了钱却失败、再降到备胎，
+        两家都收，见 _call_price；调用数按最多打 channels 家）。
+    差额才是要多留的；跑完照常按实花 settle 退还。
+
+    和计划里的调用同一个口径（_call_price 末尾那条 ⚠️）：读超时后「发出去了没回答」
+    按已扣费记的那一笔、限流退避后重打的那一次，都不预留。确认这一次撞上它们时，
+    这一行会比预留多记至多一次主通道的单价，settle 照实入账，后面的行按真实余量放行。
+    """
+    if any(c.platform == "xhs" and c.purpose == "detail" for c in calls):
+        return 0, 0.0
+    check = gone_check_call(calls)
+    if check is None:
+        return 0, 0.0
+    shell = get_provider(TIKHUB).yuan_per_call("xhs", "comments")
+    detail = _call_price(check, settings, keys, disabled, True)
+    return (max(0, 1 + max(1, channels) - planned_calls),
+            max(0.0, shell + detail - planned_yuan))
 
 
 def share_key(calls: list[ToolCall]) -> tuple:

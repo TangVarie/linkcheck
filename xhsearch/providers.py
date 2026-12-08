@@ -51,6 +51,8 @@
   评论列表为空、`comment_count` 为 0 —— 和「一条真实存在但零评论的笔记」
   长得几乎一样。唯二的区别是 `user_id` 为空串、`all_sort_strategies` 为空数组。
   这是启发式判断，不是厂商契约，所以只当**嫌疑**，交给两击定罪去确认。
+  里层 `success` 不是 true（或 `code` 不是成功码）时不认空壳、也不认 detail 的
+  `data: []`：那是这一次没查成（`inner_error`，刷新失败），见 _tikhub_refused。
 * 真正干净的死亡信号在 detail 接口：小红书 `data` 直接是 `[]`；
   抖音 `aweme_detail` 为 null 且 `filter_list` 里带着那条 aweme_id。
   这两个是确定性的，可以一次定罪。
@@ -183,6 +185,12 @@ TIKHUB_PATHS = {
 
 # 抽象的用途名（rows.PURPOSE_REPLIES 是同一个字符串；providers 不反过来 import rows）。
 REPLIES = "replies"
+# TikHub 小红书评论接口回空壳（无作者、无排序策略、无评论）时的错误码：启发式死讯。
+# runner._confirm_gone 认这个码，当场拿 detail 确认。
+EMPTY_SHELL = "empty_shell"
+# 评论接口回空壳、detail 也查不到（data 为 []）：两个接口都说没了。runner._confirm_gone
+# 产出这个码，当场判「已失效」，而且熔断不拦它（见 runner._breaker_exempt）。
+SHELL_NO_NOTE = "shell_no_note"
 SEARCH = "search"
 
 # 搜索排序：抽象名（和评论排序同一对名字）→ TikHub 的 sort_type。
@@ -844,10 +852,7 @@ def _tikhub_search(inner: dict[str, Any], http_status: int, request_id: str,
                       if isinstance(core.get(k), list)), None)
     # 里层说没成功就是没成功，**不管带没带列表**：拒掉的搜索常常顺手带一个空的
     # `items: []`，当成「这一页一条都没有」就会被永久记成翻到底了、报成没搜到。
-    refused = (inner.get("success") is False
-               or (inner.get("success") is not True
-                   and inner.get("code") not in (None, 0, 200, "0", "200")))
-    if refused:
+    if _tikhub_refused(inner):
         # HTTP 200、里层说没成功：上游拒了这一次搜索（关键词、会话过期……）。
         # 行级的事，不是这家的契约坏了。
         return Err(Failure.UNKNOWN, "search_refused",
@@ -890,6 +895,17 @@ def _tikhub_search(inner: dict[str, Any], http_status: int, request_id: str,
     }, request_id=request_id)
 
 
+def _tikhub_refused(inner: dict[str, Any]) -> bool:
+    """里层信封说没成功：`success` 明说 false，或者没说 true、`code` 也不是成功码。
+
+    外层 HTTP 200 不代表这一次查成了。实测的成功信封是
+    `{code: 200, data: {code: 0, success: true, data: ...}}`。
+    """
+    return (inner.get("success") is False
+            or (inner.get("success") is not True
+                and inner.get("code") not in (None, 0, 200, "0", "200")))
+
+
 def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
                       http_status: int, request_id: str, api_key: str) -> Result:
     inner = payload.get("data")
@@ -904,6 +920,17 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
     if platform == "xhs" and purpose == SEARCH:
         return _tikhub_search(inner, http_status, request_id, api_key)
 
+    if platform == "xhs" and purpose in ("comments", "detail") and _tikhub_refused(inner):
+        # HTTP 200、里层说没成功：这一次没查成，不是笔记没了。不管带没带一个空的
+        # data（拒掉的请求常顺手带 `data: []` 或缺 data），都不能译成空壳 / no_note——
+        # 两个接口都这样回时会被当成「双接口确认」直接判失效、还绕过熔断
+        # （Codex 审查 2026-12-08）。行级的事，和搜索的 search_refused 同一个归类。
+        return Err(Failure.UNKNOWN, "inner_error",
+                   ("评论" if purpose == "comments" else "详情")
+                   + "接口回了 HTTP 200，但里层报错，这一轮没取到（不算失效）："
+                   + _redact(json.dumps(inner, ensure_ascii=False), api_key)[:200],
+                   http_status=http_status, request_id=request_id)
+
     if platform == "xhs" and purpose == "comments":
         core = inner.get("data") if isinstance(inner.get("data"), dict) else {}
         raw_comments = core.get("comments")
@@ -912,7 +939,15 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
         # 不存在的笔记这两样都是空的。启发式，所以不 definitive——交给两击定罪。
         alive = bool(core.get("user_id")) or bool(core.get("all_sort_strategies"))
         if not alive and not comments:
-            return Err(Failure.GONE, "empty_shell",
+            # 只认实测过的空壳形状：评论列表在（空的），作者 / 排序策略这两个键也在
+            # （只是空的）。缺键、缺 data = 协议漂移，不是「笔记没了」，和 detail 的
+            # unexpected_shape 同一个处理：归 TRANSPORT，让备胎接手。
+            if not (isinstance(raw_comments, list)
+                    and ("user_id" in core or "all_sort_strategies" in core)):
+                return Err(Failure.TRANSPORT, "unexpected_shape",
+                           _redact(json.dumps(inner, ensure_ascii=False), api_key)[:300],
+                           http_status=http_status, request_id=request_id)
+            return Err(Failure.GONE, EMPTY_SHELL,
                        "评论接口返回了空壳（无作者、无排序策略、无评论），疑似笔记已不存在",
                        http_status=http_status, request_id=request_id, definitive=False)
         return Ok({

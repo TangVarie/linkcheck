@@ -6,8 +6,10 @@
 
 这个文件里有三处专门用来防「写坏表」的设计，改动时请先读懂它们：
 
-1. 两击定罪：第一次取不到内容不判失效，只计数。
-2. 全局熔断：一批里失效比例过高就整批作废标签写入。
+1. 两击定罪：第一次取不到内容不判失效，只计数。权威死讯（1008、抖音 filter_list、
+   TikHub 小红书空壳经 detail 当场确认的，见 _confirm_gone）一次就判。
+2. 全局熔断：一批里失效比例过高就整批作废标签写入。评论、详情两个接口都确认
+   没了的（shell_no_note）不算嫌疑，也不被作废，见 _breaker_exempt。
 3. 失败不清空：任何失败路径都保留上一次的数据，只更新状态列。
 """
 
@@ -26,7 +28,8 @@ from . import analyze, feishu, protocol, providers, shortlink, tags, transport
 from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
-                   format_resolved_id, mark_kept, share_key)
+                   format_resolved_id, mark_kept, share_key,
+                   gone_check_call, gone_check_needed, gone_check_reserve)
 from .rows import post_aliases as rows_post_aliases
 from .rows import post_key as rows_post_key
 # 状态常量定义在 rows.py（选行也要认它），这里原样再导出，调用方照旧写 runner.STATUS_*。
@@ -163,6 +166,9 @@ class RunReport:
     # 作废会把 GONE/SUSPECT 改成 FAILED，事后从 outcomes 里就数不出来了。
     breaker_attempted: int = 0
     breaker_gone: int = 0
+    # 评论、详情两个接口都确认没了的行（shell_no_note）：算进 breaker_attempted，
+    # 不算进 breaker_gone，也不被作废。单独记一个数，日志里看得出熔断为什么没熔。
+    breaker_confirmed: int = 0
     # 判了失效/嫌疑、**且信号是启发式（非权威）**的行各自栽在哪个错误码上。
     # 小样本熔断看的是「是不是全都栽在同一个码上」——那是上游漂移，
     # 不是内容真没了。权威死讯（1008 等）不进这张表，见 Outcome.failure_definitive。
@@ -846,6 +852,7 @@ def _fetch_one(
     watch: Optional[ContractWatch] = None,
     owned_key: Optional[tuple] = None,
     retry_rate_limit: bool = True,
+    gone_check: bool = False,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -889,7 +896,8 @@ def _fetch_one(
         fetched = _fetch_calls(calls, keys, settings, deadline=deadline, timeout=timeout,
                                disabled=disabled, tally=tally, lock=lock, watch=watch,
                                expand_failure=expand_failure,
-                               retry_rate_limit=retry_rate_limit)
+                               retry_rate_limit=retry_rate_limit,
+                               gone_check=gone_check)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -933,8 +941,13 @@ def _fetch_calls(
     watch: Optional[ContractWatch],
     expand_failure: str,
     retry_rate_limit: bool = True,
+    gone_check: bool = False,
 ) -> _Fetched:
-    """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。"""
+    """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
+
+    gone_check=True：小红书评论接口回启发式死讯（空壳）时，当场多发一次 detail
+    确认（_confirm_gone）。由行的失败计数决定（rows.gone_check_needed），预算已为它预留。
+    """
     out = _Fetched()
     guard = lock or threading.Lock()
 
@@ -1043,6 +1056,11 @@ def _fetch_calls(
                 # 但只在**没有活着的证据**时才认：评论接口刚拿回 200 条评论、
                 # detail 却说笔记不存在，那是上游自相矛盾，这时候信 detail
                 # 就是拿一次上游抖动去杀一条好帖子。
+                if call.purpose == "comments" and not result.definitive:
+                    # 评论接口的死讯是启发式的（TikHub 小红书的空壳）：当场拿 detail
+                    # 确认一次，确认了就这一轮定罪，不用等第二次复检。
+                    result = _confirm_gone(call, result, calls, attempt, deadline,
+                                           extra_allowed=gone_check)
                 out.snapshot = None
                 return done(result)
             if expand_failure and result.code not in ("deadline",):
@@ -1069,6 +1087,59 @@ def _fetch_calls(
             analyze.merge_detail(out.snapshot, result.data)
 
     return out
+
+
+CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
+SHELL_BUT_ALIVE = ("评论接口返回了空壳，但详情接口查得到这篇笔记：这一轮没取到评论，"
+                   "不算失效，下一轮再查")
+
+
+def _confirm_gone(comments: ToolCall, suspicion: protocol.Err, calls: list[ToolCall],
+                  attempt: Callable[[ToolCall], protocol.Result],
+                  deadline: Optional[float], *, extra_allowed: bool) -> protocol.Err:
+    """评论接口说「笔记像是没了」（启发式、非权威）时，用同一篇的小红书 detail 当场确认。
+
+    以前这里只记一次嫌疑（疑似受限），等下一档（8 / 24 / 72 小时）复检第二次才判
+    「已失效」；备用通道（SocialDataX）的 1008 却一次就判——同一篇死帖，走哪家
+    决定运营哪天才看到。TikHub 的 detail 对不存在的笔记回 `data: []`（实测），
+    那是权威信号（providers：no_note，definitive），拿它确认就和 1008 一样一次判死。
+
+    * detail 也说没了（权威）→ 换成错误码 shell_no_note 的权威死讯，runner 当场判
+      「已失效」。熔断不拦它（_breaker_exempt）：两个接口各回了一个正常形态的答案，
+      都说没有这篇笔记。1008 只有一个接口，比例熔断照旧拦它一次。
+    * detail 查得到笔记 → 评论接口的空壳不可信：不记死讯（UNKNOWN → 刷新失败，
+      连续失败次数不动），下一轮照样再确认。
+    * detail 回「Note is not available」占位（对外不可见）、或者确认本身没成
+      （网络、限流、余额、软截止……）→ 原来的嫌疑原样往下走，按两次规则复检。
+
+    只做小红书：抖音评论接口本来不出启发式死讯，抖音 detail 在视频没了却没带
+    filter_list 时也只是非权威的 no_aweme，拿它当「还活着」的反证会出错。
+    用哪一次 detail 确认见 rows.gone_check_call：表开了 DETAIL_WITHIN_DAYS、计划里本来就有
+    detail 的，就用那一次（钱本来就要花）；没有的，只在 extra_allowed（这一次死讯单独
+    定不了罪，见 rows.gone_check_needed；预算已为它预留）时现做一次。
+    """
+    if comments.platform != "xhs" or suspicion.code != providers.EMPTY_SHELL:
+        # 只确认 TikHub 的空壳。备用通道自己的非权威码（1003 不存在或不可见、
+        # 1006 封控）各有含义，拿它家的 detail 再问一遍多半是同一个码，白花 ¥0.10。
+        return suspicion
+    check = gone_check_call(calls)
+    if check is None or (check not in calls and not extra_allowed):
+        return suspicion
+    if deadline is not None and time.monotonic() >= deadline:
+        return suspicion
+    answer = attempt(check)
+    if isinstance(answer, protocol.Err):
+        if answer.kind is protocol.Failure.GONE and answer.definitive:
+            return replace(answer, code=providers.SHELL_NO_NOTE, message=CONFIRMED_GONE)
+        return replace(suspicion, message=suspicion.message
+                       + f"；当场用详情接口确认没成（{answer.kind.value}/{answer.code}），按两次规则复检")
+    if answer.data.get("_censor_reason"):
+        # 详情接口只回「Note is not available」占位：笔记对外不可见，评论接口又是空壳。
+        # 不是权威死讯，也不是活着的证据——按原来的两次规则走，说一声看到了什么。
+        return replace(suspicion, message=suspicion.message
+                       + "；详情接口也只回「笔记不可见」占位，按两次规则复检")
+    return protocol.Err(protocol.Failure.UNKNOWN, "empty_shell_alive", SHELL_BUT_ALIVE,
+                        http_status=suspicion.http_status, request_id=suspicion.request_id)
 
 
 UNABLE_TO_EXPAND = ("这一轮能用的数据通道不支持展开楼中楼"
@@ -1622,8 +1693,21 @@ def refresh(
                 # 调用数同理：一个计划中的调用最多会打 len(order) 家。传输层的重试
                 # （最多 3 次，且只在网络/5xx 上发生）不预留，但会在 settle 里如实计入。
                 # 展开楼中楼是「最多 N 次」，按 N 次预留（ToolCall.requests）。
-                reserved_calls = sum(c.requests for c in planned) * max(1, len(
-                    providers.usable_order(settings.channels, platform, keys, disabled)))
+                channels = len(providers.usable_order(settings.channels, platform, keys,
+                                                      disabled))
+                reserved_calls = sum(c.requests for c in planned) * max(1, channels)
+                # 小红书评论接口回空壳时当场确认的那一次 detail（只有第一次看到死讯的行
+                # 才发，见 rows.gone_check_needed）：活帖不发，但预留时不知道这篇还在不在。
+                # 空壳只有 TikHub 会回：本轮用不上 TikHub 的（只配备胎、TikHub 已判死）不预留。
+                gone_check = (platform == "xhs" and gone_check_needed(row, settings)
+                              and providers.TIKHUB in providers.usable_order(
+                                  settings.channels, platform, keys, disabled))
+                if gone_check:
+                    extra_calls, extra_yuan = gone_check_reserve(
+                        planned, settings, keys, disabled, channels=channels,
+                        planned_calls=reserved_calls, planned_yuan=reserved_yuan)
+                    reserved_calls += extra_calls
+                    reserved_yuan += extra_yuan
                 if not budget.reserve(reserved_calls, reserved_yuan):
                     return Outcome(row.record_id, STATUS_DEFERRED, {},
                                    budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
@@ -1632,7 +1716,7 @@ def refresh(
                     row, keys, settings, now=now, deadline=deadline, timeout=timeout,
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
-                    retry_rate_limit=not single_attempt,
+                    retry_rate_limit=not single_attempt, gone_check=gone_check,
                 )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。
@@ -1977,6 +2061,7 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "breaker_tripped": report.breaker_tripped,
         "breaker_attempted": report.breaker_attempted,
         "breaker_gone": report.breaker_gone,
+        "breaker_confirmed": report.breaker_confirmed,
         "budget_stopped": report.budget_stopped,
         "rate_limited_rows": report.rate_limited_rows,
         "dead_platforms": dict(report.dead_platforms),
@@ -2019,6 +2104,25 @@ def _is_second_look(outcome: Outcome, settings: Settings) -> bool:
     return strikes >= settings.safety.strikes_before_gone
 
 
+def _breaker_exempt(outcome: Outcome) -> bool:
+    """评论、详情两个接口都确认没了的死讯（shell_no_note）：熔断不拦，也不算嫌疑。
+
+    熔断防的是上游出故障、却回了一个看着像「内容没了」的答案。这种行是两个
+    不同接口各回了一个正常形态的答案（评论接口的空壳、detail 的 data 为 []），
+    都说没有这篇笔记。TikHub 真出故障时回的是报错和错误码（不收费），走不到这里，
+    不会把活帖说成没了。
+
+    以前它和 1008 一样被比例熔断拦一次，可成批掉帖是真会发生的：2026-12-07、
+    12-08 运营成批勾老帖复查（让博主把藏起来的笔记重新打开），一批里 20%～40%
+    都没了，熔断每次都当成上游故障，面板先写「刷新失败：疑似上游故障」，
+    1 小时后才变「已失效」（owner 2026-12-08 拍板：双接口确认的直接判失效，不走熔断）。
+
+    它仍算「打过上游」的样本（分母），只是不算嫌疑（分子）：同一批里剩下的
+    启发式空壳照常按比例熔断。
+    """
+    return outcome.status == STATUS_GONE and outcome.failure_code == providers.SHELL_NO_NOTE
+
+
 def _apply_circuit_breaker(report: RunReport, settings: Settings) -> None:
     """一批里失效比例异常偏高 → 判定为上游故障，撤销所有标签写入。
 
@@ -2028,6 +2132,8 @@ def _apply_circuit_breaker(report: RunReport, settings: Settings) -> None:
     但熔断**只拦第一次**：被拦下的行照常盖时间戳、记一次失败，等待期
     （Safety.breaker_recheck_hours）过后复查一次，第二次仍取不到就判失效，
     不再进熔断的样本（见 _is_second_look）。
+
+    评论、详情两个接口都确认没了的行不算嫌疑、也不被作废（见 _breaker_exempt）。
     """
     # 分母只算真正打过上游的行：冷却/坏链接/软截止顺延的行没有产生任何
     # 「取不到内容」的观测，混进分母会稀释失效比例，让该熔的批熔不了。
@@ -2038,7 +2144,9 @@ def _apply_circuit_breaker(report: RunReport, settings: Settings) -> None:
                  if o.status not in _NOT_ATTEMPTED and not o.shared
                  and not _is_second_look(o, settings)]
     total = len(attempted)
-    suspects = [o for o in attempted if o.status in (STATUS_GONE, STATUS_SUSPECT)]
+    confirmed = [o for o in attempted if _breaker_exempt(o)]
+    suspects = [o for o in attempted
+                if o.status in (STATUS_GONE, STATUS_SUSPECT) and not _breaker_exempt(o)]
     gone = len(suspects)
     soft_codes: dict[str, int] = {}
     for outcome in suspects:
@@ -2048,6 +2156,7 @@ def _apply_circuit_breaker(report: RunReport, settings: Settings) -> None:
         soft_codes[key] = soft_codes.get(key, 0) + 1
     # 样本先记在 report 上再决定熔不熔：跨表熔断要用作废前的原始计数。
     report.breaker_attempted, report.breaker_gone = total, gone
+    report.breaker_confirmed = len(confirmed)
     report.breaker_soft_codes = soft_codes
     if total >= settings.safety.breaker_min_sample:
         if gone / total > settings.safety.breaker_gone_ratio:
@@ -2134,8 +2243,8 @@ def _void_gone_writes(report: RunReport, settings: Settings, gone: int, total: i
     report.breaker_tripped = True
     f = settings.fields
     for outcome in report.outcomes:
-        if _is_second_look(outcome, settings):
-            # 第二次了：结论照写，标签照打。熔断只拦第一次。
+        if _is_second_look(outcome, settings) or _breaker_exempt(outcome):
+            # 第二次了，或者两个接口都确认没了：结论照写，标签照打。
             continue
         outcome.fields.pop(f.traffic_status, None)
         if outcome.tag_plan is not None:

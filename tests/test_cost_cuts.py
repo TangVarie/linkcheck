@@ -263,15 +263,14 @@ class TestSameNoteIsPaidOnce(SharingTest):
         self.assertEqual(budget.records, 1)
 
     def test_a_dead_note_is_dead_for_every_row(self):
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "all_sort_strategies": [],
-                "user_id": ""}}}), "th-x")
-        report = self.run_with(on_get=lambda i: empty_shell,
-                               on_post=lambda i: self.fail("GONE 不降级"),
-                               rows=[xhs("a"), xhs("b")])
-        self.assertEqual(len(self.get_calls), 1)
-        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_SUSPECT] * 2)
+        report = self.run_with(
+            on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
+                                detail=test_failover.tikhub_dead_detail),
+            on_post=lambda i: self.fail("GONE 不降级"),
+            rows=[xhs("a"), xhs("b")])
+        # 评论页一次 + 当场确认的 detail 一次，同篇第二行一分钱不花、照抄确认过的结论。
+        self.assertEqual(len(self.get_calls), 2)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_GONE] * 2)
 
 
 class TestRideAlong(SharingTest):
@@ -946,29 +945,39 @@ class TestClaimsAreMadeBeforeDispatch(SharingTest):
 
 class TestSharedResultsCountOnceInTheBreaker(SharingTest):
     def test_three_rows_of_one_dead_note_are_one_observation(self):
-        """一条死链登记三行：同一次上游回答，凑不满小样本熔断（≥3 行同码）的门槛。"""
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "all_sort_strategies": [],
-                "user_id": ""}}}), "th-x")
-        report = self.run_with(on_get=lambda i: empty_shell,
-                               on_post=lambda i: self.fail("GONE 不降级"),
-                               rows=[xhs("a"), xhs("b", token="2"), xhs("c", token="3")])
-        self.assertEqual(len(self.get_calls), 1)
+        """一条死链登记三行：同一次上游回答，凑不满小样本熔断（≥3 行同码）的门槛。
+        detail 确认不了（只回「不可见」占位），三行都还是启发式的嫌疑。"""
+        report = self.run_with(
+            on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
+                                detail=test_failover.tikhub_hidden_detail),
+            on_post=lambda i: self.fail("GONE 不降级"),
+            rows=[xhs("a"), xhs("b", token="2"), xhs("c", token="3")])
+        self.assertEqual(len(self.get_calls), 2)
         self.assertFalse(report.breaker_tripped)
         self.assertEqual(report.breaker_attempted, 1)
         self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_SUSPECT] * 3)
 
     def test_three_distinct_dead_notes_still_trip_it(self):
-        empty_shell = transport.Response(200, "application/json", json.dumps({
-            "code": 200, "data": {"code": 0, "success": True, "data": {
-                "comments": [], "comment_count": 0, "all_sort_strategies": [],
-                "user_id": ""}}}), "th-x")
+        """三篇都只有启发式的空壳（detail 确认不了）= 上游漂移的形态，小样本熔断照拦。"""
         notes = [f"6a8538d{i}000000003300c037" for i in range(3)]
-        report = self.run_with(on_get=lambda i: empty_shell,
-                               on_post=lambda i: self.fail("GONE 不降级"),
-                               rows=[xhs(f"r{i}", note=n) for i, n in enumerate(notes)])
+        report = self.run_with(
+            on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
+                                detail=test_failover.tikhub_hidden_detail),
+            on_post=lambda i: self.fail("GONE 不降级"),
+            rows=[xhs(f"r{i}", note=n) for i, n in enumerate(notes)])
         self.assertTrue(report.breaker_tripped)
+
+    def test_three_confirmed_dead_notes_are_not_held_back(self):
+        """detail 当场确认的死讯是权威的，和 1008 一样不进小样本「同码」熔断：
+        一张只有三行、三篇都真删了的表这一轮就判「已失效」。"""
+        notes = [f"6a8538d{i}000000003300c037" for i in range(3)]
+        report = self.run_with(
+            on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
+                                detail=test_failover.tikhub_dead_detail),
+            on_post=lambda i: self.fail("GONE 不降级"),
+            rows=[xhs(f"r{i}", note=n) for i, n in enumerate(notes)])
+        self.assertFalse(report.breaker_tripped)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_GONE] * 3)
 
 
 class TestEstimatesDedupeAcrossTables(unittest.TestCase):
