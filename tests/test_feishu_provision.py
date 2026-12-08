@@ -165,7 +165,7 @@ class TestAddFieldOptions(unittest.TestCase):
         self.assertIn("不是单选/多选", str(ctx.exception))
 
 
-UUID_A = "3f8a1c2e-5b64-4d7f-9a01-2c3d4e5f6071"
+UUID_A = "00000000-0000-4000-8000-000000000001"
 
 
 class TestIdempotencyKey(unittest.TestCase):
@@ -177,7 +177,7 @@ class TestIdempotencyKey(unittest.TestCase):
         """规范形式 8-4-4-4-12，**且版本位必须是 4**。
 
         飞书文档对 client_token 的原话是「格式为标准的 uuidv4」，
-        示例 `fe599b60-450f-46ff-b2ef-9f6675625b97`；不合规是错误码 1254037
+        示例 `xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx`（8-4-4-4-12）；不合规是错误码 1254037
         `Invalid client token, make sure that it complies with the specification.`
 
         两个都要判，缺一条这测试就还是没牙：
@@ -192,7 +192,7 @@ class TestIdempotencyKey(unittest.TestCase):
                          f"飞书要 uuidv4，这个是 v{parsed.version}：{token!r}")
 
     def test_a_seed_becomes_a_canonical_uuid(self):
-        raw = ("add-https://piqijafyg8a.feishu.cn/base/S72ObviZAa7P0AsueX1cpsYRnN6"
+        raw = ("add-https://example.feishu.cn/base/bascnEXAMPLE"
                "?table=tblXXXX-HATHERINE 素人执行表单")
         self.canonical_v4(feishu.idempotency_key(raw))
 
@@ -260,8 +260,8 @@ class TestBatchCreate(unittest.TestCase):
         """
         with mock.patch.object(feishu.Bitable, "token", return_value="t"):
             for bad in ("add-https://x.feishu.cn/base/b?table=t-甲",
-                        "beee1b7a4d022a9f25a3b0bca0fd72c6",   # 没有连字符
-                        "9a484430-9325-5b53-a1b6-962777ae53b4",  # 合法但是 v5
+                        UUID_A.replace("-", ""),                         # 没有连字符
+                        str(uuid.uuid5(uuid.NAMESPACE_URL, "example")),  # 合法但是 v5
                         "uuid-1"):
                 with self.assertRaises(ValueError, msg=bad) as ctx:
                     table().batch_create([{"fields": {}}], client_token=bad)

@@ -80,8 +80,8 @@ PURPOSE_REPLIES = "replies"
 REPLY_ESTIMATE_OVER = 10
 
 
-# 「作品ID」那一格的写法：`7584415807459888384 ← https://v.douyin.com/abc/`
-# （小红书：`6ad8209b000000003300aac2 ← xhslink.cn/o/8BQXAJqCggS`）。
+# 「作品ID」那一格的写法：`7584415806646124545 ← https://v.douyin.com/abc/`
+# （小红书：`6ad8209b0000000000000001 ← xhslink.cn/o/ExAmPlE1`）。
 # 箭头右边是**当时展开的那条短链**：运营哪天把「反馈链接」换成另一条，
 # 两边对不上，这一格就自动作废、下一轮重新展开——存下来的 ID 永远只替
 # 它自己那条链接说话。

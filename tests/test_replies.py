@@ -19,7 +19,7 @@ from xhsearch.rows import Row
 
 NOW = datetime(2026, 11, 5, 8, tzinfo=timezone.utc)
 NOW_MS = int(NOW.timestamp() * 1000)
-POST_ID = "6aa74952000000000a0256a3"
+POST_ID = "6aa749520000000000000004"
 LINK = "https://www.xiaohongshu.com/explore/" + POST_ID
 
 
@@ -223,7 +223,7 @@ class TestPlanAndCost(unittest.TestCase):
         self.assertEqual(replies[0].max_calls, 3)
         self.assertEqual(replies[0].requests, 3)
         self.assertFalse(any(c.reply_pages for c in rows.plan_calls(xhs_row(), Settings(), NOW)))
-        douyin = Row("rec2", "https://www.douyin.com/video/7448118827402972455",
+        douyin = Row("rec2", "https://www.douyin.com/video/7448118824848588801",
                      publish_time_ms=NOW_MS - 86_400_000)
         self.assertEqual([c.purpose for c in rows.plan_calls(douyin, self.on, NOW)],
                          ["comments", "replies", "detail"], "抖音一样排上")
@@ -375,7 +375,7 @@ class TestLedger(unittest.TestCase):
         self.assertIn("这一轮没再看到", text)
 
 
-DOUYIN_ID = "7448118827402972455"
+DOUYIN_ID = "7448118824848588801"
 
 
 def douyin_raw(cid, text, *, uid="u" , sec="s", replies=None, total=None):

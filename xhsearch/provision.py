@@ -664,7 +664,7 @@ class SharePlan:
     managers: tuple = ()       # 可管理（full_access）：手机号 / 邮箱 / ou_ 开头的 open_id
     editor_chats: tuple = ()   # 可编辑（edit）：oc_ 开头的 chat_id。应用得先在群里
     owner: str = ""            # 把所有权转给这个人（应用保留可管理）。可选
-    # 给人看的名字，**只给群用**（chat_id → 「梨响运营群」）。人不在这里：
+    # 给人看的名字，**只给群用**（chat_id → 「示例运营群」）。人不在这里：
     # 可管理的人是后台配的，面板上、结果里、日志里都不写是谁——手机号 / 邮箱
     # 是个人信息，面板口令又是运营共用的。人只按「FEISHU_TABLE_MANAGERS 第 N 项」称呼。
     labels: dict = field(default_factory=dict)

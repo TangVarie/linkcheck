@@ -194,8 +194,8 @@ class TestBlueWords(unittest.TestCase):
     """蓝词：小红书评论正文里 `#词[搜索高亮]#` 的原始标记（TikHub 透传）。
 
     2026-09 实测能稳定看到：
-        1. [1赞] MOMO: #OKMAN是什么[搜索高亮]#
-        3. [2赞] 点兵点将能咋办: 是我理解的这个 #OKMAN[搜索高亮]# 吗，笑死
+        1. [1赞] 路人甲: #OKMAN是什么[搜索高亮]#
+        3. [2赞] 某账号: 是我理解的这个 #OKMAN[搜索高亮]# 吗，笑死
     """
 
     def _snap(self, *contents, platform="xhs"):
@@ -2425,7 +2425,7 @@ class TestBlueWordExcludes(unittest.TestCase):
         """2026-10-26 运营定：「Rivala320」「rival2」也排掉。"""
         self.assertEqual(analyze.excluded_by("Rivala320", ["rivala"]), "rivala")
         self.assertEqual(analyze.excluded_by("rival2", ["rival"]), "rival")
-        self.assertEqual(analyze.excluded_by("UCAN能量粉", ["ucan"]), "ucan")
+        self.assertEqual(analyze.excluded_by("RIVALI能量粉", ["rivali"]), "rivali")
         # 前面挨着字母照旧不算：arrival 不是 rival，arrival2 也不是。
         self.assertIsNone(analyze.excluded_by("arrival2", ["rival"]))
         # 型号后面再接数字就是另一个型号了，不排。

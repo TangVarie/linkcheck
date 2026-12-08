@@ -786,7 +786,7 @@ class TestRendering(unittest.TestCase):
                                link_cell="http://xhslink.com/a/Zx9", reasons=["有负面"],
                                label=long, persona="K02",
                                post_url="https://www.xiaohongshu.com/explore/6aa7?xsec_token=t",
-                               post_key="xhs:6aa74952000000000a0256a2")
+                               post_key="xhs:6aa749520000000000000005")
         page = self._page(self._snap(todos=[todo]))
         work = page[page.index("id=s-work"):page.index("id=s-todo")]
         self.assertIn("id=filter", work)
@@ -794,7 +794,7 @@ class TestRendering(unittest.TestCase):
         self.assertNotIn("id=filter", page[page.index("class=top"):page.index("id=s-work")])
         row = page[page.index("data-rec='recX1'"):]
         row = row[:row.index(">")]
-        for key in (long, "K02", "xhslink.com/a/Zx9", "6aa74952000000000a0256a2", "recX1",
+        for key in (long, "K02", "xhslink.com/a/Zx9", "6aa749520000000000000005", "recX1",
                     "explore/6aa7"):
             self.assertIn(key, row, key)
 
@@ -2063,7 +2063,7 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
 
         它是**幂等语义的种子**，不是 token 本身——原样透传给飞书就是这次的错。
         """
-        raw = ("add-https://piqijafyg8a.feishu.cn/base/S72ObviZAa7P0AsueX1cpsYRnN6"
+        raw = ("add-https://example.feishu.cn/base/bascnEXAMPLE"
                "?table=tblXXXX-HATHERINE 素人执行表单")
         token = self._token_of(json.dumps(
             {"label": "HATHERINE 素人执行表单", "target": "a:b",

@@ -471,8 +471,8 @@ def tikhub_douyin(i) -> transport.Response:
             "statistics": {"digg_count": 10, "comment_count": 5}}}}), "th-dy2")
 
 
-XHS_SHORT = "xhslink.cn/o/8BQXAJqCggS"
-XHS_NOTE = "6ad8209b000000003300aac2"
+XHS_SHORT = "xhslink.cn/o/ExAmPlE1"
+XHS_NOTE = "6ad8209b0000000000000001"
 
 
 def xhs_expand_ok(url, headers, timeout=10.0) -> transport.Response:

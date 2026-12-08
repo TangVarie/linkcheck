@@ -781,12 +781,12 @@ class TestShareTable(unittest.TestCase):
         workspace = fake_workspace()
         workspace.resolve_open_id.return_value = "ou_manager"
         plan = self._plan(managers=("13800008888", "manager@example.com"), editor_chats=("oc_1",),
-                          owner="ou_boss", labels={"oc_1": "梨响运营群"})
+                          owner="ou_boss", labels={"oc_1": "示例运营群"})
         result = provision.share_table(workspace, "bascnNEW", plan, log=lines.append)
         everything = " ".join(result.granted + result.failures + lines)
         for secret in ("13800008888", "manager@example.com", "ou_manager", "ou_boss"):
             self.assertNotIn(secret, everything, f"{secret} 泄露到了结果或日志里")
-        self.assertIn("梨响运营群", everything)
+        self.assertIn("示例运营群", everything)
         self.assertEqual(result.granted[0], "可管理 2 人（后台配置，面板上不显示是谁）")
         self.assertIn("第 1 项", lines[0])
         self.assertIn("第 2 项", lines[1])

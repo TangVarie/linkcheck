@@ -18,7 +18,7 @@ from xhsearch.rows import Row
 NOW = datetime(2026, 10, 30, 8, tzinfo=timezone.utc)
 NOW_MS = int(NOW.timestamp() * 1000)
 HOUR_MS = 3_600_000
-POST_ID = "6aa74952000000000a0256a3"
+POST_ID = "6aa749520000000000000004"
 LINK = "https://www.xiaohongshu.com/explore/" + POST_ID
 
 
@@ -86,7 +86,7 @@ class TestLatestPage(unittest.TestCase):
         self.assertEqual([c.arguments.get("sort") for c in calls], ["default", "latest"])
         self.assertTrue(calls[1].latest_page)
         self.assertEqual(calls[1].min_count, 5)
-        douyin = Row("rec2", "https://www.douyin.com/video/7448118827402972455",
+        douyin = Row("rec2", "https://www.douyin.com/video/7448118824848588801",
                      publish_time_ms=NOW_MS - 86_400_000)
         self.assertFalse(any(c.latest_page for c in rows.plan_calls(douyin, self.settings, NOW)))
         self.assertEqual(len(rows.plan_calls(xhs_row(), Settings(), NOW)), 1, "默认不扫")
@@ -268,7 +268,7 @@ class TestNegativeLedger(unittest.TestCase):
     def test_a_short_link_resolved_to_an_id_keeps_its_memory_and_resolution(self):
         short = "https://v.douyin.com/abc123/"
         before = Row("rec1", short)
-        after = Row("rec1", short, resolved_id_cell="7448118827402972455 ← " + short)
+        after = Row("rec1", short, resolved_id_cell="7448118824848588801 ← " + short)
         self.assertNotEqual(rows.post_key(before), rows.post_key(after))
         self.assertEqual(rows.post_aliases(after), {rows.post_key(before), rows.post_key(after)})
         ledger = negatives.TableLedger("tbl1", {}, {}, Settings())
@@ -375,7 +375,7 @@ class TestLedgerInRunner(unittest.TestCase):
             {"k": "id:a", "t": NOW_MS - HOUR_MS, "w": "踩雷", "c": "踩雷了"}]}
         after = Row("rec1", short, negative_keywords=["踩雷"],
                     publish_time_ms=NOW_MS - 86_400_000,
-                    resolved_id_cell="7448118827402972455 ← " + short)
+                    resolved_id_cell="7448118824848588801 ← " + short)
         snap = analyze.Snapshot("douyin", comment_count=3, comments=[comment("好用", "ok")])
         with mock.patch.object(runner, "_fetch_one", return_value=runner._Fetched(snapshot=snap)):
             fields = runner.refresh([after], "unused-test-key", self.settings, forced=True,

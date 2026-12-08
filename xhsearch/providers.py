@@ -87,7 +87,7 @@ SDX_SORTS = {"default": "default", "latest": "time_descending"}
 # ⚠️ 这不是「响应里有没有这个字段」。能力必须由通道**声明**，不能从响应里推断，
 # 因为推断只认得出「这家不说话」，认不出「这家说了假话」——而后者正是实测到的：
 #
-#   2026-09-21，同一条笔记、同一条 comment_id `6aa74952000000000a0256a3`：
+#   2026-09-21，同一条笔记、同一条 comment_id `6aa749520000000000000004`：
 #     TikHub       show_tags_v2: [{"type": "user_top", "text": "Pinned"}]   ← 置顶
 #     SocialDataX  "is_pinned": false                                        ← 说没置顶
 #   整页 10 条，SocialDataX 的 is_pinned 全是 false。字段在、值是错的。

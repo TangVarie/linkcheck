@@ -15,7 +15,7 @@
 
 两列：`键` / `值`。值一律是 JSON 文本。现在有这些键：
 
-* `share.editor_chats`  → `[{"chat_id": "oc_…", "name": "梨响运营群"}, …]`
+* `share.editor_chats`  → `[{"chat_id": "oc_…", "name": "示例运营群"}, …]`
 * `todo.resolved`       → `{"tbl…/rec…": {"reasons": ["有负面"], "seen": 毫秒, "at": 毫秒}, …}`
   面板上点的「已解决」（见 panel.Resolutions、summary.apply_resolutions）。
 * `channels.standby`    → `{"enabled": true, "at": 毫秒}`：SocialDataX 备用通道开关

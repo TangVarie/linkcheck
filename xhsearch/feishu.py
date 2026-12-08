@@ -50,7 +50,7 @@ def idempotency_key(seed: str = "") -> str:
     带着 `://`、`?`、空格和中文，原样送过去必挂——这是真出过的线上故障。
 
     文档原话是「格式为标准的 **uuidv4**」，示例
-    `fe599b60-450f-46ff-b2ef-9f6675625b97`。**版本位必须是 4**——
+    `xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx`（8-4-4-4-12）。**版本位必须是 4**——
     UUIDv5 也是规范 UUID，但飞书照样拒（线上就是这么第二次红的）。
 
     `seed` 非空 → SHA-256 取前 16 字节，交给 `uuid.UUID(..., version=4)`

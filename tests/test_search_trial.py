@@ -513,7 +513,7 @@ class TestIntake(unittest.TestCase):
         split = visibility.split_keywords
         self.assertEqual(split("词甲、词乙；充电宝,磁吸，薄;轻\n小"),
                          ["词甲", "词乙", "充电宝", "磁吸", "薄", "轻", "小"])
-        self.assertEqual(split("cGMP 因子、 #快充 "), ["cGMP 因子", "快充"])
+        self.assertEqual(split("cGMP 因子、 #词丙 "), ["cGMP 因子", "词丙"])
         self.assertEqual(split([{"type": "text", "text": "词甲，"}, {"type": "text", "text": "词乙"}]),
                          ["词甲", "词乙"])
         self.assertEqual(split("词甲,"), ["词甲"])
