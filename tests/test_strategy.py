@@ -1,0 +1,740 @@
+"""策略面板（/strategy，xhsearch/strategy.py + panel_view.strategy_page）的单测。
+
+全是编的数据：项目叫「项目A / 项目B」，素人编号是 S-1001 这种，作品 ID 是按序号拼的十六进制，
+表是 tblA / tblB。不起真的飞书：读表的那一层要么是 summary.build_snapshot 直接喂 records，
+要么是一个照 feishu.Bitable 的样子 autospec 出来的假客户端（数它被调了什么）。
+
+钉的几件事：
+* 「爆」只认「爆贴」「大爆」两个精确的选项名，「爆贴预备」「爆帖预备」「伪爆贴」进不来；
+* 只有小红书判置顶，抖音只在项目里说一句；
+* 归档线按每张表自己的天数，满 N 天整还在线内，「老帖继续查」名单上的不算归档；
+* 名单先「置顶掉了」再「无置顶」，同组新发的在前，不设上限；
+* 「该查没查」= 比这一行自己的间隔多出 12 小时，红字开关；
+* 两个路由都要登录；飞书来的字一律转义；整页不写飞书、不多读一趟。
+"""
+
+import json
+import re
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from xhsearch import feishu, keep, panel, panel_view, strategy, summary
+from xhsearch.config import Settings
+
+from tests.test_design import _raw_newline_in_js_string
+from tests.test_panel import GOOD_PASSWORD, _called_names, _imported_modules, healthy_meta
+
+UTC = timezone.utc
+# 北京时间 12-08 14:00。
+NOW = datetime(2026, 12, 8, 6, 0, tzinfo=UTC)
+F = Settings().fields
+PERSONA = summary.PERSONA_COLUMN
+
+
+def ms(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+NOW_MS = ms(NOW)
+
+
+def xhs(n: int) -> str:
+    return "https://www.xiaohongshu.com/explore/" + f"{n:024x}"
+
+
+def dy(n: int) -> str:
+    return f"https://www.douyin.com/video/{7300000000000000000 + n}"
+
+
+def rec(record_id, link, *, days=3.0, checked_hours=2.0, tags=(), pin="",
+        persona="S-1001", comments=80, published=True, **cells):
+    fields = {F.link: link, F.comment_count: comments, PERSONA: persona}
+    if published:
+        fields[F.publish_time] = ms(NOW - timedelta(days=days))
+    if checked_hours is not None:
+        fields[F.last_updated] = ms(NOW - timedelta(hours=checked_hours))
+    if tags:
+        fields[F.traffic_status] = list(tags)
+    if pin:
+        fields[F.pinned_status] = pin
+    fields.update(cells)
+    return {"record_id": record_id, "fields": fields}
+
+
+def snap(records, *, label="项目A", table_id="tblA", settings=None, kept=None):
+    return summary.build_snapshot(
+        label=label, app_token="bascA", table_id=table_id, records=records,
+        settings=settings or Settings(), now=NOW, kept=kept)
+
+
+def build(*snaps, settings=None):
+    overview = summary.Overview(projects=list(snaps), generated_at=NOW)
+    return strategy.build(overview, settings or Settings(), now=NOW)
+
+
+def visible_text(html: str) -> str:
+    """去掉 <style> <script> 和标签，只留页面上看得见的字。"""
+    html = re.sub(r"<style>.*?</style>|<script>.*?</script>", "", html, flags=re.S)
+    return re.sub(r"<[^>]+>", "", html)
+
+
+# ---------------------------------------------------------------- 爆：标签口径
+
+class TestHotTags(unittest.TestCase):
+    def test_only_the_exact_option_names_count(self):
+        settings = Settings()
+        cases = {
+            "爆贴": "爆贴", "大爆": "大爆",
+            "爆贴预备": "", "爆帖预备": "", "伪爆贴": "", "评估中": "", "": "",
+        }
+        for tag, expected in cases.items():
+            row = summary.ReportRow(record_id="r", post_key="k", last_checked_ms=None,
+                                    successfully_checked=True, negative_found=False,
+                                    negative_digest_count=None,
+                                    negative_count_lower_bound=False,
+                                    tags=[tag] if tag else [])
+            self.assertEqual(strategy.hot_level(row, settings), expected, tag)
+
+    def test_both_tiers_on_one_row_reports_the_higher_one(self):
+        row = summary.ReportRow(record_id="r", post_key="k", last_checked_ms=None,
+                                successfully_checked=True, negative_found=False,
+                                negative_digest_count=None, negative_count_lower_bound=False,
+                                tags=["爆贴", "大爆"])
+        self.assertEqual(strategy.hot_level(row, Settings()), "大爆")
+
+    def test_lookalike_tags_never_reach_the_list_or_the_count(self):
+        board = build(snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="无置顶"),
+            rec("r2", xhs(2), tags=["大爆"], pin="置顶掉了"),
+            rec("r3", xhs(3), tags=["爆贴预备"], pin="无置顶"),
+            rec("r4", xhs(4), tags=["爆帖预备"], pin="置顶掉了"),
+            rec("r5", xhs(5), tags=["伪爆贴"], pin="无置顶"),
+        ]))
+        self.assertEqual(sorted(r.record_id for r in board.live), ["r1", "r2"])
+        line = board.projects[0]
+        self.assertEqual(line.hot, 2)
+        self.assertEqual({r.record_id: r.level for r in board.live}, {"r1": "爆贴", "r2": "大爆"})
+
+    def test_renamed_tag_follows_settings(self):
+        """标签名跟着 settings 走（和日报那五样同一个 flag_tests），不在这里写死。"""
+        settings = Settings()
+        settings.tags.hot = "热帖"
+        board = build(snap([rec("r1", xhs(1), tags=["热帖"], pin="无置顶"),
+                            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶")],
+                           settings=settings), settings=settings)
+        self.assertEqual([r.record_id for r in board.live], ["r1"])
+        self.assertEqual(board.live[0].level, "热帖")
+
+    def test_flag_tests_cover_exactly_the_report_keys(self):
+        self.assertEqual(set(summary.flag_tests(Settings())), set(summary.FLAG_KEYS))
+
+    def test_pin_lost_dead_and_risk_are_the_daily_report_numbers(self):
+        project = snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="置顶掉了"),
+            rec("r2", xhs(2), tags=["风控中"]),
+            rec("r3", xhs(3), tags=["链接失效"]),
+            rec("r4", xhs(4), tags=["链接失效", "风控中"]),
+        ])
+        counts = summary.report_flags(project, Settings())["counts"]
+        line = build(project).projects[0]
+        self.assertEqual((line.pin_lost, line.link_dead, line.risk),
+                         (counts["pin_lost"], counts["link_dead"], counts["risk"]))
+        self.assertEqual((line.pin_lost, line.link_dead, line.risk), (1, 2, 2))
+
+    def test_only_monitored_rows_count(self):
+        """没勾「是否巡查」的行（临时查过的 adhoc 行）不进名单、不进数。"""
+        table = SpyTable([
+            rec("r1", xhs(1), tags=["爆贴"], pin="无置顶"),
+            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", checked_hours=1,
+                **{F.monitoring: False}),
+        ])
+        overview = panel.collect([("项目A", table)], Settings(), {}, now=NOW)
+        board = strategy.build(overview, Settings(), now=NOW)
+        self.assertEqual([r.record_id for r in board.live], ["r1"])
+        self.assertEqual(board.projects[0].rows, 1)
+        self.assertEqual(board.projects[0].hot, 1)
+
+    def test_pinned_ok_and_blank_are_not_listed_but_counted(self):
+        board = build(snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功"),
+            rec("r2", xhs(2), tags=["爆贴"]),
+            rec("r3", xhs(3), tags=["大爆"], pin="无置顶"),
+        ]))
+        line = board.projects[0]
+        self.assertEqual([r.record_id for r in board.live], ["r3"])
+        self.assertEqual((line.pinned, line.hot, line.pin_blank, line.unpinned), (1, 3, 1, 1))
+        self.assertEqual([r.next_step for r in board.live], ["安排置顶"])
+
+    def test_missing_columns_are_unknown_not_zero(self):
+        project = snap([rec("r1", xhs(1), tags=["爆贴"], pin="无置顶")])
+        project.report_pin_available = False
+        line = build(project).projects[0]
+        self.assertEqual(line.hot, 1)
+        self.assertIsNone(line.pinned)
+        self.assertIsNone(line.pin_lost)
+        project.report_tags_available = False
+        line = build(project).projects[0]
+        self.assertIsNone(line.hot)
+        self.assertIsNone(line.risk)
+
+
+# ---------------------------------------------------------------- 小红书 / 抖音
+
+class TestPlatforms(unittest.TestCase):
+    def test_douyin_is_counted_but_never_listed(self):
+        board = build(snap([
+            rec("x1", xhs(1), tags=["爆贴"], pin="无置顶"),
+            rec("d1", dy(1), tags=["爆贴"]),
+            # 抖音那一格就算有人手填了「无置顶」，也不判、不进名单。
+            rec("d2", dy(2), tags=["大爆"], pin="无置顶"),
+            rec("d3", dy(3), tags=["爆贴"], days=45),
+        ]))
+        self.assertEqual([r.record_id for r in board.live], ["x1"])
+        self.assertEqual(board.archived, [])
+        line = board.projects[0]
+        self.assertEqual((line.hot, line.pinned), (1, 0))
+        self.assertEqual((line.douyin_hot, line.douyin_hot_archived), (2, 1))
+
+    def test_douyin_gets_one_sentence_per_project(self):
+        board = build(snap([rec("d1", dy(1), tags=["爆贴"]), rec("d2", dy(2), tags=["大爆"]),
+                            rec("d3", dy(3), tags=["爆贴"], days=45)]))
+        text = visible_text(panel_view.strategy_page(board=board, error="",
+                                                     fetched_at=NOW.timestamp()))
+        self.assertIn("项目A：抖音 2 篇爆贴，抖音不判置顶（另有 1 篇已归档）", text)
+        self.assertEqual(text.count("抖音不判置顶"), 1)
+
+    def test_no_douyin_no_sentence(self):
+        board = build(snap([rec("x1", xhs(1), tags=["爆贴"], pin="无置顶")]))
+        text = visible_text(panel_view.strategy_page(board=board, error="",
+                                                     fetched_at=NOW.timestamp()))
+        self.assertNotIn("抖音不判置顶", text)
+
+
+# ---------------------------------------------------------------- 归档线
+
+class TestArchiveSplit(unittest.TestCase):
+    """走真的 panel.collect（逐表 settings_for），归档线是读表时按每张表自己算的。"""
+
+    def _overview(self, kept=None):
+        short = Settings()
+        short.refresh.archive_after_days = 10
+        table_a = SpyTable([
+            rec("a30", xhs(1), tags=["爆贴"], pin="无置顶", days=30),
+            rec("a31", xhs(2), tags=["爆贴"], pin="无置顶", days=31),
+            rec("a20", xhs(3), tags=["爆贴"], pin="置顶掉了", days=20),
+            rec("a40", xhs(4), tags=["大爆"], pin="无置顶", days=40),
+        ], table_id="tblA")
+        table_b = SpyTable([
+            rec("b10", xhs(11), tags=["爆贴"], pin="无置顶", days=10.9),
+            rec("b11", xhs(12), tags=["爆贴"], pin="无置顶", days=11),
+            rec("b20", xhs(13), tags=["爆贴"], pin="置顶掉了", days=20),
+        ], table_id="tblB")
+        settings_for = lambda table_id: short if table_id == "tblB" else Settings()  # noqa: E731
+        overview = panel.collect([("项目A", table_a), ("项目B", table_b)], Settings(), {},
+                                 now=NOW, settings_for=settings_for, kept=kept)
+        return strategy.build(overview, Settings(), now=NOW)
+
+    def test_each_table_uses_its_own_line(self):
+        board = self._overview()
+        self.assertEqual(sorted(r.record_id for r in board.live), ["a20", "a30", "b10"])
+        self.assertEqual(sorted(r.record_id for r in board.archived), ["a31", "a40", "b11", "b20"])
+        lines = {p.label: p for p in board.projects}
+        self.assertEqual((lines["项目A"].archive_days, lines["项目B"].archive_days), (30, 10))
+        self.assertEqual((lines["项目A"].unpinned, lines["项目A"].unpinned_archived), (2, 2))
+        self.assertEqual((lines["项目B"].unpinned, lines["项目B"].unpinned_archived), (1, 2))
+        # 项目条「归档线内爆了」只数线内的。
+        self.assertEqual((lines["项目A"].hot, lines["项目B"].hot), (2, 1))
+
+    def test_exactly_on_the_line_is_still_inside(self):
+        """满 30 天整（第 30 天）还在 30 天的线内，第 31 天才算归档；10 天的表同理。"""
+        board = self._overview()
+        inside = {r.record_id: r for r in board.live}
+        self.assertEqual(inside["a30"].age_days(NOW_MS), 30)
+        self.assertEqual(inside["b10"].age_days(NOW_MS), 10)
+        outside = {r.record_id: r for r in board.archived}
+        self.assertEqual(outside["a31"].age_days(NOW_MS), 31)
+        self.assertEqual(outside["b11"].age_days(NOW_MS), 11)
+        self.assertTrue(all(r.archived for r in board.archived))
+        self.assertFalse(any(r.archived for r in board.live))
+
+    def test_kept_posts_stay_inside(self):
+        """「老帖继续查」名单上的老帖照常在查，和主页一样不算已归档。"""
+        book = keep.parse_value({"xhs:" + f"{4:024x}": {"at": NOW_MS - 1000, "aka": []}})
+        board = self._overview(kept=book)
+        inside = {r.record_id: r for r in board.live}
+        self.assertIn("a40", inside)
+        self.assertTrue(inside["a40"].kept)
+        self.assertFalse(inside["a40"].archived)
+        self.assertNotIn("a40", [r.record_id for r in board.archived])
+
+    def test_archived_rows_render_in_a_collapsed_block(self):
+        board = self._overview()
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        fold = re.search(r"<details class=fold>(.*?)</details>", html, re.S)
+        self.assertIsNotNone(fold)
+        self.assertNotIn("<details class=fold open", html)
+        self.assertIn("已归档，状态停在最后一次检查，<b>4</b> 条", fold.group(1))
+        for record_id in ("a31", "a40", "b11", "b20"):
+            self.assertIn(f"&amp;record={record_id}'", fold.group(1))
+        self.assertNotIn("&amp;record=a30'", fold.group(1))
+
+
+# ---------------------------------------------------------------- 排序
+
+class TestSortOrder(unittest.TestCase):
+    def test_lost_first_then_never_newest_first(self):
+        board = build(snap([
+            rec("never-old", xhs(1), tags=["爆贴"], pin="无置顶", days=9),
+            rec("lost-old", xhs(2), tags=["爆贴"], pin="置顶掉了", days=20),
+            rec("never-new", xhs(3), tags=["大爆"], pin="无置顶", days=1),
+            rec("lost-new", xhs(4), tags=["爆贴"], pin="置顶掉了", days=2),
+            rec("never-mid", xhs(5), tags=["爆贴"], pin="无置顶", days=4),
+        ]))
+        self.assertEqual([r.record_id for r in board.live],
+                         ["lost-new", "lost-old", "never-new", "never-mid", "never-old"])
+        self.assertEqual([r.next_step for r in board.live],
+                         ["补置顶", "补置顶", "安排置顶", "安排置顶", "安排置顶"])
+
+    def test_sort_spans_projects_and_unknown_publish_goes_last(self):
+        def row(record_id, step, publish_ms, table_id="tblA"):
+            return strategy.PinRow(
+                project="项目", table_id=table_id, record_id=record_id, record_url="",
+                persona="", post_url="", level="爆贴", pin_status="", next_step=step,
+                comment_count=None, checked_ms=None, publish_ms=publish_ms,
+                publish_inferred=False, archived=False, kept=False)
+        rows = [row("n-unknown", "安排置顶", None), row("n-b", "安排置顶", 5, "tblB"),
+                row("l-a", "补置顶", 1), row("n-a", "安排置顶", 9)]
+        order = {"tblA": 0, "tblB": 1}
+        rows.sort(key=lambda r: strategy._sort_key(r, order))
+        self.assertEqual([r.record_id for r in rows], ["l-a", "n-a", "n-b", "n-unknown"])
+
+    def test_no_row_cap(self):
+        records = [rec(f"r{i}", xhs(100 + i), tags=["爆贴"], pin="无置顶", days=i % 25)
+                   for i in range(260)]
+        board = build(snap(records))
+        self.assertEqual(len(board.live), 260)
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertEqual(html.count("<b>安排置顶</b>"), 260)
+
+
+# ---------------------------------------------------------------- 该查没查
+
+class TestStaleFlag(unittest.TestCase):
+    """发布 1 天的行间隔 8 小时：多出 12 小时 = 20 小时还没查才标红（正好 20 小时不算）。"""
+
+    def _line(self, *records):
+        return build(snap(list(records))).projects[0]
+
+    def test_threshold(self):
+        self.assertEqual(self._line(rec("r", xhs(1), days=1, checked_hours=19)).overdue_rows, 0)
+        self.assertEqual(self._line(rec("r", xhs(1), days=1, checked_hours=20)).overdue_rows, 0)
+        self.assertEqual(self._line(rec("r", xhs(1), days=1, checked_hours=21)).overdue_rows, 1)
+
+    def test_uses_each_rows_own_interval(self):
+        """发布 5 天的行是 24 小时档：30 小时没查不算，37 小时算。"""
+        self.assertEqual(self._line(rec("r", xhs(1), days=5, checked_hours=30)).overdue_rows, 0)
+        self.assertEqual(self._line(rec("r", xhs(1), days=5, checked_hours=37)).overdue_rows, 1)
+
+    def test_table_override_moves_the_threshold(self):
+        slow = Settings()
+        slow.refresh.tiers = [(2, 48), (7, 48), (30, 72)]
+        line = build(snap([rec("r", xhs(1), days=1, checked_hours=40)], settings=slow)).projects[0]
+        self.assertEqual(line.overdue_rows, 0)
+
+    def test_never_checked_and_archived_rows_are_not_overdue(self):
+        line = self._line(rec("new", xhs(1), days=0.1, checked_hours=None),
+                          rec("old", xhs(2), days=45, checked_hours=900))
+        self.assertEqual(line.overdue_rows, 0)
+
+    def test_flag_on_and_off_in_the_page(self):
+        stale = build(snap([rec("r1", xhs(1), days=1, checked_hours=30),
+                            rec("r2", xhs(2), days=1, checked_hours=3)]))
+        html = panel_view.strategy_page(board=stale, error="", fetched_at=NOW.timestamp())
+        # 「最近一次」是这张表最近查到的那一刻（北京时间，带日期）。
+        self.assertIn("<span class=strat-flag>有 1 行该查没查，最近一次是 12-08 11:00，"
+                      "先别按这个数下判断</span>", html)
+        fresh = build(snap([rec("r1", xhs(1), days=1, checked_hours=3)]))
+        html = panel_view.strategy_page(board=fresh, error="", fetched_at=NOW.timestamp())
+        self.assertNotIn("该查没查，最近一次是", html)
+
+
+# ---------------------------------------------------------------- 项目条的分组
+
+class TestProjectGroups(unittest.TestCase):
+    def test_recent_quiet_with_open_items_and_quiet(self):
+        board = build(
+            snap([rec("r1", xhs(1), days=2), rec("r2", xhs(2), days=12)], label="项目A",
+                 table_id="tblA"),
+            snap([rec("r3", xhs(3), days=40, tags=["风控中"])], label="项目B", table_id="tblB"),
+            snap([rec("r4", xhs(4), days=40)], label="项目C", table_id="tblC"),
+            snap([rec("r5", xhs(5), days=50, tags=["爆贴"], pin="无置顶")], label="项目D",
+                 table_id="tblD"),
+        )
+        self.assertEqual([p.label for p in board.projects], ["项目A"])
+        self.assertEqual((board.projects[0].posted_recent,
+                          board.projects[0].posted_quiet_window), (1, 2))
+        self.assertEqual([p.label for p in board.others], ["项目B", "项目D"])
+        self.assertEqual(board.quiet, ["项目C"])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<h2 id=s-other>其他项目", html)
+        self.assertLess(html.index("id=s-pin"), html.index("id=s-other"))
+
+    def test_a_table_that_failed_to_read_still_shows_up(self):
+        broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
+                                         error="读记录失败：超时")
+        board = build(broken)
+        self.assertEqual([p.label for p in board.projects], ["项目E"])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("读不到这张表，下面的数待核实：读记录失败：超时", html)
+
+    def test_pinned_ratio_turns_red_only_with_unpinned_rows(self):
+        bad = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功"),
+                          rec("r2", xhs(2), tags=["爆贴"], pin="无置顶")]))
+        html = panel_view.strategy_page(board=bad, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<span class=bad><span class=num>1/2</span></span>", html)
+        good = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功")]))
+        html = panel_view.strategy_page(board=good, error="", fetched_at=NOW.timestamp())
+        self.assertIn("<span><span class=num>1/1</span></span>", html)
+
+
+# ---------------------------------------------------------------- 页面上的字
+
+class TestPageText(unittest.TestCase):
+    def _page(self, **kw):
+        board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="无置顶", days=31),
+                            rec("r2", xhs(2), tags=["大爆"], pin="置顶掉了",
+                                persona="S-1002", comments=120, checked_hours=5)]))
+        return panel_view.strategy_page(board=board, error=kw.get("error", ""),
+                                        fetched_at=(NOW - timedelta(minutes=1)).timestamp())
+
+    def test_header_line(self):
+        html = self._page()
+        self.assertIn("内部，勿外发 · 面板 13:59 读的飞书 · 每个数旁边写的是那一行几点查的 · "
+                      "评论数里有我们自己铺的评论", html)
+        self.assertIn("<a href='/'>回监控面板</a>", html)
+
+    def test_never_says_realtime(self):
+        self.assertNotIn("实时", visible_text(self._page()))
+        self.assertNotIn("实时", self._page().split("<style>")[0])
+
+    def test_list_columns_and_cells(self):
+        html = self._page()
+        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>发布第几天</th>"
+                      "<th>爆贴/大爆</th><th>评论数（几点查的）</th><th>置顶状态</th><th>下一步</th>",
+                      html)
+        # 评论数旁边写那一行几点查的（北京时间；今天的只写时分）。
+        self.assertIn("<span class=num>120</span><span class=muted>（09:00）</span>", html)
+        self.assertIn(f"href='{xhs(2)}'", html)
+        self.assertIn("<td class=nowrap>第 3 天</td>", html)
+
+    def test_small_print(self):
+        text = visible_text(self._page())
+        self.assertIn("「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
+                      "还是第一次检查之前就掉了", text)
+        self.assertIn("默认发布 0～2 天的 8 小时内，3～7 天的 24 小时内，8 天到归档的 72 小时内", text)
+        self.assertIn("每行至少约 ¥0.07", text)
+        self.assertIn("过了归档线的不会自己更新", text)
+
+    def test_failed_read_says_so(self):
+        html = self._page(error="读注册表失败")
+        self.assertIn("上一次读飞书失败（读注册表失败）", html)
+
+    def test_first_read_not_done_yet(self):
+        html = panel_view.strategy_page(board=None, error="", fetched_at=0)
+        self.assertIn("面板还在第一次读表", html)
+        self.assertIn("面板 还没 读的飞书", html)
+
+    def test_no_action_buttons_on_the_page(self):
+        """只看不改：除了「复制这几条」、深浅模式和退出，页面上没有别的按钮和表单。"""
+        html = self._page()
+        forms = re.findall(r"<form [^>]*>", html)
+        self.assertEqual(forms, ["<form method=post action=/logout>"])
+        buttons = re.findall(r"<button[^>]*>", html)
+        self.assertTrue(all("data-copy" in b or "themeBtn" in b or "type=submit" in b
+                            for b in buttons), buttons)
+        self.assertEqual(sum("type=submit" in b for b in buttons), 1)
+        self.assertNotIn("data-queue", html)
+        self.assertNotIn("/api/queue", html)
+        self.assertNotIn("/api/keep", html)
+
+
+# ---------------------------------------------------------------- 复制这几条
+
+class TestCopyText(unittest.TestCase):
+    def test_only_persona_and_link(self):
+        board = build(snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="置顶掉了", persona="S-1001", days=2),
+            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", persona="", days=1),
+        ]))
+        self.assertEqual(strategy.copy_text(board.live),
+                         f"S-1001 {xhs(1)}\n（没填素人编号） {xhs(2)}")
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        area = re.search(r"<textarea id=copyLive[^>]*>(.*?)</textarea>", html, re.S).group(1)
+        self.assertEqual(area, f"S-1001 {xhs(1)}\n（没填素人编号） {xhs(2)}")
+        self.assertIn("data-copy=copyLive", html)
+
+    def test_non_http_link_is_not_copied(self):
+        row = strategy.PinRow(
+            project="项目A", table_id="tblA", record_id="r", record_url="", persona="S-1",
+            post_url="javascript:alert(1)", level="爆贴", pin_status="无置顶",
+            next_step="安排置顶", comment_count=None, checked_ms=None, publish_ms=None,
+            publish_inferred=False, archived=False, kept=False)
+        self.assertEqual(strategy.copy_text([row]), "S-1 （没有链接）")
+
+    def test_script_does_not_talk_to_the_server(self):
+        script = panel_view._STRATEGY_SCRIPT
+        for word in ("fetch(", "XMLHttpRequest", "sendBeacon", "WebSocket", "EventSource"):
+            self.assertNotIn(word, script)
+        self.assertEqual(_raw_newline_in_js_string(script), [])
+        self.assertIn("navigator.clipboard.writeText", script)
+
+
+# ---------------------------------------------------------------- 转义
+
+class TestEscaping(unittest.TestCase):
+    def test_feishu_values_are_escaped(self):
+        evil = "<script>alert(1)</script>"
+        board = build(snap([
+            rec("r1", xhs(1), tags=["爆贴"], pin="无置顶", persona=evil),
+            rec("r2", xhs(2), tags=["爆贴"], pin="置顶掉了", persona="S-2", days=40),
+        ], label="项目<img src=x onerror=alert(1)>"))
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        body = html.split("<script>")[0]
+        self.assertNotIn("<script>alert", html)
+        self.assertNotIn("<img src=x", body)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
+        self.assertIn("项目&lt;img src=x onerror=alert(1)&gt;", body)
+
+    def test_links_are_http_only_and_quoted(self):
+        def row(url, record_url):
+            return strategy.PinRow(
+                project="项目A", table_id="tblA", record_id="r", record_url=record_url,
+                persona="S-1", post_url=url, level="爆贴", pin_status="无置顶",
+                next_step="安排置顶", comment_count=1, checked_ms=NOW_MS, publish_ms=NOW_MS,
+                publish_inferred=False, archived=False, kept=False)
+        board = strategy.Board(as_of_ms=NOW_MS, live=[
+            row("javascript:alert(1)", "javascript:alert(2)"),
+            row("https://www.xiaohongshu.com/explore/x?a='onmouseover='alert(3)", ""),
+        ])
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertNotIn("href='javascript:", html)
+        self.assertNotIn("onmouseover='", html)
+        self.assertIn("a=&#x27;onmouseover=&#x27;alert(3)", html)
+
+    def test_error_text_is_escaped(self):
+        board = build(summary.ProjectSnapshot(label="项目A", app_token="b", table_id="t",
+                                              error="<b>坏</b>"))
+        html = panel_view.strategy_page(board=board, error="<i>x</i>",
+                                        fetched_at=NOW.timestamp())
+        self.assertNotIn("<b>坏</b>", html)
+        self.assertNotIn("<i>x</i>", html)
+
+
+# ---------------------------------------------------------------- JSON
+
+class TestJson(unittest.TestCase):
+    def test_board_json_shape(self):
+        board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="无置顶", days=3,
+                                persona="S-1001", comments=7),
+                            rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", days=31)]))
+        payload = json.loads(json.dumps(strategy.board_json(board)))
+        self.assertEqual(set(payload), {"as_of_ms", "projects", "others", "quiet", "live",
+                                        "archived"})
+        self.assertEqual(payload["as_of_ms"], NOW_MS)
+        live = payload["live"][0]
+        self.assertEqual((live["record_id"], live["persona"], live["post_url"], live["age_days"],
+                          live["next_step"], live["comment_count"], live["archived"]),
+                         ("r1", "S-1001", xhs(1), 3, "安排置顶", 7, False))
+        self.assertEqual([r["record_id"] for r in payload["archived"]], ["r2"])
+        line = payload["projects"][0]
+        self.assertEqual((line["hot"], line["pinned"], line["unpinned"],
+                          line["unpinned_archived"], line["overdue_grace_hours"]),
+                         (1, 0, 1, 1, 12))
+
+    def test_inferred_publish_is_marked(self):
+        seconds = int((NOW - timedelta(days=3)).timestamp())
+        link = "https://www.xiaohongshu.com/explore/" + f"{seconds:08x}" + "a" * 16
+        board = build(snap([rec("r1", link, tags=["爆贴"], pin="无置顶", published=False)]))
+        self.assertTrue(board.live[0].publish_inferred)
+        self.assertEqual(board.live[0].age_days(NOW_MS), 3)
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        self.assertIn("约第 3 天", html)
+
+
+# ---------------------------------------------------------------- 不写飞书、不多读
+
+class TestReadOnlyModule(unittest.TestCase):
+    def test_strategy_module_never_reaches_feishu_or_providers(self):
+        imported = _imported_modules(strategy)
+        for name in ("feishu", "providers", "runner", "transport", "panel"):
+            self.assertNotIn(name, imported)
+        for name in _called_names(strategy):
+            self.assertFalse(name.startswith(("feishu.", "providers.", "runner.", "transport.")),
+                             name)
+
+
+class SpyTable:
+    """照 feishu.Bitable 的样子 autospec 出来的客户端：多调一个方法都记得住。"""
+
+    def __new__(cls, records, *, table_id="tblA", app_token="bascA"):
+        meta = healthy_meta()
+        meta[PERSONA] = {"type": 1, "ui_type": "", "options": None}
+        table = mock.create_autospec(feishu.Bitable, instance=True)
+        table.app_token, table.table_id, table.route = app_token, table_id, "base"
+        table.fields_meta.return_value = meta
+
+        def search(field_names, *, filter_spec=None, **_kwargs):
+            out = []
+            for record in records:
+                cells = dict(record["fields"])
+                if cells.get(F.monitoring) is False:
+                    del cells[F.monitoring]       # 飞书对没勾的复选框不返回这一格
+                else:
+                    cells.setdefault(F.monitoring, True)
+                out.append({**record, "fields": {k: v for k, v in cells.items()
+                                                 if k in set(field_names)}})
+            return out
+
+        table.search.side_effect = search
+        return table
+
+
+READS = {"fields_meta", "search"}
+
+
+class TestRoutes(unittest.TestCase):
+    """真起一个面板服务：两个路由都要登录；看页面、拉 JSON 都不写飞书、不多读一趟。"""
+
+    @classmethod
+    def setUpClass(cls):
+        quiet = mock.patch.object(panel.PanelHandler, "log_message",
+                                  lambda self, fmt, *args: None)
+        quiet.start()
+        cls.addClassCleanup(quiet.stop)
+        cls.table = SpyTable([
+            rec("r1", xhs(1), tags=["爆贴"], pin="无置顶", persona="S-1001"),
+            rec("r2", xhs(2), tags=["大爆"], pin="置顶掉了", persona="S-1002", days=40),
+            rec("r3", dy(3), tags=["爆贴"]),
+        ])
+        cls.config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
+                                       cache_seconds=999)
+        cls.cache = panel.Cache(
+            lambda: panel.collect([("项目A", cls.table)], Settings(), {}, now=NOW), ttl=999)
+        cls.cache.refresh()
+        cls.queueing = mock.create_autospec(panel.Queueing, instance=True)
+        cls.keeping = mock.create_autospec(panel.Keeping, instance=True)
+        cls.keeping.enabled = False
+        cls.server = panel.build_server(cls.config, cls.cache, settings=Settings(),
+                                        queueing=cls.queueing, keeping=cls.keeping,
+                                        host="localhost")
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.05},
+                         daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.cache.stop()
+
+    def _call(self, path, *, data=None, headers=None):
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(_NoRedirect)
+        request = urllib.request.Request(f"http://localhost:{self.port}{path}", data=data,
+                                         headers=headers or {})
+        try:
+            resp = opener.open(request, timeout=5)
+            return resp.status, resp.read().decode("utf-8", "replace"), resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace"), exc.headers
+
+    def _login(self, extra=b""):
+        status, _body, headers = self._call(
+            "/login", data=b"password=" + GOOD_PASSWORD.encode() + extra)
+        cookie = headers.get("Set-Cookie") or ""
+        token = cookie.split("=", 1)[1].split(";")[0] if "=" in cookie else ""
+        return status, headers.get("Location"), {"Cookie": f"{panel.COOKIE_NAME}={token}"}
+
+    def test_page_needs_login(self):
+        status, body, _ = self._call("/strategy")
+        self.assertEqual(status, 200)
+        self.assertIn("<form method=post action=/login><input type=hidden name=next "
+                      "value='/strategy'>", body)
+        self.assertNotIn("爆了没置顶", body)
+        self.assertNotIn("S-1001", body)
+
+    def test_api_needs_login(self):
+        status, body, _ = self._call("/api/strategy")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"error": "未登录"})
+        self.assertNotIn("S-1001", body)
+
+    def test_a_forged_cookie_is_not_a_login(self):
+        headers = {"Cookie": f"{panel.COOKIE_NAME}=999999999.forged"}
+        self.assertEqual(self._call("/api/strategy", headers=headers)[0], 401)
+        self.assertNotIn("S-1001", self._call("/strategy", headers=headers)[1])
+
+    def test_login_comes_back_to_the_strategy_page(self):
+        status, location, _ = self._login(b"&next=%2Fstrategy")
+        self.assertEqual((status, location), (303, "/strategy"))
+
+    def test_login_never_redirects_off_site(self):
+        for target in (b"https%3A%2F%2Fexample.com", b"%2F%2Fexample.com", b"%2Fapi%2Fqueue",
+                       b"%2Fstrategy%0d%0aX-Evil%3A1"):
+            status, location, _ = self._login(b"&next=" + target)
+            self.assertEqual((status, location), (303, "/"), target)
+
+    def test_wrong_password_keeps_the_target(self):
+        status, body, _ = self._call("/login", data=b"password=nope&next=%2Fstrategy")
+        self.assertEqual(status, 401)
+        self.assertIn("name=next value='/strategy'", body)
+
+    def test_authed_page_and_json(self):
+        _status, _location, auth = self._login()
+        status, body, headers = self._call("/strategy", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn("内部，勿外发", body)
+        self.assertIn("S-1001", body)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        status, body, _ = self._call("/api/strategy", headers=auth)
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["error"], "")
+        self.assertEqual([r["record_id"] for r in payload["live"]], ["r1"])
+        self.assertEqual([r["record_id"] for r in payload["archived"]], ["r2"])
+        self.assertEqual(payload["projects"][0]["douyin_hot"], 1)
+
+    def test_main_page_links_to_strategy(self):
+        _status, _location, auth = self._login()
+        status, body, _ = self._call("/", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn("<a href='/strategy'>", body)
+
+    def test_no_feishu_write_and_no_extra_read(self):
+        """看页面、拉 JSON：飞书客户端上只有开头那一趟 fields_meta + search，别的一个不调；
+        排队、老帖继续查那两条会写表的路也一下没碰。"""
+        before = list(self.table.method_calls)
+        self.assertEqual({c[0] for c in before}, READS)
+        _status, _location, auth = self._login()
+        for path in ("/strategy", "/api/strategy", "/strategy", "/api/strategy"):
+            self.assertEqual(self._call(path, headers=auth)[0], 200, path)
+        self.assertEqual(self.table.method_calls, before, "策略面板不该另读或写飞书")
+        writes = [name for name in dir(feishu.Bitable)
+                  if not name.startswith("_") and callable(getattr(feishu.Bitable, name))
+                  and name not in READS | {"token", "batch_get", "fields_meta_raw",
+                                           "field_names", "list_field_options"}]
+        self.assertIn("batch_update", writes)
+        for name in writes:
+            getattr(self.table, name).assert_not_called()
+        self.assertEqual(self.queueing.method_calls, [])
+        self.assertEqual(self.keeping.method_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

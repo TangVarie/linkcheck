@@ -20,8 +20,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from . import keep as keep_mod, panel_fonts, summary
-from .config import Tags
+from . import keep as keep_mod, panel_fonts, strategy as strategy_mod, summary
+from .config import Settings, Tags
 
 _STYLE = """
 /* BYWOOD 设计系统 v6.3 · 界面轨「管理后台」（scenarios/03-dashboard.md、CRAFT-UI.md §八–§十一、CRAFT.md §十二）
@@ -859,6 +859,26 @@ tr.resolvedNote button.link{margin-left:8px}
   .fold .todos tbody tr{border-top:1px solid var(--hl)}
   /* 归档折叠区的行和主列表一样有勾选框那一格（2026-11-18 起），用同一套两栏卡片。 */
 }
+/* ---------- 策略面板（/strategy）----------
+ * 这一页的标题字（策略、爆、置顶、归档……）不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT）；
+ * 照用显示字体的话，一个标题里一半是 BW Display、一半退回系统字。重出子集要 fonttools 和源字体
+ * （tools/build_panel_fonts.py），没出之前这一页的两级标题用系统黑体，粗细照旧。 */
+.strat-page h1,.strat-page .content>h2{font-family:var(--f-sans)}
+.strat-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
+.strat-page .eb{color:var(--t2)}
+.strat td.which b{display:block;font-weight:600;color:var(--t1)}
+.strat .todo-meta{margin-top:4px}
+.strat-flag{display:block;margin-top:4px;font-size:var(--mi);font-weight:600;line-height:1.5;
+  color:var(--danger-deep)}
+.strat-also{display:block;margin-top:4px;font-size:var(--mi);line-height:1.5;color:var(--t3)}
+.strat .bad{font-weight:700;color:var(--danger-deep)}
+.strat-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.strat-tools .muted{font-size:var(--mi)}
+.strat-tools+.daily-text{margin:0 0 12px}
+.strat-dy{margin:0 0 12px;font-size:var(--sm);color:var(--t3)}
+.strat-dy b{color:var(--t1)}
+ul.foot-note{padding-left:20px}
+ul.foot-note li{margin:4px 0}
 @media print{.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 """
 
@@ -3289,6 +3309,9 @@ _ICON_PATHS = {
     "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
     "list-todo": ('<rect x="3" y="5" width="6" height="6"/><path d="m3 17 2 2 4-4"/>'
                   '<path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>'),
+    "pin": ('<path d="M12 17v5"/>'
+            '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1'
+            'a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>'),
 }
 
 
@@ -3565,7 +3588,8 @@ _THEME_BTN = ("<button class=theme-btn id=themeBtn type=button "
               f"aria-label='切换深浅模式' title=切换深浅模式>{_icon('moon')}</button>")
 
 
-def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True) -> str:
+def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True,
+           script: Optional[str] = None) -> str:
     theme_btn = _THEME_BTN if theme_in_body else ""
     return (
         "<!doctype html><html lang=zh-CN data-bw-track=ui><head><meta charset=utf-8>"
@@ -3573,12 +3597,15 @@ def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True)
         "<meta name=color-scheme content='light dark'>"
         f"<title>{_e(title)}</title><style>{_FONT_FACES}{_STYLE}</style></head>"
         f"<body data-csrf=\"{_e(csrf)}\">{theme_btn}{body}"
-        f"<script>{_SCRIPT}</script></body></html>"
+        f"<script>{_SCRIPT if script is None else script}</script></body></html>"
     )
 
 
-def login_page(message: str = "") -> str:
+def login_page(message: str = "", next_path: str = "") -> str:
+    """`next_path`：登录后回哪一页（panel.LOGIN_TARGETS 里的常量，服务端再核一遍）。主页不用带。"""
     error = f"<p class=err>{_e(message)}</p>" if message else ""
+    back = (f"<input type=hidden name=next value='{_e(next_path)}'>"
+            if next_path and next_path != "/" else "")
     # 登录页是品牌时刻：标志青面三件套——青底 · 墨字 · 墨版标志（青山形在青面上会消失）。
     # 那一句是这个面板的判断，登录前先看到它，用这一页最大的字写（DESIGN.md §一「一屏一句判断」）。
     return _shell("监控面板", f"""
@@ -3591,7 +3618,7 @@ def login_page(message: str = "") -> str:
     <h1>内容监控面板</h1>
     <p class=muted>小红书 / 抖音笔记巡检</p>
     {error}
-    <form method=post action=/login>
+    <form method=post action=/login>{back}
       <label class=sr-only for=loginPassword>面板口令</label>
       <input id=loginPassword type=password name=password placeholder=口令 autofocus
              autocomplete=current-password>
@@ -4878,7 +4905,9 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
             + "</a>"
             for anchor, icon, label, count in items)
 
-    return (f"<nav><div class=grp>运营</div>{links_for(operational)}"
+    # 策略面板是另一页（/strategy，只读），不是这一页里的锚点：不带 data-sec，侧栏高亮不管它。
+    strategy = f"<a href='/strategy'>{_icon('pin', 'icon')}<span>策略面板</span></a>"
+    return (f"<nav><div class=grp>运营</div>{links_for(operational)}{strategy}"
             f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
 
 
@@ -4942,3 +4971,262 @@ def _runway_box(runway, config, outages=()) -> list:
     return [_kpi_box(f"{runway.days:.0f}", "余额还够跑", sub, unit="天",
                      sub_money=True,
                      warn=runway.days <= max(alert_days, warn_days))]
+
+
+# ---------- 策略面板（/strategy，见 strategy.py）----------
+#
+# 只读的一页：项目条 + 清单①「爆了没置顶、置顶掉了」。数据是主页那份缓存（panel._strategy_board），
+# 页面上没有任何会写表、排队或花钱的按钮；要处理的，回监控面板做。
+
+# 这一页自己的脚本，不带主页那一大段：只有深浅模式（和主页同一个写法、同一个 localStorage 键）
+# 和「复制这几条」。**一个 fetch 都没有**（tests/test_strategy 钉着）。
+_STRATEGY_SCRIPT = r"""
+(function(){
+  var rootEl = document.documentElement;
+  var THEME_KEY = "linkcheck.theme";
+  try {
+    var savedTheme = localStorage.getItem(THEME_KEY);
+    if (savedTheme === "dark" || savedTheme === "light") rootEl.dataset.theme = savedTheme;
+  } catch (e) { /* 隐私模式/禁用存储：开关仍能用，只是不记住 */ }
+  var themeBtn = document.getElementById("themeBtn");
+  if (themeBtn) themeBtn.addEventListener("click", function(){
+    var dark = rootEl.dataset.theme
+      ? rootEl.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    var next = dark ? "light" : "dark";
+    rootEl.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+  });
+  // 「复制这几条」：把页面上已经拼好的那段字（素人编号 + 链接）放进剪贴板。不发请求、不写表。
+  // 浏览器不让自动复制时，把那段字摊开、选中，自己复制。
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
+    var label = b.textContent;
+    b.addEventListener("click", function(){
+      var src = document.getElementById(b.dataset.copy);
+      if (!src) return;
+      function manual(){ src.hidden = false; src.focus(); src.select(); }
+      if (!navigator.clipboard || !navigator.clipboard.writeText) { manual(); return; }
+      navigator.clipboard.writeText(src.value).then(function(){
+        b.textContent = "已复制";
+        setTimeout(function(){ b.textContent = label; }, 1800);
+      }).catch(manual);
+    });
+  });
+})();
+"""
+
+
+def _clock(ms: Optional[int], now_ms: int, offset_hours: float = 8.0) -> str:
+    """北京时间（显示时区）。今天的只写「HH:MM」，别的天写「MM-DD HH:MM」。"""
+    full = _stamp(ms, offset_hours)
+    if full == "—":
+        return full
+    return full[6:] if full[:5] == _stamp(now_ms, offset_hours)[:5] else full
+
+
+def _count(value: Optional[int], unit: str = "") -> str:
+    """None = 表里缺那一列，写「待核实」，不写 0。"""
+    if value is None:
+        return "<span class=muted>待核实</span>"
+    return f"{value}{' ' + unit if unit else ''}"
+
+
+def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float) -> str:
+    """项目条的一行。数字旁边的时刻、标红的几种情况见 docs/面板.md「策略面板」。"""
+    notes = []
+    if p.error:
+        notes.append(f"<span class=strat-flag>读不到这张表，下面的数待核实：{_e(p.error)}</span>")
+    if p.overdue_rows:
+        notes.append(
+            f"<span class=strat-flag>有 {p.overdue_rows} 行该查没查，最近一次是 "
+            f"{_e(_stamp(p.latest_checked_ms, offset_hours))}，先别按这个数下判断</span>")
+    if p.pin_blank:
+        notes.append(f"<span class=strat-also>其中 {p.pin_blank} 篇置顶状态空着（机器还没判过）</span>")
+    meta = f"归档线 {p.archive_days} 天"
+    if p.refresh_custom and p.refresh_text:
+        meta += f" · 本表间隔：{p.refresh_text}"
+    name = (f"<b>{_e(p.label)}</b><span class=todo-meta>{_e(meta)}</span>{''.join(notes)}")
+    if p.error:
+        dash = "<span class=muted>—</span>"
+        return (f"<tr><td class=which>{name}</td><td class=right>{dash}</td>"
+                f"<td class=right>{dash}</td><td>{dash}</td><td class=right>{dash}</td>"
+                f"<td>{dash}</td><td class=nowrap>{_e(_clock(p.latest_checked_ms, now_ms, offset_hours))}"
+                "</td></tr>")
+    if p.hot is None:
+        pinned = "<span class=muted>待核实</span>"
+    elif p.pinned is None:
+        pinned = "<span class=muted>表里没有置顶状态，待核实</span>"
+    else:
+        cls = " class=bad" if p.unpinned else ""
+        pinned = f"<span{cls}><span class=num>{p.pinned}/{p.hot}</span></span>"
+    dead_risk = f"失效 {_count(p.link_dead)}、风控 {_count(p.risk)}"
+    return (f"<tr><td class=which>{name}</td>"
+            f"<td class='right num'>{p.posted_recent} 篇</td>"
+            f"<td class='right num'>{_count(p.hot, '篇')}</td>"
+            f"<td class=nowrap>{pinned}</td>"
+            f"<td class='right num'>{_count(p.pin_lost)}</td>"
+            f"<td class=nowrap>{dead_risk}</td>"
+            f"<td class='nowrap num'>{_e(_clock(p.latest_checked_ms, now_ms, offset_hours))}</td></tr>")
+
+
+def _strat_lines(lines, now_ms: int, offset_hours: float) -> str:
+    head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
+            "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
+            "<th class=right>置顶掉了</th><th>失效 · 风控</th><th>最近查到</th></tr>")
+    rows = "".join(_strat_line(p, now_ms, offset_hours) for p in lines)
+    return (f"<div class=tablewrap><table class=strat><thead>{head}</thead>"
+            f"<tbody>{rows}</tbody></table></div>")
+
+
+def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
+    age = r.age_days(now_ms)
+    day = "<span class=muted>—</span>" if age is None else (
+        f"{'约' if r.publish_inferred else ''}第 {age} 天")
+    if r.kept:
+        day += "<span class=strat-also>老帖·继续查</span>"
+    record = (f"<span class=todo-meta><a href='{_e(r.record_url)}' target=_blank "
+              "rel='noopener noreferrer'>表里这一行</a></span>"
+              if r.record_url.lower().startswith(("http://", "https://")) else "")
+    url = (r.post_url or "").strip()
+    post = (f"<a class=act href='{_e(url)}' title='{_e(url)}' target=_blank "
+            "rel='noopener noreferrer'>打开</a>"
+            if url.lower().startswith(("http://", "https://")) else "<span class=muted>—</span>")
+    count = "—" if r.comment_count is None else str(r.comment_count)
+    checked = _clock(r.checked_ms, now_ms, offset_hours)
+    return (f"<tr><td class=which><b>{_e(r.project)}</b>{record}</td>"
+            f"<td class=num>{_e(r.persona) or '<span class=muted>—</span>'}</td>"
+            f"<td>{post}</td><td class=nowrap>{day}</td>"
+            f"<td><span class=chip>{_e(r.level)}</span></td>"
+            f"<td class=nowrap><span class=num>{_e(count)}</span>"
+            f"<span class=muted>（{_e(checked)}）</span></td>"
+            f"<td class=nowrap>{_e(r.pin_status)}</td>"
+            f"<td class=nowrap><b>{_e(r.next_step)}</b></td></tr>")
+
+
+def _pin_table(rows, copy_id: str, now_ms: int, offset_hours: float) -> str:
+    head = ("<tr><th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>发布第几天</th>"
+            "<th>爆贴/大爆</th><th>评论数（几点查的）</th><th>置顶状态</th><th>下一步</th></tr>")
+    body = "".join(_pin_row(r, now_ms, offset_hours) for r in rows)
+    tools = (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>复制这几条</button>"
+             "<span class=muted>只复制素人编号和链接，一行一条；不写表、不发请求</span></div>"
+             f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
+             f"<textarea id={copy_id} class=daily-text readonly hidden>"
+             f"{_e(strategy_mod.copy_text(rows))}</textarea>")
+    return (f"{tools}<div class=tablewrap><table class=strat><thead>{head}</thead>"
+            f"<tbody>{body}</tbody></table></div>")
+
+
+def _refresh_rule(settings: Settings) -> str:
+    """「补上置顶以后多久更新」那一句：按全局默认的分层间隔说（改过的表，项目条上写着它自己的）。"""
+    tiers = settings.refresh.tiers
+    if not tiers:
+        return "默认不自动查"
+    if len(tiers) == 1:
+        return f"默认归档前每 {tiers[0][1]:g} 小时内查一次"
+    parts, start = [], 0
+    for index, (max_age, hours) in enumerate(tiers):
+        if index == len(tiers) - 1:
+            span = f"{start} 天到归档的"
+        else:
+            span = f"{start}～{max_age} 天的"
+        parts.append(f"{span} {hours:g} 小时内")
+        start = max_age + 1
+    return "默认发布 " + "，".join(parts)
+
+
+def _strat_notes(settings: Settings) -> str:
+    kept = settings.refresh.kept_interval_hours()
+    if kept is None:
+        kept_text = "不自动查"
+    elif kept % 24 == 0:
+        kept_text = f"每 {kept // 24} 天查一次"
+    else:
+        kept_text = f"每 {kept:g} 小时查一次"
+    notes = [
+        "「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
+        "还是第一次检查之前就掉了。这张名单是去问执行的起点，不是结论。",
+        f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
+        "（改过间隔的项目，项目条上写着它自己的）。",
+        "想马上确认，就去<a href='/'>监控面板</a>勾「排队刷新」：每行至少约 "
+        "<span class=num>¥0.07</span>，5～10 分钟内更新。这一页不排队、不花钱。",
+        "过了归档线的不会自己更新。要么手动排队刷新，要么点名「老帖继续查」"
+        f"（全部项目加起来最多 {keep_mod.MAX_POSTS} 篇，{kept_text}）。",
+        "发布第几天按完整天数算，和归档线同一个算法：刚发的是第 0 天；表里没填发布时间的按链接里的"
+        "时间推，前面写「约」。评论数旁边括号里是那一行最近一次检查的时刻。",
+        "只算勾了「是否巡查」的行，按表行数数（同一篇登记两行算两行），和日报一个口径。",
+    ]
+    return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
+
+
+def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
+                  settings: Optional[Settings] = None, csrf: str = "",
+                  offset_hours: float = 8.0) -> str:
+    """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。"""
+    settings = settings or Settings()
+    fetched_ms = int(fetched_at * 1000) if fetched_at else None
+    now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
+    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
+    eyebrow = (f"内部，勿外发 · 面板 {_e(read_at)} 读的飞书 · 每个数旁边写的是那一行几点查的 · "
+               "评论数里有我们自己铺的评论")
+    top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
+           f"<a href='/'>回监控面板</a>{_THEME_BTN}"
+           "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
+           "</span></div>")
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>"
+              "<p class=lede>每个项目一行，下面是「爆了没置顶、置顶掉了」的名单。"
+              "这一页只看不改：处理、排队刷新都在<a href='/'>监控面板</a>上做。</p></header>")
+    problem = ""
+    if error:
+        problem = (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
+                   "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
+    if board is None:
+        body = (f"{problem}<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
+                "<div class=two>读表不花钱。</div></div>")
+        inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
+        return _shell("策略面板", inner, csrf=csrf, theme_in_body=False, script=_STRATEGY_SCRIPT)
+
+    strip = (_strat_lines(board.projects, now_ms, offset_hours) if board.projects
+             else f"<div class=empty>{_icon('inbox')}近 30 天没有哪个项目发过帖。</div>")
+    douyin = "".join(
+        f"<p class=strat-dy><b>{_e(p.label)}</b>：抖音 {p.douyin_hot} 篇爆贴，抖音不判置顶"
+        + (f"（另有 {p.douyin_hot_archived} 篇已归档）" if p.douyin_hot_archived else "")
+        + "</p>"
+        for p in (*board.projects, *board.others) if p.douyin_hot or p.douyin_hot_archived)
+    live = (_pin_table(board.live, "copyLive", now_ms, offset_hours) if board.live else
+            f"<div class=empty>{_icon('check-circle')}归档线以内没有爆了没置顶、置顶掉了的小红书帖子。</div>")
+    archived = ""
+    if board.archived:
+        archived = (
+            "<details class=fold><summary>"
+            f"{_icon('inbox')}<span class=fold-t>已归档，状态停在最后一次检查，"
+            f"<b>{len(board.archived)}</b> 条</span>"
+            "<span class=fold-hint><span class=fold-open>点开看</span>"
+            "<span class=fold-close>收起</span></span></summary>"
+            "<p class=fold-why>这些帖子过了各自表的归档线，机器不再自动查，置顶状态停在最后一次检查那一刻，"
+            "不会自己更新。补不补置顶，策略定。</p>"
+            f"{_pin_table(board.archived, 'copyArchived', now_ms, offset_hours)}</details>")
+    others = ""
+    if board.others:
+        others = (f"<h2 id=s-other>其他项目 <span class=n>{len(board.others)}</span></h2>"
+                  "<p class=sub>近 30 天没有新帖，但还挂着要处理的行。状态多半停在最后一次检查，"
+                  "看清「最近查到」。</p>"
+                  f"{_strat_lines(board.others, now_ms, offset_hours)}")
+    quiet = ""
+    if board.quiet:
+        quiet = (f"<p class=foot-note>近 30 天没有新帖、也没有挂着要处理的行："
+                 f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
+    content = (
+        f"{header}{problem}"
+        f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"
+        "<p class=sub>近 30 天有发帖的项目，每个一行。爆了、置顶只算小红书，"
+        "归档线按每张表自己设的天数；置顶掉了、失效、风控和日报是同一个数。"
+        f"<b>红字</b>：有爆了没置顶的，或者有该查没查的行（比这张表自己的间隔多出 "
+        f"{strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查）。</p>"
+        f"{strip}"
+        f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
+        "<p class=sub>只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。"
+        "不设行数上限。</p>"
+        f"{douyin}{live}{archived}{_strat_notes(settings)}"
+        f"{others}{quiet}")
+    inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
+    return _shell("策略面板", inner, csrf=csrf, theme_in_body=False, script=_STRATEGY_SCRIPT)

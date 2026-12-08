@@ -211,7 +211,8 @@ class ProjectSnapshot:
     # adhoc_todos 按条数上限截掉了多少条（for_display 填）。和 todos_dropped
     # 分开记：那个说的是项目卡上「要人管」准不准，这个不进项目卡。
     adhoc_dropped: int = 0
-    # 后端统计专用，包含正常行并在显示截断前采集；不保存正文或个人信息。
+    # 后端统计专用，包含正常行并在显示截断前采集；不保存评论正文和昵称。
+    # 策略面板（strategy.py）也从这里取素人编号和帖子链接，和待办里那两栏同一份，只在登录后显示。
     # None 表示不是完整业务表采集结果，不能据此把缺失数据报成零。
     report_rows: Optional[list["ReportRow"]] = None
     report_checked_available: bool = True
@@ -260,6 +261,20 @@ class ReportRow:
     tags: list = field(default_factory=list)
     pin_status: str = ""
     refresh_status: str = ""
+    # 策略面板（strategy.py）用：都是读表时这一行已经有的东西，不多读一列。
+    # platform 按链接认（"xhs" / "douyin" / ""），和机器判不判置顶是同一个口径
+    # （analyze.Snapshot.supports_pinned）。publish_ms 是给人看的发布时刻：表里填了用表里的，
+    # 空着用链接 ID 里的时刻（publish_inferred）——不是分层和归档用的那个「最晚可能」的时刻。
+    # kept = 在「老帖继续查」名单上；interval_hours = 这一行现在按几小时查（None = 不自动查），
+    # 按这张表自己的参数算（Row.refresh_interval_hours），判「该查没查」用。
+    platform: str = ""
+    persona: str = ""
+    post_url: str = ""
+    publish_ms: Optional[int] = None
+    publish_inferred: bool = False
+    comment_count: Optional[int] = None
+    kept: bool = False
+    interval_hours: Optional[float] = None
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -595,7 +610,7 @@ def build_snapshot(
             negative_status=negative_status, stale=stale)
         snap.report_rows.append(_report_row(row, cells, settings, reasons=reasons,
                                             label_column=label_column, clean=clean,
-                                            past_line=past_line))
+                                            past_line=past_line, now=now))
         if reasons:
             # **全部收进来，排完序再截断**（见函数末尾）。在这里按飞书返回的
             # 记录顺序截，一次大面积事故就能用低优先级的「卡住了」占满前
@@ -695,14 +710,26 @@ def negative_digest_comments(text: str, settings: Settings) -> list[tuple[str, s
 
 def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                 reasons: list[str], adhoc: bool = False, label_column: str = "",
-                clean=None, past_line: bool = False) -> ReportRow:
+                clean=None, past_line: bool = False,
+                now: Optional[datetime] = None) -> ReportRow:
     f = settings.fields
+    now = now or datetime.now(timezone.utc)
     negative = feishu.read_text(cells.get(f.negative_status)) == settings.negative_status.found
     digest = feishu.read_text(cells.get(f.negative_digest)) if negative else ""
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
     refresh_status = feishu.read_text(cells.get(f.refresh_status))
+    published = (row.publish_time_ms if row.publish_time_ms is not None
+                 else row.id_publish_ms(now))
     return ReportRow(
+        platform=row.parsed.platform or "",
+        persona=clean(feishu.read_text(cells.get(PERSONA_COLUMN)).strip()),
+        post_url=links.first_url(row.link_cell),
+        publish_ms=published,
+        publish_inferred=row.publish_time_ms is None and published is not None,
+        comment_count=row.previous_comment_count,
+        kept=row.keep_watching,
+        interval_hours=row.refresh_interval_hours(settings, now),
         record_id=row.record_id, post_key=_post_key(row), last_checked_ms=row.last_updated_ms,
         successfully_checked=refresh_status == runner.STATUS_OK,
         negative_found=negative, negative_digest_count=count,
@@ -730,7 +757,7 @@ def build_report_rows(records: list[dict], settings: Settings, *,
             negative_status=feishu.read_text(cells.get(settings.fields.negative_status)),
             stale=False if adhoc else _is_stale(row, settings, now))
         out.append(_report_row(row, cells, settings, reasons=reasons, adhoc=adhoc,
-                               label_column=label_column, clean=scrub))
+                               label_column=label_column, clean=scrub, now=now))
     return out
 
 
@@ -1283,6 +1310,30 @@ def work_stats(overview: Overview, resolved: dict, settings: Settings) -> list[d
 FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost")
 
 
+def flag_tests(settings: Settings) -> dict:
+    """FLAG_KEYS 每一样怎么判一行：{键: 行 → bool}。**纯函数。**
+
+    行是 ReportRow（或任何带 tags / pin_status / refresh_status 的东西）。日报、结算
+    （report_flags）和策略面板（strategy.py）共用这一份，所以三处的「爆」「置顶掉了」是
+    同一个数。只认精确的选项名：「爆贴预备」「伪爆贴」这类人工值和「爆贴」不是一个名字，
+    判不进来。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」判。
+    """
+    tags = settings.tags
+
+    def dead(r) -> bool:
+        if tags.link_dead:
+            return tags.link_dead in r.tags
+        return r.refresh_status == runner.STATUS_GONE
+
+    return {
+        "link_dead": dead,
+        "risk": lambda r: tags.risk in r.tags,
+        "hot": lambda r: tags.hot in r.tags,
+        "super_hot": lambda r: tags.super_hot in r.tags,
+        "pin_lost": lambda r: r.pin_status == settings.pin_status.pinned_lost,
+    }
+
+
 def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
     """此刻表里挂着这五样的行（snapshot_report 的 flags / flag_ids）。**纯函数。**
 
@@ -1304,14 +1355,7 @@ def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
              "hot": project.report_tags_available and bool(tags.hot),
              "super_hot": project.report_tags_available and bool(tags.super_hot),
              "pin_lost": project.report_pin_available}
-    tests = {
-        "link_dead": ((lambda r: r.refresh_status == runner.STATUS_GONE) if dead_by_status
-                      else (lambda r: tags.link_dead in r.tags)),
-        "risk": lambda r: tags.risk in r.tags,
-        "hot": lambda r: tags.hot in r.tags,
-        "super_hot": lambda r: tags.super_hot in r.tags,
-        "pin_lost": lambda r: r.pin_status == settings.pin_status.pinned_lost,
-    }
+    tests = flag_tests(settings)
     watched = [r for r in project.report_rows or [] if not r.adhoc]
     ids = {key: ([r.record_id for r in watched if tests[key](r)] if known[key] else None)
            for key in FLAG_KEYS}

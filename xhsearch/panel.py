@@ -60,8 +60,8 @@ from urllib.parse import parse_qs, urlparse
 from . import balance as balance_mod
 from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as keep_mod,
                negatives, panel_fonts, panel_settings, panel_view, provision, railway, readout,
-               registry, report_ai as report_ai_mod, schema, standby as standby_mod, summary,
-               tablespec, trial as trial_mod)
+               registry, report_ai as report_ai_mod, schema, standby as standby_mod,
+               strategy as strategy_mod, summary, tablespec, trial as trial_mod)
 
 tablespec_BadTarget = tablespec.BadTarget
 from .config import Settings
@@ -84,6 +84,10 @@ MIN_SECRET_LENGTH = 32
 # 这个上限和 MAX_RECORDS_PER_RUN 是两回事：那个是 cron 那边的，
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
+# 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书。
+STRATEGY_PATH = "/strategy"
+# 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
+LOGIN_TARGETS = ("/", STRATEGY_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -2632,7 +2636,7 @@ class _Deps:
     # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
     keeping: Optional[Keeping] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
-    render_login: Callable[[str], str] = lambda message: ""
+    render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
 
 
@@ -2683,6 +2687,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._send_json(200, self._overview_payload())
+        if path == STRATEGY_PATH:
+            # 和 "/" 同一道口令；没登录给登录页，登录后回到这一页。
+            if not self._authed():
+                return self._send_html(200, self.deps.render_login("", next_path=STRATEGY_PATH))
+            return self._send_html(200, self._strategy_page())
+        if path == "/api/strategy":
+            if not self._authed():
+                return self._send_json(401, {"error": "未登录"})
+            return self._send_json(200, self._strategy_payload())
         if path == "/api/daily-report":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -3034,15 +3047,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         body = self._read_body()
         if body is None:
             return None
-        password = (parse_qs(body.decode("utf-8", "replace")).get("password") or [""])[0]
+        form = parse_qs(body.decode("utf-8", "replace"))
+        password = (form.get("password") or [""])[0]
+        # 登录后回哪一页：只认 LOGIN_TARGETS 里的常量，别的一律回主页（不做开放跳转）。
+        asked = (form.get("next") or [""])[0]
+        target = next((t for t in LOGIN_TARGETS if t == asked), "/")
         if not check_password(self.deps.config, password):
             self.deps.throttle.record_failure(source)
             self.log_message("登录失败")
-            return self._send_html(401, self.deps.render_login("口令不对"))
+            return self._send_html(401, self.deps.render_login("口令不对", next_path=target))
         self.deps.throttle.clear(source)
         token = issue_session(self.deps.config)
         self.send_response(303)
-        self.send_header("Location", "/")
+        self.send_header("Location", target)
         self.send_header(
             "Set-Cookie",
             f"{COOKIE_NAME}={token}; Max-Age={SESSION_TTL_SECONDS}; "
@@ -3230,6 +3247,28 @@ class PanelHandler(BaseHTTPRequestHandler):
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()))
+
+    def _strategy_board(self):
+        """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
+        不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。"""
+        overview, error, fetched_at = self._cached_view()
+        board = (strategy_mod.build(overview, self.deps.settings or Settings())
+                 if overview is not None else None)
+        return board, error, fetched_at
+
+    def _strategy_page(self) -> str:
+        board, error, fetched_at = self._strategy_board()
+        return panel_view.strategy_page(
+            board=board, error=error, fetched_at=fetched_at,
+            settings=self.deps.settings or Settings(),
+            csrf=csrf_token(self.deps.config, self._session_token()))
+
+    def _strategy_payload(self) -> dict:
+        board, error, fetched_at = self._strategy_board()
+        payload = strategy_mod.board_json(board) if board is not None else {
+            "as_of_ms": None, "projects": [], "others": [], "quiet": [], "live": [],
+            "archived": []}
+        return {"error": error, "fetched_at": fetched_at, **payload}
 
     def _outages(self, balances) -> list:
         """哪条通道此刻发不出请求了。算不出就当没有——**绝不猜**。
