@@ -17,7 +17,10 @@ Windows 上把 python3 换成 python。Key 从环境变量或仓库根的 .env �
 
 * 巡检只会比到期晚、不会早，所以算出来的是「最晚这一天」，真实时刻可能更早；
 * 有人手动勾「排队刷新」复查过的行，次数涨得比退避快，算出来会偏早；
-* 后来又取到了、已经回到「正常」的行不在这里——只数**现在**还是失效的。
+* 后来又取到了、已经回到「正常」的行不在这里——只数**现在**还是失效的；
+* 2026-12-08 起，主通道读到小红书空壳会当场用详情接口确认，确认了第一次就判失效
+  （错误码 shell_no_note）。之后的复查不再确认，诊断里的错误码被覆盖成 empty_shell，
+  分不出是第 1 次还是第 2 次判的。这种行按第 2 次算（最晚），另外标出可能早一档的日期。
 
 只发飞书的读请求（注册表一次、每张表一次整表读），不调 TikHub / SocialDataX。
 """
@@ -41,6 +44,9 @@ HOUR_MS = 3_600_000
 # TikHub 小红书详情 data 为空、评论空壳经详情确认（shell_no_note）、抖音详情 filter_list 命中、
 # SocialDataX 1008。这些行「连续失败次数」= 1 的那一次就已经是「已失效」了。
 DEFINITIVE_CODES = frozenset({"no_note", "shell_no_note", "filtered", "1008"})
+
+# 从这天（北京时间）起，小红书空壳可以第一次就定罪（见模块说明最后一条）。
+SHELL_ONE_SHOT_SINCE_MS = int(datetime(2026, 12, 8, tzinfo=SHANGHAI).timestamp() * 1000)
 
 _CODE = re.compile(r"错误码\s*([0-9A-Za-z_.\-]+)")
 
@@ -74,6 +80,9 @@ class Finding:
     last_ms: int
     code: str
     platform: str
+    # 已失效、但判定时刻分不清是第 1 次还是第 2 次（见模块说明最后一条）：
+    # 按第 1 次算的那个更早的时刻。None = 没有歧义，at_ms 就是估计。
+    earliest_ms: Optional[int] = None
 
 
 def classify(table: str, record_id: str, status: str, strikes: int,
@@ -87,7 +96,13 @@ def classify(table: str, record_id: str, status: str, strikes: int,
     code = error_code(diag)
     if status == STATUS_GONE:
         at = conviction_ms(last_ms, strikes, slowest_hours, code in DEFINITIVE_CODES)
-        return Finding(table, record_id, "已失效", at, strikes, last_ms, code, platform)
+        earliest = None
+        if platform == "xhs" and code == "empty_shell" and strikes >= 2:
+            one_shot = conviction_ms(last_ms, strikes, slowest_hours, True)
+            if one_shot >= SHELL_ONE_SHOT_SINCE_MS:
+                earliest = one_shot
+        return Finding(table, record_id, "已失效", at, strikes, last_ms, code, platform,
+                       earliest)
     if status == STATUS_SUSPECT:
         return Finding(table, record_id, "疑似受限", last_ms, strikes, last_ms, code, platform)
     if status == STATUS_FAILED and strikes >= 1:
@@ -118,6 +133,10 @@ def report(findings: list[Finding], *, cutoff: str = "12-07", detail: int = 30) 
     for d in sorted(by_day):
         parts = "，".join(f"{t} {n}" for t, n in by_day[d].most_common())
         lines.append(f"  {d}  共 {sum(by_day[d].values()):>3} 行：{parts}")
+    unsure = sum(1 for f in gone if f.earliest_ms is not None)
+    if unsure:
+        lines.append(f"  其中 {unsure} 行可能早一档判的：12-08 起小红书空壳当场确认就判失效，"
+                     "之后的复查不再确认，诊断里只剩 empty_shell")
 
     lines.append("")
     lines.append("二、已失效按错误码和平台（看是哪种信号判的）")
@@ -137,13 +156,16 @@ def report(findings: list[Finding], *, cutoff: str = "12-07", detail: int = 30) 
         parts = "，".join(f"{t} {n}" for t, n in pend[(d, kind)].most_common())
         lines.append(f"  {d} {kind}：{parts}")
 
-    early = sorted((f for f in gone if day(f.at_ms) < cutoff), key=lambda f: f.at_ms)
+    early = sorted((f for f in gone if day(f.earliest_ms or f.at_ms) < cutoff),
+                   key=lambda f: f.earliest_ms or f.at_ms)
     lines.append("")
     lines.append(f"四、{cutoff} 之前就已判失效的行（明细，最多 {detail} 行）")
     if not early:
         lines.append("  （没有）")
     for f in early[:detail]:
-        lines.append(f"  估计 {stamp(f.at_ms)}  {f.table}  {f.record_id}  {f.platform}  "
+        when = stamp(f.at_ms) if f.earliest_ms is None else \
+            f"{stamp(f.earliest_ms)}～{stamp(f.at_ms)}"
+        lines.append(f"  估计 {when}  {f.table}  {f.record_id}  {f.platform}  "
                      f"连续 {f.strikes} 次  最近检查 {stamp(f.last_ms)}  {f.code or '—'}")
     if len(early) > detail:
         lines.append(f"  ……另有 {len(early) - detail} 行没列出（加 --list N 多列）")

@@ -572,6 +572,10 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
         楼中楼也不发）+ 确认的 detail（悲观口径：TikHub 收了钱却失败、再降到备胎，
         两家都收，见 _call_price；调用数按最多打 channels 家）。
     差额才是要多留的；跑完照常按实花 settle 退还。
+
+    和计划里的调用同一个口径（_call_price 末尾那条 ⚠️）：读超时后「发出去了没回答」
+    按已扣费记的那一笔、限流退避后重打的那一次，都不预留。确认这一次撞上它们时，
+    这一行会比预留多记至多一次主通道的单价，settle 照实入账，后面的行按真实余量放行。
     """
     if any(c.platform == "xhs" and c.purpose == "detail" for c in calls):
         return 0, 0.0

@@ -237,6 +237,8 @@ class TestBudget(ConfirmTest):
                                                  planned_yuan=2 * TIKHUB_XHS), (0, 0.0))
 
     def test_the_hard_cap_holds_when_a_confirmation_is_paid(self):
+        """正常回答时上限守得住。读超时后重打的那一次不预留，和计划里的调用同一个口径
+        （rows.gone_check_reserve、rows._call_price 的 ⚠️）。"""
         self.settings.budget.max_yuan_per_run = 2 * TIKHUB_XHS + 1e-6
         report = self.run_shell(tikhub_dead_detail)
         self.assertEqual(report.outcomes[0].status, runner.STATUS_GONE)

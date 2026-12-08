@@ -87,6 +87,24 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(definitive.at_ms, _ms(LAST - timedelta(hours=144)))
         self.assertEqual(confirmed.at_ms, definitive.at_ms)
 
+    def test_a_recheck_after_a_one_shot_conviction_is_ambiguous(self):
+        """12-08 起空壳可能第一次就判了（shell_no_note），72 小时后复查不再确认、
+        诊断被覆盖成 empty_shell：判定时刻在第 1 次和第 2 次之间分不清。"""
+        later = _ms(LAST + timedelta(hours=72))
+        f = gone_history.classify("T", "r", STATUS_GONE, 2, later,
+                                  "（错误码 empty_shell）", "xhs", 72)
+        self.assertEqual(f.at_ms, later)
+        self.assertEqual(f.earliest_ms, LAST_MS)
+
+    def test_rows_from_before_the_one_shot_flow_are_not_ambiguous(self):
+        before = _ms(LAST - timedelta(days=10))
+        f = gone_history.classify("T", "r", STATUS_GONE, 2, before,
+                                  "（错误码 empty_shell）", "xhs", 72)
+        self.assertIsNone(f.earliest_ms)
+        confirmed = gone_history.classify("T", "r", STATUS_GONE, 1, LAST_MS,
+                                          "（错误码 shell_no_note）", "xhs", 72)
+        self.assertIsNone(confirmed.earliest_ms)
+
     def test_every_one_shot_code_the_runner_writes_is_known(self):
         from xhsearch import providers
         self.assertIn(providers.SHELL_NO_NOTE, gone_history.DEFINITIVE_CODES)
@@ -108,6 +126,16 @@ class TestReport(unittest.TestCase):
         detail = text.split("四、", 1)[1]
         self.assertIn("rec1", detail)
         self.assertNotIn("rec2", detail)
+
+    def test_an_ambiguous_row_counts_for_the_earlier_cutoff(self):
+        later = _ms(LAST + timedelta(hours=72))       # 12-11 10:00，可能 12-08 就判了
+        f = gone_history.classify("Hatherine", "rec9", STATUS_GONE, 2, later,
+                                  "（错误码 empty_shell）", "xhs", 72)
+        text = gone_history.report([f], cutoff="12-10")
+        self.assertIn("12-11  共   1 行：Hatherine 1", text)
+        self.assertIn("其中 1 行可能早一档判的", text)
+        detail = text.split("四、", 1)[1]
+        self.assertIn("估计 12-08 10:00～12-11 10:00  Hatherine  rec9", detail)
 
     def test_empty(self):
         text = gone_history.report([])
