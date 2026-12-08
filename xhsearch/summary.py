@@ -1314,62 +1314,87 @@ def work_stats(overview: Overview, resolved: dict, settings: Settings) -> list[d
     return result
 
 
-# 日报按标签数的五样（2026-12-07 会议要的）：链接失效、风控中、爆贴、大爆、置顶掉了。
-# 键固定，标签名按 settings 取。
-FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost")
+# 日报按标签数的五样（2026-12-07 会议要的）：链接失效、风控中、爆贴、大爆、置顶掉了；
+# 第六样「爆了没置顶」（2026-12-08，策略面板 1b）按归档线拆成两个键：no_pin 是归档线以内的，
+# no_pin_archived 是已归档的。键固定，标签名按 settings 取。daily_report.FLAG_KEYS 是同一份，
+# 两处一起改（tests 钉着相等）。
+FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost", "no_pin", "no_pin_archived")
 
 
 def flag_tests(settings: Settings) -> dict:
     """FLAG_KEYS 每一样怎么判一行：{键: 行 → bool}。**纯函数。**
 
-    行是 ReportRow（或任何带 tags / pin_status / refresh_status 的东西）。日报、结算
-    （report_flags）和策略面板（strategy.py）共用这一份，所以三处的「爆」「置顶掉了」是
-    同一个数。只认精确的选项名：「爆贴预备」「伪爆贴」这类人工值和「爆贴」不是一个名字，
-    判不进来。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」判。
+    行是 ReportRow（或任何带 tags / pin_status / refresh_status 的东西；no_pin 两个键还要
+    platform / past_line / kept）。日报、结算（report_flags）和策略面板（strategy.py）共用这一份，
+    所以三处的「爆」「置顶掉了」「爆了没置顶」是同一个数。只认精确的选项名：「爆贴预备」「伪爆贴」
+    这类人工值和「爆贴」不是一个名字，判不进来。「链接失效」这个标签被配成空串时，失效改按
+    「巡查状态=已失效」判。
+
+    「爆了没置顶」= 小红书行、流量状态有爆贴或大爆、置顶状态是「无置顶」——就是策略面板清单①里
+    「安排置顶」的那几行。「置顶掉了」照旧是第五样（全表、不看爆没爆），两样不重叠（置顶状态是单选），
+    爆了又掉了置顶的只算在「置顶掉了」里。置顶状态空着（机器还没判过）的哪样都不算。归档线和策略
+    面板一个判法：过了这张表自己的归档线、又不在「老帖继续查」名单上的才算已归档。
     """
     tags = settings.tags
+    pin = settings.pin_status
 
     def dead(r) -> bool:
         if tags.link_dead:
             return tags.link_dead in r.tags
         return r.refresh_status == runner.STATUS_GONE
 
+    def no_pin(r, archived: bool) -> bool:
+        return (r.platform == "xhs" and r.pin_status == pin.never_pinned
+                and (tags.hot in r.tags or tags.super_hot in r.tags)
+                and (r.past_line and not r.kept) == archived)
+
     return {
         "link_dead": dead,
         "risk": lambda r: tags.risk in r.tags,
         "hot": lambda r: tags.hot in r.tags,
         "super_hot": lambda r: tags.super_hot in r.tags,
-        "pin_lost": lambda r: r.pin_status == settings.pin_status.pinned_lost,
+        "pin_lost": lambda r: r.pin_status == pin.pinned_lost,
+        "no_pin": lambda r: no_pin(r, False),
+        "no_pin_archived": lambda r: no_pin(r, True),
     }
 
 
 def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
-    """此刻表里挂着这五样的行（snapshot_report 的 flags / flag_ids）。**纯函数。**
+    """此刻表里挂着 FLAG_KEYS 这几样的行（snapshot_report 的 flags / flag_ids）。**纯函数。**
 
     只数在管的行（不含临时检查的），按表行数、不按帖子去重——和项目卡「费用、巡检与
     字段详情」里那几个小标签是同一个数，和飞书按「流量状态 包含 X」且勾了「是否巡查」
     筛出来的行数也是同一个数。一行可以同时算进好几样。数的是表里此刻的值，分不出是
     机器打的还是人打的；只认精确的选项名。
 
-    → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数,
+    → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数, "pin_blank": 行数,
        "dead_by_status": bool}。读不到那一列的键，行数和名单都是 None（写「待核实」，
     不写 0）。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」数。
     suspect 是「巡查状态=疑似受限」的行：第一次没取到，下次检查再定。
+    pin_blank 是归档线内的小红书爆贴里置顶状态还空着（机器还没判过）的行：爆了没置顶算不进、
+    也不能当成置顶上了，日报当期预览单说一句待核实；和策略面板项目条「N 篇置顶状态空着」同一个数。
     """
     tags = settings.tags
     dead_by_status = not tags.link_dead
     statuses = project.report_checked_available
+    # 「爆了没置顶」两列都要：缺「流量状态」不知道爆没爆，缺「置顶状态」不知道置没置顶。
+    no_pin = (project.report_tags_available and project.report_pin_available
+              and bool(tags.hot or tags.super_hot) and bool(settings.pin_status.never_pinned))
     known = {"link_dead": statuses if dead_by_status else project.report_tags_available,
              "risk": project.report_tags_available and bool(tags.risk),
              "hot": project.report_tags_available and bool(tags.hot),
              "super_hot": project.report_tags_available and bool(tags.super_hot),
-             "pin_lost": project.report_pin_available}
+             "pin_lost": project.report_pin_available,
+             "no_pin": no_pin, "no_pin_archived": no_pin}
     tests = flag_tests(settings)
     watched = [r for r in project.report_rows or [] if not r.adhoc]
     ids = {key: ([r.record_id for r in watched if tests[key](r)] if known[key] else None)
            for key in FLAG_KEYS}
+    pin_blank = (sum(r.platform == "xhs" and not r.pin_status and not (r.past_line and not r.kept)
+                     and (tests["hot"](r) or tests["super_hot"](r)) for r in watched)
+                 if no_pin else None)
     return {"counts": {key: None if v is None else len(v) for key, v in ids.items()},
-            "ids": ids, "dead_by_status": dead_by_status,
+            "ids": ids, "dead_by_status": dead_by_status, "pin_blank": pin_blank,
             "suspect": (sum(r.refresh_status == runner.STATUS_SUSPECT for r in watched)
                         if statuses else None)}
 
@@ -1407,18 +1432,21 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                                    if r.state in (KEEP_ON, KEEP_GONE)}),
                 "kept_interval_hours": project.kept_interval_hours,
                 "archive_days": project.archive_days,
-                # 链接失效、风控中、爆贴、大爆、置顶掉了此刻各几行（report_flags）。
+                # 链接失效、风控中、爆贴、大爆、置顶掉了、爆了没置顶（线内 / 已归档）此刻各几行
+                # （report_flags）。
                 # flag_ids 是逐行名单，只在服务端用（算「上一期结算后新出现」），
                 # present_report 出页面之前拿掉，不进 API 响应。
                 "flags": dict.fromkeys(FLAG_KEYS), "flag_ids": None,
                 "flags_dead_by_status": not settings.tags.link_dead, "suspect_rows": None,
+                # 归档线内的小红书爆贴里置顶状态还空着的行（report_flags 的 pin_blank）。
+                "pin_blank_rows": None,
                 "error": project.error}
         if not available:
             out.append(item)
             continue
         flags = report_flags(project, settings)
         item.update({"flags": flags["counts"], "flag_ids": flags["ids"],
-                     "suspect_rows": flags["suspect"]})
+                     "suspect_rows": flags["suspect"], "pin_blank_rows": flags["pin_blank"]})
         groups: dict[str, list[ReportRow]] = {}
         for row in project.report_rows:
             groups.setdefault(row.post_key or f"row:{row.record_id}", []).append(row)

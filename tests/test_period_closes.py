@@ -411,7 +411,7 @@ class TestReportTextUsesTheCloseFlags(unittest.TestCase):
         older = self.reports.get(self.overview(), date="2026-10-26")["reports"][0]
         self.assertEqual(older["display_mode"], "journal")
         self.assertEqual(older["text"].split("\n")[1],
-                         "这一期结算时面板没记下失效、爆贴、置顶掉了的数。")
+                         "这一期结算时面板没记下失效、爆贴、置顶掉了、爆了没置顶的数。")
 
 
 @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")

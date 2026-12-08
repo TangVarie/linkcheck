@@ -1354,11 +1354,14 @@ class PeriodCloses:
     checked, negative, pending, processing, resolved}}}`，留 KEEP_DAYS 天。只有这个
     线程写它；get() 只看内存，出页面的请求从不为它等飞书。
 
-    同一趟读表还记日报正文要的五样（2026-12-07）：链接失效、风控中、爆贴、大爆、置顶掉了
-    （summary.report_flags），存在另一格 metrics.close_flags：`{table_id: {结算时刻毫秒:
-    {at, n: 五个行数, new: 比上一次结算新出现的五个行数或 null, ids: 五份 record_id}}}`。
-    new = 这一次的名单减去上一次结算（结算时刻减一天）记下的名单；上一次没记下就是 null，
-    日报写「待核实」。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
+    同一趟读表还记日报正文要的几样（2026-12-07）：链接失效、风控中、爆贴、大爆、置顶掉了，
+    2026-12-08 起加第六样爆了没置顶，按归档线拆成 no_pin / no_pin_archived 两个键
+    （summary.report_flags，键是 summary.FLAG_KEYS），存在另一格 metrics.close_flags：
+    `{table_id: {结算时刻毫秒: {at, n: 每个键的行数, new: 比上一次结算新出现的行数或 null,
+    ids: 每个键的 record_id}}}`。new = 这一次的名单减去上一次结算（结算时刻减一天）记下的
+    名单（daily_report.new_flags）；上一次没记下就是 null，日报写「待核实」。第六样上线之前记的
+    结算没有 no_pin 那两个键：读出来是「待核实」，上线后第一次结算的 new 里这两个键也是 null，
+    不把当时挂着的全报成新出现。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
     记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。两格也分开写、分开
     认：一格写成了、另一格飞书报错，下一分钟（还在宽限内）只补没写成的那一格。
     """
@@ -1402,7 +1405,7 @@ class PeriodCloses:
         return self._read(self._data, table_id, close_ms)
 
     def get_flags(self, table_id: str, close_ms: int) -> Optional[dict]:
-        """这张表在那一次结算时记下的五样（含逐行名单，只在服务端用）；没记过 → None。"""
+        """这张表在那一次结算时记下的各样数（含逐行名单，只在服务端用）；没记过 → None。"""
         return self._read(self._flags, table_id, close_ms)
 
     def settling(self, close_ms: int, now_ms: int) -> bool:
@@ -1476,7 +1479,8 @@ class PeriodCloses:
             self._save_flags(flags, close_ms)
         self._recorded = close_ms
         self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目）和失效、爆贴、"
-                 f"置顶掉了的数（{len(flags)} 个项目），工作台「比上一期」和日报正文用")
+                 f"置顶掉了、爆了没置顶的数（{len(flags)} 个项目），工作台「比上一期」、日报正文"
+                 "和策略面板用")
         return True
 
     def _save_closes(self, records: dict, close_ms: int) -> None:
@@ -1508,7 +1512,9 @@ class PeriodCloses:
             self._data = value
 
     def _save_flags(self, flags: dict, close_ms: int) -> None:
-        """记五样。new 在 change 里按存着的上一次名单算（存着的才是准的）。"""
+        """记六样。new 在 change 里按存着的上一次名单算（存着的才是准的），和日报、策略面板
+        同一个函数（daily_report.new_flags）。"""
+        from . import daily_report
         floor = close_ms - self.KEEP_DAYS * self.DAY_MS
         before = str(close_ms - self.DAY_MS)
 
@@ -1521,13 +1527,7 @@ class PeriodCloses:
                     merged[table_id] = kept
             for table_id, record in flags.items():
                 previous = (merged.get(table_id) or {}).get(before) or {}
-                old_ids = previous.get("ids") if isinstance(previous.get("ids"), dict) else None
-                new = None
-                if old_ids is not None:
-                    new = {key: (len(set(ids) - set(old_ids[key]))
-                                 if isinstance(ids, list) and isinstance(old_ids.get(key), list)
-                                 else None)
-                           for key, ids in record["ids"].items()}
+                new = daily_report.new_flags(record["ids"], previous.get("ids"))
                 merged.setdefault(table_id, {})[str(close_ms)] = {**record, "new": new}
             # 名单只留最近两次结算（这一次和上一次）：再早的用不上了。
             for per in merged.values():
@@ -3250,10 +3250,25 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _strategy_board(self):
         """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
-        不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。"""
+        不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。
+        项目条「比上次结算新出现」用 PeriodCloses 内存里那份上一次结算的名单（get_flags 只看内存，
+        不为它等飞书）；面板没接结算记录（没配登记表）就不传，页面写待核实。"""
         overview, error, fetched_at = self._cached_view()
-        board = (strategy_mod.build(overview, self.deps.settings or Settings())
-                 if overview is not None else None)
+        if overview is None:
+            return None, error, fetched_at
+        from . import daily_report
+        now = datetime.now(timezone.utc)
+        now_ms = int(now.timestamp() * 1000)
+        closes = self.deps.reports.closes if self.deps.reports is not None else None
+        last = None
+        if closes is not None:
+            at = daily_report.last_close_ms(now_ms)
+            records = {p.table_id: closes.get_flags(p.table_id, at) for p in overview.projects}
+            last = strategy_mod.LastClose(
+                at_ms=at, records={k: v for k, v in records.items() if v is not None},
+                settling=closes.settling(at, now_ms))
+        board = strategy_mod.build(overview, self.deps.settings or Settings(), now=now,
+                                   last_close=last)
         return board, error, fetched_at
 
     def _strategy_page(self) -> str:
@@ -3266,8 +3281,8 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _strategy_payload(self) -> dict:
         board, error, fetched_at = self._strategy_board()
         payload = strategy_mod.board_json(board) if board is not None else {
-            "as_of_ms": None, "projects": [], "others": [], "quiet": [], "live": [],
-            "archived": []}
+            "as_of_ms": None, "close_ms": None, "close_settling": False, "projects": [],
+            "others": [], "quiet": [], "live": [], "archived": []}
         return {"error": error, "fetched_at": fetched_at, **payload}
 
     def _outages(self, balances) -> list:
