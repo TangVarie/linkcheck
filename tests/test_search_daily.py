@@ -1003,7 +1003,9 @@ class TestUnpublishedResult(unittest.TestCase):
         history = day.result()["history"]
         self.assertEqual([h["day"] for h in history], ["2026-12-09", "2026-12-08"])
         self.assertEqual(list(history[1]["tables"]), ["bascnA|tblA"], "读不到的那张表不记一行 0")
-        self.assertFalse(day.state().data["unpublished"])
+        # 新的一天这一次也有表没读到：结果写进去了，记号照样留着（那张表读到了再写全）。
+        self.assertEqual((day.result()["today"]["day"], day.state().data["unpublished"]),
+                         ("2026-12-09", True))
 
     def test_a_past_day_waits_a_round_for_a_table_that_cannot_be_read_for_a_moment(self):
         """补写前一天时有一张表一时读不到（飞书一时出错）：不发请求、先不写，下一轮读到了，
@@ -1228,6 +1230,48 @@ class TestUnpublishedResult(unittest.TestCase):
         self.assertEqual((old["day"], old["done"], old["requests_today"]), ("2026-12-08", False, 4))
         self.assertEqual([w["pages"] for w in old["tables"][0]["words"]], [3, 0])
         self.assertEqual([h["day"] for h in day.result()["history"]], ["2026-12-09", "2026-12-08"])
+
+    def test_a_result_written_while_a_table_could_not_be_read_is_written_again_the_next_day(self):
+        """甲表的词这一天付了 3 页，之后那一次甲表一时读不到、乙表照常查：结果写进去了，可这一份里
+        甲表是「没读到」，历史里这一天只有乙表。所以「结果还没写」不清：当天再没有一次写全的，第二天
+        先按前一天补写（甲表读得到了，那 3 页照样写进那一天）。不然换天把那 3 页清掉，这一天的历史里
+        就再也没有甲表。前一次的结果写没写进去都一样。"""
+        for first_written in (True, False):
+            with self.subTest(first_written=first_written):
+                day = Day()
+                tables = [*one_table(),
+                          *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+                (label_a, table_a), (label_b, table_b) = tables
+
+                def slow(request, timeout):
+                    day.mono.at += 100            # 甲表的词发完 3 次，这一次的 5 分钟就用完了
+                    return by_page(request)
+                store = (None if first_written
+                         else ResultWriteFails(logged_store(day.table, day.store_logs)))
+                self.assertEqual(day.run(tables, send=slow, store=store).requests, 3)
+                day.clock.at += 300
+                second = day.run([(label_a, TableReadFails(table_a)), (label_b, table_b)])
+                self.assertEqual((second.status, second.requests), ("ran", 3))
+                result = day.result()
+                self.assertEqual([t["column"] for t in result["today"]["tables"]],
+                                 [trial.UNREADABLE, trial.COLUMN_OK])
+                self.assertEqual(list(result["history"][0]["tables"]), ["bascnA|tblB"])
+                self.assertEqual((day.state().data["unpublished"], day.mark()["unpublished"]),
+                                 (True, True), "写进去的这一份里没有甲表付了钱的页")
+                day.clock.at = bj(9, 11, 0)
+                seen = []
+                outcome = day.run(tables, send=watching(day, seen))
+                self.assertEqual((outcome.status, outcome.requests), ("ran", 6))
+                old = seen[0]["today"]
+                self.assertEqual((old["day"], old["done"], old["requests_today"]),
+                                 ("2026-12-08", False, 6))
+                self.assertEqual([(t["column"], [w["pages"] for w in t["words"]])
+                                  for t in old["tables"]],
+                                 [(trial.COLUMN_OK, [3]), (trial.COLUMN_OK, [3])])
+                entry = day.result()["history"][1]
+                self.assertEqual((entry["day"], entry["tables"]["bascnA|tblA"]["前20"],
+                                  entry["tables"]["bascnA|tblB"]["21到40"]), ("2026-12-08", 1, 1))
+                self.assertFalse(day.state().data["unpublished"])
 
 
 def watching(day: Day, seen: list):

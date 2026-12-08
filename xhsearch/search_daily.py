@@ -190,7 +190,7 @@ class DailyState(trial.StoredState):
         "word_calls": {词的哈希: 今天这个词记了几次}（每个词一天最多 6 次就看它）,
         "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）,
         "unpublished": 最近那一次的结果那一格还没写进去（每一次查之前记上、跟着账本存，写成了清掉；
-                       查完了、本月上限到了、没查完都一样）
+                       查完了、本月上限到了、没查完都一样；有表这一次没读到的，写进去了也不清）
 
     `calls` / `yuan` 是**这个月的**。页只留今天的（`roll`），词的编号每天从 K01 重新排。
     """
@@ -890,7 +890,11 @@ class _DayRun:
 
         today = self._today(state, days, selection, done, note, price)
         month = self._month(state)
-        if self._publish(today, month, price):
+        # 有表这一次没读到：写进去的这一份里那张表是「没读到」，它今天付了钱的页不在里面，历史里也
+        # 没有它那一行。记号不清：没查完的，当天后面哪一次读到了照常写全，当天再没写全的，换了天先
+        # 按那一天补写（`go`，不然换天把那些页清掉）；本月上限到了的，下一轮再补写一遍（不发请求）。
+        # 查完了的那一次不会有表没读到。
+        if self._publish(today, month, price) and not unreadable:
             state.data["unpublished"] = False
             try:
                 state.save()
