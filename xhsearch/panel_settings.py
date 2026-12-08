@@ -32,6 +32,11 @@
 * `trial.search.*`      → 搜索可见试跑的账本、拿到过的页、租约和最近一份报告
   （见 trial.py）。账本比一个单元格装得下的大，所以是切成几段存的——那几段不是
   JSON，走下面的 `read_texts` / `write_text`（原样的文本）。
+* `visibility.daily.*`  → 搜索可见日检（search_daily.py，2026-12 加）：账本的分段和清单
+  （`state.*` / `manifest`，只有哈希、笔记 ID、名次、计数）、租约（`lease.*`，用过的座位
+  拿着租约的那一方会删掉，见 `delete_keys`）、策略面板要的那一份结果（`result`，**有今天
+  查的词的原文**，只给登录了的策略面板看）和一个很小的「今天查完没有」（`mark`）。
+  cron 写，面板只读 `result`。
 
 「谁可管理」刻意**不**存在这里——它来自后台环境变量 FEISHU_TABLE_MANAGERS。
 面板口令是运营共用的，管理权限不能是面板上点一下就给的东西（见 panel.Projects）。
@@ -246,6 +251,29 @@ class SettingsStore:
                 self._rows[key] = (record_id, text)
             else:
                 self._rows = None       # 没拿到行号：下次老老实实重读
+
+    def delete_keys(self, keys: Any) -> int:
+        """删掉这几个键的行（同一个键有几行就删几行），返回删了几行。日志里不打键和值。
+
+        只给日检清理**自己用过的租约座位**用（`trial.TrialStore.prune_seats`）：那几行
+        只有拿着租约的那一方会删，删的都是没人会再写的行。别的键一律不删。"""
+        wanted = {str(k) for k in keys if k}
+        if not wanted:
+            return 0
+        with self._lock:
+            table_id = self._find_table()
+            if not table_id:
+                return 0
+            table = self._bitable(self.app_token, table_id)
+            ids = [record.get("record_id") for record in table.search([COL_KEY])
+                   if feishu.read_text((record.get("fields") or {}).get(COL_KEY)).strip() in wanted]
+            ids = [i for i in ids if i]
+            if ids:
+                try:
+                    table.batch_delete(ids)
+                finally:
+                    self._rows = None           # 删没删成都重读：手里的清单不可信了
+        return len(ids)
 
     def set_json(self, key: str, value: Any) -> None:
         """写一个键（整体覆盖）。没有那张表就先建。写完缓存失效。

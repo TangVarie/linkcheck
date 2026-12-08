@@ -1,0 +1,231 @@
+"""策略面板最下面「搜索可见（每天一次）」那一块的 HTML（2026-12 加，数据见 search_daily.view）。
+
+单独一个模块：`panel_view.py` 同时有别的改动在做，这一块的字和表全在这里拼好，
+`strategy_page` 只多一个参数、一处拼接。**只看**：没有按钮、表单、脚本，不发请求；
+所有字过 `panel_view._e`，链接只放行 http(s)。用的全是策略页现成的样式，不加 CSS。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from . import search_daily
+from .panel_view import _clock, _e, _icon, _post_cell, _safe_href, _stamp, _strat_fold
+
+SUB = ("每天北京时间 11:00 以后，巡查顺手按各表「搜索关键词」查综合排序前 3 页，看发布 3–14 天的帖子"
+       "排在哪。这一块只看，没有会花钱的按钮。")
+# 页面上的写法（计数里的键是 search_daily.LABELS）。
+SHOWN = {search_daily.BANDS[0]: "前20", search_daily.BANDS[1]: "21–40", search_daily.LATER: "40以后",
+         search_daily.PAID: "只在付费位", search_daily.NOT_FOUND: "没搜到",
+         search_daily.INCOMPLETE: "没查全"}
+
+
+def _ms(seconds: Any) -> Optional[int]:
+    try:
+        return int(float(seconds) * 1000) if seconds else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _n(counts: dict, key: str) -> int:
+    try:
+        return int(counts.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sd_counts(counts: dict) -> str:
+    """「前20 5 · 21–40 3 · …」。"""
+    return " · ".join(f"{SHOWN[label]} <span class=num>{_n(counts, label)}</span>"
+                      for label in search_daily.LABELS)
+
+
+def _share(counts: dict) -> str:
+    """前 40 占查全的：(前20 + 21–40) ÷ (帖子 − 没查全)。没查全的说不准，不进分母。"""
+    checked = _n(counts, search_daily.POSTS_KEY) - _n(counts, search_daily.INCOMPLETE)
+    if checked <= 0:
+        return "—"
+    top = _n(counts, search_daily.BANDS[0]) + _n(counts, search_daily.BANDS[1])
+    return f"{top / checked:.0%}"
+
+
+def _record_link(url: str) -> str:
+    url = _safe_href(url)
+    return (f"<a class=act href='{_e(url)}' target=_blank rel='noopener noreferrer'>表里这一行</a>"
+            if url else "<span class=muted>—</span>")
+
+
+def _sd_table(t: dict, view: dict) -> str:
+    """一张表今天的结果：一句计数、词、搜到的帖子。"""
+    label = _e(t.get("label") or "（没有名字的表）")
+    counts = t.get("counts") if isinstance(t.get("counts"), dict) else {}
+    column = t.get("column")
+    if column == "missing":
+        return (f"<p class=strat-dy><b>{label}</b>：表里没有「搜索关键词」这一列，今天没查。"
+                "去监控面板这个项目的「补齐缺的列」建上，再把要查的词写进去。</p>")
+    if column == "wrong_type":
+        return f"<p class=strat-dy><b>{label}</b>：「搜索关键词」不是多选或文本列，今天没查。</p>"
+    if column == "unreadable":
+        return f"<p class=strat-dy><b>{label}</b>：<span class=bad>这张表这一次没读到，下一轮巡查再读</span>。</p>"
+    if not t.get("words_total"):
+        return f"<p class=strat-dy><b>{label}</b>：「搜索关键词」一个词都没写，今天没查。</p>"
+    if not _n(counts, search_daily.WORDS_KEY):
+        low, high = search_daily.WINDOW_DAYS
+        return (f"<p class=strat-dy><b>{label}</b>：发布 {low}–{high} 天的帖子一篇都没有，"
+                "这张表的词今天没查（不花钱）。</p>")
+    low, high = search_daily.WINDOW_DAYS
+    parts = [f"<p class=strat-dy><b>{label}</b>：查了 <span class=num>{_n(counts, search_daily.WORDS_KEY)}</span> 个词，"
+             f"发布 {low}–{high} 天的帖子 <span class=num>{_n(counts, search_daily.POSTS_KEY)}</span> 篇："
+             f"{_sd_counts(counts)}</p>"]
+    capped = int(t.get("capped") or 0)
+    if capped:
+        per = view.get("words_per_table") or search_daily.WORDS_PER_TABLE
+        parts.append(f"<p class=strat-flag>这张表写了 {_n(counts, search_daily.WORDS_KEY) + capped} 个词，"
+                     f"每张表只查前 {per} 个，后面 {capped} 个没查（在「搜索关键词」里把要查的写在前面）。</p>")
+    chips = []
+    for word in t.get("words") or []:
+        if not isinstance(word, dict):
+            continue
+        text = f"{word.get('k') or ''} {word.get('word') or ''}".strip()
+        state = f"{int(word.get('pages') or 0)} 页" + ("" if word.get("complete") else "，没查全")
+        chips.append(f"<span class=chip>{_e(text)} · {_e(state)} · 搜到我们 {int(word.get('ours') or 0)} 篇</span>")
+    if chips:
+        parts.append(f"<p class=strat-dy>{''.join(chips)}</p>")
+    found = [f for f in t.get("found") or [] if isinstance(f, dict)]
+    if found:
+        rows = "".join(
+            f"<tr><td class=nowrap>{_e(f.get('k'))}</td><td class='num nowrap'>第 {int(f.get('rank') or 0)} 位</td>"
+            f"<td>{_post_cell(str(f.get('url') or ''))}</td>"
+            f"<td>{_record_link(str(f.get('record_url') or ''))}</td></tr>" for f in found)
+        more = ("<p class=foot-note>只列了名次最好的这几篇（一格装不下全部）。</p>"
+                if t.get("found_cut") else "")
+        parts.append("<div class='tablewrap strat-wrap'><table class=strat><thead><tr><th>词</th><th>名次</th>"
+                     f"<th>帖子（打开）</th><th>表里这一行</th></tr></thead><tbody>{rows}</tbody></table></div>{more}")
+    return "".join(parts)
+
+
+def _sd_trend(history: list, key: str) -> str:
+    """一张表近 14 天的计数（最新的在上面）。"""
+    rows = []
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        counts = (entry.get("tables") or {}).get(key)
+        if not isinstance(counts, dict):
+            continue
+        day = str(entry.get("day") or "")[5:]
+        flag = "" if entry.get("done") else " <span class=muted>没查完</span>"
+        cells = "".join(f"<td class=num>{_n(counts, label)}</td>" for label in
+                        (search_daily.WORDS_KEY, search_daily.POSTS_KEY, *search_daily.LABELS))
+        rows.append(f"<tr><td class=nowrap>{_e(day)}{flag}</td>{cells}<td class=num>{_share(counts)}</td></tr>")
+    if not rows:
+        return ""
+    head = "".join(f"<th>{name}</th>" for name in
+                   ("日期", "词", "帖子", *(SHOWN[label] for label in search_daily.LABELS), "前40 占查全的"))
+    return (f"<div class='tablewrap strat-wrap'><table class=strat><thead><tr>{head}</tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _month_line(result: dict, view: dict, offset_hours: float) -> str:
+    month = result.get("month") if isinstance(result.get("month"), dict) else {}
+    cap = result.get("cap")
+    price = float(result.get("price") or 0)
+    at = _ms(result.get("at"))
+    now_ms = int(view["now"]) * 1000
+    line = (f"截至 {_e(_clock(at, now_ms, offset_hours))}，本月（{_e(month.get('month') or '')}）日检发了 "
+            f"<span class=num>{int(month.get('calls') or 0)}</span> 次请求，按多了记 "
+            f"<span class=num>¥{float(month.get('yuan') or 0):.2f}</span>"
+            + (f" / 上限 <span class=num>¥{float(cap):.2f}</span>" if isinstance(cap, (int, float)) else "")
+            + (f"（约 <span class=num>¥{price:.2f}</span> 一次，失败的也算）" if price else "") + "。")
+    panel_cap = view.get("cap")
+    if isinstance(panel_cap, (int, float)) and isinstance(cap, (int, float)) and abs(panel_cap - cap) > 1e-9:
+        line += (f"面板这边看到的上限是 <span class=num>¥{panel_cap:.2f}</span>："
+                 "改过上限的话，下一轮巡查起按新的算。")
+    out = f"<p class=strat-dy>{line}</p>"
+    if month.get("capped") and month.get("month") == view.get("month"):
+        when = _stamp(_ms(month.get("capped_at")), offset_hours) if month.get("capped_at") else ""
+        out += (f"<p class=strat-dy><span class=bad>本月上限{(' ' + _e(when) + ' ') if when else ''}到了："
+                "这个月剩下的日子不再查；要接着查就把上限调高（下一轮巡查起生效），或者等下个月 1 号。</span></p>")
+    return out
+
+
+def _today_line(today: dict, view: dict, offset_hours: float) -> str:
+    day = str(today.get("day") or "")
+    started, finished = _ms(today.get("started_at")), _ms(today.get("finished_at"))
+    clock = lambda ms: _e(_stamp(ms, offset_hours)[6:]) if ms else "—"   # noqa: E731
+    state = ("查完了" if today.get("done") else "还没查完，下一轮巡查接着查")
+    text = (f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
+            f"今天记了 <span class=num>{int(today.get('requests_today') or 0)}</span> 次请求"
+            f"（约 <span class=num>¥{float(today.get('yuan_today') or 0):.2f}</span>）。")
+    if today.get("note"):
+        text += _e(today["note"]) + "。"
+    lead = ""
+    if day and day != view.get("day"):
+        now_day = _e(str(view.get("day") or "")[5:])
+        if int(view.get("hour") or 0) < int(view.get("start_hour") or search_daily.START_HOUR):
+            lead = f"今天（{now_day}）的还没开始：北京时间 11:00 以后第一轮巡查查。下面是 {_e(day[5:])} 的。"
+        else:
+            lead = (f"今天（{now_day}）的还没写出来：11:00 以后的巡查会查；过了中午还这样，"
+                    f"看 cron 日志里「搜索可见日检」那一行。下面是 {_e(day[5:])} 的。")
+        lead = f"<p class=strat-flag>{lead}</p>"
+    return f"{lead}<p class=strat-dy>{text}</p>"
+
+
+def section(view: Optional[dict], offset_hours: float = 8.0) -> str:
+    """整块 HTML。`view` 是 search_daily.view() 的结果；None = 面板没接登记表。"""
+    head = f"<h2 id=s-search>搜索可见（每天一次）</h2><p class=sub>{SUB}</p>"
+    if view is None:
+        return (f"{head}<div class=empty>{_icon('inbox')}没开：要先配 FEISHU_REGISTRY"
+                "（日检的账本和结果都存在登记表那个 base 里，没有它没地方记账）。</div>")
+    parts = [head]
+    if view.get("problem"):
+        parts.append(f"<div class=empty>{_icon('alert-triangle')}没开：每月上限写得看不懂"
+                     f"（要写一个正数，单位元，最多 {search_daily.CAP_MAX_YUAN:.0f}）。</div>")
+    elif not view.get("enabled"):
+        parts.append(f"<div class=empty>{_icon('inbox')}没开：要负责人设每月上限（Railway 项目级变量 "
+                     f"{search_daily.ENV}，单位元；删掉或设成 0 就关）。</div>")
+    if view.get("read_error"):
+        parts.append(f"<p class=strat-flag>{_e(view['read_error'])}</p>")
+    if view.get("stale_hint"):
+        parts.append(f"<p class=strat-flag>{_e(view['stale_hint'])}</p>")
+    result = view.get("result") if isinstance(view.get("result"), dict) else None
+    read_at = _ms(view.get("read_at"))
+    now_ms = int(view.get("now") or 0) * 1000
+    if result is None:
+        if view.get("loading"):
+            parts.append("<p class=strat-dy>还在读日检结果，几秒钟后刷新这一页。</p>")
+        elif view.get("enabled"):
+            parts.append("<p class=strat-dy>还没有日检结果：北京时间 11:00 以后第一轮巡查查完一遍才有。</p>")
+        return "".join(parts)
+    if not view.get("enabled"):
+        parts.append("<p class=strat-dy><b>关之前查的</b>（不再更新）：</p>")
+    parts.append(_month_line(result, view, offset_hours))
+    parts.append("<p class=foot-note>监控面板的「搜索可见试跑」另记一本账、另有自己的上限"
+                 "（每本账 <span class=num>¥20.00</span>），不算在这个每月上限里。</p>")
+    today = result.get("today") if isinstance(result.get("today"), dict) else {}
+    parts.append(_today_line(today, view, offset_hours))
+    tables = [t for t in today.get("tables") or [] if isinstance(t, dict)]
+    if not tables:
+        parts.append(f"<div class=empty>{_icon('inbox')}没有一张表开了「搜索检查」：在监控面板"
+                     "「加表 / 改配置」里点那张表的「参数」，勾上「搜索检查」再保存。</div>")
+    history = [h for h in result.get("history") or [] if isinstance(h, dict)]
+    for t in tables:
+        parts.append(_sd_table(t, view))
+        trend = _sd_trend(history, f"{t.get('app_token')}|{t.get('table_id')}")
+        if trend:
+            parts.append(_strat_fold(f"<b>{_e(t.get('label') or '')}</b> 近 {search_daily.HISTORY_DAYS} 天",
+                                     "<p class=fold-why>每天一行，最新的在上面。「前40 占查全的」= (前20 + 21–40) ÷ "
+                                     "(帖子 − 没查全)，没查全的说不准，不算进去。</p>" + trend))
+    if read_at:
+        parts.append(f"<p class=foot-note>面板 {_e(_clock(read_at, now_ms, offset_hours))} 读的这一份"
+                     "（后台每 5 分钟读一次，最多晚 5 分钟）。</p>")
+    parts.append(
+        "<ul class=foot-note>"
+        "<li>「没查全」：这张表的词里有没拿到的页（失败了、没轮到），说不准它在不在里面，不算没搜到。</li>"
+        "<li>「只在付费位」：只出现在广告位上，名次不算；页都拿全了才这么说。</li>"
+        "<li>名次是供应商那一刻看到的综合排序，不是某个读者看到的；一张表的帖子在它自己的每个词下面都找，"
+        "取最好的那个名次。</li>"
+        "<li>词的原文和帖子链接只在这一页（要登录）上；cron 日志里只有 K01 这样的编号和个数。"
+        f"词的原文只留最近 {search_daily.WORDS_SHOWN_DAYS} 天那一份，之后只显示编号。</li>"
+        "</ul>")
+    return "".join(parts)

@@ -69,7 +69,10 @@
 「搜索可见试跑」那一栏的每个按钮对应这里的一个方法。会花钱的只有 `start`，而且：
 要带着页面上显示的那个「最多几次」回来（服务端重算，比确认的多就拒）、在后台线程里跑
 （不占着请求）、同一个面板进程里同一时刻只有一个任务。`status` / `dry_run` /
-`report_only` 一分钱不花，也不改账本。**没有任何定时的东西调这个模块。**
+`report_only` 一分钱不花，也不改账本。**`Trial` 这个类（面板那一栏）没有任何定时的东西调。**
+2026-12 起 sweep 收尾的每日日检（`search_daily.py`，设了每月上限才跑）借用这里的
+`TrialStore` / `StoredState`（存账本、租约、清单那一套），键换成它自己的前缀
+`visibility.daily.`：两本账、两份租约，互不相干，试跑的 `trial.search.*` 它一行不碰。
 
 词的原文只在 `status()` 交给已经登录的页面的那份数据里（K01 是哪个词），
 不进账本、不进报告、不进日志。
@@ -135,8 +138,8 @@ class Refused(RuntimeError):
     """这一次不跑（一分钱没花）。`str(exc)` 是可以直接给人看的中文。"""
 
 
-def chunk_key(slot: str, index: int) -> str:
-    return f"{KEY_STATE_PREFIX}{slot}.{index:02d}"
+def chunk_key(slot: str, index: int, prefix: str = KEY_STATE_PREFIX) -> str:
+    return f"{prefix}{slot}.{index:02d}"
 
 
 def encode_state(data: dict[str, Any]) -> str:
@@ -180,39 +183,58 @@ class TrialStore:
 
     def __init__(self, settings_store: Any, *, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print,
+                 prefix: str = KEY_PREFIX, state_class: Optional[type] = None,
+                 takeover_window: Optional[float] = None):
         self.settings_store = settings_store
         self._clock = clock
         self._sleep = sleep
         self.log = log
+        # 键的前缀和账本的类：试跑用默认的（trial.search.、StoredState）；
+        # 日检换成自己的（search_daily.py），两边的行互不相干。
+        self.prefix = prefix
+        self._state_class = state_class or StoredState
+        # 接手时要不要等 TAKEOVER_GRACE_SECONDS：None = 只要有一行没放掉就等（试跑：人点一次
+        # 等一次，不在乎）；给了秒数 = 只看过期不到这么久的那几行（日检天天跑，一次没收尾的
+        # 不该让以后每一天都白等 40 秒——过期超过这么久的那一方，自己早就因为过期停了）。
+        self._takeover_window = takeover_window
         # 这个进程在租约那几行里的座位：只写这一行，别人的行只读。
-        self._lease_key = KEY_LEASE + secrets.token_hex(4)
+        self._lease_key = prefix + "lease." + secrets.token_hex(4)
+
+    @property
+    def _state_prefix(self) -> str:
+        return self.prefix + "state."
+
+    @property
+    def _manifest_key(self) -> str:
+        return self.prefix + "manifest"
 
     # ---------- 账本 ----------
 
     def load_state(self, lease: Optional["Lease"] = None) -> StoredState:
         """读账本。没存过 = 一份空的；存了一半、被改过、读不到 = `StateError`。
         `lease`：拿着它在跑的那份租约——它丢了之后这份账本不再往表里写。"""
-        state = StoredState(self)
+        state = self._state_class(self)
         state.lease = lease
         try:
-            texts, dupes = self.settings_store.read_texts(KEY_PREFIX)
+            texts, dupes = self.settings_store.read_texts(self.prefix)
         except Exception as exc:                                # noqa: BLE001
             raise visibility.StateError(
                 f"读不到试跑的账本（{STORE_NAME}，{type(exc).__name__}）。"
                 "里面记着已经花了多少，读不到就不能发付费请求；过一会儿再试") from exc
-        parts = {k: v for k, v in texts.items() if k.startswith(KEY_STATE_PREFIX) and v}
-        doubled = sorted(k for k in dupes if k == KEY_MANIFEST or k.startswith(KEY_STATE_PREFIX))
+        parts = {k: v for k, v in texts.items() if k.startswith(self._state_prefix) and v}
+        doubled = sorted(k for k in dupes
+                         if k == self._manifest_key or k.startswith(self._state_prefix))
         if doubled:
             raise visibility.StateError(
                 f"试跑的账本在{STORE_NAME}里有重复的行（{'、'.join(doubled)}），"
                 "说不清哪一行算数，不能用。找技术看一下那张表")
-        manifest_text = (texts.get(KEY_MANIFEST) or "").strip()
+        manifest_text = (texts.get(self._manifest_key) or "").strip()
         if not manifest_text:
             if parts:
                 raise visibility.StateError(
                     f"试跑的账本只存了一半：{STORE_NAME}里有账本的分段，却没有清单"
-                    f"（{KEY_MANIFEST}）。不能当成没花过钱重新开始。找技术看一下那张表")
+                    f"（{self._manifest_key}）。不能当成没花过钱重新开始。找技术看一下那张表")
             return state
         try:
             manifest = json.loads(manifest_text)
@@ -221,7 +243,7 @@ class TrialStore:
             if (manifest.get("v") != MANIFEST_VERSION or slot not in SLOTS
                     or not isinstance(count, int) or not 1 <= count <= MAX_CHUNKS):
                 raise ValueError("清单的内容不对")
-            pieces = [texts.get(chunk_key(slot, i)) for i in range(count)]
+            pieces = [texts.get(chunk_key(slot, i, self._state_prefix)) for i in range(count)]
             if any(piece is None for piece in pieces):
                 raise ValueError("清单说有的分段，表里没有")
             text = "".join(pieces)
@@ -250,12 +272,12 @@ class TrialStore:
             state.superseded = True
             raise Superseded(f"{state.lease.lost}；账本也不再写")
         slot = SLOTS[1] if state._slot == SLOTS[0] else SLOTS[0]
-        manifest = {"v": MANIFEST_VERSION, "trial": visibility.TRIAL_NAME, "slot": slot,
+        manifest = {"v": MANIFEST_VERSION, "trial": state.NAME, "slot": slot,
                     "chunks": len(chunks), "chars": len(text), "sha": _digest(text),
                     "gen": state._generation + 1, "id": secrets.token_hex(8),
                     "at": int(self._clock())}
         try:
-            current = _manifest_mark(self.settings_store.read_one(KEY_MANIFEST))
+            current = _manifest_mark(self.settings_store.read_one(self._manifest_key))
         except Exception as exc:                                # noqa: BLE001
             raise visibility.StateError(
                 f"{STORE_NAME}读不到（{type(exc).__name__}），没有存") from exc
@@ -270,7 +292,7 @@ class TrialStore:
         failure: Optional[Exception] = None
         try:
             for index, chunk in enumerate(chunks):
-                key = chunk_key(slot, index)
+                key = chunk_key(slot, index, self._state_prefix)
                 if state._texts.get(key) == chunk:
                     continue
                 # 手里不知道有这一行（头一回写这一段）：先把表重读一遍再决定是改还是建，
@@ -279,7 +301,7 @@ class TrialStore:
                 state._texts[key] = chunk
                 written.append(key)
             self.settings_store.write_text(
-                KEY_MANIFEST, json.dumps(manifest, separators=(",", ":")), fresh=False)
+                self._manifest_key, json.dumps(manifest, separators=(",", ":")), fresh=False)
         except Exception as exc:                                # noqa: BLE001
             failure = exc
         # 写完（或者报了错——报了错不等于没写进去，回答可能丢在路上）再读一遍清单：
@@ -315,7 +337,7 @@ class TrialStore:
     def _manifest_landed(self, manifest: dict[str, Any]) -> Optional[bool]:
         """刚才要写的那份清单现在在不在表里。True 在 / False 不在 / None 读不到、说不准。"""
         try:
-            text = self.settings_store.read_one(KEY_MANIFEST)
+            text = self.settings_store.read_one(self._manifest_key)
         except Exception:                                       # noqa: BLE001
             return None
         try:
@@ -330,7 +352,7 @@ class TrialStore:
     def _claims(self) -> dict[str, dict[str, Any]]:
         """租约那几行此刻的内容：行的键 → 读得懂的那一份。读不到会抛错。"""
         found: dict[str, dict[str, Any]] = {}
-        for key, text in self.settings_store.read_prefix(KEY_LEASE).items():
+        for key, text in self.settings_store.read_prefix(self.prefix + "lease.").items():
             claim = _parse_lease(text)
             if claim is not None:
                 found[key] = claim
@@ -358,7 +380,8 @@ class TrialStore:
             if live:
                 raise Busy(describe_holder(live[0], now))
             # 有一行没放掉、只是过期了：上一个试跑没有正常收尾（见 TAKEOVER_GRACE_SECONDS）。
-            lease.took_over = any(not c.get("released") for c in claims.values())
+            lease.took_over = any(not c.get("released") and self._recent(c, now)
+                                  for c in claims.values())
             lease._write(now)
             wrote = True
             self._sleep(LEASE_SETTLE_SECONDS)
@@ -381,6 +404,37 @@ class TrialStore:
                 f"拿不到试跑的租约（{STORE_NAME}，{type(exc).__name__}），不发付费请求") from exc
         return lease
 
+    def _recent(self, claim: dict[str, Any], now: float) -> bool:
+        """这一行过期还不到 `takeover_window` 秒（没给窗口 = 都算）。"""
+        if self._takeover_window is None:
+            return True
+        try:
+            return float(claim.get("until") or 0) > now - self._takeover_window
+        except (TypeError, ValueError):
+            return True
+
+    def prune_seats(self, older_than: float) -> int:
+        """删掉租约里用不着的座位（放掉了的；过期超过 `older_than` 秒还没放掉的；读不懂的），
+        自己那一行不删。只给**拿着租约**的日检用：它每跑一次占一个新座位，不删的话
+        一年攒几百行，每发一个请求之前都要把它们读一遍。
+
+        放掉了的那一方不会再写它那一行（`Lease._released`）；过期这么久的那一方早就因为
+        过期停了，万一还活着，它再写也只是新建一行「放掉了」，不影响谁。删不掉不报错。"""
+        now = self._clock()
+        try:
+            rows = self.settings_store.read_prefix(self.prefix + "lease.")
+            dead = []
+            for key, text in rows.items():
+                if key == self._lease_key:
+                    continue
+                claim = _parse_lease(text)
+                if claim is None or claim.get("released") \
+                        or float(claim.get("until") or 0) < now - older_than:
+                    dead.append(key)
+            return self.settings_store.delete_keys(dead) if dead else 0
+        except Exception:                                       # noqa: BLE001
+            return 0
+
     def wait_out_previous(self, lease: "Lease") -> bool:
         """接手的是一份没放掉的租约：等 `TAKEOVER_GRACE_SECONDS` 再读账本（原因见模块开头）。
         返回是不是等了。"""
@@ -398,7 +452,7 @@ class TrialStore:
         哪一样不对都不出——出了会把正在跑 / 刚跑完那一方的报告盖成旧数。"""
         try:
             holder = self.lease_holder()
-            current = _manifest_mark(self.settings_store.read_one(KEY_MANIFEST))
+            current = _manifest_mark(self.settings_store.read_one(self._manifest_key))
         except Exception as exc:                                # noqa: BLE001
             return f"读不到试跑的状态（{type(exc).__name__}），报告没重出，原来那份还在"
         if holder is not None:
@@ -410,7 +464,7 @@ class TrialStore:
 
     def load_result(self) -> Optional[dict[str, Any]]:
         try:
-            value = json.loads(self.settings_store.read_one(KEY_RESULT) or "null")
+            value = json.loads(self.settings_store.read_one(self.prefix + "result") or "null")
         except ValueError:
             return None
         return value if isinstance(value, dict) else None
@@ -427,7 +481,7 @@ class TrialStore:
             text = json.dumps({**result, "text": "", "found": [], "found_cut": bool(found),
                                "note": "报告太长，没存进表里；点「只重出报告」再出一份"},
                               ensure_ascii=False)
-        self.settings_store.write_text(KEY_RESULT, text)
+        self.settings_store.write_text(self.prefix + "result", text)
 
 
 def _manifest_mark(text: Optional[str]) -> tuple[int, str]:

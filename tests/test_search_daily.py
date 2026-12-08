@@ -1,0 +1,982 @@
+"""搜索可见日检（search_daily.py）：sweep 收尾每天一次、每月上限、租约、只在策略面板上看。
+
+全部离线。飞书是内存里的「面板设置」表 + 几张业务表的替身，发请求的那一下是
+`test_search_trial.Sender`，钟都是停住的（北京时间 2026-12-08 12:00）。词、表名都是占位的
+（「占位词甲」「甲表」），笔记 ID 是造的。
+"""
+
+import ast
+import io
+import json
+import pathlib
+import signal
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+import cli
+from tests.test_panel import GOOD_PASSWORD, _called_names
+from tests.test_search_trial import KEY, Sender, TrialTable, by_page, item, nid, ok, page_of
+from tests.test_trial_panel import Clock, SettingsTable, settings_store
+from xhsearch import (panel, panel_settings, panel_view, search_daily, search_daily_view,
+                      summary, transport, trial, visibility)
+from xhsearch.config import Settings
+
+BJ = timezone(timedelta(hours=8))
+WORD_A, WORD_B = "占位词甲", "占位词乙"
+LABEL_A, LABEL_B = "甲表", "乙表"
+BASE = "https://x.feishu.cn"
+PRICE = trial.search_price()
+
+
+def bj(day: int, hour: int = 12, minute: int = 0, *, month: int = 12, year: int = 2026) -> float:
+    return datetime(year, month, day, hour, minute, tzinfo=BJ).timestamp()
+
+
+NOON = bj(8)
+
+
+class DailyTable(SettingsTable):
+    """「面板设置」的替身，多一个删行（日检删自己用过的租约座位），行号不会重复。"""
+
+    def __init__(self):
+        super().__init__()
+        self._next = 0
+
+    def batch_create(self, records, *, client_token):
+        ids = []
+        for record in records:
+            fields = dict(record["fields"])
+            self._check(fields[panel_settings.COL_KEY], fields[panel_settings.COL_VALUE])
+            self._next += 1
+            rid = f"rec{self._next}"
+            self.rows.append({"record_id": rid, "fields": fields})
+            ids.append(rid)
+        return ids
+
+    def batch_delete(self, record_ids):
+        gone = set(record_ids)
+        before = len(self.rows)
+        self.rows = [r for r in self.rows if r["record_id"] not in gone]
+        return before - len(self.rows)
+
+    def prefixed(self, prefix: str) -> dict:
+        return {r["fields"][panel_settings.COL_KEY]: r["fields"][panel_settings.COL_VALUE]
+                for r in self.rows if r["fields"][panel_settings.COL_KEY].startswith(prefix)}
+
+
+def logged_store(table, sink: list) -> panel_settings.SettingsStore:
+    """和 `settings_store` 一样，但把 SettingsStore 自己打的日志也收下来（看它有没有打值）。"""
+    workspace = mock.Mock()
+    workspace.list_tables.return_value = [{"table_id": "tblSET",
+                                           "name": panel_settings.TABLE_NAME}]
+    return panel_settings.SettingsStore(workspace, lambda _app, _table: table, "bascnREG",
+                                        log=lambda *a: sink.append(" ".join(map(str, a))))
+
+
+def record(n: int, words, age_days: float, *, now: float = NOON) -> dict:
+    f = Settings().fields
+    return {"record_id": f"rec{n}", "fields": {
+        f.link: f"https://www.xiaohongshu.com/explore/{nid(n)}",
+        f.publish_time: int((now - age_days * 86400) * 1000),
+        f.search_keywords: words}}
+
+
+def biz(records, *, table_id="tblA", app_token="bascnA"):
+    table = TrialTable(records, table_id=table_id)
+    table.app_token = app_token
+    return table
+
+
+def query(request) -> dict:
+    return {k: v[0] for k, v in parse_qs(urlparse(request.url).query).items()}
+
+
+def fail_500(_request):
+    return transport.Response(500, "application/json", "{}")
+
+
+class Day:
+    """一个「cron 容器」看日检：同一张「面板设置」表，每跑一次都是一个新进程（新的 SettingsStore）。"""
+
+    def __init__(self, *, at: float = NOON, cap: float = 100.0):
+        self.table = DailyTable()
+        self.clock = Clock(at)
+        self.mono = Clock(1000.0)
+        self.cap = cap
+        self.logs: list[str] = []
+        self.store_logs: list[str] = []
+        self.sleeps: list[float] = []
+        self.sender = Sender(default=by_page)
+
+    def run(self, tables, **kwargs):
+        kwargs.setdefault("cap", self.cap)
+        kwargs.setdefault("send", self.sender)
+        store = kwargs.pop("store", None) or logged_store(self.table, self.store_logs)
+        return search_daily.run_day(
+            settings_store=store, tables=tables, settings=Settings(), api_key=KEY,
+            now=self.clock, monotonic=self.mono, sleep=self.sleeps.append,
+            resolver=lambda: (lambda _url: None), log=self.logs.append, **kwargs)
+
+    def state(self):
+        return search_daily.make_store(settings_store(self.table)).load_state()
+
+    def result(self) -> dict:
+        return json.loads(self.table.value(search_daily.KEY_RESULT))
+
+    def mark(self) -> dict:
+        return json.loads(self.table.value(search_daily.KEY_MARK))
+
+    def leases(self) -> dict:
+        return self.table.prefixed(search_daily.KEY_PREFIX + "lease.")
+
+
+def one_table(*posts, words=WORD_A, label=LABEL_A, table_id="tblA"):
+    posts = posts or ((105, 5),)
+    return [(label, biz([record(n, words, age) for n, age in posts], table_id=table_id))]
+
+
+# ---------- 开关、几点、哪一天 ----------
+
+
+class TestGates(unittest.TestCase):
+    def test_cap_unset_blank_or_zero_is_off(self):
+        for env in ({}, {search_daily.ENV: ""}, {search_daily.ENV: "  "},
+                    {search_daily.ENV: "0"}, {search_daily.ENV: "0.0"}):
+            self.assertEqual(search_daily.monthly_cap(env), (None, ""), env)
+
+    def test_cap_unparsable_or_negative_is_off_and_says_so(self):
+        for raw in ("一百", "100元", "-5", "nan", "inf", "1e400"):
+            cap, problem = search_daily.monthly_cap({search_daily.ENV: raw})
+            self.assertIsNone(cap, raw)
+            self.assertIn(search_daily.ENV, problem)
+            self.assertIn("没开", problem)
+
+    def test_a_cap_above_the_sanity_maximum_is_off(self):
+        """100 多敲一个 0 不该悄悄放出十倍的钱。"""
+        cap, problem = search_daily.monthly_cap({search_daily.ENV: "10000"})
+        self.assertIsNone(cap)
+        self.assertIn("最多 5000", problem)
+        self.assertEqual(search_daily.monthly_cap({search_daily.ENV: "5000"}), (5000.0, ""))
+
+    def test_cap_positive_number_is_on(self):
+        self.assertEqual(search_daily.monthly_cap({search_daily.ENV: " 100 "}), (100.0, ""))
+        self.assertEqual(search_daily.monthly_cap({search_daily.ENV: "12.5"}), (12.5, ""))
+
+    def test_before_11_beijing_touches_no_table_and_sends_nothing(self):
+        day = Day(at=bj(8, 10, 59))
+        table = biz([record(105, WORD_A, 5)])
+        table.fields_meta = mock.Mock(side_effect=AssertionError("11 点以前不该读业务表"))
+        outcome = day.run([(LABEL_A, table)])
+        self.assertEqual(outcome.status, "early")
+        self.assertEqual((day.table.searches, day.table.writes, day.sender.requests), (0, [], []))
+
+    def test_after_11_each_word_gets_three_pages_of_the_comprehensive_sort(self):
+        day = Day(at=bj(8, 11, 0))
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.status, outcome.requests), ("ran", 3))
+        asked = [query(r) for r in day.sender.requests]
+        self.assertEqual([q["page"] for q in asked], ["1", "2", "3"])
+        self.assertEqual({q["sort_type"] for q in asked}, {"general"})
+        self.assertEqual({q["keyword"] for q in asked}, {WORD_A})
+        self.assertTrue(day.mark()["done"])
+        self.assertTrue(day.result()["today"]["done"])
+
+    def test_a_finished_day_is_not_run_again_the_same_day(self):
+        day = Day()
+        day.run(one_table())
+        writes, searches, seats = len(day.table.writes), day.table.searches, day.leases()
+        day.clock.at += 3600
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.status, outcome.requests), ("done", 0))
+        self.assertEqual(len(day.sender.requests), 3)
+        self.assertEqual(len(day.table.writes), writes, "查完的那一天不该再写租约")
+        self.assertEqual(day.leases(), seats)
+        self.assertEqual(day.table.searches, searches + 1, "只读「今天查完没有」那一格")
+
+    def test_the_next_day_runs_again_and_keeps_only_todays_pages(self):
+        day = Day()
+        day.run(one_table())
+        day.clock.at = bj(9, 11, 30)
+        outcome = day.run(one_table((105, 6), ))
+        self.assertEqual(outcome.requests, 3)
+        pages = day.state().data["pages"]
+        self.assertEqual(len(pages), 3)
+        self.assertTrue(all(k.startswith("day-2026-12-09|") for k in pages), list(pages))
+        self.assertEqual(day.state().data["day_calls"], 3)
+        self.assertEqual(day.state().calls, 6, "这个月的账是累计的")
+
+    def test_the_state_done_flag_wins_over_a_stale_mark(self):
+        day = Day()
+        day.run(one_table())
+        # 「今天查完没有」那一格被人删了 / 写丢了：账本说查完了，就不再查，补上那一格。
+        store = settings_store(day.table)
+        store.write_text(search_daily.KEY_MARK, "")
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.status, outcome.requests), ("done", 0))
+        self.assertEqual(len(day.sender.requests), 3)
+        self.assertTrue(day.mark()["done"])
+
+    def test_no_store_or_no_key_sends_nothing(self):
+        day = Day()
+        outcome = search_daily.run_day(cap=100.0, settings_store=None, tables=one_table(),
+                                       settings=Settings(), api_key=KEY, now=day.clock,
+                                       send=day.sender, log=day.logs.append)
+        self.assertEqual(outcome.status, "no_store")
+        outcome = search_daily.run_day(cap=100.0, settings_store=settings_store(day.table),
+                                       tables=one_table(), settings=Settings(), api_key="",
+                                       now=day.clock, send=day.sender, log=day.logs.append)
+        self.assertEqual(outcome.status, "no_key")
+        self.assertEqual((day.sender.requests, day.table.searches), ([], 0))
+
+    def test_without_the_registry_this_round_nothing_is_read_or_marked(self):
+        """这一轮没读到登记表（巡查退回了环境变量里的表清单）：不知道哪几张表开了「搜索检查」，
+        不能当成「一张都没开」把今天记成查完了。"""
+        day = Day()
+        outcome = day.run(None)
+        self.assertEqual(outcome.status, "no_tables")
+        self.assertEqual((day.table.searches, day.table.writes, day.sender.requests), (0, [], []))
+
+    def test_a_clock_behind_the_ledger_sends_nothing_and_keeps_the_month(self):
+        day = Day()
+        day.run(one_table())
+        day.clock.at = bj(30, month=11)
+        outcome = day.run(one_table((105, 5), ))
+        self.assertEqual((outcome.status, outcome.requests), ("ledger_error", 0))
+        state = day.state()
+        self.assertEqual((state.data["month"], state.calls, state.data["day"]),
+                         ("2026-12", 3, "2026-12-08"))
+        self.assertTrue(any("钟比账本里记的还早" in line for line in day.logs))
+
+
+# ---------- 哪些帖子、哪些词、名次 ----------
+
+
+class TestMatching(unittest.TestCase):
+    def test_only_posts_published_3_to_14_days_ago_are_counted(self):
+        day = Day()
+        day.run(one_table((102, 2), (103, 3), (114, 14), (115, 15)))
+        counts = day.result()["today"]["tables"][0]["counts"]
+        self.assertEqual(counts["帖子"], 2)
+        # 按北京时间的日历日算：08 日 00:30 看，05 日 23:59 发的是 3 天前。
+        accept = search_daily.in_window("2026-12-08")
+        self.assertTrue(accept(int(bj(5, 23, 59) * 1000)))
+        self.assertFalse(accept(int(bj(6, 0, 1) * 1000)))
+        self.assertTrue(accept(int(bj(24, 0, 1, month=11) * 1000)))
+        self.assertFalse(accept(int(bj(23, 23, 59, month=11) * 1000)))
+
+    def test_a_table_without_an_in_window_post_spends_nothing_on_its_words(self):
+        day = Day()
+        tables = [*one_table(), *one_table((150, 20), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        day.run(tables)
+        self.assertEqual({query(r)["keyword"] for r in day.sender.requests}, {WORD_A})
+        second = day.result()["today"]["tables"][1]
+        self.assertEqual((second["counts"]["词"], second["counts"]["帖子"], second["words"]), (0, 0, []))
+
+    def test_only_the_first_15_words_of_a_table_are_searched_and_the_rest_are_counted(self):
+        day = Day()
+        cell = "，".join(f"占位词{i:02d}" for i in range(1, 18))
+        outcome = day.run(one_table(words=cell))
+        searched = []
+        for request in day.sender.requests:
+            if query(request)["keyword"] not in searched:
+                searched.append(query(request)["keyword"])
+        self.assertEqual(searched, [f"占位词{i:02d}" for i in range(1, 16)])
+        self.assertEqual(outcome.requests, 45)
+        table = day.result()["today"]["tables"][0]
+        self.assertEqual((table["words_total"], table["capped"], table["counts"]["词"]), (17, 2, 15))
+        self.assertIn("多出来的 2 个没查", outcome.line)
+
+    def test_a_word_written_in_two_tables_is_searched_once(self):
+        day = Day()
+        tables = [*one_table((105, 5)), *one_table((210, 6), label=LABEL_B, table_id="tblB")]
+        outcome = day.run(tables)
+        self.assertEqual(outcome.requests, 3)
+        first, second = day.result()["today"]["tables"]
+        self.assertEqual((first["counts"]["前20"], second["counts"]["21到40"]), (1, 1))
+
+    def test_rank_bands_top20_21_40_later_paid_and_not_found(self):
+        def with_ad(request):
+            page = int(query(request)["page"])
+            return ok(page_of(page * 100) + ([item(998, kind="ads")] if page == 1 else []))
+        day = Day()
+        day.sender = Sender(default=with_ad)
+        day.run(one_table((105, 5), (210, 5), (305, 5), (998, 5), (999, 5)))
+        table = day.result()["today"]["tables"][0]
+        self.assertEqual(table["counts"], {"词": 1, "帖子": 5, "前20": 1, "21到40": 1, "40以后": 1,
+                                           "付费位": 1, "没搜到": 1, "没查全": 0})
+        self.assertEqual([(f["rank"], f["note_id"]) for f in table["found"]],
+                         [(6, nid(105)), (31, nid(210)), (46, nid(305))])
+        self.assertEqual(table["words"][0]["ours"], 3)
+
+    def test_a_failed_page_makes_unfound_posts_incomplete_not_not_found(self):
+        day = Day()
+        day.sender = Sender([ok(page_of(100)), fail_500(None), fail_500(None)])
+        outcome = day.run(one_table((105, 5), (999, 5)))
+        self.assertEqual(outcome.requests, 3, "第 2 页失败重试一次，第 3 页不翻")
+        counts = day.result()["today"]["tables"][0]["counts"]
+        self.assertEqual((counts["前20"], counts["没查全"], counts["没搜到"]), (1, 1, 0))
+        self.assertFalse(day.mark()["done"])
+
+    def test_a_failed_page_is_retried_once_in_a_second_pass_and_then_the_day_is_done(self):
+        day = Day()
+        day.sender = Sender([ok(page_of(100)), fail_500(None), fail_500(None)], default=by_page)
+        day.run(one_table((105, 5), (999, 5)))
+        outcome = day.run(one_table((105, 5), (999, 5)))
+        self.assertEqual(outcome.requests, 2, "第二遍只补第 2、3 页")
+        self.assertTrue(day.mark()["done"])
+        counts = day.result()["today"]["tables"][0]["counts"]
+        self.assertEqual((counts["没查全"], counts["没搜到"]), (0, 1))
+        self.assertEqual(day.run(one_table()).status, "done")
+        self.assertEqual(len(day.sender.requests), 5)
+
+    def test_an_unreadable_table_keeps_the_day_open_and_gives_up_after_six_tries(self):
+        broken = biz([])
+        broken.fields_meta = mock.Mock(side_effect=RuntimeError("读不到（测试造的）"))
+        day = Day()
+        statuses = [day.run([(LABEL_A, broken)]).status for _ in range(search_daily.MAX_MISSES)]
+        self.assertEqual(statuses, ["ran"] * search_daily.MAX_MISSES)
+        self.assertFalse(day.mark()["done"])
+        self.assertEqual(day.result()["today"]["tables"][0]["column"], trial.UNREADABLE)
+        self.assertTrue(any("今天不再试" in line for line in day.logs))
+        writes = len(day.table.writes)
+        self.assertEqual(day.run([(LABEL_A, broken)]).status, "gave_up")
+        self.assertEqual(len(day.table.writes), writes)
+        html = search_daily_view.section(search_daily.view(
+            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
+            now=NOON))
+        self.assertIn("这张表这一次没读到", html)
+
+
+# ---------- 钱 ----------
+
+
+class TestMoney(unittest.TestCase):
+    def test_the_charge_is_in_the_table_before_the_request_leaves(self):
+        day = Day()
+        seen = []
+
+        def sender(request, timeout):
+            seen.append(day.state().calls)
+            return by_page(request)
+        day.run(one_table(), send=sender)
+        self.assertEqual(seen, [1, 2, 3])
+
+    def test_a_failed_request_stays_charged(self):
+        day = Day()
+        day.sender = Sender(default=fail_500)
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.requests, 2)
+        state = day.state()
+        self.assertEqual((state.calls, state.day_calls), (2, 2))
+        self.assertAlmostEqual(state.yuan, 2 * PRICE)
+
+    def test_a_not_sent_request_is_refunded(self):
+        day = Day()
+        day.sender = Sender(default=lambda _r: transport.Response(0, "", "网络错误", not_sent=True))
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.requests, 0)
+        self.assertEqual(len(day.sender.requests), 2)
+        self.assertEqual((day.state().calls, day.state().yuan), (0, 0.0))
+        self.assertFalse(day.mark()["done"])
+        self.assertEqual(day.mark()["misses"], 1)
+
+    def test_the_month_cap_stops_before_the_request_that_would_cross_it(self):
+        day = Day(cap=round(PRICE * 2.5, 4))
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.requests, 2)
+        self.assertEqual(len(day.sender.requests), 2)
+        self.assertEqual(day.state().data["capped"]["month"], "2026-12")
+        self.assertIn("本月上限到了", outcome.line)
+        self.assertEqual(day.mark()["capped"]["month"], "2026-12")
+        self.assertTrue(day.result()["month"]["capped"])
+
+    def test_a_capped_month_stays_stopped_on_later_days(self):
+        day = Day(cap=round(PRICE * 2.5, 4))
+        day.run(one_table())
+        day.clock.at = bj(9)
+        writes = len(day.table.writes)
+        outcome = day.run(one_table((105, 6), ))
+        self.assertEqual((outcome.status, outcome.requests), ("capped", 0))
+        self.assertEqual(len(day.table.writes), writes)
+        self.assertEqual(len(day.sender.requests), 2)
+
+    def test_raising_the_cap_resumes_within_the_month(self):
+        day = Day(cap=round(PRICE * 2.5, 4))
+        day.run(one_table())
+        outcome = day.run(one_table(), cap=100.0)
+        self.assertEqual((outcome.status, outcome.requests), ("ran", 1))
+        self.assertEqual(day.state().data["capped"], {})
+        self.assertTrue(day.mark()["done"])
+
+    def test_a_new_month_starts_a_fresh_ledger_and_keeps_the_last_one(self):
+        day = Day(at=bj(31))
+        day.run([(LABEL_A, biz([record(105, WORD_A, 5, now=day.clock.at)]))])
+        day.clock.at = bj(1, month=1, year=2027)
+        tables = [(LABEL_A, biz([record(105, WORD_A, 5, now=day.clock.at)]))]
+        outcome = day.run(tables)
+        self.assertEqual(outcome.requests, 3)
+        state = day.state()
+        self.assertEqual((state.data["month"], state.calls), ("2027-01", 3))
+        self.assertEqual(state.data["months"]["2026-12"]["calls"], 3)
+        self.assertEqual(day.result()["month"]["prev"]["2026-12"]["calls"], 3)
+
+    def test_a_day_never_sends_more_than_six_requests_per_word(self):
+        day = Day()
+        day.sender = Sender(default=fail_500)
+
+        def slow(request, timeout):
+            day.mono.at += 250            # 每一次都慢：发完一次这一轮的时间就到了
+            return day.sender(request, timeout)
+        total = sum(day.run(one_table(), send=slow).requests for _ in range(10))
+        self.assertEqual(total, search_daily.CALLS_PER_WORD_PER_DAY)
+        self.assertEqual(day.state().day_calls, 6)
+        self.assertTrue(day.mark()["done"])
+        self.assertIn("今天的请求次数用满了", day.result()["today"]["note"])
+
+    def test_the_daily_ledger_never_touches_the_trial_keys(self):
+        day = Day()
+        trial_state = trial.TrialStore(settings_store(day.table), log=lambda *_a: None).load_state()
+        trial_state.charge(PRICE)
+        trial_state.save()
+        before = day.table.prefixed(trial.KEY_PREFIX)
+        day.run(one_table())
+        self.assertEqual(day.table.prefixed(trial.KEY_PREFIX), before)
+        again = trial.TrialStore(settings_store(day.table), log=lambda *_a: None).load_state()
+        self.assertEqual((again.calls, again.data["trial"]), (1, visibility.TRIAL_NAME))
+        self.assertEqual(day.state().calls, 3, "日检那本账里没有试跑的那一次")
+        self.assertEqual(day.state().data["trial"], search_daily.NAME)
+
+
+# ---------- 时间、两边同时跑 ----------
+
+
+class TestTimeAndOverlap(unittest.TestCase):
+    def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):
+        day = Day()
+
+        def slow(request, timeout):
+            day.mono.at += 100
+            return by_page(request)
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+        first = day.run(tables, send=slow)
+        self.assertEqual(first.requests, 3)
+        self.assertIn("这一次的 5 分钟用完了", first.line)
+        self.assertFalse(day.mark()["done"])
+        sent = []
+        second = day.run(tables, send=lambda r, t: (sent.append(r), slow(r, t))[1])
+        self.assertEqual(second.requests, 3)
+        self.assertEqual({query(r)["keyword"] for r in sent}, {WORD_B})
+        self.assertTrue(day.mark()["done"])
+        self.assertEqual(day.state().calls, 6)
+
+    def test_a_stop_signal_stops_before_the_next_request(self):
+        day = Day()
+        outcome = day.run(one_table(), stop=lambda: len(day.sender.requests) >= 1)
+        self.assertEqual(outcome.requests, 1)
+        self.assertIn("收到停止信号", outcome.line)
+        self.assertFalse(day.mark()["done"])
+        self.assertEqual(day.mark()["misses"], 0)
+
+    def test_a_second_runner_while_one_holds_the_lease_sends_nothing(self):
+        day = Day()
+        holder = search_daily.make_store(settings_store(day.table), clock=day.clock,
+                                         sleep=lambda _s: None)
+        lease = holder.acquire("日检", "day-2026-12-08")
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.status, outcome.requests), ("busy", 0))
+        self.assertEqual(day.sender.requests, [])
+        lease.release()
+
+    def test_losing_the_lease_mid_run_stops_and_publishes_nothing(self):
+        day = Day()
+
+        def sender(request, timeout):
+            if len(day.sender.requests) == 1:
+                # 发第 2 次的时候：别人当这一边过期了，把租约那一行改成了自己的。
+                for row in day.table.rows:
+                    if row["fields"][panel_settings.COL_KEY].startswith(search_daily.KEY_PREFIX + "lease."):
+                        row["fields"][panel_settings.COL_VALUE] = json.dumps({
+                            "owner": "someone-else", "who": "日检", "round": "x", "at": int(NOON),
+                            "until": int(NOON + 600), "released": False, "confirmed": True})
+            return day.sender(request, timeout)
+        outcome = day.run(one_table(), send=sender)
+        self.assertEqual((outcome.status, outcome.requests), ("lost", 2))
+        self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+        self.assertIsNone(day.table.value(search_daily.KEY_MARK))
+        self.assertTrue(any("日检" in line and "试跑" not in line for line in day.logs
+                            if line.startswith("⏹")))
+
+    def test_a_crashed_run_is_taken_over_and_reuses_its_pages(self):
+        class Killed(BaseException):
+            pass
+        day = Day()
+
+        def dies(request, timeout):
+            if len(day.sender.requests) == 3:
+                day.sender.requests.append(request)
+                raise Killed()
+            return day.sender(request, timeout)
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+        with mock.patch.object(trial.Lease, "release", lambda self: None):
+            with self.assertRaises(Killed):
+                day.run(tables, send=dies)
+        day.clock.at += trial.LEASE_SECONDS + 60
+        sent = []
+        outcome = day.run(tables, send=lambda r, t: (sent.append(r), by_page(r))[1])
+        self.assertIn(trial.TAKEOVER_GRACE_SECONDS, day.sleeps)
+        self.assertEqual(outcome.requests, 3)
+        self.assertEqual({query(r)["keyword"] for r in sent}, {WORD_B})
+        self.assertEqual(day.state().calls, 7, "被杀的那一次发之前记上了，照样算钱")
+
+    def test_an_old_unreleased_seat_costs_no_grace_and_is_pruned(self):
+        day = Day()
+        old = Clock(NOON - 3 * 3600)
+        search_daily.make_store(settings_store(day.table), clock=old,
+                                sleep=lambda _s: None).acquire("日检", "day-2026-12-08")
+        self.assertEqual(len(day.leases()), 1)
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.status, "ran")
+        self.assertNotIn(trial.TAKEOVER_GRACE_SECONDS, day.sleeps)
+        self.assertEqual(len(day.leases()), 1, "三小时前没放掉的那个座位删掉了，只剩这一次的")
+
+    def test_thirty_days_of_runs_leave_a_bounded_number_of_lease_rows(self):
+        day = Day()
+        for offset in range(30):
+            day.clock.at = NOON + offset * 86400
+            self.assertEqual(day.run([]).status, "ran")
+        self.assertLessEqual(len(day.leases()), 2)
+
+
+# ---------- cli：只在 sweep 收尾、出错不改退出码 ----------
+
+
+class TestCli(unittest.TestCase):
+    def setUp(self):
+        patches = [
+            mock.patch.object(cli, "build_settings", lambda: Settings()),
+            mock.patch.object(cli, "_api_keys", lambda: {"tikhub": KEY}),
+            mock.patch.object(cli, "_apply_standby", lambda s, _k: (s, None)),
+            mock.patch.dict(cli.os.environ, {"RUN_LOCK_DISABLED": "1"}),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.order: list[str] = []
+
+    def sweep(self, mode="sweep", selected=None, code=3):
+        def locked(*_a, **_kw):
+            self.order.append(mode)
+            return code
+        out = io.StringIO()
+        with mock.patch.object(cli, "_run_locked", locked), redirect_stdout(out):
+            result = cli._run(mode, None, selected)
+        return result, out.getvalue()
+
+    def test_the_daily_check_runs_after_the_sweep_finished(self):
+        with mock.patch.object(cli, "_search_daily", lambda *_a: self.order.append("daily")):
+            code, _out = self.sweep()
+        self.assertEqual((code, self.order), (3, ["sweep", "daily"]))
+
+    def test_queue_row_and_estimate_never_run_the_daily_check(self):
+        with mock.patch.object(cli, "_search_daily", lambda *_a: self.order.append("daily")):
+            for mode in ("queue", "row", "estimate"):
+                self.sweep(mode)
+        self.assertEqual(self.order, ["queue", "row", "estimate"])
+
+    def test_a_sweep_with_table_flag_does_not_run_the_daily_check(self):
+        with mock.patch.object(cli, "_search_daily", lambda *_a: self.order.append("daily")):
+            self.sweep(selected=[LABEL_A])
+        self.assertEqual(self.order, ["sweep"])
+
+    def test_an_error_in_the_daily_check_keeps_the_sweep_exit_code(self):
+        env = {search_daily.ENV: "100"}
+        with mock.patch.dict(cli.os.environ, env), \
+                mock.patch.object(cli, "_panel_store", lambda **_kw: mock.Mock()), \
+                mock.patch.object(search_daily, "run_day", side_effect=RuntimeError(WORD_A)):
+            code, out = self.sweep(code=0)
+        self.assertEqual(code, 0)
+        self.assertIn("搜索可见日检这一次没做成（RuntimeError）", out)
+        self.assertNotIn(WORD_A, out)
+
+    def test_sys_exit_inside_the_daily_check_is_caught(self):
+        def boom(**_kw):
+            raise SystemExit("FEISHU_APP_ID 没配")
+        with mock.patch.dict(cli.os.environ, {search_daily.ENV: "100"}), \
+                mock.patch.object(cli, "_panel_store", boom):
+            code, out = self.sweep(code=2)
+        self.assertEqual(code, 2)
+        self.assertIn("（SystemExit）", out)
+
+    def test_off_reads_nothing_and_sends_nothing(self):
+        env = {k: v for k, v in cli.os.environ.items() if k != search_daily.ENV}
+        with mock.patch.dict(cli.os.environ, env, clear=True), \
+                mock.patch.object(cli, "_panel_store", side_effect=AssertionError("不该读飞书")), \
+                mock.patch.object(search_daily, "run_day", side_effect=AssertionError("不该跑")):
+            code, out = self.sweep(code=0)
+        self.assertEqual(code, 0)
+        self.assertNotIn("搜索可见日检", out)
+
+    def test_an_unparsable_cap_is_said_once_an_hour(self):
+        with mock.patch.dict(cli.os.environ, {search_daily.ENV: "一百"}), \
+                mock.patch.object(cli, "_panel_store", side_effect=AssertionError("不该读飞书")):
+            with mock.patch.object(search_daily, "on_the_hour", lambda _t: False):
+                _code, quiet = self.sweep()
+            with mock.patch.object(search_daily, "on_the_hour", lambda _t: True):
+                _code, loud = self.sweep()
+        self.assertNotIn(search_daily.ENV, quiet)
+        self.assertIn(search_daily.ENV, loud)
+
+    def test_a_stop_signal_during_the_sweep_means_no_daily_check(self):
+        previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in previous.items()])
+
+        def locked(*_a, **_kw):
+            cli._install_stop_handlers(threading.Event())
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)    # 巡查跑到一半收到 SIGTERM
+            return 0
+        out = io.StringIO()
+        with mock.patch.dict(cli.os.environ, {search_daily.ENV: "100"}), \
+                mock.patch.object(cli, "_run_locked", locked), \
+                mock.patch.object(cli, "_panel_store", side_effect=AssertionError("不该读飞书")), \
+                mock.patch.object(search_daily, "run_day", side_effect=AssertionError("不该跑")), \
+                redirect_stdout(out):
+            self.assertEqual(cli._run("sweep", None, None), 0)
+        self.assertIn("收到过停止信号", out.getvalue())
+        self.assertNotIn("没做成", out.getvalue())
+
+    def test_without_this_rounds_registry_rows_no_tables_are_passed(self):
+        seen = {}
+        with mock.patch.dict(cli.os.environ, {search_daily.ENV: "100", "FEISHU_REGISTRY": "x"}), \
+                mock.patch.dict(cli._REGISTRY_ROWS, {}, clear=True), \
+                mock.patch.object(cli, "_panel_store", lambda **_kw: mock.Mock()), \
+                mock.patch.object(search_daily, "run_day", lambda **kw: seen.update(kw)):
+            self.sweep()
+        self.assertIsNone(seen["tables"])
+        self.assertEqual(seen["cap"], 100.0)
+
+    def test_the_hard_stop_alarm_is_set_only_during_the_daily_check(self):
+        if not hasattr(signal, "setitimer"):
+            self.skipTest("这个平台没有 SIGALRM")
+        seen = {}
+
+        def run_day(**_kw):
+            seen["timer"] = signal.getitimer(signal.ITIMER_REAL)[0]
+            raise cli._DailyOverrun()
+        before = signal.getsignal(signal.SIGALRM)
+        with mock.patch.dict(cli.os.environ, {search_daily.ENV: "100"}), \
+                mock.patch.object(cli, "_panel_store", lambda **_kw: mock.Mock()), \
+                mock.patch.object(search_daily, "run_day", run_day):
+            code, out = self.sweep(code=0)
+        self.assertEqual(code, 0)
+        self.assertGreater(seen["timer"], search_daily.RUN_SECONDS)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+        self.assertIs(signal.getsignal(signal.SIGALRM), before)
+        self.assertIn("（_DailyOverrun）", out)
+
+    def test_the_cli_imports_the_daily_check_inside_the_function_only(self):
+        tree = ast.parse(pathlib.Path(cli.__file__).read_text(encoding="utf-8"))
+        top = {a.name for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))
+               for a in n.names}
+        self.assertNotIn("search_daily", top)
+
+
+# ---------- 日志、账本、结果里有什么 ----------
+
+
+class TestPrivacy(unittest.TestCase):
+    def run_with_a_failure(self):
+        day = Day()
+        day.sender = Sender([ok(page_of(100)), fail_500(None), fail_500(None)], default=by_page)
+        with mock.patch.object(panel_settings.SettingsStore, "set_json",
+                               side_effect=AssertionError("set_json 会把整段值打进日志")), \
+                mock.patch.object(panel_settings.SettingsStore, "update_json",
+                                  side_effect=AssertionError("update_json 会把整段值打进日志")):
+            day.run(one_table((105, 5), (999, 5)))
+            day.run(one_table((105, 5), (999, 5)))
+        return day
+
+    def test_logs_have_k_labels_and_counts_only(self):
+        day = self.run_with_a_failure()
+        text = "\n".join(day.logs + day.store_logs)
+        self.assertIn("K01", text)
+        self.assertIn("🔎 搜索可见日检", text)
+        for secret in (WORD_A, LABEL_A, nid(105), nid(999), "xiaohongshu", "http", KEY, "tblA",
+                       "bascnA", "rec105"):
+            self.assertNotIn(secret, text, secret)
+
+    def test_ledger_chunks_hold_hashes_not_words(self):
+        day = self.run_with_a_failure()
+        ledger = "".join(day.table.prefixed(search_daily.KEY_PREFIX + "state.").values())
+        self.assertIn(visibility.keyword_hash(WORD_A), ledger)
+        for key, value in day.table.prefixed(search_daily.KEY_PREFIX).items():
+            if key != search_daily.KEY_RESULT:
+                self.assertNotIn(WORD_A, value, key)
+                self.assertNotIn(LABEL_A, value, key)
+
+    def test_only_todays_block_in_the_result_has_word_text(self):
+        day = Day()
+        day.run(one_table())
+        day.clock.at = bj(9)
+        day.run(one_table((105, 6), ))
+        result = day.result()
+        self.assertEqual(result["today"]["tables"][0]["words"][0]["word"], WORD_A)
+        self.assertEqual(len(result["history"]), 2)
+        self.assertNotIn(WORD_A, json.dumps(result["history"], ensure_ascii=False))
+        # 页面上词的原文只留最近两天那一份。
+        text = day.table.value(search_daily.KEY_RESULT)
+        later = search_daily.view(text, cap=100.0, problem="", feishu_base=BASE, now=bj(12))
+        self.assertNotIn(WORD_A, json.dumps(later, ensure_ascii=False))
+        fresh = search_daily.view(text, cap=100.0, problem="", feishu_base=BASE, now=bj(10))
+        self.assertIn(WORD_A, json.dumps(fresh, ensure_ascii=False))
+
+    def test_history_keeps_the_last_14_days_newest_first(self):
+        result = None
+        for offset in range(20):
+            when = datetime(2026, 12, 1, tzinfo=BJ) + timedelta(days=offset)
+            today = {"day": when.strftime("%Y-%m-%d"), "done": True, "tables": [
+                {"label": LABEL_A, "app_token": "bascnA", "table_id": "tblA",
+                 "counts": {"词": 1, "帖子": offset}, "words": [{"k": "K01", "word": WORD_A}]}]}
+            result = search_daily.merge_result(result, today, {"month": "2026-12"}, cap=100.0,
+                                               price=PRICE, now=when.timestamp())
+        days = [h["day"] for h in result["history"]]
+        self.assertEqual(len(days), search_daily.HISTORY_DAYS)
+        self.assertEqual(days, sorted(days, reverse=True))
+        self.assertEqual(days[0], "2026-12-20")
+        self.assertEqual(result["history"][0]["tables"]["bascnA|tblA"]["帖子"], 19)
+
+    def test_an_oversized_result_is_trimmed_under_the_cell_limit_keeping_counts(self):
+        found = [{"k": "K01", "rank": i, "note_id": nid(i), "url": f"https://example.invalid/{i}",
+                  "record_id": f"rec{i}"} for i in range(1, 31)]
+        tables = [{"label": f"表{i}", "app_token": "bascnA", "table_id": f"tbl{i}",
+                   "counts": {"词": 15, "帖子": 30, "前20": 3}, "found": list(found),
+                   "words": [{"k": f"K{j:02d}", "word": "占" * 40} for j in range(15)]}
+                  for i in range(10)]
+        result = {"v": 1, "month": {"month": "2026-12", "calls": 9, "yuan": 0.65},
+                  "today": {"day": "2026-12-08", "tables": tables},
+                  "history": [{"day": f"2026-11-{d:02d}", "tables": {}} for d in range(1, 15)]}
+        text = search_daily.fit(result, limit=6000)
+        self.assertLessEqual(len(text), 6000)
+        kept = json.loads(text)
+        self.assertEqual(kept["month"], result["month"])
+        self.assertEqual([t["counts"] for t in kept["today"]["tables"]],
+                         [t["counts"] for t in tables])
+        self.assertTrue(all(t.get("found_cut") for t in kept["today"]["tables"]))
+
+
+# ---------- 策略面板那一块 ----------
+
+
+def page_for(view) -> str:
+    return panel_view.strategy_page(board=None, error="", fetched_at=0.0,
+                                    search_daily_html=search_daily_view.section(view))
+
+
+def ranked_day() -> Day:
+    day = Day()
+    day.run(one_table((105, 5), (999, 5)))
+    return day
+
+
+class TestPage(unittest.TestCase):
+    def view(self, text, *, cap=100.0, problem="", now=NOON + 600, **kwargs):
+        return search_daily.view(text, cap=cap, problem=problem, feishu_base=BASE, now=now,
+                                 **kwargs)
+
+    def test_the_page_says_off_until_the_owner_sets_a_cap(self):
+        off = search_daily_view.section(self.view(None, cap=None))
+        self.assertIn("没开：要负责人设每月上限", off)
+        self.assertIn(search_daily.ENV, off)
+        bad = search_daily_view.section(self.view(None, cap=None, problem=search_daily.CAP_PROBLEM))
+        self.assertIn("每月上限写得看不懂", bad)
+        self.assertIn("要先配 FEISHU_REGISTRY", search_daily_view.section(None))
+        old = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT),
+                                                  cap=None))
+        self.assertIn("关之前查的", old)
+
+    def test_the_page_shows_counts_words_and_found_posts_with_row_links(self):
+        html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))
+        self.assertIn(f"<b>{LABEL_A}</b>：查了 <span class=num>1</span> 个词", html)
+        self.assertIn(f"K01 {WORD_A} · 3 页 · 搜到我们 1 篇", html)
+        self.assertIn("第 6 位", html)
+        self.assertIn(f"https://www.xiaohongshu.com/explore/{nid(105)}", html)
+        self.assertIn("&amp;record=rec105", html)
+        self.assertIn("前20 <span class=num>1</span>", html)
+        self.assertIn("没搜到 <span class=num>1</span>", html)
+        self.assertIn("近 14 天", html)
+        self.assertIn("查完了", html)
+        self.assertIn("面板", search_daily_view.section(self.view(
+            ranked_day().table.value(search_daily.KEY_RESULT), read_at=NOON + 300)))
+
+    def test_the_page_says_when_the_month_cap_was_hit(self):
+        day = Day(cap=round(PRICE * 2.5, 4))
+        day.run(one_table())
+        view = self.view(day.table.value(search_daily.KEY_RESULT), cap=round(PRICE * 2.5, 4),
+                         now=NOON + 40 * 3600)
+        html = search_daily_view.section(view)
+        self.assertIn("<span class=bad>本月上限 12-08 12:00 到了", html)
+        self.assertEqual(view["stale_hint"], "", "上限到了不再写新结果，不该说 cron 没在跑")
+
+    def test_the_page_says_when_today_has_not_started_yet(self):
+        text = ranked_day().table.value(search_daily.KEY_RESULT)
+        early = search_daily_view.section(self.view(text, now=bj(9, 9)))
+        self.assertIn("今天（12-09）的还没开始", early)
+        late = search_daily_view.section(self.view(text, now=bj(9, 13)))
+        self.assertIn("今天（12-09）的还没写出来", late)
+
+    def test_the_section_has_no_button_form_or_fetch(self):
+        html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))
+        for banned in ("<button", "<form", "<script", "fetch(", "onclick", "/api/"):
+            self.assertNotIn(banned, html)
+        page = page_for(self.view(None))
+        self.assertEqual(page.count("<form"), 1, "只有「退出」那一个表单")
+
+    def test_words_and_labels_are_escaped(self):
+        result = {"v": 1, "at": NOON, "cap": 100.0, "price": PRICE,
+                  "month": {"month": "2026-12", "calls": 3, "yuan": 0.2},
+                  "today": {"day": "2026-12-08", "done": True, "tables": [{
+                      "label": "<script>alert(1)</script>", "app_token": "bascnA",
+                      "table_id": "tblA", "column": "ok", "words_total": 1,
+                      "counts": {"词": 1, "帖子": 1, "前20": 1},
+                      "words": [{"k": "K01", "word": "<img src=x onerror=alert(1)>", "pages": 3,
+                                 "complete": True, "ours": 1}],
+                      "found": [{"k": "K01", "rank": 1, "note_id": "x",
+                                 "url": "javascript:alert(1)", "record_id": "rec1"}]}]},
+                  "history": []}
+        html = search_daily_view.section(self.view(json.dumps(result)))
+        self.assertNotIn("<script>alert", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertNotIn("javascript:", html)
+
+    def test_money_carries_the_num_class_and_two_decimals(self):
+        html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))
+        import re
+        holders = re.findall(r"<([a-z]+)([^>]*)>([^<]*¥[^<]*)</\1>", html)
+        self.assertTrue(holders)
+        self.assertEqual([h for h in holders if "num" not in h[1]], [])
+        text = re.sub(r"<[^>]+>", " ", html)
+        self.assertEqual([m for m in re.findall(r"¥[\d,]+(?:\.\d+)?", text)
+                          if not re.fullmatch(r"¥[\d,]+\.\d{2}", m)], [])
+
+    def test_the_search_check_toggle_no_longer_says_it_is_free(self):
+        import inspect
+        source = inspect.getsource(panel_view)
+        self.assertNotIn("勾上本身不花钱", source)
+        self.assertIn("算在每月上限里", source)
+
+
+class TestFeed(unittest.TestCase):
+    def make(self, table):
+        self.pending = []
+        self.mono = Clock(0.0)
+        return search_daily.Feed(lambda: settings_store(table), feishu_base=BASE,
+                                 environ={search_daily.ENV: "100"}, clock=self.mono,
+                                 wall=Clock(NOON), spawn=self.pending.append)
+
+    def test_the_feed_reads_the_result_once_per_cache_window(self):
+        table = ranked_day().table
+        feed = self.make(table)
+        searches = table.searches
+        first = feed.view()
+        self.assertTrue(first["loading"])
+        self.assertEqual(table.searches, searches, "打开页面不等飞书")
+        self.assertEqual(len(self.pending), 1)
+        self.pending.pop()()
+        self.assertEqual(table.searches, searches + 1)
+        self.assertEqual(feed.view()["result"]["today"]["day"], "2026-12-08")
+        self.mono.at += search_daily.FEED_CACHE_SECONDS - 1
+        feed.view()
+        self.assertEqual(self.pending, [])
+        self.mono.at += 2
+        feed.view()
+        self.assertEqual(len(self.pending), 1)
+
+    def test_a_failed_read_keeps_the_last_copy_and_retries_in_a_minute(self):
+        table = ranked_day().table
+        feed = self.make(table)
+        feed.view()
+        self.pending.pop()()
+        table.search = mock.Mock(side_effect=RuntimeError("断了"))
+        self.mono.at += search_daily.FEED_CACHE_SECONDS + 1
+        feed.view()
+        self.pending.pop()()
+        view = feed.view()
+        self.assertIn("读不到日检结果", view["read_error"])
+        self.assertIsNotNone(view["result"])
+        self.mono.at += search_daily.FEED_RETRY_SECONDS + 1
+        feed.view()
+        self.assertEqual(len(self.pending), 1)
+
+
+class TestStrategyRoute(unittest.TestCase):
+    """真起一个面板：打开 /strategy、拉 /api/strategy 都只拿内存里那一份，不为日检读飞书。"""
+
+    def setUp(self):
+        quiet = mock.patch.object(panel.PanelHandler, "log_message", lambda self, fmt, *a: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        self.table = ranked_day().table
+        self.pending = []
+        self.feed = search_daily.Feed(lambda: settings_store(self.table), feishu_base=BASE,
+                                      environ={search_daily.ENV: "100"}, spawn=self.pending.append)
+        config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
+                                   cache_seconds=999)
+        cache = panel.Cache(lambda: summary.Overview(projects=[]), ttl=999)
+        cache.refresh()
+        self.addCleanup(cache.stop)
+        self.server = panel.build_server(config, cache, settings=Settings(),
+                                         search_daily=self.feed, host="localhost")
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05},
+                         daemon=True).start()
+        port = self.server.server_address[1]
+        self.base = f"http://localhost:{port}"
+        login = urllib.request.Request(f"{self.base}/login",
+                                       data=b"password=" + GOOD_PASSWORD.encode())
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        self.opener = urllib.request.build_opener(NoRedirect)
+        try:
+            response = self.opener.open(login, timeout=5)
+            headers = response.headers
+        except urllib.error.HTTPError as exc:
+            headers = exc.headers
+        cookie = headers.get("Set-Cookie") or ""
+        self.cookie = {"Cookie": f"{panel.COOKIE_NAME}={cookie.split('=', 1)[1].split(';')[0]}"}
+
+    def get(self, path):
+        request = urllib.request.Request(self.base + path, headers=self.cookie)
+        return self.opener.open(request, timeout=5).read().decode("utf-8")
+
+    def test_the_page_and_the_api_read_nothing_on_the_request_path(self):
+        searches = self.table.searches
+        page = self.get("/strategy")
+        api = json.loads(self.get("/api/strategy"))
+        self.assertEqual(self.table.searches, searches)
+        self.assertIn("搜索可见（每天一次）", page)
+        self.assertIn("还在读日检结果", page)
+        self.assertTrue(api["search_daily"]["loading"])
+        self.pending[0]()
+        page = self.get("/strategy")
+        self.assertIn(WORD_A, page)
+        self.assertEqual(json.loads(self.get("/api/strategy"))["search_daily"]["result"]["today"]
+                         ["tables"][0]["label"], LABEL_A)
+
+    def test_the_panel_never_calls_run_day(self):
+        for module in (panel, search_daily_view):
+            names = _called_names(module)
+            self.assertFalse({n for n in names if n.split(".")[-1] in ("run_day", "_DayRun")},
+                             module.__name__)
+
+
+if __name__ == "__main__":
+    unittest.main()

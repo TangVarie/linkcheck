@@ -1,5 +1,7 @@
-"""搜索可见 · 试跑。**只有人亲手起才会走到这里**：面板「搜索可见试跑」那一栏里点了确认
-（`trial.py`），或者手工敲 `python3 cli.py search-trial`。没有任何定时的东西调它。
+"""搜索可见 · 试跑。**试跑只有人亲手起**：面板「搜索可见试跑」那一栏里点了确认
+（`trial.py`），或者手工敲 `python3 cli.py search-trial`。没有任何定时的东西起试跑。
+2026-12 起 `search_daily.py`（sweep 收尾的每日日检，负责人设了每月上限才跑）也用这里的
+读词、记账、翻页、对名次规则；它有自己的账本和每月上限，和试跑的账本互不相干。
 
 要回答的只有一个问题（2026-11-16 定的）：我们的帖子发出去三天，在这张表要查的
 那些词下面，前几页里**到底看不看得见**。如果几乎都看不见，按综合排序查排名这件事
@@ -13,8 +15,9 @@
 再拿这张表**所有**发布帖去对，看对不对得上；不再是「一篇帖子配一个词」。
 两张表写了同一个词，只查一次，结果分别和两张表的帖子对。
 
-* **巡查不受影响**：sweep / queue / row / estimate 一行都没改，不会多发一次请求。
-  搜索那个端点登记在 providers 里，但 rows.plan_calls 从不排它。
+* **试跑不让巡查多发请求**：rows.plan_calls 从不排搜索那个端点。sweep 收尾的日检
+  （`search_daily.py`）是另一件事：只有设了 SEARCH_VISIBILITY_MONTHLY_CAP_YUAN 才发，
+  花多少由它自己的每月上限管。
 * **不往项目表写一个字**：只读「搜索关键词」和几列现成的（链接、发布时间、巡查状态）。
 * **报告里没有客户的东西**：报告只有计数，词用 K01、K02 代替。进度文件（本地那份，
   或者面板存在登记表 base 里的那份，见 `trial.py`）里关键词只存哈希；页只有笔记 ID、
@@ -134,6 +137,8 @@ SKIP_DEAD = "已失效或疑似受限"
 SKIP_NO_ID = "拿不到笔记 ID"
 SKIP_NO_TIME = "发布时间空着"
 SKIP_NO_WORDS = "所在的表一个词都没写"
+# 日检只看发布 3–14 天的帖子（`intake` 的 `accept`）；试跑不传 `accept`，不会有这一项。
+SKIP_OUT_OF_WINDOW = "发布时间不在这次要看的范围里"
 
 # 一页里有条目、却一条笔记 ID 都认不出来：记在失败清单里的种类名。
 UNREADABLE = "unreadable_page"
@@ -281,6 +286,8 @@ class Intake:
     # 短链还没展开的行（只在不展开的模式下有，也就是 --dry-run）。
     short_links: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
+    # 一张表写的词超过 `max_words` 时，多出来、这次不查的词有几个（只有日检传 `max_words`）。
+    capped: int = 0
 
     def _skip(self, reason: str, count: int = 1) -> None:
         if count:
@@ -289,7 +296,9 @@ class Intake:
 
 def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
            resolve: Optional[Callable[[str], Optional[str]]] = None,
-           names: Optional[list[str]] = None) -> Intake:
+           names: Optional[list[str]] = None,
+           max_words: Optional[int] = None,
+           accept: Optional[Callable[[int], bool]] = None) -> Intake:
     """一张表一份（行, 那一行「搜索关键词」的原始格子）→ 要查的词和要对的帖子。
 
     **词是表的**：一张表的词 = 它所有行里写过的词合起来（去重，按第一次出现排）。
@@ -302,6 +311,11 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
     短链行只记个数（--dry-run 用：那时帖子数是下界）。
     `names`：和 `tables` 一一对应的表名，记进每篇帖子的 `Post.table`（面板拿它找回
     是哪张表、拼飞书行的链接）；不给就是空串。
+
+    下面两个只有日检（`search_daily.py`）传，试跑不传、行为不变：
+    `max_words`：一张表最多查前几个词（按第一次出现排），多出来的只记个数（`capped`）。
+    `accept`：拿「发布时间」（毫秒）问一句这一篇要不要；不要的记成 `SKIP_OUT_OF_WINDOW`，
+    连短链都不展开。一篇都不要的表，它的词也不查（不花钱）。
     """
     out = Intake()
     seen_words: dict[str, str] = {}
@@ -329,6 +343,9 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
             if rows:
                 out._skip(SKIP_NO_WORDS, len(rows))
             continue
+        if max_words is not None and len(words) > max_words:
+            out.capped += len(words) - max_words
+            words = words[:max_words]
         out.tables_with_keywords += 1
         group = tuple(words)
         posts: list[Post] = []
@@ -347,6 +364,9 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
                 # 试跑只问「发了三天的帖子看不看得见」：发布时间空着就算不出它发了几天，
                 # 对上了也进不了任何一档。不拿笔记 ID 去猜，也不去展开它的短链。
                 out._skip(SKIP_NO_TIME)
+                continue
+            if accept is not None and not accept(row.publish_time_ms):
+                out._skip(SKIP_OUT_OF_WINDOW)
                 continue
             note_id = link.content_id
             if not note_id and link.url:
@@ -388,6 +408,9 @@ class StateError(RuntimeError):
 class State:
     """本地那份进度文件。**只有 ID、名次、计数和哈希**，没有词的原文。
 
+    `NAME` 是写进账本的那个名字（`trial`），读回来对不上就拒用；日检的账本
+    （`search_daily.DailyState`）换一个名字，两本账不会被拿错。
+
     里面**不分帖子、也不分表**：页是按「轮 + 词 + 页」记的。哪篇帖子对哪些词，
     每次出报告时按当时读到的表现算。所以「一篇帖子配一个词」那时候存下的进度文件
     照样能读、能接着跑，账也是同一本（见 docs/搜索可见试跑.md 第五节）。
@@ -410,10 +433,12 @@ class State:
     面板页看（`top_lists`），不进报告。之前存的进度文件没有它，读的时候补一个空的。
     """
 
+    NAME = TRIAL_NAME
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self.data: dict[str, Any] = {
-            "version": STATE_VERSION, "trial": TRIAL_NAME, "calls": 0, "yuan": 0.0,
+            "version": STATE_VERSION, "trial": self.NAME, "calls": 0, "yuan": 0.0,
             "keywords": {}, "pages": {}, "rounds": {}, "failures": [], "balance": [],
             "top": {},
         }
@@ -437,7 +462,7 @@ class State:
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
         """把读回来的那份账本收下——先看它是不是这次试跑的、形状对不对。
         本地文件和存在登记表 base 里的那份（见 trial.py）用同一道检查。"""
-        if not isinstance(data, dict) or data.get("trial") != TRIAL_NAME \
+        if not isinstance(data, dict) or data.get("trial") != self.NAME \
                 or data.get("version") != STATE_VERSION:
             raise StateError(f"进度文件不是这次试跑的（{where}）"
                              + (f"，{remedy}" if remedy else ""))

@@ -60,6 +60,8 @@ from urllib.parse import parse_qs, urlparse
 from . import balance as balance_mod
 from . import board as board_mod
 from . import people as people_mod
+from . import search_daily as search_daily_mod
+from . import search_daily_view
 from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as keep_mod,
                negatives, panel_fonts, panel_settings, panel_view, provision, railway, readout,
                registry, report_ai as report_ai_mod, schema, standby as standby_mod,
@@ -86,7 +88,9 @@ MIN_SECRET_LENGTH = 32
 # 这个上限和 MAX_RECORDS_PER_RUN 是两回事：那个是 cron 那边的，
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
-# 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书。
+# 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书；
+# 只有最下面「搜索可见（每天一次）」那一块是后台每 5 分钟读一格「面板设置」（search_daily.Feed），
+# 打开页面也不等它。
 STRATEGY_PATH = "/strategy"
 # 流量看板（/board）和数据大库（/data），见 board.py。只读业务表：和主页同一道口令、同一份缓存；
 # 唯一写的是「面板设置」里每一列的执行期（POST /api/board/columns，要 CSRF 头）。
@@ -1313,10 +1317,12 @@ class Projects:
         return {"words": words, "created_columns": made}
 
     def set_search_check(self, record_id: str, on: bool) -> dict:
-        """改这张表的「搜索检查」开关（搜索可见试跑读不读它）。
+        """改这张表的「搜索检查」开关（搜索可见试跑、每天的日检读不读它）。
 
-        只写登记表那一格；老的登记表没有这一列就先建上。**开了也不花钱**——
-        搜索只有人在「搜索可见试跑」那一栏亲手点了才发，巡查不看这个开关。
+        只写登记表那一格；老的登记表没有这一列就先建上。勾上本身不发请求，但会花钱：
+        负责人设了每月上限（search_daily.ENV）的话，每天 11:00 以后巡查收尾时会按这张表的
+        「搜索关键词」查一遍（search_daily.py，算在每月上限里）；没设就只有人在「搜索可见试跑」
+        那一栏亲手点了才发。
         """
         self.log(f"⚙ 改搜索检查 {record_id}：{'开' if on else '关'}")
         made = registry.set_search_check(self._registry(), record_id, on)
@@ -2678,6 +2684,8 @@ class _Deps:
     report_drafts: Optional["report_ai_mod.ReportDrafts"] = None
     # 「搜索可见试跑」那一栏（见 trial.py）。None = 没接登记表，那一栏只说一句怎么接。
     trial: Optional["trial_mod.Trial"] = None
+    # 策略面板「搜索可见（每天一次）」那一块读的结果（见 search_daily.py，只读）。None = 没接登记表。
+    search_daily: Optional["search_daily_mod.Feed"] = None
     # 「SocialDataX 备用通道」开关（见 standby.py）。None = 只测渲染的用例。
     standby: Optional[Standby] = None
     # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
@@ -3350,7 +3358,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         board, error, fetched_at = self._strategy_board()
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
-            settings=self.deps.settings or Settings())
+            settings=self.deps.settings or Settings(),
+            search_daily_html=search_daily_view.section(self._search_daily_view()))
+
+    def _search_daily_view(self) -> Optional[dict]:
+        """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
+        feed = self.deps.search_daily
+        return feed.view() if feed is not None else None
 
     def _strategy_payload(self) -> dict:
         board, error, fetched_at = self._strategy_board()
@@ -3360,7 +3374,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": [],
             "comments": [], "comment_archived": 0, "comment_gaps": [], "dropped": [],
             "dropped_archived": [], "drop_gaps": [], "drop_preview": strategy_mod.DROP_PREVIEW}
-        return {"error": error, "fetched_at": fetched_at, **payload}
+        return {"error": error, "fetched_at": fetched_at, **payload,
+                "search_daily": self._search_daily_view()}
 
     # —— 流量看板 / 数据大库（board.py）——
     def _board_state(self):
@@ -4186,6 +4201,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  standby: Optional[Standby] = None,
                  keeping: Optional[Keeping] = None,
                  board_columns: Optional[BoardColumns] = None,
+                 search_daily: Optional["search_daily_mod.Feed"] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -4194,7 +4210,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_columns=board_columns,
-        render_login=render_login or panel_view.login_page,
+        search_daily=search_daily, render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
     return PanelServer((host, config.port), deps)
@@ -4262,14 +4278,20 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     logs = LogFeed(config, config.cache_seconds)
     balances = BalanceFeed(config, config.cache_seconds)
     queueing = Queueing(config, resolved) if config.app_id else None
+    # 策略面板的「搜索可见（每天一次）」：只读 cron 写好的那一格，面板这边从不发搜索请求。
+    search_daily = (search_daily_mod.Feed(projects._store, feishu_base=config.feishu_base)
+                    if projects.enabled else None)
     server = build_server(config, cache, logs=logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),
-                          keeping=keeping, board_columns=BoardColumns(projects))
+                          keeping=keeping, board_columns=BoardColumns(projects),
+                          search_daily=search_daily)
     cache.start()
+    if search_daily is not None:
+        search_daily.prime()
     # 日志和余额也先在后台取一趟：第一个打开面板的人不用等 Railway 和两家余额接口。
     if logs.enabled:
         logs.prime()
@@ -4301,6 +4323,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
           "由 cron 那个服务处理", flush=True)
     print("搜索可见试跑：" + ("已就绪（只有人在页面上点了确认才发请求，上限 280 次 / ¥20）"
           if projects.enabled else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
+    print("搜索可见日检：" + ("策略面板只读 cron 写的结果，这个进程不发搜索请求"
+          if search_daily is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"
           if report_drafts is not None else "未配置 DEEPSEEK_API_KEY"), flush=True)
     try:
