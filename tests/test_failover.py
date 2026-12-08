@@ -471,8 +471,8 @@ def tikhub_douyin(i) -> transport.Response:
             "statistics": {"digg_count": 10, "comment_count": 5}}}}), "th-dy2")
 
 
-XHS_SHORT = "xhslink.cn/o/8BQXAJqCggS"
-XHS_NOTE = "6ad8209b000000003300aac2"
+XHS_SHORT = "xhslink.cn/o/ExAmPlE1"
+XHS_NOTE = "6ad8209b0000000000000001"
 
 
 def xhs_expand_ok(url, headers, timeout=10.0) -> transport.Response:
@@ -482,7 +482,7 @@ def xhs_expand_ok(url, headers, timeout=10.0) -> transport.Response:
 
 
 class TestXhsShortLinkExpansion(FailoverTest):
-    """2026-10：sportsix 等表里几条小红书短链（App 里能打开、之前也刷成功过）
+    """2026-10：SPX 等表里几条小红书短链（App 里能打开、之前也刷成功过）
     有几轮被 TikHub 回 400「请求失败，请重试……本次请求不会被扣费」。
     那是 TikHub 自己跟短链（share_text）那一步失败了。现在我们先免费展开，
     把笔记 ID 交给它，和贴了完整链接的行走同一条路。"""

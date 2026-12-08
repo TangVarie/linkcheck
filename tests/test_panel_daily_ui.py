@@ -28,7 +28,7 @@ class Elements(HTMLParser):
 
 class TestPanelDailyUI(unittest.TestCase):
     def todo(self, state="pending", **values):
-        defaults = dict(record_id="recA", project="途鸽", table_id="tblA",
+        defaults = dict(record_id="recA", project="TUGE", table_id="tblA",
                         app_token="baseA", record_url="https://x.feishu.cn/base/baseA?record=recA",
                         link_cell="", label="一个需要跟进的帖子", persona="S-01",
                         reasons=["有负面"], checked_at_ms=1_793_163_600_000)
@@ -38,7 +38,7 @@ class TestPanelDailyUI(unittest.TestCase):
         return row
 
     def page(self, *, reports=None, resolvable=True):
-        projects = [summary.ProjectSnapshot(label="途鸽", app_token="baseA", table_id="tblA",
+        projects = [summary.ProjectSnapshot(label="TUGE", app_token="baseA", table_id="tblA",
                                             todos=[self.todo()]),
                     summary.ProjectSnapshot(label="没有待办的项目", app_token="baseB", table_id="tblB")]
         config = panel.PanelConfig.from_env({"PANEL_PASSWORD": "test-long-password"})
@@ -110,7 +110,7 @@ class TestPanelDailyUI(unittest.TestCase):
         self.assertEqual(Elements(self.page(resolvable=False)).by_id("s-work")["data-resolvable"], "false")
 
     def test_report_data_cannot_end_the_inline_script_or_inject_markup(self):
-        report = {"table_id": "tblA", "label": "途鸽", "text": "</script><img src=x onerror=alert(1)>",
+        report = {"table_id": "tblA", "label": "TUGE", "text": "</script><img src=x onerror=alert(1)>",
                   "limitations": ["'\"<script>alert(2)</script>"]}
         dom = Elements(self.page(reports=[report]))
         self.assertEqual(json.loads(dom.by_id("s-work")["data-reports"]), [report])
@@ -153,7 +153,7 @@ class TestPanelDailyUI(unittest.TestCase):
         page = self.page()
         tab = page[page.index("<button type=button role=tab"):]
         tab = tab[:tab.index("</button>")]
-        self.assertIn("<span class=tab-name>途鸽</span>", tab)
+        self.assertIn("<span class=tab-name>TUGE</span>", tab)
         self.assertIn("行还没处理完", tab)
         for part in ("class=pbar", "class=p-pending", "class=p-processing", "class=p-resolved",
                      "class=tab-states", "class=tab-latest"):
@@ -406,7 +406,7 @@ process.stdout.write(JSON.stringify(values));
         return json.loads(result.stdout)
 
     def report(self, **snapshot):
-        return {"label": "途鸽", "display_mode": "snapshot", "scanned_posts": 0,
+        return {"label": "TUGE", "display_mode": "snapshot", "scanned_posts": 0,
                 "negative_posts": 0, "post_states": {"pending": 0},
                 "window": {"coverage_started_at_ms": None, "coverage_complete": False},
                 "current_snapshot": {"available": True, "window_is_current": True,

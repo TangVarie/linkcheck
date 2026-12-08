@@ -391,7 +391,7 @@ class TestNextCheckPlan(unittest.TestCase):
             'IF(DATEDIF([发布时间], NOW(), "D") > 14, ""'))
 
     def test_the_older_column_name_is_the_same_column(self):
-        """途鸽那张表这一列叫「下次巡查时间」，不能判成「没有这一列」。"""
+        """TUGE那张表这一列叫「下次巡查时间」，不能判成「没有这一列」。"""
         meta = renamed(meta_with(), "下次巡查时间")
         plan = next_check_plan(self.settings, meta)
         self.assertEqual((plan.action, plan.column), ("update", "下次巡查时间"))
@@ -441,7 +441,7 @@ class TestNextCheckDrift(unittest.TestCase):
 
 
 class TestNextCheckShadows(unittest.TestCase):
-    """途鸽那张表两列都在：机器换「下次检查时间」，运营看「下次巡查时间」。"""
+    """TUGE那张表两列都在：机器换「下次检查时间」，运营看「下次巡查时间」。"""
 
     def test_both_columns_names_the_one_the_machine_leaves_alone(self):
         meta = meta_with()
@@ -733,7 +733,7 @@ class TestUpdaterRun(unittest.TestCase):
     def test_the_older_column_name_is_updated_in_place_not_duplicated(self):
         """「下次巡查时间」那张表：换它的公式，不在表尾再建一列「下次检查时间」。"""
         table = FakeTable(renamed(meta_with(), "下次巡查时间"), table_id="tblTu")
-        code, text = self.run_it([("途鸽", table)], apply=True)
+        code, text = self.run_it([("TUGE", table)], apply=True)
         self.assertEqual(code, 0)
         self.assertEqual(table.created, [])
         self.assertEqual(table.formulas, [("下次巡查时间", self.wanted, feishu.DATE_RESULT)])
@@ -898,11 +898,11 @@ class TestPurgeBlueWordExcludes(unittest.TestCase):
         cli._REGISTRY_ROWS.clear()
         self.addCleanup(cli._REGISTRY_ROWS.clear)
         cli._REGISTRY_ROWS["tblSPX"] = registry.Entry(
-            label="SPX", blue_word_excludes=["康比特", "迈胜", "maurten", "sis"])
+            label="SPX", blue_word_excludes=["竞品J", "竞品H", "rivala", "rival"])
         self.table = FakeWordTable({
-            "rec1": ["SPX能量胶", "康比特", "Maurten 320", "sis黑胶"],
-            "rec2": ["analysis", "SPX"],
-            "rec3": ["迈胜"],
+            "rec1": ["SPX能量胶", "竞品J", "Rivala 320", "rival黑胶"],
+            "rec2": ["arrival", "SPX"],
+            "rec3": ["竞品H"],
         })
 
     def run_it(self, apply, **kw):
@@ -914,14 +914,14 @@ class TestPurgeBlueWordExcludes(unittest.TestCase):
         code, text = self.run_it(False)
         self.assertEqual(code, 0)
         self.assertEqual(self.table.updates, [])
-        self.assertIn("rec1  删：康比特、Maurten 320（maurten）、sis黑胶（sis）  →  剩：SPX能量胶", text)
-        self.assertIn("rec3  删：迈胜  →  剩：（空）", text)
-        self.assertNotIn("rec2", text, "analysis 不是 sis：英文按整词")
+        self.assertIn("rec1  删：竞品J、Rivala 320（rivala）、rival黑胶（rival）  →  剩：SPX能量胶", text)
+        self.assertIn("rec3  删：竞品H  →  剩：（空）", text)
+        self.assertNotIn("rec2", text, "arrival 不是 rival：英文按整词")
         self.assertIn("合计：2 行、4 个词要删", text)
         self.assertIn("加 --apply 再跑一次才真删", text)
 
     def test_apply_rereads_then_writes_what_is_left(self):
-        self.table.fresh = {"rec1": ["SPX能量胶", "康比特", "运营刚加的"], "rec3": ["迈胜"]}
+        self.table.fresh = {"rec1": ["SPX能量胶", "竞品J", "运营刚加的"], "rec3": ["竞品H"]}
         code, text = self.run_it(True)
         self.assertEqual(code, 0)
         self.assertEqual(self.table.updates, [
@@ -931,7 +931,7 @@ class TestPurgeBlueWordExcludes(unittest.TestCase):
         self.assertIn("这次改了 2 行", text)
 
     def test_explicit_list_overrides_the_registry(self):
-        _, text = self.run_it(False, excludes_override=["迈胜"])
+        _, text = self.run_it(False, excludes_override=["竞品H"])
         self.assertIn("rec3", text)
         self.assertNotIn("rec1", text)
 
@@ -945,7 +945,7 @@ class TestPurgeBlueWordExcludes(unittest.TestCase):
         with mock.patch.object(cli, "load_env_or_exit"), \
              mock.patch.object(cli, "_tables") as tables, \
              contextlib.redirect_stdout(io.StringIO()) as out:
-            code = purger.main(["purge_blue_word_excludes.py", "--exclude", "康比特"])
+            code = purger.main(["purge_blue_word_excludes.py", "--exclude", "竞品J"])
         self.assertEqual(code, 2)
         tables.assert_not_called()
         self.assertIn("要和 --table 一起用", out.getvalue())

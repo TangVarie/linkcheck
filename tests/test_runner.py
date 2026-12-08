@@ -423,7 +423,7 @@ class TestCircuitBreaker(RunnerTest):
     def test_second_look_is_convicted_even_when_the_whole_batch_is_dead(self):
         """熔断只拦一次。这批行上一轮已经记过一次失败，这一轮仍然取不到，
         就按两击定罪判失效往下走——不管这批的失效比例多高。
-        否则一张本来就全是死链的复查表永远得不到结论、每轮重刷（Ziao 2026-09）。"""
+        否则一张本来就全是死链的复查表永远得不到结论、每轮重刷（owner 2026-09）。"""
         rows = []
         for i in range(12):
             row = xhs_row(f"rec{i}", tags=["已复盘"])
@@ -631,7 +631,7 @@ class TestPinnedTracking(RunnerTest):
                          self.settings.comment_status.displayed)
 
     def test_miss_writes_not_displayed(self):
-        fields = self._run(True, self._row(keywords=["艾时达口溶膜"])).outcomes[0].fields
+        fields = self._run(True, self._row(keywords=["OKMAN口溶膜"])).outcomes[0].fields
         self.assertEqual(fields[self.settings.fields.comment_status],
                          self.settings.comment_status.not_displayed)
 
@@ -838,29 +838,29 @@ class TestBlueWordBackfill(BlueWordCase):
         """三五条评论的帖子：词记下来、出处记下来，但不翻「是否截图」——
         截图提醒只针对爆贴的蓝词。"""
         f = self.settings.fields
-        report = self._run(self._row(), "普通评论", "是我理解的这个 #西屋911GT[搜索高亮]# 吗",
+        report = self._run(self._row(), "普通评论", "是我理解的这个 #XIWU型号B[搜索高亮]# 吗",
                            count=3)
-        self.assertIn("新蓝词：西屋911GT", report.outcomes[0].reason)   # 日志行看得到
+        self.assertIn("新蓝词：XIWU型号B", report.outcomes[0].reason)   # 日志行看得到
         written = self._written(report, [])
-        self.assertEqual(written[f.blue_words], ["西屋911GT"])
+        self.assertEqual(written[f.blue_words], ["XIWU型号B"])
         self.assertEqual(written[f.blue_word_sources],
-                         f"{self.WHEN} 【观察中】西屋911GT ← 路人: 是我理解的这个 "
-                         "#西屋911GT[搜索高亮]# 吗")
+                         f"{self.WHEN} 【观察中】XIWU型号B ← 路人: 是我理解的这个 "
+                         "#XIWU型号B[搜索高亮]# 吗")
         self.assertNotIn(f.blue_word_shot, written)
         note = written[f.failure_reason]
-        self.assertIn("新蓝词：西屋911GT", note)
+        self.assertIn("新蓝词：XIWU型号B", note)
         self.assertIn("先不用截图", note)
         self.assertNotIn("请截图", note)
         self.assertNotIn(f.blue_word_images, written)                       # 附件列机器不碰
 
     def test_first_capture_on_a_hot_post_asks_for_a_screenshot(self):
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]# 真不错", count=60)
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]# 真不错", count=60)
         written = self._written(report, [])
-        self.assertEqual(written[f.blue_words], ["西屋按摩椅"])
+        self.assertEqual(written[f.blue_words], ["XIWU按摩椅"])
         self.assertEqual(written[f.blue_word_shot], "未截图")
         self.assertIn("（已加进「蓝词字段」，请截图）", written[f.failure_reason])
-        self.assertTrue(written[f.blue_word_sources].startswith(f"{self.WHEN} 【爆贴】西屋按摩椅 ← "))
+        self.assertTrue(written[f.blue_word_sources].startswith(f"{self.WHEN} 【爆贴】XIWU按摩椅 ← "))
 
     def test_no_highlight_keeps_scanning_and_touches_nothing(self):
         """还没抓到过、这一轮也没有：什么都不写，下一轮接着扫。"""
@@ -869,11 +869,11 @@ class TestBlueWordBackfill(BlueWordCase):
 
     def test_after_the_first_capture_new_words_are_ignored_until_hot(self):
         """抓到过一次就停：同一档里评论再冒出新词，这几列一个字都不碰。"""
-        row = self._row(words=["西屋GT33"], tags=["评估中"],
-                        sources=f"2026-08-20 10:00 【评估中】西屋GT33 ← 路人: ...")
-        report = self._run(row, "#西屋按摩椅[搜索高亮]# 真不错", count=40)
+        row = self._row(words=["XIWU型号A"], tags=["评估中"],
+                        sources=f"2026-08-20 10:00 【评估中】XIWU型号A ← 路人: ...")
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]# 真不错", count=40)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
-        written = self._written(report, ["西屋GT33"])
+        written = self._written(report, ["XIWU型号A"])
         f = self.settings.fields
         for column in (f.blue_words, f.blue_word_shot, f.blue_word_sources):
             self.assertNotIn(column, written)
@@ -881,15 +881,15 @@ class TestBlueWordBackfill(BlueWordCase):
 
     def test_a_word_added_by_hand_during_the_run_survives(self):
         """开跑到写回隔着几分钟：运营这中间手工补了「新款」，整列覆盖不能把它抹掉。"""
-        report = self._run(self._row(), "#西屋按摩椅[搜索高亮]#")
+        report = self._run(self._row(), "#XIWU按摩椅[搜索高亮]#")
         written = self._written(report, ["新款"])
-        self.assertEqual(written[self.settings.fields.blue_words], ["新款", "西屋按摩椅"])
+        self.assertEqual(written[self.settings.fields.blue_words], ["新款", "XIWU按摩椅"])
 
     def test_operator_already_added_the_word_means_nothing_to_do(self):
         """首抓那几分钟里运营自己把这个词填上了：不写、不记、不翻开关——人已经看到了。"""
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]#", count=60)
-        written = self._written(report, ["西屋按摩椅"])
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]#", count=60)
+        written = self._written(report, ["XIWU按摩椅"])
         for column in (f.blue_words, f.blue_word_shot, f.blue_word_sources):
             self.assertNotIn(column, written)
         self.assertNotIn("新蓝词", written[f.failure_reason])
@@ -898,37 +898,37 @@ class TestBlueWordBackfill(BlueWordCase):
 
     def test_reaching_hot_rescans_once_and_asks_for_a_screenshot(self):
         f = self.settings.fields
-        old = "2026-08-20 10:00 【评估中】西屋GT33 ← 路人: 买了 #西屋GT33[搜索高亮]#"
-        row = self._row(words=["西屋GT33"], tags=["评估中"], sources=old)
-        report = self._run(row, "#西屋GT33[搜索高亮]# 好用", "#西屋按摩椅[搜索高亮]# 真不错",
+        old = "2026-08-20 10:00 【评估中】XIWU型号A ← 路人: 买了 #XIWU型号A[搜索高亮]#"
+        row = self._row(words=["XIWU型号A"], tags=["评估中"], sources=old)
+        report = self._run(row, "#XIWU型号A[搜索高亮]# 好用", "#XIWU按摩椅[搜索高亮]# 真不错",
                            count=55)
         self.assertIn("到了爆贴，蓝词复扫一次", report.outcomes[0].reason)
-        written = self._written(report, ["西屋GT33"], sources=old)
-        self.assertEqual(written[f.blue_words], ["西屋GT33", "西屋按摩椅"])   # 只加不减
+        written = self._written(report, ["XIWU型号A"], sources=old)
+        self.assertEqual(written[f.blue_words], ["XIWU型号A", "XIWU按摩椅"])   # 只加不减
         self.assertEqual(written[f.blue_word_sources],
-                         old + f"\n{self.WHEN} 【爆贴】西屋按摩椅 ← 路人: #西屋按摩椅[搜索高亮]# 真不错")
+                         old + f"\n{self.WHEN} 【爆贴】XIWU按摩椅 ← 路人: #XIWU按摩椅[搜索高亮]# 真不错")
         self.assertEqual(written[f.blue_word_shot], "未截图")
-        self.assertIn("到了爆贴，蓝词复扫一次：新蓝词 西屋按摩椅（已加进「蓝词字段」），请截图",
+        self.assertIn("到了爆贴，蓝词复扫一次：新蓝词 XIWU按摩椅（已加进「蓝词字段」），请截图",
                       written[f.failure_reason])
 
     def test_rescan_without_new_words_still_asks_for_a_screenshot_of_what_is_there(self):
         """爆贴之前抓到的词当时没叫人截图；到了爆贴还看得到，就是要截的「爆贴蓝词」。
         没有新词也记一行——那一行就是「爆贴这一档扫过了」的账。"""
         f = self.settings.fields
-        row = self._row(words=["西屋GT33"], tags=["评估中"])
-        report = self._run(row, "#西屋GT33[搜索高亮]# 好用", count=55)
-        written = self._written(report, ["西屋GT33"])
+        row = self._row(words=["XIWU型号A"], tags=["评估中"])
+        report = self._run(row, "#XIWU型号A[搜索高亮]# 好用", count=55)
+        written = self._written(report, ["XIWU型号A"])
         self.assertNotIn(f.blue_words, written)
         self.assertEqual(written[f.blue_word_sources],
-                         f"{self.WHEN} 【爆贴】复扫：没有新蓝词，评论里还看得到：西屋GT33")
+                         f"{self.WHEN} 【爆贴】复扫：没有新蓝词，评论里还看得到：XIWU型号A")
         self.assertEqual(written[f.blue_word_shot], "未截图")
-        self.assertIn("没有新蓝词，评论里还看得到 西屋GT33，请截图", written[f.failure_reason])
+        self.assertIn("没有新蓝词，评论里还看得到 XIWU型号A，请截图", written[f.failure_reason])
 
     def test_rescan_with_no_blue_words_on_the_page_records_it_and_asks_nothing(self):
         f = self.settings.fields
-        row = self._row(words=["西屋GT33"], tags=["评估中"])
+        row = self._row(words=["XIWU型号A"], tags=["评估中"])
         report = self._run(row, "好用！", count=55)
-        written = self._written(report, ["西屋GT33"])
+        written = self._written(report, ["XIWU型号A"])
         self.assertEqual(written[f.blue_word_sources],
                          f"{self.WHEN} 【爆贴】复扫：没有新蓝词，评论里也没看到蓝词")
         self.assertNotIn(f.blue_word_shot, written)
@@ -936,29 +936,29 @@ class TestBlueWordBackfill(BlueWordCase):
 
     def test_once_hot_is_scanned_it_stops_until_super_hot(self):
         log = f"2026-08-20 10:00 【爆贴】复扫：没有新蓝词，评论里也没看到蓝词"
-        row = self._row(words=["西屋GT33"], tags=["爆贴"], sources=log)
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=80)
+        row = self._row(words=["XIWU型号A"], tags=["爆贴"], sources=log)
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=80)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
 
     def test_reaching_super_hot_rescans_once_more(self):
         f = self.settings.fields
         log = f"2026-08-20 10:00 【爆贴】复扫：没有新蓝词，评论里也没看到蓝词"
-        row = self._row(words=["西屋GT33"], tags=["爆贴"], sources=log)
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=120)
-        written = self._written(report, ["西屋GT33"], sources=log)
-        self.assertEqual(written[f.blue_words], ["西屋GT33", "西屋按摩椅"])
-        self.assertIn(f"\n{self.WHEN} 【大爆】西屋按摩椅 ← ", written[f.blue_word_sources])
+        row = self._row(words=["XIWU型号A"], tags=["爆贴"], sources=log)
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=120)
+        written = self._written(report, ["XIWU型号A"], sources=log)
+        self.assertEqual(written[f.blue_words], ["XIWU型号A", "XIWU按摩椅"])
+        self.assertIn(f"\n{self.WHEN} 【大爆】XIWU按摩椅 ← ", written[f.blue_word_sources])
         self.assertEqual(written[f.blue_word_shot], "未截图")
         # 扫完大爆就再也不扫了
-        row = self._row(words=["西屋GT33", "西屋按摩椅"], tags=["大爆"],
+        row = self._row(words=["XIWU型号A", "XIWU按摩椅"], tags=["大爆"],
                         sources=written[f.blue_word_sources])
         report = self._run(row, "#又一个[搜索高亮]#", count=300)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
 
     def test_jumping_straight_to_super_hot_is_one_scan(self):
-        row = self._row(words=["西屋GT33"], tags=["评估中"],
-                        sources="2026-08-20 10:00 【评估中】西屋GT33 ← 路人: …")
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=150)
+        row = self._row(words=["XIWU型号A"], tags=["评估中"],
+                        sources="2026-08-20 10:00 【评估中】XIWU型号A ← 路人: …")
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=150)
         plan = report.outcomes[0].blue_word_plan
         self.assertTrue(plan.rescan)
         self.assertEqual(plan.stage, "大爆")
@@ -966,16 +966,16 @@ class TestBlueWordBackfill(BlueWordCase):
     def test_old_rows_that_are_already_hot_do_not_all_rescan_on_day_one(self):
         """「蓝词来源」是新加的列，老行上它是空的。拿开跑时的档位当账：上线那天
         已经爆贴的老帖不会集体再被翻一遍「未截图」，把运营截过的图撤销掉。"""
-        row = self._row(words=["西屋GT33"], tags=["爆贴"])
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=70)
+        row = self._row(words=["XIWU型号A"], tags=["爆贴"])
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=70)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
 
     def test_a_missed_rescan_is_made_up_from_the_ledger(self):
         """跨过爆贴那一轮没扫成（降到了抹掉蓝词标记的备胎），「流量状态」却已经
         升上去了：账上记的最高还是评估中，下一轮照样补扫。"""
-        row = self._row(words=["西屋GT33"], tags=["爆贴"],
-                        sources="2026-08-20 10:00 【评估中】西屋GT33 ← 路人: …")
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=70)
+        row = self._row(words=["XIWU型号A"], tags=["爆贴"],
+                        sources="2026-08-20 10:00 【评估中】XIWU型号A ← 路人: …")
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=70)
         plan = report.outcomes[0].blue_word_plan
         self.assertTrue(plan.rescan)
         self.assertEqual(plan.stage, "爆贴")
@@ -984,33 +984,33 @@ class TestBlueWordBackfill(BlueWordCase):
         """「流量状态」里没建「大爆」选项：这一档写不进去，复扫也不做——
         否则账上永远差这一档，每轮都会像是刚到大爆。"""
         log = "2026-08-20 10:00 【爆贴】复扫：没有新蓝词，评论里也没看到蓝词"
-        row = self._row(words=["西屋GT33"], tags=["爆贴"], sources=log)
+        row = self._row(words=["XIWU型号A"], tags=["爆贴"], sources=log)
         known = [t for t in self.settings.tags.machine_written() if t != "大爆"]
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=150, known_options=known)
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=150, known_options=known)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
 
     def test_text_inside_a_comment_is_not_read_as_the_ledger(self):
         """评论正文里有人打了「【大爆】」：账只认行首，不认正文。"""
-        log = "2026-08-20 10:00 【评估中】西屋GT33 ← 路人: 这个必须 【大爆】 啊"
-        row = self._row(words=["西屋GT33"], tags=["评估中"], sources=log)
-        report = self._run(row, "#西屋按摩椅[搜索高亮]#", count=60)
+        log = "2026-08-20 10:00 【评估中】XIWU型号A ← 路人: 这个必须 【大爆】 啊"
+        row = self._row(words=["XIWU型号A"], tags=["评估中"], sources=log)
+        report = self._run(row, "#XIWU按摩椅[搜索高亮]#", count=60)
         self.assertTrue(report.outcomes[0].blue_word_plan.rescan)
 
     def test_clearing_the_word_column_starts_over(self):
         """运营想让机器重新抓一遍：把「蓝词字段」清空就回到「每轮扫、抓到就停」。"""
         log = "2026-08-20 10:00 【大爆】复扫：没有新蓝词，评论里也没看到蓝词"
-        report = self._run(self._row(tags=["大爆"], sources=log), "#西屋按摩椅[搜索高亮]#",
+        report = self._run(self._row(tags=["大爆"], sources=log), "#XIWU按摩椅[搜索高亮]#",
                            count=150)
         plan = report.outcomes[0].blue_word_plan
         self.assertFalse(plan.rescan)
-        self.assertEqual(plan.new_words, ["西屋按摩椅"])
+        self.assertEqual(plan.new_words, ["XIWU按摩椅"])
 
     # —— 写回的几道闸 ——
 
     def test_reread_failure_skips_this_round(self):
         """重读失败就这一轮不回填：词没记下来，下一轮照样当新词扫到，什么都不丢。"""
         f = self.settings.fields
-        report = self._run(self._row(), "#西屋按摩椅[搜索高亮]#")
+        report = self._run(self._row(), "#XIWU按摩椅[搜索高亮]#")
         table = self._FakeTable({}, fail=True)
         runner.write_back(table, report)
         written = table.updates[0]["fields"]
@@ -1022,7 +1022,7 @@ class TestBlueWordBackfill(BlueWordCase):
         """表里还没建「蓝词字段」：开关不翻、也不能说「已加进」——否则运营会被
         叫去截一个表里根本没记下来的词，下一轮又当新词再叫一次。"""
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]#", count=60)
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]#", count=60)
         known = {f.refresh_status, f.failure_reason, f.last_updated, f.queued,
                  f.comment_count, f.platform, f.traffic_status, f.comment_digest,
                  f.alive_confirmed, f.consecutive_failures, f.blue_word_shot,
@@ -1037,7 +1037,7 @@ class TestBlueWordBackfill(BlueWordCase):
 
     def test_mistyped_column_does_not_flip_the_flag_either(self):
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]#", count=60)
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]#", count=60)
         mistyped: set = set()
         written = self._written(report, [], field_types={f.blue_words: 1, f.blue_word_shot: 3},
                                 mistyped_fields=mistyped)
@@ -1050,23 +1050,23 @@ class TestBlueWordBackfill(BlueWordCase):
         """「蓝词来源」还没建（老表没点「补齐缺的列」）：词照记、开关照翻，
         这一列被写回的列闸挡下、运行日志点名缺列。复扫退回只看「流量状态」跨没跨门槛。"""
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]#", count=60)
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]#", count=60)
         known = {f.refresh_status, f.failure_reason, f.last_updated, f.queued,
                  f.comment_count, f.platform, f.traffic_status, f.comment_digest,
                  f.alive_confirmed, f.consecutive_failures, f.blue_words, f.blue_word_shot}
         dropped: set = set()
         written = self._written(report, [], known_fields=known, dropped_fields=dropped)
-        self.assertEqual(written[f.blue_words], ["西屋按摩椅"])
+        self.assertEqual(written[f.blue_words], ["XIWU按摩椅"])
         self.assertEqual(written[f.blue_word_shot], "未截图")
         self.assertIn(f.blue_word_sources, dropped)
 
     def test_known_word_in_another_case_is_not_new(self):
-        """表里人工填的「gt33」和评论里高亮的「GT33」是同一个词：复扫不重复追加。"""
+        """表里人工填的「型号a」和评论里高亮的「型号A」是同一个词：复扫不重复追加。"""
         f = self.settings.fields
-        row = self._row(words=["gt33"], tags=["评估中"])
-        report = self._run(row, "买了 #GT33[搜索高亮]#", count=55)
+        row = self._row(words=["型号a"], tags=["评估中"])
+        report = self._run(row, "买了 #型号A[搜索高亮]#", count=55)
         self.assertEqual(report.outcomes[0].blue_word_plan.new_words, [])
-        written = self._written(report, ["gt33"])
+        written = self._written(report, ["型号a"])
         self.assertNotIn(f.blue_words, written)
         self.assertIn("复扫：没有新蓝词", written[f.blue_word_sources])
 
@@ -1074,16 +1074,16 @@ class TestBlueWordBackfill(BlueWordCase):
         """「是否截图」还没建「未截图」选项：词照样回填，翻转跳过并在诊断里提示，
         别让一个缺选项拖垮整行写回。"""
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#西屋按摩椅[搜索高亮]#", count=60,
+        report = self._run(self._row(tags=["爆贴"]), "#XIWU按摩椅[搜索高亮]#", count=60,
                            blue_word_shot_options=["已截图"])
         written = self._written(report, [])
-        self.assertEqual(written[f.blue_words], ["西屋按摩椅"])
+        self.assertEqual(written[f.blue_words], ["XIWU按摩椅"])
         self.assertNotIn(f.blue_word_shot, written)
         self.assertIn("还没建选项「未截图」", written[f.failure_reason])
 
     def test_missing_shot_option_is_not_mentioned_below_hot(self):
         """爆贴以下本来就不翻开关：缺不缺「未截图」选项和这一轮无关，别报。"""
-        report = self._run(self._row(), "#西屋按摩椅[搜索高亮]#", count=3,
+        report = self._run(self._row(), "#XIWU按摩椅[搜索高亮]#", count=3,
                            blue_word_shot_options=["已截图"])
         written = self._written(report, [])
         self.assertNotIn("还没建选项", written[self.settings.fields.failure_reason])
@@ -1098,39 +1098,39 @@ class TestBlueWordExcludes(BlueWordCase):
 
     def setUp(self):
         super().setUp()
-        self.settings.blue_word_excludes = ("康比特", "sis")
+        self.settings.blue_word_excludes = ("竞品J", "rivalb")
 
     def test_only_excluded_words_change_nothing(self):
         """一轮里只出现了排除词：不记词、不翻「是否截图」，还算「没抓到过」。"""
-        report = self._run(self._row(tags=["爆贴"]), "#康比特[搜索高亮]# 也行",
-                           "#SiS黑胶[搜索高亮]#", count=60)
+        report = self._run(self._row(tags=["爆贴"]), "#竞品J[搜索高亮]# 也行",
+                           "#RivalB黑胶[搜索高亮]#", count=60)
         self.assertIsNone(report.outcomes[0].blue_word_plan)
 
     def test_excluded_words_are_left_out_and_named(self):
         f = self.settings.fields
-        report = self._run(self._row(tags=["爆贴"]), "#康比特[搜索高亮]#",
+        report = self._run(self._row(tags=["爆贴"]), "#竞品J[搜索高亮]#",
                            "#SPX能量胶[搜索高亮]#", count=60)
         written = self._written(report, [])
         self.assertEqual(written[f.blue_words], ["SPX能量胶"])
         self.assertEqual(written[f.blue_word_shot], "未截图")
-        self.assertNotIn("康比特", written[f.blue_word_sources])
-        self.assertIn("排除词不记：康比特", written[f.failure_reason])
+        self.assertNotIn("竞品J", written[f.blue_word_sources])
+        self.assertIn("排除词不记：竞品J", written[f.failure_reason])
 
     def test_rescan_with_only_excluded_words_does_not_ask_for_a_screenshot(self):
         f = self.settings.fields
         row = self._row(words=["SPX"], tags=["评估中"])
-        report = self._run(row, "#康比特[搜索高亮]#", count=55)
+        report = self._run(row, "#竞品J[搜索高亮]#", count=55)
         written = self._written(report, ["SPX"])
         self.assertNotIn(f.blue_word_shot, written)
-        self.assertIn("排除词不记：康比特", written[f.blue_word_sources])
+        self.assertIn("排除词不记：竞品J", written[f.blue_word_sources])
 
     def test_existing_words_are_never_removed(self):
         """格子里已有的竞品词不自动删：分不清是不是人手填的（要删走一次性脚本）。"""
         f = self.settings.fields
-        row = self._row(words=["康比特"], tags=["评估中"])
+        row = self._row(words=["竞品J"], tags=["评估中"])
         report = self._run(row, "#SPX[搜索高亮]#", count=55)
-        written = self._written(report, ["康比特"])
-        self.assertEqual(written[f.blue_words], ["康比特", "SPX"])
+        written = self._written(report, ["竞品J"])
+        self.assertEqual(written[f.blue_words], ["竞品J", "SPX"])
 
 
 class TestBlueWordChannel(RunnerTest):
@@ -1142,9 +1142,9 @@ class TestBlueWordChannel(RunnerTest):
 
     def test_rescan_waits_for_a_channel_that_keeps_the_markers(self):
         row = xhs_row(tags=["评估中"])
-        row.blue_words = ["西屋GT33"]
-        row.blue_word_sources = "2026-08-20 10:00 【评估中】西屋GT33 ← 路人: …"
-        page = sse({"items": [{"content": "西屋按摩椅 真不错", "like_count": 1,
+        row.blue_words = ["XIWU型号A"]
+        row.blue_word_sources = "2026-08-20 10:00 【评估中】XIWU型号A ← 路人: …"
+        page = sse({"items": [{"content": "XIWU按摩椅 真不错", "like_count": 1,
                                "is_pinned": False, "is_author_comment": False}],
                     "comment_count": 60, "top_level_comment_count": 60,
                     "points": {"cost": 10, "balance": 900}})
@@ -1318,7 +1318,7 @@ class TestFailurePathsLeaveStatusColumnsAlone(RunnerTest):
     """
 
     def _row(self, *, strikes=0):
-        row = xhs_row(keywords=["艾时达口溶膜"])
+        row = xhs_row(keywords=["OKMAN口溶膜"])
         row.pin_status = self.settings.pin_status.pinned_ok
         row.consecutive_failures = strikes
         return row
@@ -1385,7 +1385,7 @@ class TestSeedKeywordColumn(RunnerTest):
                 "next_page_token": "", "points": {"cost": 10, "balance": 1}}
         report = self.run_with(
             [sse(page), sse({"like_count": 1, "points": {"cost": 10, "balance": 1}})],
-            [xhs_row(keywords=["艾时达口溶膜"])],
+            [xhs_row(keywords=["OKMAN口溶膜"])],
         )
         fields = report.outcomes[0].fields
         self.assertEqual(fields[self.settings.fields.comment_status],
@@ -1992,7 +1992,7 @@ class TestBreakerLeavesAFootprint(RunnerTest):
 
     以前熔断行不推进「最近检查时间」也不清排队勾，承诺「宁可这一轮什么都不写」。
     结果是 cron 每 5 分钟把同一批 50 行重刷一遍、每遍再熔断，一天烧两百多块，
-    没有任何东西让它停（2026-09「雷诺考特复查」）。现在：盖时间戳、记一次失败、
+    没有任何东西让它停（2026-09「LNKT复查」）。现在：盖时间戳、记一次失败、
     排队勾保留；选行时按 breaker_recheck_hours 挡一段，到点复查，第二次仍取不到
     就判失效往下走。"""
 

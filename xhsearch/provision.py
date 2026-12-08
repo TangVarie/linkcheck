@@ -393,7 +393,7 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
 
 def plan(settings: Settings, meta: Optional[dict]) -> schema.SchemaDiff:
     """「补齐缺的列」要做的全部事：`schema.diff` 加上「下次检查时间」，
-    缺的列按西屋表的先后排好。**纯函数，不发请求。** 体检和补齐都用它。
+    缺的列按XIWU表的先后排好。**纯函数，不发请求。** 体检和补齐都用它。
 
     「下次检查时间」不在 `schema.diff` 里，是因为它的公式要按这张表的刷新频率
     拼（next_check_formula），那在 provision 这一层。表里有它或者老叫法
@@ -419,7 +419,7 @@ def plan(settings: Settings, meta: Optional[dict]) -> schema.SchemaDiff:
 
 
 def _layout_names(settings: Settings) -> list:
-    """西屋表的列名顺序（FULL_LAYOUT 展开成列名）。"""
+    """XIWU表的列名顺序（FULL_LAYOUT 展开成列名）。"""
     names = []
     for item in FULL_LAYOUT:
         names.append(getattr(settings.fields, item) if isinstance(item, str) else item.name)
@@ -430,7 +430,7 @@ def _layout_names(settings: Settings) -> list:
 #
 # 「直接新建一张」原来只建巡查要用的那二十来列。但运营真正用的表远不止这些
 # ——素人编号、文案、配图、截图、蓝词、笔记状态……建完还得回飞书手工补十几列，
-# 等于没省事。下面这份模板照 2026-09 的「西屋」表导出逐列抄的：列名、类型、
+# 等于没省事。下面这份模板照 2026-09 的「XIWU」表导出逐列抄的：列名、类型、
 # 选项、**顺序**都跟它一致，巡查列夹在业务列中间的位置也原样保留
 # （运营看惯了那个顺序，把机器列全堆到末尾反而要重新找）。
 #
@@ -550,7 +550,7 @@ FULL_LAYOUT: tuple = (
     "collation_status",
     "collation_comments",
     "collation_interactions",
-    # 投流维护三列（2026-10-10 加，西屋表里原来没有）：纯人工，机器不读不写；
+    # 投流维护三列（2026-10-10 加，XIWU表里原来没有）：纯人工，机器不读不写；
     # 列名在 schema.MAINTENANCE_COLUMNS，体检看它们在不在、缺了能一键补。排在
     # 截图读数后面，因为「维护效果」记的就是投流后 12 小时的曝光增长。三列都
     # 建成空的多选，和「作者」一样，填的时候飞书自动加选项——选项名由运营自己定。
@@ -559,7 +559,7 @@ FULL_LAYOUT: tuple = (
     # 定义在 schema.BOOST_COLUMNS（「封面文案」也在那一组，位置在上面「文案」后面）。
     *(c for c in schema.BOOST_COLUMNS if c.name != schema.COVER_COPY_COLUMN),
     # 蓝词三件套现在是巡查列（机器回填新蓝词、翻「是否截图」），类型和选项
-    # 以 schema.expected_schema 为准；位置沿用西屋表，「是否截图」插在中间。
+    # 以 schema.expected_schema 为准；位置沿用XIWU表，「是否截图」插在中间。
     # 「蓝词来源」（2026-10-22 加）紧跟在后面：记每个词出自哪条评论、什么时候。
     "blue_words",
     "blue_word_shot",
@@ -598,7 +598,7 @@ FULL_LAYOUT: tuple = (
     "throttle_baseline",
 )
 
-# 模板里有但刻意不建的列。现在是空的：西屋表的列全部建得出来。
+# 模板里有但刻意不建的列。现在是空的：XIWU表的列全部建得出来。
 # 留着这个口子是给将来「这一列机器不该猜」的情况用——那种列宁可不建、
 # 明说没建，也别建一个看着像真的的。
 NOT_BUILT: tuple = ()
@@ -609,7 +609,7 @@ EXTRA_OPTIONS = {"traffic_status": ("观察中", "爆帖预备")}
 
 # 以前还有一个 "monitor"（只建巡查列 + 截图读数 + 投流维护）。表要求统一之后
 # （2026-12-01），业务列体检也要查，只建必备列的表一建出来就过不了自己的体检，
-# 所以停了：新建一律按西屋表建齐。
+# 所以停了：新建一律按XIWU表建齐。
 TEMPLATES = ("full",)
 
 
@@ -617,7 +617,7 @@ def template_fields(settings: Settings, template: str = "full"
                     ) -> tuple[list[dict], list[BusinessColumn], list[str]]:
     """把模板翻译成建表请求：(建表时一次带上的列, 建完再补的列, 没建的列)。
 
-    只有 `full`：按西屋表的结构连业务列一起建。
+    只有 `full`：按XIWU表的结构连业务列一起建。
     """
     if template not in TEMPLATES:
         raise ValueError(f"不认识的建表模板 {template!r}，只有 {'/'.join(TEMPLATES)}"
@@ -664,7 +664,7 @@ class SharePlan:
     managers: tuple = ()       # 可管理（full_access）：手机号 / 邮箱 / ou_ 开头的 open_id
     editor_chats: tuple = ()   # 可编辑（edit）：oc_ 开头的 chat_id。应用得先在群里
     owner: str = ""            # 把所有权转给这个人（应用保留可管理）。可选
-    # 给人看的名字，**只给群用**（chat_id → 「梨响运营群」）。人不在这里：
+    # 给人看的名字，**只给群用**（chat_id → 「示例运营群」）。人不在这里：
     # 可管理的人是后台配的，面板上、结果里、日志里都不写是谁——手机号 / 邮箱
     # 是个人信息，面板口令又是运营共用的。人只按「FEISHU_TABLE_MANAGERS 第 N 项」称呼。
     labels: dict = field(default_factory=dict)
@@ -1017,7 +1017,7 @@ def next_check_drift(settings: Settings, meta: Optional[dict]) -> str:
 def next_check_shadows(meta: Optional[dict]) -> str:
     """表里同时有好几列「下次…时间」时，提醒哪一列机器不管。没有返回空串。**纯函数。**
 
-    途鸽那张表两列都在：改频率时机器换的是「下次检查时间」的公式，运营视图里
+    TUGE那张表两列都在：改频率时机器换的是「下次检查时间」的公式，运营视图里
     看的却是另一列「下次巡查时间」——那一列的公式写死了 72 小时，谁也不会去换它。
     两列显示的时间不一样，运营照着不动的那一列估检查时间，看上去就像改了频率没生效。
     机器只认一列（next_check_column），另外那几列不碰：它们可能是运营自己的东西，

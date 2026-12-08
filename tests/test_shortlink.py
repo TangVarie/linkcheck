@@ -85,8 +85,8 @@ class TestExpand(unittest.TestCase):
         self.assertEqual(fetch.urls, [])
 
 
-XHS_SHORT = "xhslink.cn/o/8BQXAJqCggS"     # 表里的原样：不带 https://
-XHS_LANDING = ("https://www.xiaohongshu.com/discovery/item/6ad8209b000000003300aac2"
+XHS_SHORT = "xhslink.cn/o/ExAmPlE1"     # 表里的原样：不带 https://
+XHS_LANDING = ("https://www.xiaohongshu.com/discovery/item/6ad8209b0000000000000001"
                "?app_platform=ios&xsec_source=app_share&type=normal&xsec_token=x")
 
 
@@ -97,20 +97,20 @@ class TestExpandXhs(unittest.TestCase):
     def test_bare_short_link_is_followed_to_the_note_id(self):
         fetch = _Fetch(redirect(XHS_LANDING))
         result = shortlink.expand_xhs(XHS_SHORT, fetch=fetch)
-        self.assertEqual(result.content_id, "6ad8209b000000003300aac2")
+        self.assertEqual(result.content_id, "6ad8209b0000000000000001")
         self.assertEqual(fetch.urls, ["https://" + XHS_SHORT])
         self.assertEqual(result.requests, 1)
 
     def test_expand_picks_the_platform_from_the_host(self):
         fetch = _Fetch(redirect(XHS_LANDING))
         self.assertEqual(shortlink.expand(XHS_SHORT, fetch=fetch).content_id,
-                         "6ad8209b000000003300aac2")
+                         "6ad8209b0000000000000001")
         fetch = _Fetch(redirect(LANDING))
         self.assertEqual(shortlink.expand(SHORT, fetch=fetch).content_id,
                          "7123456789012345678")
 
     def test_a_redirect_off_xiaohongshu_is_not_followed(self):
-        fetch = _Fetch(redirect("https://evil.example/discovery/item/6ad8209b000000003300aac2"))
+        fetch = _Fetch(redirect("https://evil.example/discovery/item/6ad8209b0000000000000001"))
         result = shortlink.expand_xhs(XHS_SHORT, fetch=fetch)
         self.assertFalse(result.ok)
         self.assertIn("非小红书域名", result.reason)
@@ -119,7 +119,7 @@ class TestExpandXhs(unittest.TestCase):
     def test_a_long_link_with_the_id_sends_nothing(self):
         fetch = _Fetch()
         result = shortlink.expand_xhs(XHS_LANDING, fetch=fetch)
-        self.assertEqual(result.content_id, "6ad8209b000000003300aac2")
+        self.assertEqual(result.content_id, "6ad8209b0000000000000001")
         self.assertEqual(fetch.urls, [])
 
     def test_bare_douyin_short_link_is_followed_too(self):
@@ -137,7 +137,7 @@ class TestExpandXhs(unittest.TestCase):
     def test_resolver_handles_xiaohongshu(self):
         fetch = _Fetch(redirect(XHS_LANDING))
         resolver = shortlink.Resolver(fetch=fetch)
-        self.assertEqual(resolver.resolve(XHS_SHORT).content_id, "6ad8209b000000003300aac2")
+        self.assertEqual(resolver.resolve(XHS_SHORT).content_id, "6ad8209b0000000000000001")
         self.assertEqual(resolver.resolve(XHS_SHORT).requests, 0)
 
 

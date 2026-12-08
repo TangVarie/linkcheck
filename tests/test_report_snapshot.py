@@ -43,7 +43,7 @@ def digest(count):
 
 
 def project(records, **kwargs):
-    return summary.build_snapshot(label="途鸽", app_token="base", table_id="tbl",
+    return summary.build_snapshot(label="TUGE", app_token="base", table_id="tbl",
                                   records=records, settings=Settings(), now=NOW, **kwargs)
 
 

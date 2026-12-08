@@ -35,7 +35,7 @@ def ran(at, run_id="run-normal", table="tbl1", mode="queue"):
 
 
 def report(events, **kwargs):
-    return d.aggregate(events, START, END, "tbl1", "途鸽", as_of_ms=kwargs.pop("as_of", END), **kwargs)
+    return d.aggregate(events, START, END, "tbl1", "TUGE", as_of_ms=kwargs.pop("as_of", END), **kwargs)
 
 
 class TestReport(unittest.TestCase):
@@ -168,10 +168,10 @@ class TestReport(unittest.TestCase):
         for day in ("2026-10-26", "2026-10-27", "2026-10-28"):
             start, end = d.window_for_date(day)
             with self.subTest(day=day):
-                r = d.aggregate([coverage, *gaps], start, end, "tbl1", "途鸽", as_of_ms=end)
+                r = d.aggregate([coverage, *gaps], start, end, "tbl1", "TUGE", as_of_ms=end)
                 self.assertFalse(r["window"]["coverage_complete"])
         start, end = d.window_for_date("2026-10-29")
-        r = d.aggregate([coverage, *gaps, *ran(start + HOUR)], start, end, "tbl1", "途鸽",
+        r = d.aggregate([coverage, *gaps, *ran(start + HOUR)], start, end, "tbl1", "TUGE",
                         as_of_ms=end)
         self.assertTrue(r["window"]["coverage_complete"])
 
@@ -773,7 +773,7 @@ class TestJournal(unittest.TestCase):
         for attempt in ("full", "incremental"):
             with self.subTest(read=attempt):
                 events = journal.read_window(start, end, "tbl1")
-                r = d.aggregate(events, start, end, "tbl1", "途鸽", as_of_ms=end)
+                r = d.aggregate(events, start, end, "tbl1", "TUGE", as_of_ms=end)
                 self.assertFalse(r["window"]["coverage_complete"])
 
     def test_own_old_dated_write_is_seen_and_others_are_caught_by_the_full_reread(self):

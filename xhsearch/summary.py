@@ -181,7 +181,7 @@ class ProjectSnapshot:
     # ⚠ 也只在**评论数够不上任何热度档**时才写进「诊断信息」——
     # 一条有热度、发布时间空着的行，三道口全部躲过去。所以单独数一个。
     # 只数勾着「是否巡查」的行：没勾的多半是还没发的草稿，
-    # 那种行本来就不刷，报出来只是噪声（Ziao 2026-09 拍板）。
+    # 那种行本来就不刷，报出来只是噪声（owner 2026-09 拍板）。
     missing_publish_time_rows: int = 0
     rows_without_publish_time: list[str] = field(default_factory=list)
 

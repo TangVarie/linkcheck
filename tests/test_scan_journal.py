@@ -12,7 +12,7 @@ from xhsearch.rows import Row
 
 NOW = datetime(2026, 10, 28, 8, tzinfo=timezone.utc)
 AT = int(NOW.timestamp() * 1000)
-POST_ID = "6aa74952000000000a0256a3"
+POST_ID = "6aa749520000000000000004"
 
 
 class TestCommentIdentity(unittest.TestCase):

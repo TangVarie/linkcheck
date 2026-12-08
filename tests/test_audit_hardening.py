@@ -141,7 +141,7 @@ class TestBalanceHardening(unittest.TestCase):
 
 class TestShortlinkDomainGuard(unittest.TestCase):
     def test_spoofed_domain_with_valid_id_is_rejected(self):
-        res_xhs = shortlink.expand_xhs("https://evil.example/explore/6ad8209b000000003300aac2")
+        res_xhs = shortlink.expand_xhs("https://evil.example/explore/6ad8209b0000000000000001")
         self.assertFalse(res_xhs.ok)
         self.assertIn("不是小红书域名", res_xhs.reason)
 
@@ -158,7 +158,7 @@ class TestPanelViewEscapeSlice(unittest.TestCase):
             record_id="rec1",
             project="示例项目",
             record_url="https://feishu.cn/base/app1?table=tbl1",
-            link_cell="https://www.xiaohongshu.com/explore/6ad8209b000000003300aac2",
+            link_cell="https://www.xiaohongshu.com/explore/6ad8209b0000000000000001",
             label="测试项",
             app_token="app1",
             table_id="tbl1",
