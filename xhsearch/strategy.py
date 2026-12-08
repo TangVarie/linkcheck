@@ -142,7 +142,8 @@ class ProjectLine:
 
 @dataclass
 class Board:
-    """整页：项目条（最近有发帖的 / 其他项目 / 什么都没有的名字）+ 清单①两块。"""
+    """整页：项目条（最近有发帖的 / 其他项目 / 什么都没有的名字）+ 清单①两块。
+    其他项目 = 近 30 天没发帖，但挂着要处理的行、缺列，或者有行该查没查；quiet 只是名字。"""
 
     as_of_ms: int
     projects: list[ProjectLine] = field(default_factory=list)
@@ -281,8 +282,10 @@ def build(overview: summary.Overview, settings: Settings,
                 board.live.append(item)
         if line.posted_quiet_window:
             board.projects.append(line)
-        elif line.open_items or not (tags_known and pins_known):
-            # 缺列的项目不能算「什么都没有」：它的爆贴和置顶根本没法判。
+        elif line.open_items or line.overdue_rows or not (tags_known and pins_known):
+            # 这几种都不能算「什么都没有」：缺列的项目，它的爆贴和置顶根本没法判；有行该查没查的
+            # 项目，它的数是旧的（页头那块「数是旧的」只看项目条和这一块，进了 quiet 就丢了）。
+            # 读不全的表上面已经进了项目条。所以 quiet 里只有数全、不旧、什么都没挂着的项目。
             board.others.append(line)
         else:
             board.quiet.append(line.label)

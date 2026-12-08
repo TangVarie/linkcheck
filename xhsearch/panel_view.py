@@ -5031,7 +5031,8 @@ def _runway_box(runway, config, outages=()) -> list:
 # ---------- 策略面板（/strategy，见 strategy.py）----------
 #
 # 只读的一页：项目条 + 清单①「爆了没置顶、置顶掉了」。数据是主页那份缓存（panel._strategy_board），
-# 页面上没有任何会写表、排队或花钱的按钮；要处理的，回监控面板做。
+# 页面上没有任何会写表、排队或花钱的按钮。想马上刷新哪一篇，页面指到飞书那一行（「表里这一行」）
+# 去勾「排队刷新」：监控面板只给「要人管的行」勾选框，「无置顶」不在里面（见 _strat_notes）。
 
 # 这一页自己的脚本，不带主页那一大段：只有深浅模式（和主页同一个写法、同一个 localStorage 键）
 # 和「复制这几条」。**一个 fetch 都没有**（tests/test_strategy 钉着）。
@@ -5153,7 +5154,9 @@ def _strat_lines(lines, now_ms: int, offset_hours: float) -> str:
 
 
 def _other_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float) -> str:
-    """「其他项目」一个项目一句话：为什么还在这一块（挂着什么）、最近查到几点、之后还查不查。"""
+    """「其他项目」一个项目一句话：为什么还在这一块（挂着什么）、最近查到几点、之后还查不查。
+    什么都没挂着、只因为有行该查没查才在这里的，不写「挂着要处理的行」，写没查到、但不能当成没有，
+    后面红字写几行该查没查。"""
     parts = []
     if p.unpinned:
         parts.append(f"归档线内 {p.unpinned} 篇小红书爆贴没置顶")
@@ -5173,7 +5176,12 @@ def _other_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float)
         parts.append("表里缺流量状态那一列，爆没爆待核实")
     elif p.pinned is None:
         parts.append("表里缺置顶状态那一列，置顶待核实")
-    what = "、".join(parts) or "挂着要处理的行"
+    if parts:
+        what = "、".join(parts)
+    elif p.overdue_rows:
+        what = "没查到挂着要处理的行，但数是旧的，不能当成没有"
+    else:
+        what = "挂着要处理的行"
     return f"<li><b>{_e(p.label)}</b>：{_e(what)}；{when}{stale}。</li>"
 
 
@@ -5250,15 +5258,28 @@ def _strat_notes(settings: Settings) -> str:
     else:
         kept_text = f"每 {kept:g} 小时查一次"
     grace = strategy_mod.OVERDUE_GRACE_HOURS
+    # 「想马上确认」指到飞书那一行（每行都有「表里这一行」），不指监控面板：监控面板的勾选框只长在
+    # 「要人管的行」上（summary._todo_reasons），「置顶掉了」在里面，「无置顶」不在。飞书里手勾的
+    # 这一列，cron 的 queue 那一步照收（runner.load_rows only_queued：不看是否巡查、不看归档线），
+    # 查完把勾清掉（runner 写回时 queued=False）。
+    queued = _e(settings.fields.queued)
+    lost = _e(settings.pin_status.pinned_lost)
+    never = _e(settings.pin_status.never_pinned)
     notes = [
         "「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
         "还是第一次检查之前就掉了。这张名单是去问执行的起点，不是结论。",
         f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
         "（改过参数的项目，项目名下面写着它自己的）。",
-        "想马上确认，就去<a href='/'>监控面板</a>勾「排队刷新」：每行至少约 "
-        "<span class=num>¥0.07</span>，5～10 分钟内更新。这一页不排队、不花钱。",
-        "过了归档线的不会自己更新。要么手动排队刷新，要么点名「老帖继续查」"
-        f"（全部项目加起来最多 {keep_mod.MAX_POSTS} 篇，{kept_text}）。",
+        "想马上确认某一篇：点它那一行的「表里这一行」（手机卡片里没有这个链接，用电脑开），"
+        f"在飞书里勾上「{queued}」。机器一般 5～10 分钟内查一次，查完那个勾自己消失；每行至少约 "
+        "<span class=num>¥0.07</span>。过了归档线的也照查，只是查完这一次之后照旧不自动查。"
+        "这一页不排队、不花钱。",
+        f"<a href='/'>监控面板</a>上，「{lost}」的行能直接勾「{queued}」：它们在「要人管的行」里，"
+        "已归档的在那个项目底下折叠的老帖里（有人点过「已处理」收起来的除外）。"
+        f"「{never}」本身不算要人管的事，这一行没别的问题时，监控面板上找不到它的勾选框，"
+        "只能去飞书表里勾。",
+        f"过了归档线的不会自己更新。要么像上面那样在飞书表里勾「{queued}」查一次，"
+        f"要么点名「老帖继续查」（全部项目加起来最多 {keep_mod.MAX_POSTS} 篇，{kept_text}）。",
         "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
         "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
         "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
@@ -5330,7 +5351,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     answer = _strat_answer(board) if board is not None else ""
     header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>{answer}"
               "<p class=lede>下面名单里的帖子交给执行去补置顶；这一页只看不改。"
-              "想马上看到新状态，去<a href='/'>监控面板</a>排队刷新（花钱）。</p></header>")
+              "想马上看到某一篇的新状态，点它那一行的「表里这一行」，在飞书里勾上"
+              f"「{_e(settings.fields.queued)}」（花钱，见名单下面的小字）。</p></header>")
     problem = ""
     if error:
         problem = (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
@@ -5373,14 +5395,15 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     others = ""
     if board.others:
         others = (f"<h2 id=s-other>其他项目 <span class=n>{len(board.others)}</span></h2>"
-                  "<p class=sub>近 30 天没有新帖，但还挂着要处理的行。一个项目一句：挂着什么、"
-                  "最近查到几点。爆了没置顶的那几篇在上面名单里（已归档的在折叠那一块）。</p>"
+                  "<p class=sub>近 30 天没有新帖，但还挂着要处理的行、表里缺列，或者有行该查没查。"
+                  "一个项目一句：为什么在这里、最近查到几点。爆了没置顶的那几篇在上面名单里"
+                  "（已归档的在折叠那一块）。</p>"
                   "<ul class=strat-others>"
                   + "".join(_other_line(p, now_ms, offset_hours) for p in board.others)
                   + "</ul>")
     quiet = ""
     if board.quiet:
-        quiet = (f"<p class=foot-note>近 30 天没有新帖、也没有挂着要处理的行："
+        quiet = (f"<p class=foot-note>近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行："
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
     content = (
         f"{header}{_stale_banner(board, offset_hours)}{problem}"

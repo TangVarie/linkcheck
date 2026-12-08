@@ -519,6 +519,49 @@ class TestProjectGroups(unittest.TestCase):
                       "<span class=bad>有 1 行该查没查，最近一次是 11-30 06:00，"
                       "先别按这个数下判断</span>。</li>", html)
 
+    def _stale_but_nothing_open(self):
+        """近 30 天没发帖、什么都没挂着，但有一行该查没查的两种项目：
+        项目G 是 45 天归档线的表，发了 35 天的爆贴置顶好好的，100 小时没查（这一档 72 小时）；
+        项目H 是默认 30 天的表，发布时间没填、链接 ID 是 35 天前（归档线按最晚可能的那天算，
+        还在线内），同样 100 小时没查。"""
+        long_line = Settings()
+        long_line.refresh.archive_after_days = 45
+        return (snap([rec("r", xhs(1), days=35, checked_hours=100, tags=["爆贴"],
+                          pin="置顶成功")], label="项目G", table_id="tblG", settings=long_line),
+                snap([rec("h", id_link(35, 2), published=False, checked_hours=100)],
+                     label="项目H", table_id="tblH"),
+                snap([rec("c", xhs(3), days=40)], label="项目C", table_id="tblC"))
+
+    def test_stale_project_never_lands_in_the_quiet_line(self):
+        """Codex P2：这种项目以前进了最后那行「什么都没有」的名字里，页头那块「数是旧的」也跟着丢了
+        （_stale_banner 只看项目条和「其他项目」）。它的数是旧的，不能说它什么都没有。"""
+        board = build(*self._stale_but_nothing_open())
+        self.assertEqual(board.quiet, ["项目C"])
+        self.assertEqual([p.label for p in board.others], ["项目G", "项目H"])
+        for line in board.others:
+            self.assertEqual((line.posted_quiet_window, line.open_items, line.overdue_rows),
+                             (0, 0, 1), line.label)
+        stale_labels = {p.label for p in (*board.projects, *board.others) if p.overdue_rows}
+        self.assertEqual(stale_labels & set(board.quiet), set())
+        text = visible_text(panel_view.strategy_page(board=board, error="",
+                                                     fetched_at=NOW.timestamp()))
+        self.assertIn("项目G 有 1 行该查没查（最近一次是 12-04 10:00），它的数先别用。", text)
+        self.assertIn("项目H 有 1 行该查没查（最近一次是 12-04 10:00），它的数先别用。", text)
+        self.assertIn("近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行：项目C。", text)
+
+    def test_stale_only_other_line_says_why_it_is_there(self):
+        """只因为该查没查才在「其他项目」的：不写「挂着要处理的行」（什么都没挂着），
+        写没查到要处理的、但不能当成没有，后面红字写几行该查没查。"""
+        html = panel_view.strategy_page(board=build(*self._stale_but_nothing_open()), error="",
+                                        fetched_at=NOW.timestamp())
+        self.assertIn("<li><b>项目G</b>：没查到挂着要处理的行，但数是旧的，不能当成没有；"
+                      "最近查到 12-04 10:00；<span class=bad>有 1 行该查没查，最近一次是 "
+                      "12-04 10:00，先别按这个数下判断</span>。</li>", html)
+        other = html[html.index("id=s-other"):]
+        self.assertNotIn("：挂着要处理的行", other)
+        self.assertIn("近 30 天没有新帖，但还挂着要处理的行、表里缺列，或者有行该查没查。"
+                      "一个项目一句：为什么在这里、最近查到几点。", visible_text(other))
+
     def test_strip_says_archived_unpinned(self):
         board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功", days=2),
                             rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", days=40),
@@ -616,7 +659,8 @@ class TestPageText(unittest.TestCase):
     def test_says_who_acts(self):
         text = visible_text(self._page())
         self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改。"
-                      "想马上看到新状态，去监控面板排队刷新（花钱）。", text)
+                      "想马上看到某一篇的新状态，点它那一行的「表里这一行」，在飞书里勾上"
+                      "「排队刷新」（花钱，见名单下面的小字）。", text)
         self.assertIn("下一步交给执行：安排置顶 / 补置顶。", text)
 
     def test_phone_layout_turns_tables_into_cards(self):
@@ -654,6 +698,69 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("data-queue", html)
         self.assertNotIn("/api/queue", html)
         self.assertNotIn("/api/keep", html)
+
+
+# ---------------------------------------------------------------- 想马上确认：去哪里勾「排队刷新」
+
+class TestRefreshAdvice(unittest.TestCase):
+    """Codex P2：以前这一页只说「去监控面板勾『排队刷新』」。可监控面板的勾选框只长在「要人管的行」上，
+    「无置顶」不算要人管的事（summary._todo_reasons 里没有它），这种行在那边找不到可勾的地方。
+    这一页照旧只读（不加按钮、不发请求）：指到名单每行已有的「表里这一行」，在飞书里勾那一列。
+    飞书里手勾的这一列 cron 的 queue 那一步照收（runner.load_rows only_queued：不看「是否巡查」、
+    不看归档线），查完勾自动消失。"""
+
+    def _project(self):
+        return snap([rec("never", xhs(1), tags=["爆贴"], pin="无置顶", days=3),
+                     rec("lost", xhs(2), tags=["爆贴"], pin="置顶掉了", days=3),
+                     rec("old", xhs(3), tags=["爆贴"], pin="置顶掉了", days=40, checked_hours=900),
+                     rec("oldnever", xhs(4), tags=["爆贴"], pin="无置顶", days=40,
+                         checked_hours=900)])
+
+    def _page(self, settings=None):
+        board = build(self._project(), settings=settings)
+        return panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp(),
+                                        settings=settings)
+
+    def test_main_panel_has_a_checkbox_only_for_pin_lost_rows(self):
+        """页面上那几句话的依据：主页只给「要人管的行」勾选框（已归档的在折叠区里单独勾），
+        「无置顶」的两行在主页上一个勾选框都没有。"""
+        project = self._project()
+        board = build(project)
+        self.assertEqual({r.record_id for r in (*board.live, *board.archived)},
+                         {"never", "lost", "old", "oldnever"})
+        cfg = panel.PanelConfig.from_env({"PANEL_PASSWORD": "a-long-enough-password"})
+        html = panel_view.overview_page(
+            overview=summary.Overview(projects=[project], generated_at=NOW), error="",
+            fetched_at=NOW.timestamp(), config=cfg, runs=[])
+        rows = re.findall(r"<tr[^>]*data-rec='[^']*'[^>]*>.*?</tr>", html, re.S)
+        picks = {re.search(r"data-rec='([^']*)'", tr).group(1) for tr in rows if "todoPick" in tr}
+        self.assertEqual(picks, {"lost", "old"})
+
+    def test_points_to_the_feishu_row_for_every_listed_post(self):
+        html = self._page()
+        text = visible_text(html)
+        # 名单（线内两行 + 已归档两行）每一行都带着「表里这一行」。
+        self.assertEqual(html.count(">表里这一行</a>"), 4)
+        self.assertNotIn("去监控面板排队刷新", text)
+        self.assertNotIn("去监控面板勾「排队刷新」", text)
+        self.assertIn("想马上确认某一篇：点它那一行的「表里这一行」（手机卡片里没有这个链接，用电脑开），"
+                      "在飞书里勾上「排队刷新」。机器一般 5～10 分钟内查一次，查完那个勾自己消失；"
+                      "每行至少约 ¥0.07。过了归档线的也照查，只是查完这一次之后照旧不自动查。"
+                      "这一页不排队、不花钱。", text)
+        self.assertIn("监控面板上，「置顶掉了」的行能直接勾「排队刷新」：它们在「要人管的行」里，"
+                      "已归档的在那个项目底下折叠的老帖里（有人点过「已处理」收起来的除外）。"
+                      "「无置顶」本身不算要人管的事，这一行没别的问题时，监控面板上找不到它的勾选框，"
+                      "只能去飞书表里勾。", text)
+        self.assertIn("过了归档线的不会自己更新。要么像上面那样在飞书表里勾「排队刷新」查一次，"
+                      "要么点名「老帖继续查」", text)
+
+    def test_column_and_status_names_follow_settings(self):
+        settings = Settings()
+        settings.fields.queued = "马上刷新"
+        text = visible_text(self._page(settings))
+        self.assertIn("在飞书里勾上「马上刷新」", text)
+        self.assertIn("监控面板上，「置顶掉了」的行能直接勾「马上刷新」", text)
+        self.assertNotIn("排队刷新", text)
 
 
 # ---------------------------------------------------------------- 数据不全时不下「没有」的结论
