@@ -1061,14 +1061,16 @@ class Projects:
             allow_select_rename=self.config.allow_option_patch,
             protected=(self.config.label_column,))
 
-    def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None):
+    def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None,
+              placed=()):
         """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、投流和封面文案、下次检查时间）。
         只追加，绝不改已有列的类型。表里有叫法相近的列，没在 `decisions` 里选过就
         不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。
 
         缺的列按面板上存的默认列顺序一列一列建（没存过就是标准顺序，见 column_order）。
-        飞书补列只能加在表尾：结果的 `placement` 逐列说在飞书里拖到哪一列后面；
-        建了列的话，`order_notes` 说按什么顺序建的、存的顺序有没有读到。"""
+        飞书补列只能加在表尾：结果的 `placement` 逐列说在飞书里拖到哪一列后面
+        （`placed` 是页面带回来的、同一轮前几次建的列，一起重新算）；
+        有要拖的列的话，`order_notes` 说按什么顺序建的、存的顺序有没有读到。"""
         table = self._bitable(app_token, table_id)
         meta = table.fields_meta()
         if not meta:
@@ -1078,8 +1080,9 @@ class Projects:
             table, provision.plan(self._settings_for_table(table_id), meta, order=order),
             meta=meta, decisions=decisions,
             allow_option_patch=self.config.allow_option_patch,
-            protected=(self.config.label_column,), order=order, log=self.log)
-        if result.created:
+            protected=(self.config.label_column,), order=order, placed=placed,
+            log=self.log)
+        if result.created or result.placement:
             result.order_notes = notes + list(order.notes)
         return result
 
@@ -1279,7 +1282,9 @@ class Projects:
 
         读-比-写整段在「面板设置」的锁里（update_json）：base 对不上抛 provision.OrderConflict，
         请求不对抛 ValueError，写飞书失败照原样抛。只写「面板设置」那一格，不碰业务表、不花钱。
-        回的和 GET 一样。"""
+        请求的形状先在锁外查（provision.check_save_request）：不对就直接 400，不去读「面板设置」、
+        也不会因此建出那张表。回的和 GET 一样。"""
+        action = provision.check_save_request(payload, self.settings)
         stamp = int(time.time() * 1000) if now_ms is None else now_ms
         found: list = []
 
@@ -1290,7 +1295,6 @@ class Projects:
         value = self._store().update_json(panel_settings.KEY_COLUMN_ORDER, change, {})
         state = self._column_order_payload(value, found, True)
         first = state["columns"][0]["name"] if state["columns"] else ""
-        action = payload.get("action", "save") if isinstance(payload, dict) else "save"
         # 只打来源和第一列，不打整串列名。
         self.log(f"🧱 默认列顺序（{action}）→ "
                  f"{'存的默认顺序' if state['source'] == 'stored' else '标准顺序'}，第一列「{first}」")
@@ -4036,8 +4040,14 @@ class PanelHandler(BaseHTTPRequestHandler):
                 if not isinstance(choice, dict) or choice.get("action") not in (
                         "rename", "create", "skip"):
                     raise ValueError(f"「{name}」的选择不认识：action 只认 rename / create / skip")
+            # 选完相近的列再点一次时，页面把这一轮前几次建的列带回来，拖列提示一起重新算。
+            placed = payload.get("placed") or []
+            if (not isinstance(placed, list) or len(placed) > provision.MAX_ORDER_NAMES
+                    or not all(isinstance(n, str) and len(n) <= provision.MAX_ORDER_NAME_CHARS
+                               for n in placed)):
+                raise ValueError("placed 要是一串列名")
             result = projects.build(text("app_token"), text("table_id"),
-                                    decisions=decisions)
+                                    decisions=decisions, **({"placed": placed} if placed else {}))
             return {"summary": result.summary(), "created": result.created,
                     "options_added": result.options_added,
                     "skipped_options": result.skipped_options,

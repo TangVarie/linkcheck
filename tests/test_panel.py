@@ -1644,6 +1644,10 @@ class FakeStore:
     def get_json(self, key, default):
         return self.data.get(key, default)
 
+    def get_text(self, key):
+        value = self.data.get(key)
+        return None if value is None else json.dumps(value, ensure_ascii=False)
+
     def set_json(self, key, value):
         self.data[key] = value
 

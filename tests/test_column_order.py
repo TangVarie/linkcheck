@@ -46,7 +46,7 @@ def subjects(lines):
     """每一句拖列提示说的是哪几列（不算「拖到「X」后面」里的 X）。"""
     out = []
     for line in lines:
-        if "只能排在最后" in line:
+        if "按默认顺序就排在最后" in line:
             out += re.findall(r"「(.+?)」", line)
         else:
             out.append(re.match(r"「(.+?)」", line).group(1))
@@ -324,6 +324,26 @@ class TestStoredValue(unittest.TestCase):
                 self.save({}, body)
             self.assertEqual(str(caught.exception), provision.SAVE_BAD_BODY)
 
+    def test_shape_is_checked_before_the_base(self):
+        """形状不对是 400，不是「刚有人改过」：请求本身不对，刷新也没用。"""
+        with self.assertRaises(ValueError) as caught:
+            self.save({"at": 5, "order": None}, {"base": 4, "order": "素人编号"})
+        self.assertNotIsInstance(caught.exception, provision.OrderConflict)
+        self.assertEqual(str(caught.exception), provision.SAVE_BAD_ORDER)
+
+    def test_check_save_request_needs_no_current_value(self):
+        settings = Settings()
+        self.assertEqual(provision.check_save_request({"order": self.a}, settings), "save")
+        self.assertEqual(provision.check_save_request({"action": "previous"}, settings), "previous")
+        for body, why in (("x", provision.SAVE_BAD_BODY), ({"action": "nope"}, provision.SAVE_BAD_ACTION),
+                          ({"order": "x"}, provision.SAVE_BAD_ORDER)):
+            with self.subTest(body), self.assertRaises(ValueError) as caught:
+                provision.check_save_request(body, settings)
+            self.assertEqual(str(caught.exception), why)
+        with self.assertRaises(ValueError) as caught:
+            provision.check_save_request({"order": stored_with("内容配图")}, settings)
+        self.assertIn("第一列只能放", str(caught.exception))
+
     def test_bool_base_is_a_conflict(self):
         with self.assertRaises(provision.OrderConflict):
             self.save({"at": 1, "order": None}, {"base": True, "order": self.a})
@@ -566,7 +586,7 @@ class TestFillUsesTheOrder(unittest.TestCase):
         _table, result = self.build(meta)
         self.assertEqual(result.placement, [
             "「数据整理」拖到「相关截图」后面",
-            "「曝光量」「阅读量」「互动数」「下次检查时间」只能排在最后，不用拖"])
+            "「曝光量」「阅读量」「互动数」「下次检查时间」按默认顺序就排在最后，不用拖"])
 
     def test_every_created_column_is_named_once(self):
         self.settings.search_check = True
@@ -592,6 +612,62 @@ class TestFillUsesTheOrder(unittest.TestCase):
         self.assertEqual([c.column for c in result.pending], ["文案"])
         self.assertEqual(result.created, ["投流人群"])
         self.assertEqual(result.placement, ["「投流人群」拖到「维护效果」后面"])
+
+    def test_a_similar_column_still_waiting_is_the_anchor(self):
+        """缺「文案」和「封面文案」、表里有「正文」：「文案」等人选，「正文」还在原地。"""
+        meta = full_meta(self.settings, drop=("文案", "封面文案"))
+        meta["正文"] = text_column()
+        _table, result = self.build(meta)
+        self.assertEqual([c.column for c in result.pending], ["文案"])
+        self.assertEqual(result.created, ["封面文案"])
+        self.assertEqual(result.placement, ["「封面文案」拖到「正文」后面"])
+        _table, result = self.build(meta, decisions={"文案": {"action": "skip"}})
+        self.assertEqual(result.left_alone, ["文案"])
+        self.assertEqual(result.placement, ["「封面文案」拖到「正文」后面"])
+
+    def test_a_failed_rename_leaves_the_old_name_as_the_anchor(self):
+        meta = full_meta(self.settings, drop=("文案", "封面文案"))
+        meta["正文"] = text_column()
+        table = RenamingTable(meta)
+        table.rename_error = "改不了"
+        _table, result = self.build(meta, table=table,
+                                    decisions={"文案": {"action": "rename", "from": "正文"}})
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.placement, ["「封面文案」拖到「正文」后面"])
+
+    def second_pass(self, decision):
+        """第一次：建了「封面文案」，「文案」等人选。第二次带着选择和第一次建的列再点。"""
+        meta = full_meta(self.settings, drop=("文案", "封面文案"))
+        meta["正文"] = text_column()
+        _table, first = self.build(meta)
+        self.assertEqual(first.created, ["封面文案"])
+        after = dict(meta, 封面文案=text_column())
+        _table, second = self.build(after, decisions={"文案": decision}, placed=first.created)
+        return second
+
+    def test_after_a_rename_the_carried_column_points_at_the_new_name(self):
+        result = self.second_pass({"action": "rename", "from": "正文"})
+        self.assertEqual(result.created, [])
+        self.assertEqual(result.renamed, [("正文", "文案")])
+        self.assertEqual(result.placement, ["「封面文案」拖到「文案」后面"])
+
+    def test_after_create_both_columns_are_placed_in_order(self):
+        result = self.second_pass({"action": "create"})
+        self.assertEqual(result.created, ["文案"])
+        self.assertEqual(result.placement, ["「文案」拖到「内容配图」后面",
+                                            "「封面文案」拖到「文案」后面"])
+
+    def test_after_skip_the_carried_column_keeps_the_similar_anchor(self):
+        result = self.second_pass({"action": "skip"})
+        self.assertEqual(result.placement, ["「封面文案」拖到「正文」后面"])
+
+    def test_carried_columns_must_be_in_the_table_and_are_named_once(self):
+        meta = full_meta(self.settings, drop=("投流预算",))
+        _table, result = self.build(
+            meta, placed=["投流人群", "没有这列", "投流人群", "投流预算", 3])
+        self.assertEqual(result.created, ["投流预算"])
+        self.assertEqual(result.placement, ["「投流预算」拖到「维护效果」后面",
+                                            "「投流人群」拖到「投流预算」后面"])
 
     def test_build_without_an_order_has_no_placement(self):
         meta = full_meta(self.settings, drop=("投流预算",))
@@ -758,6 +834,39 @@ class TestProjectsColumnOrder(unittest.TestCase):
         self.assertEqual((state["base"], state["source"]), (2_000, "standard"))
 
 
+    def test_a_bad_request_never_touches_the_store(self):
+        """请求不对在进「面板设置」之前就拦下：不读、不建那张表。"""
+        store = mock.Mock(spec=FakeStore)
+        projects = self.projects(store)
+        for body in ("abc", {"action": "nope"}, {"order": "x"}, {"base": None, "order": [1]},
+                     {"base": None, "order": stored_with("内容配图")}):
+            with self.subTest(body), self.assertRaises(ValueError):
+                projects.save_column_order(body)
+        self.assertEqual(store.mock_calls, [])
+
+    def test_build_passes_the_carried_columns(self):
+        meta = full_meta(Settings(), drop=("投流人群",))
+        projects = self.projects(FakeStore())
+        table = RenamingTable(meta)
+        projects._bitable = lambda *a: table
+        projects._settings_for_table = lambda _tid: projects.settings
+        result = projects.build("bascnA", "tblB", placed=["投流预算"])
+        self.assertEqual(result.created, ["投流人群"])
+        self.assertEqual(result.placement, ["「投流预算」拖到「维护效果」后面",
+                                            "「投流人群」拖到「投流预算」后面"])
+
+    def test_carried_columns_alone_still_get_hints_and_notes(self):
+        meta = full_meta(Settings())
+        projects = self.projects(FakeStore("{坏了"))
+        table = RenamingTable(meta)
+        projects._bitable = lambda *a: table
+        projects._settings_for_table = lambda _tid: projects.settings
+        result = projects.build("bascnA", "tblB", placed=["投流预算"])
+        self.assertEqual(result.created, [])
+        self.assertEqual(result.placement, ["「投流预算」拖到「维护效果」后面"])
+        self.assertEqual(result.order_notes, [provision.ORDER_BAD_JSON])
+
+
 class TestColumnOrderRoutes(unittest.TestCase):
     """GET / POST /api/column-order：鉴权、CSRF、错误翻译。"""
 
@@ -872,6 +981,30 @@ class TestColumnOrderRoutes(unittest.TestCase):
         self.assertEqual(status, 400)
         self.actions.save_column_order.assert_not_called()
 
+    def test_build_hands_the_carried_columns_to_build(self):
+        self.actions.build.return_value = provision.BuildResult()
+        payload = {"app_token": "bascnA", "table_id": "tblB",
+                   "decisions": {"文案": {"action": "rename", "from": "正文"}},
+                   "placed": ["封面文案"]}
+        status, _body = self._call(
+            "/api/projects/build", data=json.dumps(payload, ensure_ascii=False).encode(),
+            headers=self._login(), method="POST")
+        self.assertEqual(status, 200)
+        self.actions.build.assert_called_with(
+            "bascnA", "tblB", decisions=payload["decisions"], placed=["封面文案"])
+
+    def test_build_refuses_a_bad_placed(self):
+        for placed in ("封面文案", [1], ["长" * 65]):
+            with self.subTest(placed):
+                status, body = self._call(
+                    "/api/projects/build",
+                    data=json.dumps({"app_token": "bascnA", "table_id": "tblB",
+                                     "placed": placed}).encode(),
+                    headers=self._login(), method="POST")
+                self.assertEqual(status, 400)
+                self.assertIn("placed", json.loads(body)["error"])
+        self.actions.build.assert_not_called()
+
     def test_build_response_carries_placement_and_order_notes(self):
         self.actions.build.return_value = provision.BuildResult(
             created=["投流预算"], placement=["「投流预算」拖到「维护效果」后面"],
@@ -892,7 +1025,10 @@ class TestResultRendering(unittest.TestCase):
 
     def test_build_result_shows_and_carries_placement(self):
         self.assertIn("j.placement", panel_view._SCRIPT)
-        self.assertIn("carriedPlacement", panel_view._SCRIPT)
+        self.assertIn("carriedPlaced", panel_view._SCRIPT)
+        self.assertIn("body.placed", panel_view._SCRIPT)
+        self.assertNotIn("carriedPlacement", panel_view._SCRIPT,
+                         "拖列提示不在页面上拼：带回建过的列，服务端重新算")
         self.assertIn("j.order_notes", panel_view._SCRIPT)
 
 

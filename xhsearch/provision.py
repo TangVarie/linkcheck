@@ -185,13 +185,15 @@ class BuildResult:
 def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
                   meta: Optional[dict] = None, decisions: Optional[dict] = None,
                   allow_option_patch: bool = False, protected=(),
-                  order: Optional["ColumnOrder"] = None,
+                  order: Optional["ColumnOrder"] = None, placed=(),
                   log=print) -> BuildResult:
     """把缺的列建出来。**只追加，绝不改已有列的类型。**
 
     按 `diff.missing_columns` 的先后一列一列建（plan 已经按默认列顺序排好）。
     飞书补列只能加在表尾：给了 `order` 和 `meta` 的话，建完在 `placement` 里逐列说
-    在飞书里拖到哪一列后面（见 placement_hints）；不给就不说。
+    在飞书里拖到哪一列后面（见 placement_hints）；不给就不说。`placed` 是同一轮前几次
+    建的列（页面上选完相近的列再点一次时带回来）：表里还在的，和这次建的一起重新算
+    拖到哪儿——中间改了名的列，提示里用的是新名字。
 
     每一次结构写入都单独打一条日志（表 + 动了哪一列），在 Railway 日志里
     可检索——这是「面板能改别人表结构」这件事唯一的审计线索。
@@ -307,8 +309,12 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
             log(f"🧱 [{tag}] 补选项 {gap.column} +{'、'.join(added)}")
 
     if order is not None and meta is not None:
+        made = set(result.created)
+        earlier = [name for name in dict.fromkeys(placed or ())
+                   if isinstance(name, str) and name in meta and name not in made]
         result.placement = placement_hints(
-            order, meta, result.created, renamed=[new for _old, new in result.renamed])
+            order, meta, earlier + result.created,
+            renamed=[new for _old, new in result.renamed], similar=diff.similar)
 
     # 类型建错的列一个字都不碰：改类型会转换/丢已有数据。
     return result
@@ -416,7 +422,9 @@ def plan(settings: Settings, meta: Optional[dict], *,
     先建它们。
 
     建完再补的那 5 列（三个拆数公式、下次检查时间……）不管存的顺序怎么写都排在
-    最后：它们要引用的列（数据整理、四列巡查列）一定排在它们前面先建。默认顺序里
+    最后：它们要引用的列（数据整理、四列巡查列）一定排在它们前面先建。没存过也一样：
+    2026-12-08 之前三个拆数公式紧跟在「数据整理」后面，现在和新建的表一样排在最后，
+    体检列出来的「缺 N 列」也是这个先后（列还是那几列）。默认顺序里
     没有的列（「搜索关键词」）排在它们前面。认「叫法相近的列」用的还是标准顺序
     （先算 similar 再按 `order` 排），存的顺序改不了「表里哪一列像哪一列」。
     """
@@ -726,7 +734,7 @@ RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办
               "默认视图没改名。这条截图发给工程")
 HINT_AFTER = "「{c}」拖到「{anchor}」后面"
 HINT_FIRST = "「{c}」拖到最前面（第一列是索引列挪不动，就放它后面）"
-HINT_TAIL = "{names}只能排在最后，不用拖"
+HINT_TAIL = "{names}按默认顺序就排在最后，不用拖"
 HINT_ANY = "「{c}」不在默认顺序里，放哪儿都行"
 SAVE_BAD_BODY = '请求体要是 JSON 对象：{"base": …, "action": "save", "order": [列名…]}'
 SAVE_BAD_ACTION = "action 只认 save / standard / previous"
@@ -839,29 +847,19 @@ def order_at(raw: Any) -> Optional[int]:
     return at if isinstance(at, int) and not isinstance(at, bool) else None
 
 
-def save_order(current: Any, payload: Any, settings: Settings,
-               now_ms: int) -> tuple[Any, list]:
-    """「面板设置」update_json 里那一步（锁里、刚重读过）→（要写的值, 给人看的话）。
+def check_save_request(payload: Any, settings: Settings) -> str:
+    """存列顺序的请求，不用读「面板设置」就判得了的那几样 → action。**纯函数。**
 
-    payload = {"base": 毫秒|null, "action": "save"|"standard"|"previous", "order": [列名…]}。
-    base 对不上抛 OrderConflict；请求不对抛 ValueError（中文，原样给人看）。
-
-    * save：存这一串（先按 ordered_fields 整理好；整理完和标准顺序一样就存 null）。
-      第一列不是文本、数字、日期直接拒，不替人改；
-    * standard：恢复标准顺序（存 null，上一份留着）；
-    * previous：恢复上一份。是对调：再点一次又回来。
+    请求体不是对象、action 不认识、order 不是一串列名、第一列放不了索引列，都抛
+    ValueError（中文，原样给人看）。面板在进「面板设置」的锁之前先查一遍
+    （见 panel.Projects.save_column_order）：请求不对就不去读、更不会去建「面板设置」表。
+    save_order 在锁里再查一遍。base 对不对、有没有上一份要读了当前值才知道，留在 save_order。
     """
     if not isinstance(payload, dict):
         raise ValueError(SAVE_BAD_BODY)
     action = payload.get("action", "save")
     if action not in SAVE_ACTIONS:
         raise ValueError(SAVE_BAD_ACTION)
-    base = payload.get("base")
-    at = order_at(current)
-    if isinstance(base, bool) or base != at:
-        raise OrderConflict(ORDER_CONFLICT)
-    current_order, problem = stored_order(current)
-    notes: list = []
     if action == "save":
         wanted = payload.get("order")
         if (not isinstance(wanted, list) or len(wanted) > MAX_ORDER_NAMES
@@ -873,6 +871,31 @@ def save_order(current: Any, payload: Any, settings: Settings,
         if first is not None and standard.types.get(first) not in PRIMARY_TYPES:
             raise ValueError(SAVE_BAD_FIRST.format(
                 x=first, kind=schema.type_name(standard.types.get(first))))
+    return action
+
+
+def save_order(current: Any, payload: Any, settings: Settings,
+               now_ms: int) -> tuple[Any, list]:
+    """「面板设置」update_json 里那一步（锁里、刚重读过）→（要写的值, 给人看的话）。
+
+    payload = {"base": 毫秒|null, "action": "save"|"standard"|"previous", "order": [列名…]}。
+    base 对不上抛 OrderConflict；请求不对抛 ValueError（中文，原样给人看，见 check_save_request）。
+
+    * save：存这一串（先按 ordered_fields 整理好；整理完和标准顺序一样就存 null）。
+      第一列不是文本、数字、日期直接拒，不替人改；
+    * standard：恢复标准顺序（存 null，上一份留着）；
+    * previous：恢复上一份。是对调：再点一次又回来。
+    """
+    action = check_save_request(payload, settings)
+    base = payload.get("base")
+    at = order_at(current)
+    if isinstance(base, bool) or base != at:
+        raise OrderConflict(ORDER_CONFLICT)
+    current_order, problem = stored_order(current)
+    notes: list = []
+    if action == "save":
+        wanted = payload["order"]
+        standard = effective_order(settings)
         normalized = effective_order(settings, wanted)
         notes = list(normalized.notes)
         new = None if normalized.names == standard.names else list(normalized.names)
@@ -908,13 +931,15 @@ def _order_aliases() -> dict:
 
 
 def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
-                    renamed=()) -> list:
+                    renamed=(), similar: Optional[dict] = None) -> list:
     """补完的列在飞书里该拖到哪儿。**纯函数。**
 
     飞书补列只能加在表尾。照默认顺序往前找最近的、表里已经有的那一列（`meta` 是补之前
     读的字段元数据；这次建的、改名改过来的也算有），说「拖到「X」后面」。X 用表里自己的
-    叫法（表里是「笔记内容」就说「笔记内容」，不说「文案」）。按先后给：前一句拖完，
-    后一句的 X 就在了。建完再补的那几列合成一句「只能排在最后」；不在默认顺序里的列
+    叫法（表里是「笔记内容」就说「笔记内容」，不说「文案」）。缺的列表里有叫法相近的
+    （`similar`，即 `diff.similar`：缺「文案」、表里有「正文」），还在等人选、选了先不动
+    或者改名没成的，「正文」还在原地，X 就用「正文」。按先后给：前一句拖完，
+    后一句的 X 就在了。建完再补的那几列合成一句「按默认顺序就排在最后」；不在默认顺序里的列
     （比如「搜索关键词」）说放哪儿都行。每一列只出现在一句里。
     """
     created = list(created or [])
@@ -923,6 +948,7 @@ def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
     made = set(created)
     renamed = set(renamed or ())
     meta = meta or {}
+    similar = similar or {}
     aliases = _order_aliases()
     lines: list = []
     anchor = ""
@@ -939,6 +965,10 @@ def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
             if alias in meta:
                 anchor = alias
                 break
+        else:
+            existing = similar.get(name)
+            if existing and existing in meta:
+                anchor = existing
     tail_made = [name for name in order.tail if name in made]
     if tail_made:
         lines.append(HINT_TAIL.format(names=_quoted(tail_made, limit=len(tail_made))))

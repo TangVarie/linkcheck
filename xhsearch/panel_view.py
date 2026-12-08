@@ -2705,8 +2705,9 @@ _SCRIPT = r"""
   // 按表记着，直到没有要选的了（那一次的结果里照样带上）。
   var carriedSteps = {};
   // 补的列落在表尾（飞书补列只能加在最后），回执逐列说在飞书里拖到哪一列后面。
-  // 和上面的手动步骤一样按表记着：选完相近的列再点一次，前一次建的列也还在这段话里。
-  var carriedPlacement = {};
+  // 选完相近的列再点一次，结果框整个换掉：前几次建的列按表记着、随请求带回去（placed），
+  // 服务端照表现在的样子和这次建的一起重新算拖到哪儿（中间改了名的列，提示里用新名字）。
+  var carriedPlaced = {};
   var PLACEMENT_HEADER = "这几列加在了表尾（飞书补列只能加在最后）。想按默认顺序排，在飞书里照下面的先后拖；在哪个视图里拖，只改那个视图：";
   function mergeLines(held, fresh){
     var seen = {}, out = [];
@@ -2941,6 +2942,7 @@ _SCRIPT = r"""
       if (act === "build" && b.dataset.resolve) {
         var cbox = b.closest(".conflicts");
         body.decisions = cbox ? conflictChoices(cbox) : {};
+        body.placed = carriedPlaced[b.dataset.tbl] || [];
       }
       // 报错要显示在**出错的那一行旁边**。原来一律写进下面「加一张表」那个框，
       // 清单一长就跑到屏幕外，表现成「点了没反应」。
@@ -2964,9 +2966,10 @@ _SCRIPT = r"""
           else delete carriedSteps[b.dataset.tbl];
           var steps = manualLines(stepItems);
           if (steps.length) built.push(steps.join("\n"));
-          var placement = mergeLines(b.dataset.resolve ? carriedPlacement[b.dataset.tbl] : [], j.placement);
-          if (pending.length) carriedPlacement[b.dataset.tbl] = placement;
-          else delete carriedPlacement[b.dataset.tbl];
+          var placed = mergeLines(b.dataset.resolve ? carriedPlaced[b.dataset.tbl] : [], j.created);
+          if (pending.length) carriedPlaced[b.dataset.tbl] = placed;
+          else delete carriedPlaced[b.dataset.tbl];
+          var placement = j.placement || [];
           if (placement.length) built.push(esc(PLACEMENT_HEADER) + "\n· " + placement.map(esc).join("\n· "));
           if (j.order_notes && j.order_notes.length) built.push(j.order_notes.map(esc).join("\n"));
           // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
