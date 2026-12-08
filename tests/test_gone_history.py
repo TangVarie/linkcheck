@@ -81,8 +81,15 @@ class TestClassify(unittest.TestCase):
                                           "（错误码 empty_shell）", "xhs", 72)
         definitive = gone_history.classify("T", "r", STATUS_GONE, 3, LAST_MS,
                                            "（错误码 filtered）", "douyin", 72)
+        confirmed = gone_history.classify("T", "r", STATUS_GONE, 3, LAST_MS,
+                                          "（错误码 shell_no_note）", "xhs", 72)
         self.assertEqual(heuristic.at_ms, _ms(LAST - timedelta(hours=72)))
         self.assertEqual(definitive.at_ms, _ms(LAST - timedelta(hours=144)))
+        self.assertEqual(confirmed.at_ms, definitive.at_ms)
+
+    def test_every_one_shot_code_the_runner_writes_is_known(self):
+        from xhsearch import providers
+        self.assertIn(providers.SHELL_NO_NOTE, gone_history.DEFINITIVE_CODES)
 
 
 class TestReport(unittest.TestCase):

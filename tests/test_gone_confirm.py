@@ -12,8 +12,8 @@ import unittest
 from xhsearch import rows, runner
 
 from tests.test_failover import (
-    FailoverTest, sdx_err, tikhub_dead_detail, tikhub_empty_shell, tikhub_err,
-    tikhub_hidden_detail, tikhub_ok_detail, xhs_row, NOW,
+    FailoverTest, note_id, sdx_err, tikhub_dead_detail, tikhub_empty_shell, tikhub_err,
+    tikhub_hidden_detail, tikhub_ok_comments, tikhub_ok_detail, xhs_row, NOW,
 )
 
 TIKHUB_ONLY = {"tikhub": "t-key"}
@@ -47,7 +47,8 @@ class TestFirstSighting(ConfirmTest):
         self.assertEqual(outcome.status, runner.STATUS_GONE)
         self.assertEqual(outcome.fields[f.consecutive_failures], 1)
         self.assertTrue(outcome.failure_definitive)
-        self.assertEqual(outcome.failure_code, "no_note")
+        self.assertEqual(outcome.failure_code, "shell_no_note")
+        self.assertIn("错误码 shell_no_note", outcome.fields[f.failure_reason])
         reason = outcome.fields[f.failure_reason]
         self.assertIn(runner.CONFIRMED_GONE, reason)
         self.assertIn("request_id=th-dead", reason)
@@ -123,6 +124,92 @@ class TestOnlyWhenItChangesTheVerdict(ConfirmTest):
             keys={"socialdatax": "s-key"})
         self.assertEqual(len(self.post_calls), 1)
         self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
+
+
+class TestBreaker(ConfirmTest):
+    """评论、详情两个接口都确认没了的行不进熔断（owner 2026-12-08）。
+
+    场景是运营成批勾老帖复查：一批里 20%～40% 真没了，以前熔断每次都当上游故障。
+    """
+
+    def run_batch(self, *, dead=0, hidden=0, alive=0, sdx_dead=0):
+        """dead：两个接口都说没了；hidden：空壳 + detail 只回「不可见」占位（启发式）；
+        alive：正常；sdx_dead：只配备胎时的 1008（单接口权威死讯）。"""
+        kinds = ["dead"] * dead + ["hidden"] * hidden + ["alive"] * alive
+        batch = [xhs_row(f"r{i}") for i in range(len(kinds))]
+        by_note = {note_id(r.record_id): k for r, k in zip(batch, kinds)}
+
+        def answer(i):
+            url = self.get_calls[i]
+            kind = next(k for n, k in by_note.items() if n in url)
+            if kind == "alive":
+                return tikhub_ok_comments() if "get_note_comments" in url else tikhub_ok_detail()
+            if "get_note_comments" in url:
+                return tikhub_empty_shell()
+            return tikhub_dead_detail() if kind == "dead" else tikhub_hidden_detail()
+
+        return self.run_with(on_get=answer, on_post=lambda i: self.fail("不该降级"),
+                             rows=batch, keys=TIKHUB_ONLY)
+
+    def statuses(self, report):
+        return sorted(o.status for o in report.outcomes)
+
+    def test_a_batch_of_confirmed_deaths_is_convicted_in_the_first_round(self):
+        """12-08 Hatherine 那一批的形态：66 行里 20 行没了，以前熔断、先写「刷新失败」。"""
+        report = self.run_batch(dead=4, alive=6)
+        f = self.settings.fields
+        self.assertFalse(report.breaker_tripped)
+        self.assertEqual((report.breaker_attempted, report.breaker_gone,
+                          report.breaker_confirmed), (10, 0, 4))
+        gone = [o for o in report.outcomes if o.status == runner.STATUS_GONE]
+        self.assertEqual(len(gone), 4)
+        for outcome in gone:
+            self.assertIn(f.traffic_status, outcome.fields)
+            self.assertNotIn("疑似上游故障", outcome.fields[f.failure_reason])
+
+    def test_heuristic_shells_in_the_same_batch_are_still_held(self):
+        """同一批里 detail 确认不了的空壳照常按比例熔断；确认了的不受连累。"""
+        report = self.run_batch(dead=3, hidden=3, alive=4)
+        f = self.settings.fields
+        self.assertTrue(report.breaker_tripped)
+        self.assertEqual((report.breaker_attempted, report.breaker_gone,
+                          report.breaker_confirmed), (10, 3, 3))
+        by_code = {}
+        for outcome in report.outcomes:
+            by_code.setdefault(outcome.status, []).append(outcome)
+        self.assertEqual(len(by_code[runner.STATUS_GONE]), 3)
+        self.assertEqual(len(by_code[runner.STATUS_FAILED]), 3)
+        for outcome in by_code[runner.STATUS_GONE]:
+            self.assertEqual(outcome.failure_code, "shell_no_note")
+            self.assertIn(f.traffic_status, outcome.fields)
+        for outcome in by_code[runner.STATUS_FAILED]:
+            self.assertIn("疑似上游故障", outcome.fields[f.failure_reason])
+
+    def test_confirmed_deaths_alone_do_not_trip_the_cross_table_breaker(self):
+        first = self.run_batch(dead=3, alive=1)
+        second = self.run_batch(dead=3, alive=1)
+        self.assertFalse(runner.apply_cross_run_breaker([first, second], self.settings))
+        for report in (first, second):
+            self.assertEqual(sorted(o.status for o in report.outcomes),
+                             sorted([runner.STATUS_GONE] * 3 + [runner.STATUS_OK]))
+
+    def test_a_cross_table_trip_leaves_confirmed_deaths_alone(self):
+        """另一张表的启发式空壳把跨表熔断凑满了：这张表确认了的死讯照写。"""
+        mine = self.run_batch(dead=2, alive=2)
+        other = self.run_batch(hidden=3, alive=5)
+        self.assertTrue(runner.apply_cross_run_breaker([mine, other], self.settings))
+        self.assertEqual(sorted(o.status for o in mine.outcomes),
+                         sorted([runner.STATUS_GONE] * 2 + [runner.STATUS_OK] * 2))
+
+    def test_a_single_endpoint_death_is_still_held_once(self):
+        """1008 只有一个接口说没了：比例熔断照旧拦它一次。"""
+        report = self.run_with(on_get=lambda i: self.fail("只配了备胎"),
+                               on_post=lambda i: sdx_err(200, 1008, "内容已删除"),
+                               rows=[xhs_row(f"s{i}") for i in range(10)],
+                               keys={"socialdatax": "s-key"})
+        self.assertTrue(report.breaker_tripped)
+        self.assertEqual(report.breaker_confirmed, 0)
+        self.assertEqual({o.status for o in report.outcomes}, {runner.STATUS_FAILED})
 
 
 class TestBudget(ConfirmTest):

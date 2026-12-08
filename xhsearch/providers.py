@@ -186,6 +186,9 @@ REPLIES = "replies"
 # TikHub 小红书评论接口回空壳（无作者、无排序策略、无评论）时的错误码：启发式死讯。
 # runner._confirm_gone 认这个码，当场拿 detail 确认。
 EMPTY_SHELL = "empty_shell"
+# 评论接口回空壳、detail 也查不到（data 为 []）：两个接口都说没了。runner._confirm_gone
+# 产出这个码，当场判「已失效」，而且熔断不拦它（见 runner._breaker_exempt）。
+SHELL_NO_NOTE = "shell_no_note"
 SEARCH = "search"
 
 # 搜索排序：抽象名（和评论排序同一对名字）→ TikHub 的 sort_type。

@@ -38,9 +38,9 @@ SHANGHAI = timezone(timedelta(hours=8))
 HOUR_MS = 3_600_000
 
 # 第一次看到就定罪的错误码（providers / protocol 里 definitive=True 的 GONE）：
-# TikHub 小红书详情 data 为空、抖音详情 filter_list 命中、SocialDataX 1008。
-# 这些行「连续失败次数」= 1 的那一次就已经是「已失效」了。
-DEFINITIVE_CODES = frozenset({"no_note", "filtered", "1008"})
+# TikHub 小红书详情 data 为空、评论空壳经详情确认（shell_no_note）、抖音详情 filter_list 命中、
+# SocialDataX 1008。这些行「连续失败次数」= 1 的那一次就已经是「已失效」了。
+DEFINITIVE_CODES = frozenset({"no_note", "shell_no_note", "filtered", "1008"})
 
 _CODE = re.compile(r"错误码\s*([0-9A-Za-z_.\-]+)")
 
