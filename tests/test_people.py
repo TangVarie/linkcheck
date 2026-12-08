@@ -409,8 +409,13 @@ class TestRoutes(unittest.TestCase):
 
     def test_links_from_the_other_pages(self):
         _s, _l, auth = self._login()
-        for path in ("/", "/strategy", "/board", "/data"):
+        for path in ("/", "/board", "/data"):
             self.assertIn("href='/people'", self._call(path, headers=auth)[1], path)
+        # 监控和策略分开：策略面板只链看板和数据大库（流量的数），不链素人发帖（派评论任务是执行的活）
+        strategy = self._call("/strategy", headers=auth)[1]
+        self.assertNotIn("href='/people'", strategy)
+        self.assertIn("href='/board'", strategy)
+        self.assertIn("href='/data'", strategy)
 
     def test_no_business_table_write_and_no_extra_read(self):
         before = list(self.table.method_calls)

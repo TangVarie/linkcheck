@@ -6085,9 +6085,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     eyebrow = (f"内部，勿外发 · 面板 {_e(read_at)} 读的飞书 · 每个数旁边写的是那一行几点查的 · "
                "评论数里有我们自己铺的评论")
+    # 监控和策略分开（2026-12-08 运营定）：策略顶栏只链流量看板、数据大库这两页——数的是爆贴、大爆、
+    # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
     top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
            f"<a href='/'>回监控面板</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
-           f"<a href='/people'>素人发帖</a>"
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
