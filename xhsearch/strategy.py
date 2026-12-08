@@ -150,6 +150,9 @@ class Board:
     quiet: list[str] = field(default_factory=list)
     live: list[PinRow] = field(default_factory=list)
     archived: list[PinRow] = field(default_factory=list)
+    # 数据不全的项目（项目名, 缺什么）：表没读全、缺「流量状态」或「置顶状态」那一列。
+    # 这些项目的行进不了清单①，所以清单空着不等于「没有爆了没置顶的」，页面要说明。
+    incomplete: list[tuple[str, str]] = field(default_factory=list)
 
 
 def hot_level(row: Any, settings: Settings, tests: Optional[dict] = None) -> str:
@@ -212,12 +215,19 @@ def build(overview: summary.Overview, settings: Settings,
         if project.error or project.report_rows is None:
             line.error = project.error or "这张表这一趟没读全，数字待核实"
             board.projects.append(line)
+            board.incomplete.append((project.label, "这张表这一趟没读全"))
             continue
         flags = summary.report_flags(project, settings)["counts"]
         line.pin_lost_all, line.link_dead, line.risk = (
             flags["pin_lost"], flags["link_dead"], flags["risk"])
         tags_known = project.report_tags_available
         pins_known = project.report_pin_available
+        if not tags_known:
+            board.incomplete.append(
+                (project.label, f"表里没有「{settings.fields.traffic_status}」那一列，爆没爆待核实"))
+        elif not pins_known:
+            board.incomplete.append(
+                (project.label, f"表里没有「{settings.fields.pinned_status}」那一列，置顶待核实"))
         line.hot = 0 if tags_known else None
         line.pinned = 0 if (tags_known and pins_known) else None
         line.pin_lost = 0 if (tags_known and pins_known) else None
@@ -271,7 +281,8 @@ def build(overview: summary.Overview, settings: Settings,
                 board.live.append(item)
         if line.posted_quiet_window:
             board.projects.append(line)
-        elif line.open_items:
+        elif line.open_items or not (tags_known and pins_known):
+            # 缺列的项目不能算「什么都没有」：它的爆贴和置顶根本没法判。
             board.others.append(line)
         else:
             board.quiet.append(line.label)
@@ -334,5 +345,6 @@ def board_json(board: Board) -> dict:
             "projects": [_line_json(p) for p in board.projects],
             "others": [_line_json(p) for p in board.others],
             "quiet": list(board.quiet),
+            "incomplete": [{"project": label, "why": why} for label, why in board.incomplete],
             "live": [_pin_row_json(r, board.as_of_ms) for r in board.live],
             "archived": [_pin_row_json(r, board.as_of_ms) for r in board.archived]}

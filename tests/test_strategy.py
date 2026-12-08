@@ -656,6 +656,98 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("/api/keep", html)
 
 
+# ---------------------------------------------------------------- 数据不全时不下「没有」的结论
+
+class TestIncompleteData(unittest.TestCase):
+    """有项目读不全、缺「流量状态」或「置顶状态」那一列时，它的行进不了清单①；
+    这时页面不能说「没有爆了没置顶的」，要说这不是结论、哪几个项目缺什么。"""
+
+    ALL_CLEAR = "归档线内没有爆了没置顶、置顶掉了的小红书帖子。"
+    LIST_CLEAR = "归档线以内没有爆了没置顶、置顶掉了的小红书帖子。"
+
+    def _text(self, board):
+        return visible_text(panel_view.strategy_page(board=board, error="",
+                                                     fetched_at=NOW.timestamp()))
+
+    def test_a_failed_read_is_not_an_all_clear(self):
+        broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
+                                         error="读记录失败：超时")
+        fine = snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功")],
+                    label="项目A", table_id="tblA")
+        board = build(fine, broken)
+        self.assertEqual(board.live, [])
+        self.assertEqual(board.incomplete, [("项目E", "这张表这一趟没读全")])
+        text = self._text(board)
+        self.assertNotIn(self.ALL_CLEAR, text)
+        self.assertNotIn(self.LIST_CLEAR, text)
+        self.assertIn("归档线内暂时没查到爆了没置顶、置顶掉了的小红书帖子，但这不是结论："
+                      "1 个项目的数不全：项目E（这张表这一趟没读全）。"
+                      "这几个项目的帖子进不了名单，先别当成没有。", text)
+        self.assertIn("归档线以内暂时没查到爆了没置顶、置顶掉了的小红书帖子，但这不是结论："
+                      "1 个项目的数不全：项目E（这张表这一趟没读全）。", text)
+
+    def test_missing_tag_column_is_not_an_all_clear_and_not_quiet(self):
+        """缺「流量状态」的项目即使近 30 天没发帖、什么都没挂着，也不进「什么都没有」那一行。"""
+        project = snap([rec("r1", xhs(1), days=60, pin="无置顶")], label="项目B", table_id="tblB")
+        project.report_tags_available = False
+        board = build(project)
+        self.assertEqual(board.quiet, [])
+        self.assertEqual([p.label for p in board.others], ["项目B"])
+        self.assertEqual(board.incomplete,
+                         [("项目B", "表里没有「流量状态」那一列，爆没爆待核实")])
+        text = self._text(board)
+        self.assertNotIn(self.ALL_CLEAR, text)
+        self.assertIn("1 个项目的数不全：项目B（表里没有「流量状态」那一列，爆没爆待核实）", text)
+        self.assertIn("项目B：表里缺流量状态那一列，爆没爆待核实；", text)
+        self.assertNotIn("什么都没有", text)
+
+    def test_missing_pin_column_is_not_an_all_clear(self):
+        project = snap([rec("r1", xhs(1), tags=["爆贴"], days=2)], label="项目C", table_id="tblC")
+        project.report_pin_available = False
+        board = build(project)
+        self.assertEqual(board.live, [])
+        self.assertEqual(board.incomplete,
+                         [("项目C", "表里没有「置顶状态」那一列，置顶待核实")])
+        text = self._text(board)
+        self.assertNotIn(self.ALL_CLEAR, text)
+        self.assertIn("但这不是结论：1 个项目的数不全：项目C（表里没有「置顶状态」那一列，置顶待核实）",
+                      text)
+
+    def test_a_list_with_rows_says_it_may_be_incomplete(self):
+        listed = snap([rec("r1", xhs(1), tags=["爆贴"], pin="无置顶", days=2)],
+                      label="项目A", table_id="tblA")
+        broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
+                                         error="读记录失败：超时")
+        board = build(listed, broken)
+        self.assertEqual(len(board.live), 1)
+        text = self._text(board)
+        self.assertIn("要交给执行的：归档线内 1 篇小红书爆贴没置顶（补置顶 0 篇、安排置顶 1 篇） · "
+                      "名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。 看名单 ↓", text)
+        self.assertIn("名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。", text)
+
+    def test_complete_data_still_gives_the_plain_all_clear(self):
+        board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功")]))
+        self.assertEqual(board.incomplete, [])
+        text = self._text(board)
+        self.assertIn(self.ALL_CLEAR, text)
+        self.assertIn(self.LIST_CLEAR, text)
+        self.assertNotIn("但这不是结论", text)
+        self.assertNotIn("名单可能不全", text)
+
+    def test_labels_and_reasons_are_escaped(self):
+        broken = summary.ProjectSnapshot(label="<b>x</b>", app_token="bascE", table_id="tblE",
+                                         error="e")
+        html = panel_view.strategy_page(board=build(broken), error="", fetched_at=NOW.timestamp())
+        self.assertNotIn("<b>x</b>（", html)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;（这张表这一趟没读全）", html)
+
+    def test_json_lists_incomplete_projects(self):
+        broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
+                                         error="读记录失败：超时")
+        payload = json.loads(json.dumps(strategy.board_json(build(broken))))
+        self.assertEqual(payload["incomplete"], [{"project": "项目E", "why": "这张表这一趟没读全"}])
+
+
 # ---------------------------------------------------------------- 帖子链接：只认本平台
 
 FOREIGN = "https://example.com/form?id=1"
@@ -849,7 +941,8 @@ class TestJson(unittest.TestCase):
                             rec("r2", xhs(2), tags=["爆贴"], pin="无置顶", days=31)]))
         payload = json.loads(json.dumps(strategy.board_json(board)))
         self.assertEqual(set(payload), {"as_of_ms", "projects", "others", "quiet", "live",
-                                        "archived"})
+                                        "archived", "incomplete"})
+        self.assertEqual(payload["incomplete"], [])
         self.assertEqual(payload["as_of_ms"], NOW_MS)
         live = payload["live"][0]
         self.assertEqual((live["record_id"], live["persona"], live["post_url"], live["age_days"],

@@ -5169,6 +5169,10 @@ def _other_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float)
     if not p.auto_rows:
         when += "，之后不再自动查，状态停在那时"
     stale = f"；<span class=bad>{_stale_text(p, offset_hours)}</span>" if p.overdue_rows else ""
+    if p.hot is None:
+        parts.append("表里缺流量状态那一列，爆没爆待核实")
+    elif p.pinned is None:
+        parts.append("表里缺置顶状态那一列，置顶待核实")
     what = "、".join(parts) or "挂着要处理的行"
     return f"<li><b>{_e(p.label)}</b>：{_e(what)}；{when}{stale}。</li>"
 
@@ -5265,18 +5269,34 @@ def _strat_notes(settings: Settings) -> str:
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
 
 
+def _incomplete_text(board: "strategy_mod.Board") -> str:
+    """数据不全的项目一句话：几个项目、各缺什么。没有就是空串。"""
+    if not board.incomplete:
+        return ""
+    items = "、".join(f"{_e(label)}（{_e(why)}）" for label, why in board.incomplete)
+    return f"{len(board.incomplete)} 个项目的数不全：{items}"
+
+
 def _strat_answer(board: "strategy_mod.Board") -> str:
-    """h1 下面那一句：要交给执行的是哪些，跳到名单。项目一多，名单会被项目条挤出第一屏。"""
+    """h1 下面那一句：要交给执行的是哪些，跳到名单。项目一多，名单会被项目条挤出第一屏。
+    有项目数据不全（表没读全、缺标签列或置顶列）时不下「没有」的结论：那些项目的行进不了名单。"""
     archived = (f"；已归档的另有 {len(board.archived)} 条，在名单下面收着"
                 if board.archived else "")
+    gaps = _incomplete_text(board)
     if not board.live:
+        jump = " <a href='#s-pin'>看名单 ↓</a>" if board.archived else ""
+        if gaps:
+            return (f"<p class=strat-answer>归档线内暂时没查到爆了没置顶、置顶掉了的小红书帖子{archived}，"
+                    f"<span class=bad>但这不是结论：{gaps}。这几个项目的帖子进不了名单，先别当成没有。</span>"
+                    f"{jump}</p>")
         return (f"<p class=strat-answer>归档线内没有爆了没置顶、置顶掉了的小红书帖子{archived}。"
-                + (" <a href='#s-pin'>看名单 ↓</a>" if board.archived else "") + "</p>")
+                f"{jump}</p>")
     repin = sum(r.next_step == strategy_mod.NEXT_REPIN for r in board.live)
     pin = len(board.live) - repin
+    more = (f"<span class=bad>名单可能不全，{gaps}。</span> " if gaps else "")
     return (f"<p class=strat-answer>要交给执行的：归档线内 <b class=num>{len(board.live)}</b> 篇"
             f"小红书爆贴没置顶（{strategy_mod.NEXT_REPIN} {repin} 篇、{strategy_mod.NEXT_PIN} "
-            f"{pin} 篇）{archived} · <a href='#s-pin'>看名单 ↓</a></p>")
+            f"{pin} 篇）{archived} · {more}<a href='#s-pin'>看名单 ↓</a></p>")
 
 
 def _stale_banner(board: "strategy_mod.Board", offset_hours: float) -> str:
@@ -5328,8 +5348,17 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         + (f"（另有 {p.douyin_hot_archived} 篇已归档）" if p.douyin_hot_archived else "")
         + "</p>"
         for p in (*board.projects, *board.others) if p.douyin_hot or p.douyin_hot_archived)
-    live = (_pin_table(board.live, "copyLive", now_ms, offset_hours) if board.live else
-            f"<div class=empty>{_icon('check-circle')}归档线以内没有爆了没置顶、置顶掉了的小红书帖子。</div>")
+    gaps = _incomplete_text(board)
+    if board.live:
+        live = _pin_table(board.live, "copyLive", now_ms, offset_hours)
+        if gaps:
+            live = f"<p class=strat-flag>名单可能不全，{gaps}。</p>" + live
+    elif gaps:
+        live = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到爆了没置顶、置顶掉了的"
+                f"小红书帖子，但这不是结论：{gaps}。</div>")
+    else:
+        live = (f"<div class=empty>{_icon('check-circle')}"
+                "归档线以内没有爆了没置顶、置顶掉了的小红书帖子。</div>")
     archived = ""
     if board.archived:
         archived = (
