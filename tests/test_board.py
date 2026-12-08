@@ -128,6 +128,25 @@ class TestPosts(unittest.TestCase):
         ])).columns[0]
         self.assertEqual((col.cells[board.CAT_HOT].count, col.cells[board.CAT_SUPER].count), (1, 1))
 
+    def test_prep_and_boost_are_human_tags_counted_as_they_are(self):
+        """爆贴预备、建议投流是人打的：流量状态里有就算（两种写法都认），不管爆没爆，和别的几样不互斥。"""
+        col = build(project([
+            row("r1", 1, tags=["爆帖预备"]), row("r2", 2, tags=["爆贴预备", "爆贴"]),
+            row("r3", 3, tags=["建议投流", "大爆"]), row("r4", 3, tags=["建议投流"]),
+            row("r5", 4, tags=["建议投流 "]), row("r6", 5, tags=["投流"]),
+        ])).columns[0]
+        got = counts(col)
+        self.assertEqual((got[board.CAT_PREP], got[board.CAT_BOOST]), (2, 1))
+        self.assertEqual((got[board.CAT_HOT], got[board.CAT_SUPER]), (1, 1))
+        missing = counts(build(project([row("r1", 1, tags=["建议投流"])],
+                                       report_tags_available=False)).columns[0])
+        self.assertIsNone(missing[board.CAT_BOOST])
+        self.assertEqual(board.board_rows(Settings())[-2:],
+                         [("prep", "爆贴预备", False), ("boost", "建议投流", False)])
+
+    def test_gone_row_reads_as_deleted_or_hidden(self):
+        self.assertIn(("gone", "已失效（帖子被删除 / 隐藏）", True), board.board_rows(Settings()))
+
     def test_renamed_tags_follow_settings(self):
         settings = Settings()
         settings.tags.hot = "小爆"
@@ -437,7 +456,8 @@ class TestExports(unittest.TestCase):
         self.assertEqual(lines[0].split("\t"), ["", "已结束项目", "当前执行期项目"])
         self.assertEqual(lines[1].split("\t"), ["", "A(11.13-)", "B"])
         self.assertEqual(lines[2].split("\t"), ["执行期内帖子", "4", "1"])
-        self.assertEqual(lines[4].split("\t")[0], "其中 已失效")
+        self.assertEqual(lines[4].split("\t")[0], "其中 已失效（帖子被删除 / 隐藏）")
+        self.assertEqual([line.split("\t")[0] for line in lines[-2:]], ["爆贴预备", "建议投流"])
 
 
 # ---------------------------------------------------------------- 页面

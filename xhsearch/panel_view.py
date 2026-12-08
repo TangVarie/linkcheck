@@ -6022,7 +6022,10 @@ def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
         f"「{_e(tags.link_dead)}」（算已失效）。三样都沾也只算一篇，下面三行细分按 已失效 &gt; 疑似受限 &gt; "
         f"刷新失败 取一个；<b>带「{_e(tags.risk)}」的不算在这里</b>，算在「{_e(tags.risk)}」那一行。",
         f"「{_e(tags.hot)}」「{_e(tags.super_hot)}」按流量状态里的精确选项名，一篇只算一档："
-        f"{_e(tags.super_hot)}的不再算进{_e(tags.hot)}。爆帖预备、建议投流这类人工判断机器不打，看板上没有。",
+        f"{_e(tags.super_hot)}的不再算进{_e(tags.hot)}。",
+        "「已失效」那一行就是<b>帖子被删除 / 隐藏</b>：两个接口都说没有这篇笔记，删了还是藏了机器分不出来。",
+        "「爆贴预备」「建议投流」是<b>人打的</b>：流量状态里有「爆帖预备」（「爆贴预备」也认）/「建议投流」就算，"
+        "不管爆没爆；机器不打也不摘。表里还没有「建议投流」这个选项的，在飞书那一格里直接新建一个就行。",
         "没勾「是否巡查」的行也算：那几篇的状态<b>停在最后一次检查</b>那一刻，不会自己更新，"
         "格子里写着「含 N 篇没勾巡查」。",
         "数的是表里<b>此刻</b>的值，不是执行期里某一天的历史值。点格子里的数字，到数据大库看是哪几篇。",
@@ -6167,10 +6170,11 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
     if query.days and query.days not in _DL_DAYS:
         days.append((str(query.days), f"最近 {query.days} 天"))
     cats = [("", "不限"), (board_mod.CAT_DEAD, "疑似受限 / 已失效 / 刷新失败（不含风控中）"),
-            (board_mod.CAT_GONE, "其中 已失效"), (board_mod.CAT_SUSPECT, "其中 疑似受限"),
+            (board_mod.CAT_GONE, "其中 " + board_mod.GONE_LABEL), (board_mod.CAT_SUSPECT, "其中 疑似受限"),
             (board_mod.CAT_FAILED, "其中 刷新失败"), (board_mod.CAT_RISK, tags.risk),
             (board_mod.CAT_HOT, f"{tags.hot}（不含{tags.super_hot}）"),
-            (board_mod.CAT_SUPER, tags.super_hot)]
+            (board_mod.CAT_SUPER, tags.super_hot),
+            (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
     count = len(found.posts)
     export = "/data.csv" + (("?" + _urlencode(board_mod.query_params(query)))
                             if board_mod.query_params(query) else "")

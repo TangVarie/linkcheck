@@ -19,6 +19,10 @@
 * **风控中 / 爆贴 / 大爆** = 流量状态里有这个**精确的选项名**（`settings.tags`，和日报、策略面板一样；
   「爆帖预备」「伪爆贴」进不来）。爆贴和大爆是同一把尺子上的两档，机器同时只留一个（`config.Tags`），
   这里也一篇只算一档：沾了大爆的算大爆，不再算进爆贴。
+* **爆贴预备 / 建议投流**（2026-12-08 运营加）是人打的：流量状态里有 PREP_TAGS / BOOST_TAGS 里的哪个名字就算，
+  不管爆没爆（机器不打、不摘，`config.Tags` 管不到它们）。表里还没有「建议投流」这个选项的，在飞书里直接新建；
+  新建的表会带上（`provision.EXTRA_OPTIONS`）。
+* 「已失效」那个细分就当「帖子被删除 / 隐藏」用（运营定）：两个接口都说没有这篇笔记，删了和藏了机器分不出来。
 * 一篇同一张表里有几行时，几样都按「任何一行有」算（和日报「同帖重复行」一个思路：一行的正常
   不能把另一行的失效盖掉）；评论数、巡查状态等显示的值取最近检查的那一行。
 """
@@ -67,9 +71,20 @@ CAT_FAILED = "failed"
 CAT_RISK = "risk"
 CAT_HOT = "hot"
 CAT_SUPER = "super"
+CAT_PREP = "prep"
+CAT_BOOST = "boost"
 DEAD_CAT = {rows_mod.STATUS_GONE: CAT_GONE, rows_mod.STATUS_SUSPECT: CAT_SUSPECT,
             rows_mod.STATUS_FAILED: CAT_FAILED}
-CATS = (CAT_ALL, CAT_DEAD, CAT_GONE, CAT_SUSPECT, CAT_FAILED, CAT_RISK, CAT_HOT, CAT_SUPER)
+CATS = (CAT_ALL, CAT_DEAD, CAT_GONE, CAT_SUSPECT, CAT_FAILED, CAT_RISK, CAT_HOT, CAT_SUPER,
+        CAT_PREP, CAT_BOOST)
+# 按流量状态里的标签数的几行（表里缺「流量状态」那一列就待核实）。
+TAG_CATS = (CAT_RISK, CAT_HOT, CAT_SUPER, CAT_PREP, CAT_BOOST)
+# 人打的两样：流量状态里有其中哪个名字就算。表里的选项叫「爆帖预备」（provision 建的），
+# 运营自己那张表写「爆贴预备」，两种写法都认。
+PREP_TAGS = ("爆帖预备", "爆贴预备")
+BOOST_TAGS = ("建议投流",)
+# 「已失效」细分在看板上的叫法：删了、藏了机器分不出来，都在这一行（运营定，2026-12-08）。
+GONE_LABEL = f"{rows_mod.STATUS_GONE}（帖子被删除 / 隐藏）"
 
 # 数据大库：页面上最多摆多少篇（导出不限）。
 DISPLAY_LIMIT = 500
@@ -289,6 +304,8 @@ class Post:
     risk: bool = False
     hot: bool = False               # 爆贴（沾了大爆的不算）
     super_hot: bool = False
+    prep: bool = False              # 流量状态里有「爆帖预备」（人打的）
+    boost: bool = False             # 流量状态里有「建议投流」（人打的）
 
     def has(self, cat: str) -> bool:
         if cat == CAT_ALL:
@@ -297,7 +314,8 @@ class Post:
             return bool(self.dead)
         if cat in (CAT_GONE, CAT_SUSPECT, CAT_FAILED):
             return bool(self.dead) and DEAD_CAT[self.dead] == cat
-        return {CAT_RISK: self.risk, CAT_HOT: self.hot, CAT_SUPER: self.super_hot}.get(cat, False)
+        return {CAT_RISK: self.risk, CAT_HOT: self.hot, CAT_SUPER: self.super_hot,
+                CAT_PREP: self.prep, CAT_BOOST: self.boost}.get(cat, False)
 
     def in_window(self, start_ms: Optional[int], end_ms: Optional[int]) -> bool:
         if start_ms is None and end_ms is None:
@@ -362,7 +380,9 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
             checked_ms=rep.last_checked_ms, refresh_status=rep.refresh_status,
             tags=tuple(seen_tags), pin_status=rep.pin_status, watched=bool(watched),
             dead="" if risk else dead, dead_but_risk=bool(dead) and risk,
-            risk=risk, hot=hot, super_hot=super_hot))
+            risk=risk, hot=hot, super_hot=super_hot,
+            prep=any(t in seen_tags for t in PREP_TAGS),
+            boost=any(t in seen_tags for t in BOOST_TAGS)))
     return out
 
 
@@ -374,12 +394,14 @@ def board_rows(settings: Settings) -> list[tuple[str, str, bool]]:
     return [
         (CAT_ALL, "执行期内帖子", False),
         (CAT_DEAD, "疑似受限 / 已失效 / 刷新失败", False),
-        (CAT_GONE, rows_mod.STATUS_GONE, True),
+        (CAT_GONE, GONE_LABEL, True),
         (CAT_SUSPECT, rows_mod.STATUS_SUSPECT, True),
         (CAT_FAILED, rows_mod.STATUS_FAILED, True),
         (CAT_RISK, tags.risk or "风控中", False),
         (CAT_HOT, tags.hot or "爆贴", False),
         (CAT_SUPER, tags.super_hot or "大爆", False),
+        (CAT_PREP, "爆贴预备", False),
+        (CAT_BOOST, BOOST_TAGS[0], False),
     ]
 
 
@@ -447,8 +469,8 @@ def build(overview: summary.Overview, settings: Settings, raw: Any, *, now_ms: i
         for cat, _, _ in board_rows(settings):
             known = not project.error and (
                 cat == CAT_ALL
-                or (cat in (CAT_RISK, CAT_HOT, CAT_SUPER) and tags_known)
-                or (cat not in (CAT_ALL, CAT_RISK, CAT_HOT, CAT_SUPER) and status_known))
+                or (cat in TAG_CATS and tags_known)
+                or (cat not in (CAT_ALL, *TAG_CATS) and status_known))
             col.cells[cat] = _cell(posts, cat, known)
         shown.append(col)
     order = {g: i for i, g in enumerate(GROUP_ORDER)}
@@ -772,4 +794,5 @@ def post_json(post: Post) -> dict:
             "publish_inferred": post.publish_inferred, "comment_count": post.comment_count,
             "checked_ms": post.checked_ms, "refresh_status": post.refresh_status,
             "tags": list(post.tags), "pin_status": post.pin_status, "watched": post.watched,
-            "dead": post.dead, "risk": post.risk, "hot": post.hot, "super_hot": post.super_hot}
+            "dead": post.dead, "risk": post.risk, "hot": post.hot, "super_hot": post.super_hot,
+            "prep": post.prep, "boost": post.boost}
