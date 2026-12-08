@@ -1064,16 +1064,24 @@ class Projects:
     def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None):
         """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、投流和封面文案、下次检查时间）。
         只追加，绝不改已有列的类型。表里有叫法相近的列，没在 `decisions` 里选过就
-        不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。"""
+        不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。
+
+        缺的列按面板上存的默认列顺序一列一列建（没存过就是标准顺序，见 column_order）。
+        飞书补列只能加在表尾：结果的 `placement` 逐列说在飞书里拖到哪一列后面；
+        建了列的话，`order_notes` 说按什么顺序建的、存的顺序有没有读到。"""
         table = self._bitable(app_token, table_id)
         meta = table.fields_meta()
         if not meta:
             raise feishu.FeishuError(-1, provision.NOT_A_COLLABORATOR)
-        return provision.build_missing(
-            table, provision.plan(self._settings_for_table(table_id), meta),
+        order, notes = self.column_order()
+        result = provision.build_missing(
+            table, provision.plan(self._settings_for_table(table_id), meta, order=order),
             meta=meta, decisions=decisions,
             allow_option_patch=self.config.allow_option_patch,
-            protected=(self.config.label_column,), log=self.log)
+            protected=(self.config.label_column,), order=order, log=self.log)
+        if result.created:
+            result.order_notes = notes + list(order.notes)
+        return result
 
     def _settings_for_table(self, table_id: str) -> Settings:
         """这张表自己的 Settings（全局 + 登记表里它那一行）。「补齐缺的列」要建哪些
@@ -1205,13 +1213,88 @@ class Projects:
                                      log=self.log)
 
     def create(self, name: str, template: str = "full") -> dict:
-        """从零建一张监控表，建完按配置加协作者。一次飞书都不用点。"""
+        """从零建一张监控表，建完按配置加协作者。一次飞书都不用点。
+        列按面板上存的默认顺序建（没存过、读不到、存坏了都按标准顺序，不挡建表）。"""
+        order, notes = self.column_order()
         made = provision.create_monitored_table(
             self._workspace(), self.settings, name, template=template,
-            share=self.share_plan(), log=self.log)
-        self.log(f"🧱 新建监控表 {name}（{template}，{made['columns']} 列）→ "
+            share=self.share_plan(), order=order, order_notes=notes, log=self.log)
+        source = "存的默认顺序" if made.get("order_source") == "stored" else "标准顺序"
+        self.log(f"🧱 新建监控表 {name}（{template}，{made['columns']} 列，{source}）→ "
                  f"{made['app_token'][-6:]}/{made['table_id']}")
         return made
+
+    # ---------- 建表 / 补列的默认列顺序 ----------
+    #
+    # 存在「面板设置」provision.column_order 那一格（见 panel_settings、provision「列的先后」）。
+    # 面板口令是运营共用的，这个顺序也是大家共用的：谁存了，之后所有人新建的表都按它。
+    # 读不到、存坏了都**不挡**建表和补列：按标准顺序来，结果里说一句。
+
+    def _read_column_order(self) -> tuple:
+        """存的默认列顺序 →（解开的值或 None, 读的时候出的问题, 读没读到）。不抛。"""
+        try:
+            text = self._store().get_text(panel_settings.KEY_COLUMN_ORDER)
+        except Exception as exc:                                # noqa: BLE001
+            # 也接住测试里用 __new__ 造的、没有 _store_lock 的 Projects。
+            why = f"{type(exc).__name__}: {exc}"[:200]
+            return None, [provision.READ_FAIL.format(exc=why)], False
+        if text is None or not text.strip():
+            return None, [], True
+        try:
+            return json.loads(text), [], True
+        except ValueError:
+            return None, [provision.ORDER_BAD_JSON], True
+
+    def column_order(self) -> tuple:
+        """这一次建表 / 补列用的列顺序 →（provision.ColumnOrder, 读存档时的问题）。不抛。"""
+        try:
+            raw, notes, _readable = self._read_column_order()
+            stored, problem = provision.stored_order(raw)
+            return (provision.effective_order(self.settings, stored),
+                    notes + ([problem] if problem else []))
+        except Exception as exc:                                # noqa: BLE001
+            why = f"{type(exc).__name__}: {exc}"[:200]
+            return provision.effective_order(self.settings), [provision.READ_FAIL.format(exc=why)]
+
+    def _column_order_payload(self, raw: Any, notes: list, readable: bool) -> dict:
+        stored, problem = provision.stored_order(raw)
+        order = provision.effective_order(self.settings, stored)
+        previous = raw.get("previous") if isinstance(raw, dict) else None
+        return {"columns": provision.order_json(order), "source": order.source,
+                # 存的时候要原样带回来（见 provision.save_order）。没存过、不是合法 JSON = null。
+                "base": provision.order_at(raw),
+                "has_previous": isinstance(previous, dict),
+                # 假 = 「面板设置」读不到：页面上别让人存（存了也是 409 或写失败）。
+                "readable": readable,
+                "notes": list(notes) + ([problem] if problem else []) + list(order.notes),
+                "default_view_name": provision.DEFAULT_VIEW_NAME}
+
+    def column_order_state(self) -> dict:
+        """GET /api/column-order：现在用的列顺序（66 列，最后 5 列标 tail）和存的时候要带的 base。只读。"""
+        raw, notes, readable = self._read_column_order()
+        return self._column_order_payload(raw, notes, readable)
+
+    def save_column_order(self, payload: Any, *, now_ms: Optional[int] = None) -> dict:
+        """POST /api/column-order：存 / 恢复标准顺序 / 恢复上一份（见 provision.save_order）。
+
+        读-比-写整段在「面板设置」的锁里（update_json）：base 对不上抛 provision.OrderConflict，
+        请求不对抛 ValueError，写飞书失败照原样抛。只写「面板设置」那一格，不碰业务表、不花钱。
+        回的和 GET 一样。"""
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+        found: list = []
+
+        def change(current):
+            value, notes = provision.save_order(current, payload, self.settings, stamp)
+            found[:] = notes
+            return value
+        value = self._store().update_json(panel_settings.KEY_COLUMN_ORDER, change, {})
+        state = self._column_order_payload(value, found, True)
+        first = state["columns"][0]["name"] if state["columns"] else ""
+        action = payload.get("action", "save") if isinstance(payload, dict) else "save"
+        # 只打来源和第一列，不打整串列名。
+        self.log(f"🧱 默认列顺序（{action}）→ "
+                 f"{'存的默认顺序' if state['source'] == 'stored' else '标准顺序'}，第一列「{first}」")
+        return state
 
     def preview_thresholds(self, record_id: str, values: dict) -> dict:
         """改阈值之前先算给人看。**不花钱**——用表里已有的评论数就能算。
@@ -2779,7 +2862,52 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._trial_payload()
+        if path == "/api/column-order":
+            if not self._authed():
+                return self._send_json(401, {"error": "未登录"})
+            return self._column_order_get()
         return self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def _column_order_get(self):
+        """「直接新建一张」「补齐缺的列」用的默认列顺序（见 Projects.column_order_state）。只读，不花钱。"""
+        projects = self.deps.projects
+        if projects is None or not projects.enabled:
+            return self._send_json(400, {
+                "error": projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"})
+        try:
+            return self._send_json(200, projects.column_order_state())
+        except Exception as exc:                                # noqa: BLE001
+            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _column_order_action(self):
+        """存默认列顺序 / 恢复标准顺序 / 恢复上一份。鉴权和 CSRF 在 do_POST 里已经过了。
+
+        请求体 `{"base": 毫秒|null, "action": "save"|"standard"|"previous", "order": [列名…]}`
+        （`order` 只有 save 要；里面建完再补的那 5 列不管）。**不发任何付费请求、不写业务表**——
+        只写「面板设置」provision.column_order 那一格，下一次建表 / 补列读它。
+        base 对不上（刚有人存过）给 409，请求不对给 400，写飞书失败给 502。"""
+        projects = self.deps.projects
+        if projects is None or not projects.enabled:
+            return self._send_json(400, {
+                "error": projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError as exc:
+            return self._send_json(400, {"error": f"请求体不是 JSON：{exc}"})
+        try:
+            state = projects.save_column_order(payload)
+        except provision.OrderConflict:
+            return self._send_json(409, {"error": provision.ORDER_CONFLICT})
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("存默认列顺序失败：%s", type(exc).__name__)
+            return self._send_json(502, {"error": provision.SAVE_WRITE_FAIL.format(
+                type=type(exc).__name__, exc=exc)})
+        return self._send_json(200, {"ok": True, **state})
 
     def _share_payload(self):
         """新建表给谁开权限：环境变量里的 + 面板上点出来的。只读。"""
@@ -2906,6 +3034,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._standby_action()
         if path == "/api/keep":
             return self._keep_action()
+        if path == "/api/column-order":
+            return self._column_order_action()
         if path == "/api/refresh":
             # 只是让缓存立刻重取一遍飞书数据和 Railway 日志。
             # **不发任何付费请求。**
@@ -3915,7 +4045,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     "manual_steps": result.manual_steps,
                     "renamed": [{"from": old, "to": new} for old, new in result.renamed],
                     "pending": [_conflict_json(c) for c in result.pending],
-                    "left_alone": result.left_alone, "waiting": result.waiting}
+                    "left_alone": result.left_alone, "waiting": result.waiting,
+                    "placement": result.placement, "order_notes": result.order_notes}
         if action == "thresholds":
             values = payload.get("values")
             if not isinstance(values, dict):

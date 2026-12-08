@@ -284,18 +284,26 @@ class Workspace:
         }
 
     def create_table(self, app_token: str, name: str,
-                     fields: list[dict[str, Any]]) -> str:
+                     fields: list[dict[str, Any]], *,
+                     default_view_name: str = "") -> str:
         """在一个 base 里建数据表，连列一起建，返回 table_id。
 
         一次把列都带上，比「先建空表再逐列 POST」少 20 次请求，也少一个
-        「建到一半失败、留下一张残表」的中间状态。
+        「建到一半失败、留下一张残表」的中间状态。列在表里的先后就是 `fields`
+        的先后（2026-12-08 真表验过）。
+
+        `default_view_name`：顺带给默认视图起名（「新增数据表」接口自带的参数，
+        同一个请求，不多发）。名字里不能有 [ ]；不给就不带这个参数，用飞书默认的名字，
+        请求体和以前一字不差。
         """
+        table: dict[str, Any] = {"name": name, "fields": fields}
+        if default_view_name:
+            table["default_view_name"] = default_view_name
         resp = transport.post_with_retry(
             f"{BASE}/bitable/v1/apps/"
             f"{urllib.parse.quote(app_token, safe='')}/tables",
             self._headers(),
-            json.dumps({"table": {"name": name, "fields": fields}},
-                       ensure_ascii=False),
+            json.dumps({"table": table}, ensure_ascii=False),
             timeout=self.timeout,
             should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
         )

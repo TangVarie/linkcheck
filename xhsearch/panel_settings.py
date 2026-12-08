@@ -24,6 +24,11 @@
   「老帖继续查」名单（见 keep.py，2026-12-07 起）。面板写（panel.Keeping），cron 每轮
   sweep / estimate 开跑时只读这一个键，面板每次取数读一遍。没有这一行 = 名单是空的；
   读不到 = 这一轮满归档天数的一篇都不多查。
+* `provision.column_order` → `{"at": 毫秒, "order": [列名…] 或 null, "previous": {"at", "order"}}`：
+  「直接新建一张」「补齐缺的列」用的默认列顺序（2026-12-08 起，见 provision「列的先后」）。
+  `order` 是建表时一次带上的那些列名，null = 标准顺序；`at` 兼当保存时的 base（两个人
+  同时存，后存的那个会被拦下：「刚有人改过，刷新再改」）；`previous` 是被换掉的那一份，
+  留着给「恢复上一份」。面板写，只有建表和补列读；**cron 从不读它**。没有这一行 = 标准顺序。
 * `board.columns`       → **不再用**（2026-12-08 上线一个小时后撤掉）：原来存流量看板每个项目的执行期。
   看板改成页面上的筛选（默认最近 30 天，见 board.BoardQuery），什么都不存。表里如果留着这一行，
   没人读，可以删。
@@ -62,6 +67,8 @@ KEY_CLOSES = "metrics.closes"
 # 不和上面那一格合用：那一格已经按 35 天 × 项目数在丢旧期，名单再塞进去会把
 # 「比上一期」的历史挤短。
 KEY_CLOSE_FLAGS = "metrics.close_flags"
+# 「直接新建一张」「补齐缺的列」用的默认列顺序（panel.Projects 读写，见 provision「列的先后」）。
+KEY_COLUMN_ORDER = "provision.column_order"
 # 飞书多维表格一个文本单元格最多 100,000 字（帮助中心「多维表格常见上限」）。
 # 超了飞书直接拒写；在本地先拦下，报一句看得懂的话。
 CELL_MAX_CHARS = 100_000
@@ -145,6 +152,12 @@ class SettingsStore:
             return json.loads(row[1])
         except ValueError:
             return default
+
+    def get_text(self, key: str) -> Optional[str]:
+        """一个键的原文（走缓存）。没有这一行 = None。不解 JSON：调用方要分得清「没存」和「存坏了」。"""
+        with self._lock:
+            row = self._load().get(key)
+        return None if row is None else row[1]
 
     def read_texts(self, prefix: str) -> tuple[dict[str, str], set[str]]:
         """**现读一遍**，把键以 `prefix` 开头的行原样交回 →（键 → 值的原文, 出现了不止一行的键）。
