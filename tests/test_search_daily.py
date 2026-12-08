@@ -171,6 +171,62 @@ class ResultWriteFails:
         return self.inner.write_text(key, text, **kwargs)
 
 
+class LedgerWriteFailsAfterResult:
+    """结果那一格写进去了，之后存账本（清单那一格）时飞书一时写不进。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.result_written = False
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def write_text(self, key, text, **kwargs):
+        if key == search_daily.KEY_PREFIX + "manifest" and self.result_written:
+            raise RuntimeError("飞书一时写不进（测试造的）")
+        out = self.inner.write_text(key, text, **kwargs)
+        self.result_written = self.result_written or key == search_daily.KEY_RESULT
+        return out
+
+
+class Killed(BaseException):
+    """cli 的硬闹钟（`_DailyOverrun`）那样的：不是 Exception，谁也不接。"""
+
+
+class ResultWriteKilled(ResultWriteFails):
+    """写结果那一格时飞书卡住、硬闹钟响了。"""
+
+    def write_text(self, key, text, **kwargs):
+        if key == search_daily.KEY_RESULT:
+            raise Killed()
+        return self.inner.write_text(key, text, **kwargs)
+
+
+class TableReadFails:
+    """业务表一时读不到（飞书出错）：读字段列表就失败。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def fields_meta(self):
+        raise RuntimeError("飞书一时读不到（测试造的）")
+
+
+class SlowWrites(ResultWriteFails):
+    """「面板设置」每写一格，钟走 `seconds` 秒（一趟飞书）。"""
+
+    def __init__(self, inner, clock, seconds):
+        super().__init__(inner)
+        self.clock, self.seconds = clock, seconds
+
+    def write_text(self, key, text, **kwargs):
+        self.clock.at += self.seconds
+        return self.inner.write_text(key, text, **kwargs)
+
+
 # ---------- 开关、几点、哪一天 ----------
 
 
@@ -573,6 +629,27 @@ class TestMoney(unittest.TestCase):
         self.assertEqual((state.data["month"], state.calls), ("2027-01", 6))
         self.assertEqual(state.data["months"]["2026-12"]["calls"], 3)
 
+    def test_a_ledger_save_that_crosses_beijing_midnight_does_not_send(self):
+        """「还能不能发」问过了（23:59 多），记账、存盘那几趟飞书走完已经过了零点：这一次不发、
+        退账，不让一个零点以后的请求记在前一天、前一个月的账上。"""
+        day = Day(at=bj(31, 23, 59) + 42)
+        tables = [(LABEL_A, biz([record(105, f"{WORD_A}，{WORD_B}", 5, now=day.clock.at)]))]
+        sent_in = []
+
+        def send(request, timeout):
+            sent_in.append(search_daily.beijing(day.clock())[0])
+            return by_page(request)
+        slow = SlowWrites(logged_store(day.table, day.store_logs), day.clock, 1.0)
+        outcome = day.run(tables, send=send, store=slow)
+        self.assertEqual(search_daily.beijing(day.clock())[0], "2027-01-01")
+        self.assertEqual(sent_in, ["2026-12-31"] * 3, "零点以后不该再发")
+        self.assertEqual(outcome.requests, 3)
+        self.assertIn("零点", outcome.line)
+        state = day.state()
+        self.assertEqual((state.data["month"], state.calls, state.day_calls), ("2026-12", 3, 3))
+        self.assertEqual(sum(state.data["word_calls"].values()), 3, "没发的那一次退了")
+        self.assertFalse(day.mark()["done"])
+
 
 # ---------- 时间、两边同时跑 ----------
 
@@ -740,6 +817,66 @@ class TestUnpublishedResult(unittest.TestCase):
         writes = len(day.table.writes)
         self.assertEqual(day.run(tables).status, "done")
         self.assertEqual(len(day.table.writes), writes)
+
+    def test_a_finished_day_whose_last_ledger_save_fails_pays_for_no_third_pass(self):
+        """结果写进去了，可之后那一次存账本没存上：「查完了」早和「结果还没写」一起进了账本，
+        下一轮不会因为账本里没记「查完了」再来第三遍。"""
+        day = Day()
+        day.sender = Sender(default=page_2_fails)
+        tables = one_table((105, 5), (999, 5))
+        self.assertEqual(day.run(tables).requests, 3)
+        store = LedgerWriteFailsAfterResult(logged_store(day.table, day.store_logs))
+        self.assertEqual(day.run(tables, store=store).requests, 2)
+        self.assertTrue(store.result_written)
+        self.assertEqual(day.state().data["done"], "2026-12-08")
+        third = day.run(tables)
+        self.assertEqual((third.status, third.requests), ("done", 0))
+        self.assertEqual(len(day.sender.requests), 5, "不为没拿到的那一页再花钱")
+        self.assertEqual(day.state().data["word_calls"], {visibility.keyword_hash(WORD_A): 5})
+        self.assertFalse(day.state().data["unpublished"])
+        self.assertTrue(day.result()["today"]["done"])
+
+    def test_a_run_killed_while_writing_the_finishing_result_pays_for_no_third_pass(self):
+        """写结果那一格时飞书卡住、硬闹钟响了（BaseException，谁也不接）：账本里已经记着
+        「查完了」和「结果还没写」，接手的那一次只补写结果。"""
+        day = Day()
+        day.sender = Sender(default=page_2_fails)
+        tables = one_table((105, 5), (999, 5))
+        self.assertEqual(day.run(tables).requests, 3)
+        with self.assertRaises(Killed):
+            day.run(tables, store=ResultWriteKilled(logged_store(day.table, day.store_logs)))
+        state = day.state()
+        self.assertEqual((state.data["done"], state.data["unpublished"]), ("2026-12-08", True))
+        day.clock.at += trial.LEASE_SECONDS + 60
+        third = day.run(tables)
+        self.assertEqual((third.status, third.requests), ("done", 0))
+        self.assertEqual(len(day.sender.requests), 5, "不为没拿到的那一页再花钱")
+        self.assertTrue(day.result()["today"]["done"])
+        self.assertEqual(day.result()["today"]["passes"], 2)
+        self.assertFalse(day.state().data["unpublished"])
+
+    def test_a_finished_day_is_not_republished_while_a_table_cannot_be_read(self):
+        """补写查完了的那一天时有表一时读不到：不写一块「这张表没读到」进去——写了以后走
+        「查完了」的快路、再也不重读，页面一直说「下一轮再读」。记号留着，下一轮再补。"""
+        day = Day()
+        day.sender = Sender(default=page_2_fails)
+        tables = one_table((105, 5), (999, 5))
+        day.run(tables)
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        before = day.table.value(search_daily.KEY_RESULT)
+        label, table = tables[0]
+        flaky = day.run([(label, TableReadFails(table))])
+        self.assertEqual((flaky.status, flaky.requests), ("ledger_error", 0))
+        self.assertEqual(day.table.value(search_daily.KEY_RESULT), before, "没写一块读不到的进去")
+        self.assertTrue(day.state().data["unpublished"])
+        self.assertEqual((day.mark()["unpublished"], day.mark()["misses"]), (True, 1))
+        again = day.run(tables)                                   # 飞书好了
+        self.assertEqual((again.status, again.requests), ("done", 0))
+        today = day.result()["today"]
+        self.assertTrue(today["done"])
+        self.assertEqual(today["tables"][0]["column"], trial.COLUMN_OK)
+        self.assertEqual(len(day.sender.requests), 5)
+        self.assertFalse(day.mark()["unpublished"])
 
 
 # ---------- cli：只在 sweep 收尾、出错不改退出码 ----------

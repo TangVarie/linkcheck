@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from . import panel_settings, summary, trial, visibility
+from . import panel_settings, summary, transport, trial, visibility
 from .rows import SORT_DEFAULT
 
 ENV = "SEARCH_VISIBILITY_MONTHLY_CAP_YUAN"
@@ -671,6 +671,11 @@ class _DayRun:
         except _OutOfTime:
             self.log("⏸ 搜索可见日检：读表就用完了这一次的 5 分钟，上一次没写进去的结果下一轮再补")
             return self._missed(state.data["capped"], True)
+        if state.data["done"] == self.day and any(t.column == trial.UNREADABLE for t in days):
+            # 查完了的那一天有表这一次没读到：写进去就是一块「这张表没读到、下一轮再读」，可写完
+            # 以后走「查完了」的快路，再也不会重读。和 `_search` 一样不拿它当查完了的结果写。
+            self.log("⏸ 搜索可见日检：有表这一次没读到，上一次没写进去的结果下一轮再补（不发请求）")
+            return self._missed(state.data["capped"], True)
         ordered, selection = self._words(state, days)
         price = trial.search_price()
         today = self._today(state, days, selection, state.data["done"] == self.day,
@@ -764,6 +769,17 @@ class _DayRun:
         fired = {"why": "", "kind": ""}
         start_calls = state.day_calls
         word_full = [False]
+        midnight = "过了北京时间零点，这一边停下；新的一天 11:00 以后从头查"
+        send = self.send or visibility._send_once
+
+        def send_today(request: Any, timeout: float) -> transport.Response:
+            # 账本的日子、月份是开跑时定的：零点以后发出去，就记到前一天、前一个月头上了。
+            # guard 在记账、存盘之前问；存盘那几趟飞书走完才过零点的，真发之前在这儿拦下：
+            # 「明说没发出去」，run_round 照常退账，再问 guard 就停。
+            if beijing(self.now())[0] != self.day:
+                fired.update(why=midnight, kind="midnight")
+                return transport.Response(0, "", "过了北京时间零点，没发", not_sent=True)
+            return send(request, timeout)
 
         def guard() -> str:
             why = kind = ""
@@ -774,8 +790,7 @@ class _DayRun:
             elif state.day_calls - start_calls >= REQUESTS_PER_RUN:
                 why, kind = f"这一次最多发 {REQUESTS_PER_RUN} 次，发满了，下一轮巡查接着查", "per_run"
             elif beijing(self.now())[0] != self.day:
-                # 账本的日子、月份是开跑时定的：零点以后再发，就记到前一天、前一个月头上了。
-                why, kind = "过了北京时间零点，这一边停下；新的一天 11:00 以后从头查", "midnight"
+                why, kind = midnight, "midnight"     # 见 send_today
             elif state.word_calls(state.word) >= CALLS_PER_WORD_PER_DAY:
                 word_full[0] = True                # 只停这个词，下一个词接着查
                 return f"这个词今天的 {CALLS_PER_WORD_PER_DAY} 次用满了"
@@ -797,7 +812,7 @@ class _DayRun:
                 continue                           # 今天的次数用满了：没拿到的页今天不再补
             state.word, word_full[0] = digest, False
             part = visibility.run_round(
-                self.round_, [(word, digest)], state, self.api_key, send=self.send,
+                self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
                 guard=guard)
             for name in ("fetched", "reused", "failed", "requests", "yuan"):
@@ -831,33 +846,31 @@ class _DayRun:
         else:
             state.data["passes"] = int(state.data["passes"]) + 1
             done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES or result.todo == 0)
+        if done:
+            state.data["done"] = self.day
         if done or state.capped_now:
             # 这之后走「查完了」「本月上限到了」的快路，不会顺手再写结果：写之前先记一笔
-            # 「结果还没写」，写成了再清；没写成，下一轮先补写（不发请求）再走快路。
+            # 「结果还没写」，写成了再清；没写成（飞书出错、写的时候硬闹钟响了、之后那一次
+            # 存账本没存上），下一轮先补写（不发请求）再走快路。「查完了」和它一起先进账本：
+            # 等写完结果再记，中间一断，下一轮就当没查完，再花钱来一遍。
             state.data["unpublished"] = True
         try:
-            state.save()                           # 本月上限到了、第几遍、结果还没写：先进账本
+            state.save()                           # 查完了、本月上限到了、第几遍、结果还没写：先进账本
         except visibility.StateError as exc:
             self.log(f"⚠ 搜索可见日检：最后一次存账本没存上（{_daily(str(exc))}）；"
                      "发出去的每一次在发之前都已经记上了，下一轮接着查")
             return Outcome("ran", result.requests, result.yuan)
+        finished = done
 
         today = self._today(state, days, selection, done, note, price)
         month = self._month(state)
-        changed = False
         if self._publish(today, month, price) and state.data["unpublished"]:
             state.data["unpublished"] = False
-            changed = True
-        if done:
-            state.data["done"] = self.day
-            changed = True
-        finished = False
-        if changed:
             try:
                 state.save()
-                finished = done
             except visibility.StateError:
-                pass
+                # 结果写成了，只是账本里的记号没清掉：下一轮多补写一遍（不花钱）。
+                state.data["unpublished"] = True
         if finished or result.fetched > 0 or (result.requests > 0 and not upstream):
             misses = 0
         elif fired["kind"] == "stop":
