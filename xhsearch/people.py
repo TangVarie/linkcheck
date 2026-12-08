@@ -17,10 +17,15 @@
   不进明细，页面上说几篇。
 * 按人合：最近一次 / 最早一次发帖日期、发了几篇、发过几个品牌（每个品牌几篇）。「最近一次发帖早于某天」
   「至少 N 天没发」都按**所有品牌**里最近那一篇算；勾了品牌只是「在这些品牌里发过的人」。
+* **纯素人 / 粉丝团**（2026-12-08 运营定，`kind_of`）：素人编号**纯数字**的是纯素人（如「757」）；前面带
+  字母或汉字**前缀**、后面跟着数字的是粉丝团，前缀就是哪个粉丝团（如「YR12」「小鱼干3」）。前缀在运营给的名单
+  （`FAN_GROUPS`）上就按名单的写法（不分大小写，「yr12」算 YR）；名单外的前缀也算粉丝团，页面上点出来好核对
+  是不是填错了。两样都不像的（没有数字的名字、数字开头又带字母的）算「认不出」，筛选里单列，不悄悄归到哪一边。
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -43,10 +48,43 @@ DISPLAY_LIMIT = 1000
 MAX_DAYS = 3660
 MAX_TEXT = 40
 
+# 素人的两大类（2026-12-08 运营定，见文件开头）。
+KIND_PLAIN = "plain"
+KIND_FAN = "fan"
+KIND_OTHER = "other"
+KINDS = {KIND_PLAIN: "纯素人", KIND_FAN: "粉丝团", KIND_OTHER: "认不出"}
+# 运营给的粉丝团前缀（2026-12-08）。名单外的前缀也算粉丝团，这里只管写法和「是不是填错了」的提示。
+FAN_GROUPS = ("YR", "小鱼干", "YQ", "卷丝", "MF", "LH", "LX", "PA", "桃妹", "饼干", "GY", "TY",
+              "祁煜", "IK", "卷卷", "诗诗")
+_KNOWN_GROUPS = sorted(FAN_GROUPS, key=len, reverse=True)       # 长的先认
+_SEP = r"[\s\-_#.·/]*"                                           # 前缀和数字之间可以隔着的符号
+_ALL_DIGITS = re.compile(r"[0-9]+")
+_THEN_DIGIT = re.compile(_SEP + r"(?:[0-9]|$)")                 # 名单上的前缀：后面是数字，或者就这几个字
+_PREFIX = re.compile(r"([^\W\d_]+)" + _SEP + r"[0-9]")             # 字母 / 汉字一串，后面跟着数字
+
 
 def persona_key(text: str) -> str:
     """表里那一格 → 认人用的编号：全角换半角、中间连着的空白（含换行）并成一个空格、去首尾空格。"""
     return " ".join(unicodedata.normalize("NFKC", text or "").split())
+
+
+def kind_of(persona: str) -> tuple[str, str]:
+    """素人编号 → (类型, 粉丝团前缀)。纯数字 = 纯素人；字母 / 汉字前缀后面跟着数字 = 粉丝团（名单上的前缀
+    单写也算，如「桃妹」）；别的认不出。"""
+    key = persona_key(persona)
+    if _ALL_DIGITS.fullmatch(key):
+        return KIND_PLAIN, ""
+    for group in _KNOWN_GROUPS:
+        if key[:len(group)].casefold() == group.casefold() and _THEN_DIGIT.match(key, len(group)):
+            return KIND_FAN, group
+    match = _PREFIX.match(key)
+    if match:
+        return KIND_FAN, match.group(1)
+    return KIND_OTHER, ""
+
+
+def kind_text(kind: str, group: str) -> str:
+    return f"粉丝团 {group}" if kind == KIND_FAN else KINDS.get(kind, "")
 
 
 def day_of(ms: Optional[int]) -> Optional[date]:
@@ -81,6 +119,8 @@ class Entry:
     record_url: str
     inferred: bool              # 表里没填发布时间，按链接 ID 推的
     watched: bool               # 假 = 没勾「是否巡查」
+    kind: str = KIND_OTHER      # 纯素人 / 粉丝团 / 认不出（kind_of）
+    group: str = ""             # 粉丝团前缀
 
 
 @dataclass
@@ -91,6 +131,8 @@ class Person:
     first_day: Optional[date]
     brands: list                # [(品牌, 篇数)]，最近发过的品牌在前
     undated: int = 0            # 算不出发帖日期的几篇
+    kind: str = KIND_OTHER
+    group: str = ""
 
     def idle_days(self, today: date) -> Optional[int]:
         return (today - self.last_day).days if self.last_day else None
@@ -120,11 +162,12 @@ def collect(overview: summary.Overview, settings: Settings) -> Collected:
                 out.blank_persona += 1
                 continue
             day = day_of(post.publish_ms)
+            kind, fan = kind_of(persona)
             out.entries.append(Entry(
                 code=code_of(persona, project.label, day), brand=project.label, persona=persona,
                 day=day, table_id=project.table_id, platform=post.platform,
                 post_url=post.post_url, record_url=post.record_url,
-                inferred=post.publish_inferred, watched=post.watched))
+                inferred=post.publish_inferred, watched=post.watched, kind=kind, group=fan))
     out.entries.sort(key=lambda e: (e.day is None, -(e.day.toordinal() if e.day else 0),
                                     e.brand, e.persona))
     return out
@@ -147,13 +190,37 @@ def group(entries: list) -> list:
                              last_day=max(days) if days else None,
                              first_day=min(days) if days else None,
                              brands=[(brand, len(ds)) for brand, ds in order],
-                             undated=len(mine) - len(days)))
+                             undated=len(mine) - len(days), kind=mine[0].kind, group=mine[0].group))
     people.sort(key=_last_key)
     return people
 
 
 def _last_key(p: Person) -> tuple:
     return (p.last_day is None, p.last_day.toordinal() if p.last_day else 0, p.persona)
+
+
+@dataclass
+class Kinds:
+    """每一类几个人、每个粉丝团几个人（筛选框上写着；按所有明细里的人数，不跟着筛选变）。"""
+
+    people: dict                # 类型 → 人数
+    groups: list                # [(粉丝团前缀, 人数)]，人多的在前
+    off_list: list              # [(前缀, 人数)]：不在 FAN_GROUPS 上的粉丝团前缀
+
+
+def kinds_of(collected: "Collected") -> Kinds:
+    seen: dict[str, tuple] = {}
+    for entry in collected.entries:
+        seen.setdefault(entry.persona, (entry.kind, entry.group))
+    people = {kind: 0 for kind in KINDS}
+    groups: dict[str, int] = {}
+    for kind, fan in seen.values():
+        people[kind] = people.get(kind, 0) + 1
+        if kind == KIND_FAN:
+            groups[fan] = groups.get(fan, 0) + 1
+    ranked = sorted(groups.items(), key=lambda kv: (-kv[1], kv[0]))
+    return Kinds(people=people, groups=ranked,
+                 off_list=[(g, n) for g, n in ranked if g not in FAN_GROUPS])
 
 
 # ---------- 筛选 ----------
@@ -170,6 +237,8 @@ class Query:
     text: str = ""              # 素人编号里有
     who: str = ""               # 就是这个素人（按人那一页点进发帖明细用，整格相同才算）
     sort: str = SORT_LAST
+    kind: str = ""              # 纯素人 / 粉丝团 / 认不出，空 = 全部
+    groups: tuple = ()          # 只看这几个粉丝团（勾了就是粉丝团）
 
 
 def parse_query(params: dict) -> tuple[Query, list[str]]:
@@ -208,15 +277,31 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
                 value = None
         numbers[key] = value
     sort = one("sort") if one("sort") in PEOPLE_SORTS else SORT_LAST
+    kind = one("kind")
+    if kind and kind not in KINDS:
+        problems.append(f"类型「{kind[:20]}」看不懂，按全部看")
+        kind = ""
+    groups = []
+    for value in params.get("g") or []:
+        value = persona_key(value or "")[:MAX_TEXT]
+        if value and value not in groups:
+            groups.append(value)
+    if groups and kind != KIND_FAN:
+        if kind:
+            problems.append(f"勾了粉丝团，类型按「{KINDS[KIND_FAN]}」看")
+        kind = KIND_FAN
     return Query(view=view, tables=tuple(tables[:200]), start=days["from"], end=days["to"],
                  before=days["before"], idle=numbers["idle"], min_brands=numbers["min_brands"],
                  text=one("q")[:MAX_TEXT], who=persona_key(one("who"))[:MAX_TEXT],
-                 sort=sort), problems
+                 sort=sort, kind=kind, groups=tuple(groups[:200])), problems
 
 
 def query_params(query: Query) -> list[tuple[str, str]]:
     out = [("view", query.view)]
     out += [("t", t) for t in query.tables]
+    if query.kind:
+        out.append(("kind", query.kind))
+    out += [("g", g) for g in query.groups]
     for key, value in (("from", query.start), ("to", query.end), ("before", query.before),
                        ("q", query.text), ("who", query.who)):
         if value:
@@ -237,11 +322,19 @@ class Found:
     collected: Collected
     undated_people: int = 0     # 按日期筛人时，一篇有日期的都没有、没算进来的人
     undated_entries: int = 0    # 按日期筛明细时，没有发帖日期、没算进来的帖子
+    kinds: Optional[Kinds] = None   # 每一类几个人（不跟着筛选变）
+
+
+def _kind_ok(query: Query, kind: str, group: str) -> bool:
+    if query.kind and kind != query.kind:
+        return False
+    return not query.groups or group in query.groups
 
 
 def search(overview: summary.Overview, settings: Settings, query: Query, *,
            now_ms: int) -> Found:
     collected = collect(overview, settings)
+    kinds = kinds_of(collected)
     wanted = set(query.tables)
     text = persona_key(query.text).lower()
     if query.view == VIEW_POSTS:
@@ -254,6 +347,8 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
                 continue
             if query.who and entry.persona != query.who:
                 continue
+            if not _kind_ok(query, entry.kind, entry.group):
+                continue
             if start or end:
                 if entry.day is None:
                     undated += 1
@@ -262,7 +357,7 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
                     continue
             out.append(entry)
         return Found(view=VIEW_POSTS, entries=out, people=[], collected=collected,
-                     undated_entries=undated)
+                     undated_entries=undated, kinds=kinds)
     today = board.today(now_ms)
     before = board.parse_day(query.before)
     if query.idle:
@@ -275,6 +370,8 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
         if text and text not in person.persona.lower():
             continue
         if query.who and person.persona != query.who:
+            continue
+        if not _kind_ok(query, person.kind, person.group):
             continue
         if query.min_brands and len(person.brands) < query.min_brands:
             continue
@@ -290,7 +387,7 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
     elif query.sort == SORT_BRANDS:
         people.sort(key=lambda p: (-len(p.brands), _last_key(p)))
     return Found(view=VIEW_PEOPLE, entries=[], people=people, collected=collected,
-                 undated_people=undated)
+                 undated_people=undated, kinds=kinds)
 
 
 def cutoff(query: Query, now_ms: int) -> Optional[date]:
@@ -302,10 +399,11 @@ def cutoff(query: Query, now_ms: int) -> Optional[date]:
 
 # ---------- 导出 ----------
 
+# 「类型」「粉丝团」两列加在最后（2026-12-08），前面几列的位置不变。
 POSTS_HEAD = ("编号", "品牌", "素人编号", "发帖日期", "平台", "帖子链接", "发帖日期来源", "是否巡查",
-              "表里这一行")
+              "表里这一行", "类型", "粉丝团")
 PEOPLE_HEAD = ("素人编号", "最近发帖日期", "多少天没发", "发帖次数", "发过几个品牌", "品牌（篇数）",
-               "最早发帖日期", "没有发帖日期的帖子")
+               "最早发帖日期", "没有发帖日期的帖子", "类型", "粉丝团")
 
 
 def brands_text(person: Person) -> str:
@@ -316,14 +414,15 @@ def entry_cells(entry: Entry) -> list:
     return [entry.code, entry.brand, entry.persona, slash(entry.day),
             board.PLATFORMS.get(entry.platform, entry.platform), entry.post_url,
             ("" if entry.day is None else "按链接推（最早可能）" if entry.inferred else "表里"),
-            "是" if entry.watched else "否", entry.record_url]
+            "是" if entry.watched else "否", entry.record_url, KINDS.get(entry.kind, ""), entry.group]
 
 
 def person_cells(person: Person, today: date) -> list:
     idle = person.idle_days(today)
     return [person.persona, slash(person.last_day), "" if idle is None else str(idle),
             str(person.posts), str(len(person.brands)), brands_text(person),
-            slash(person.first_day), str(person.undated) if person.undated else ""]
+            slash(person.first_day), str(person.undated) if person.undated else "",
+            KINDS.get(person.kind, ""), person.group]
 
 
 def found_tsv(found: Found, now_ms: int) -> str:
@@ -351,13 +450,17 @@ def found_json(found: Found, now_ms: int) -> dict[str, Any]:
         "entries": [{"code": e.code, "brand": e.brand, "persona": e.persona,
                      "day": e.day.isoformat() if e.day else None, "table_id": e.table_id,
                      "platform": e.platform, "post_url": e.post_url, "record_url": e.record_url,
-                     "inferred": e.inferred, "watched": e.watched} for e in found.entries],
+                     "inferred": e.inferred, "watched": e.watched, "kind": e.kind,
+                     "group": e.group} for e in found.entries],
         "people": [{"persona": p.persona, "posts": p.posts,
                     "last_day": p.last_day.isoformat() if p.last_day else None,
                     "first_day": p.first_day.isoformat() if p.first_day else None,
                     "idle_days": p.idle_days(today),
                     "brands": [{"brand": b, "posts": n} for b, n in p.brands],
-                    "undated": p.undated} for p in found.people],
+                    "undated": p.undated, "kind": p.kind, "group": p.group} for p in found.people],
         "blank_persona": found.collected.blank_persona, "failed": found.collected.failed,
         "no_column": found.collected.no_column, "undated_people": found.undated_people,
-        "undated_entries": found.undated_entries}
+        "undated_entries": found.undated_entries,
+        "kinds": ({"people": found.kinds.people,
+                   "groups": [{"group": g, "people": n} for g, n in found.kinds.groups]}
+                  if found.kinds else None)}

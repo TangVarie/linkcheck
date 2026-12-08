@@ -708,7 +708,9 @@ class TestPageText(unittest.TestCase):
         html = self._page()
         self.assertIn("内部，勿外发 · 面板 13:59 读的飞书 · 每个数旁边写的是那一行几点查的 · "
                       "评论数里有我们自己铺的评论", html)
-        self.assertIn("<a href='/'>回监控面板</a>", html)
+        # 两个面板不互相跳（owner 12-08）：策略顶栏没有回监控面板的链接，流量看板、数据大库照旧。
+        self.assertNotIn("<a href='/'>", html)
+        self.assertIn("<a href='/board'>流量看板</a><a href='/data'>数据大库</a>", html)
 
     def test_never_says_realtime(self):
         self.assertNotIn("实时", visible_text(self._page()))
@@ -865,14 +867,15 @@ class TestRefreshAdvice(unittest.TestCase):
                       "或在那个项目最下面「还有 N 行老帖也有异常」里；有人点过「已处理」的、"
                       "超过条数上限的不在）。「无置顶」的行一般不在那张清单里，没有勾选框，"
                       "只能在飞书表里勾。", text)
-        self.assertIn("<a href='/#s-todo'>监控面板</a>「要人管的行」", html)
+        # 只写在哪儿做，不带链接：两个面板不互相跳（owner 12-08）。
+        self.assertNotIn("href='/#s-todo'", html)
         self.assertNotIn("不算要人管的事", text)
         # 「老帖继续查」：在哪里点、每次都花钱、花到什么时候。
         self.assertIn("过了归档线的不会自己更新。只想看一次，就照上面在飞书里勾「排队刷新」；"
                       "想让机器接着查，去监控面板「老帖继续查」那一栏把链接贴进去（全部项目加起来最多 "
                       "20 篇，每 3 天查一次，每次每篇约 ¥0.07 起，一直花到有人在那一栏点「停止」）。",
                       text)
-        self.assertIn("<a href='/#s-keep'>监控面板</a>「老帖继续查」", html)
+        self.assertNotIn("href='/#s-keep'", html)
 
     def test_main_panel_labels_named_on_this_page_exist(self):
         """小字里点名的监控面板上的字（按钮、标记、折叠区、两个锚点）真的在主页上。"""
@@ -1394,11 +1397,13 @@ class TestRoutes(unittest.TestCase):
         self.assertIn(f"{panel.COOKIE_NAME}=;", headers.get("Set-Cookie") or "")
         self.assertIn("Max-Age=0", headers.get("Set-Cookie") or "")
 
-    def test_main_page_links_to_strategy(self):
+    def test_main_page_does_not_link_to_strategy(self):
+        """监控和策略分开（owner 12-08）：监控主页侧栏不挂策略面板，策略自己存书签、同一个口令进。"""
         _status, _location, auth = self._login()
         status, body, _ = self._call("/", headers=auth)
         self.assertEqual(status, 200)
-        self.assertIn("<a href='/strategy'>", body)
+        self.assertNotIn("href='/strategy'", body)
+        self.assertIn("<a href='/board'>", body)
 
     def test_no_feishu_write_and_no_extra_read(self):
         """看页面、拉 JSON：飞书客户端上只有开头那一趟 fields_meta + search，别的一个不调；

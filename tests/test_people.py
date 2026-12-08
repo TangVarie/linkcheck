@@ -7,6 +7,7 @@
 * 编号 = 素人编号 + 品牌 + 空格 + 发帖日期 YYMMDD（北京日期），和运营那张素人总表一个拼法；
 * 素人编号空着的不进明细，页面上说几篇；全角、多余空格不当成另一个人；
 * 按人合：「至少 N 天没发」「最近一次发帖早于某天」都按所有品牌里最近那一篇算；
+* 纯素人 / 粉丝团：编号纯数字是纯素人，带前缀（YR12、小鱼干3）是粉丝团，两样都能筛，认不出的单列；
 * 导出 CSV、复制四列都防公式；路由都要登录；不另读、不写业务表。
 """
 
@@ -204,6 +205,79 @@ class TestPostFilters(unittest.TestCase):
         self.assertEqual((again, problems), (query, []))
 
 
+# ---------------------------------------------------------------- 纯素人 / 粉丝团
+
+def mixed():
+    """纯素人 757、0812；粉丝团 YR12、yr 7（也算 YR）、小鱼干3、卷卷12、XY5（名单外）；认不出的「王小明」。"""
+    a = project([row("a1", 1, persona="757", publish=bj(12, 1)),
+                 row("a2", 2, persona="YR12", publish=bj(11, 1)),
+                 row("a3", 3, persona="小鱼干3", publish=bj(12, 6)),
+                 row("a4", 4, persona="王小明", publish=bj(12, 2))],
+                label="品牌A", table_id="tblA")
+    b = project([row("b1", 11, persona="757", publish=bj(11, 20)),
+                 row("b2", 12, persona="0812", publish=bj(10, 1)),
+                 row("b3", 13, persona="yr 7", publish=bj(12, 7)),
+                 row("b4", 14, persona="卷卷12", publish=bj(11, 2)),
+                 row("b5", 15, persona="XY5", publish=bj(12, 3))],
+                label="品牌B", table_id="tblB")
+    return overview(a, b)
+
+
+class TestKinds(unittest.TestCase):
+    def test_kind_of(self):
+        cases = {
+            "757": ("plain", ""), "0812": ("plain", ""), "７５７": ("plain", ""),
+            "YR12": ("fan", "YR"), "yr12": ("fan", "YR"), "YR-12": ("fan", "YR"),
+            "YR 12": ("fan", "YR"), "小鱼干3": ("fan", "小鱼干"), "卷卷12": ("fan", "卷卷"),
+            "卷丝3": ("fan", "卷丝"), "祁煜1": ("fan", "祁煜"), "IK007": ("fan", "IK"),
+            "桃妹": ("fan", "桃妹"),                 # 名单上的前缀单写也算
+            "XY5": ("fan", "XY"), "YRA12": ("fan", "YRA"),   # 名单外的前缀也是粉丝团
+            "王小明": ("other", ""), "757a": ("other", ""), "12YR": ("other", ""),
+            "PAUL": ("other", ""), "": ("other", ""),
+        }
+        for persona, want in cases.items():
+            self.assertEqual(people.kind_of(persona), want, persona)
+        self.assertEqual(len(people.FAN_GROUPS), 16)
+
+    def test_counts_are_people_not_posts(self):
+        _q, _p, found = search(mixed())
+        self.assertEqual(found.kinds.people, {"plain": 2, "fan": 5, "other": 1})
+        self.assertEqual(dict(found.kinds.groups),
+                         {"YR": 2, "小鱼干": 1, "卷卷": 1, "XY": 1})
+        self.assertEqual(found.kinds.off_list, [("XY", 1)])
+
+    def test_filter_posts_and_people_by_kind(self):
+        _q, _p, found = search(mixed(), kind="plain")
+        self.assertEqual(sorted({e.persona for e in found.entries}), ["0812", "757"])
+        self.assertEqual(len(found.entries), 3)
+        _q, _p, found = search(mixed(), view="people", kind="fan")
+        self.assertEqual(sorted(p.persona for p in found.people),
+                         ["XY5", "YR12", "yr 7", "卷卷12", "小鱼干3"])
+        _q, _p, found = search(mixed(), view="people", kind="other")
+        self.assertEqual([p.persona for p in found.people], ["王小明"])
+        # 和别的条件一起用：纯素人里 7 天以上没发的（757 最近 12-01，0812 最近 10-01）
+        _q, _p, found = search(mixed(), view="people", kind="plain", idle="7")
+        self.assertEqual([p.persona for p in found.people], ["0812", "757"])
+
+    def test_groups_imply_fan(self):
+        query, problems, found = search(mixed(), view="people", g=["YR", "卷卷"])
+        self.assertEqual((query.kind, problems), ("fan", []))
+        self.assertEqual(sorted(p.persona for p in found.people), ["YR12", "yr 7", "卷卷12"])
+        query, problems, found = search(mixed(), view="people", kind="plain", g="YR")
+        self.assertEqual(query.kind, "fan")
+        self.assertIn("按「粉丝团」看", problems[0])
+        query, problems, _f = search(mixed(), kind="nope")
+        self.assertEqual(query.kind, "")
+        self.assertIn("看不懂", problems[0])
+
+    def test_kind_round_trips(self):
+        query, _p, _f = search(view="people", kind="fan", g=["YR", "小鱼干"], idle="15")
+        params = {}
+        for key, value in people.query_params(query):
+            params.setdefault(key, []).append(value)
+        self.assertEqual(people.parse_query(params), (query, []))
+
+
 # ---------------------------------------------------------------- 导出
 
 class TestExports(unittest.TestCase):
@@ -217,7 +291,21 @@ class TestExports(unittest.TestCase):
         _q, _p, found = search(view="people")
         lines = people.found_csv(found, NOW_MS).splitlines()
         self.assertEqual(lines[0], "﻿" + ",".join(people.PEOPLE_HEAD))
-        self.assertEqual(lines[2], "S-1001,2026/12/01,7,4,2,品牌A(3)、品牌B(1),2026/11/18,")
+        self.assertEqual(lines[2], "S-1001,2026/12/01,7,4,2,品牌A(3)、品牌B(1),2026/11/18,,粉丝团,S")
+
+    def test_kind_columns_go_last_and_the_copy_does_not_change(self):
+        self.assertEqual(people.POSTS_HEAD[-2:], ("类型", "粉丝团"))
+        self.assertEqual(people.PEOPLE_HEAD[-2:], ("类型", "粉丝团"))
+        _q, _p, found = search(mixed(), kind="plain")
+        lines = people.found_csv(found, NOW_MS).splitlines()[1:]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(line.endswith(",纯素人,") for line in lines), lines)
+        for line in people.found_tsv(found, NOW_MS).splitlines():
+            self.assertEqual(len(line.split("\t")), 4)
+        payload = people.found_json(search(mixed(), view="people")[2], NOW_MS)
+        self.assertEqual({p["persona"]: (p["kind"], p["group"]) for p in payload["people"]}["yr 7"],
+                         ("fan", "YR"))
+        self.assertEqual(payload["kinds"]["people"], {"plain": 2, "fan": 5, "other": 1})
 
     def test_formulas_are_defused_in_csv_and_copy(self):
         p = project([row("r1", 1, persona="=1+1"), row("r2", 2, persona="@x")], label="-品牌")
@@ -280,10 +368,30 @@ class TestPage(unittest.TestCase):
         self.assertIn("href='/people.csv?view=people&amp;idle=7'", html)
         self.assertIn("品牌A（3）、品牌B（1）", text)
 
+    def test_kind_filter_on_both_views(self):
+        for view in ("posts", "people"):
+            html = self.page(mixed(), view=view, kind="fan", g="YR")
+            self.assertIn("<option value='fan' selected>粉丝团（5 人）</option>", html)
+            self.assertIn("<option value='plain'>纯素人（2 人）</option>", html)
+            self.assertIn("<option value='other'>认不出（1 人）</option>", html)
+            self.assertIn("name=g value='YR' checked>YR（2 人）</label>", html)
+            self.assertIn("name=g value='小鱼干'>小鱼干（1 人）</label>", html)
+            self.assertIn("<th>类型</th>", html)
+            text = visible_text(html)
+            self.assertIn("粉丝团 YR", text)
+            self.assertNotIn("小鱼干3", text.split("名单上")[-1])
+            self.assertIn("不在运营给的名单上（也算粉丝团）：XY（1 人）", text)
+            self.assertIn(f"href='/people.csv?view={view}&amp;kind=fan&amp;g=YR'", html)
+        # 没有认不出的人就不摆那一项
+        self.assertNotIn("value='other'", self.page(view="people"))
+        # 按人那一页点进某个人的明细：类型、粉丝团不带过去
+        html = self.page(mixed(), view="people", kind="plain")
+        self.assertIn("href='/people?view=posts&amp;who=757'", html)
+
     def test_tables_scroll_in_their_own_box_and_units_are_spaced(self):
         import re
         for view in ("posts", "people"):
-            html = self.page(view=view)
+            html = self.page(mixed(), view=view)
             for m in re.finditer(r"<table", html):
                 self.assertIn("tablewrap", html[max(0, m.start() - 120):m.start()])
             text = re.sub(r"<[^>]+>", "", html)
@@ -406,6 +514,10 @@ class TestRoutes(unittest.TestCase):
         body = self._call("/people.csv?view=people&idle=15", headers=auth)[1]
         self.assertIn("S-1003,", body)
         self.assertNotIn("S-1002", body)
+        # 测试数据里的编号都是 S-xxxx：全是粉丝团「S」（名单外），筛纯素人就是空的
+        plain = json.loads(self._call("/api/people?view=people&kind=plain", headers=auth)[1])
+        fan = json.loads(self._call("/api/people?view=people&kind=fan&g=S", headers=auth)[1])
+        self.assertEqual((len(plain["people"]), len(fan["people"])), (0, 3))
 
     def test_links_from_the_other_pages(self):
         _s, _l, auth = self._login()

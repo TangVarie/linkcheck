@@ -7,9 +7,12 @@
 * 疑似受限 / 已失效 / 刷新失败一篇只算一次，带「风控中」的不算进去（另说一句几篇）；
 * 爆贴、大爆只认精确的选项名，一篇只算一档；
 * 没勾巡查的行也算，标成状态停在最后一次检查；同一篇有在管的行就只看在管的；
-* 执行期按发布时间、北京时间日期含头含尾；算不出发布时间的设了执行期就不算，单说几篇；
-* 看板上一格的数字点过去，数据大库筛出来的正好是那几篇；
-* 执行期存「面板设置」，别人刚改过就拦下；路由都要登录，写要 CSRF 头；不写业务表、不多读。
+* 看板就是一个筛选（2026-12-08 运营定）：时间范围按发布时间，默认最近 30 天（含今天），可以选最近
+  几天、不限（days=all）、或者从哪天到哪天（北京时间日期含头含尾，填了日期就不看最近几天）；
+  限了时间又算不出发布时间的不算，单说几篇；
+* 一列一个项目；没勾项目时这段时间一篇都没有的不摆，页面下面点名；勾了的照摆；
+* 看板上一格的数字点过去，数据大库筛出来的正好是那几篇（时间、项目、分类同一套查询串）；
+* 什么都不存（以前存执行期的「面板设置」那一格和 POST 都撤了）；路由都要登录；不写业务表、不多读。
 """
 
 import json
@@ -21,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from xhsearch import board, feishu, panel, panel_view, summary
+from xhsearch import board, panel, panel_view, summary
 from xhsearch.config import Settings
 
 from tests.test_design import _raw_newline_in_js_string
@@ -66,9 +69,17 @@ def overview(*projects):
     return summary.Overview(projects=list(projects), generated_at=NOW)
 
 
-def build(*projects, columns=None, settings=None):
-    raw = {"at": 1, "columns": columns} if columns is not None else {}
-    return board.build(overview(*projects), settings or Settings(), raw, now_ms=NOW_MS)
+def build(*projects, query=None, settings=None):
+    """query 不给 = 看板默认（最近 30 天、所有这段时间有帖子的项目）。"""
+    return board.build(overview(*projects), settings or Settings(), query, now_ms=NOW_MS)
+
+
+ALL_TIME = board.BoardQuery(days=None)      # 不限时间
+
+
+def page(result, *, error="", problems=(), fetched_at=1.0, **kw):
+    return panel_view.board_page(query=result.query, problems=list(problems), board=result,
+                                 error=error, fetched_at=fetched_at, **kw)
 
 
 def counts(col):
@@ -115,9 +126,8 @@ class TestPosts(unittest.TestCase):
         self.assertEqual(col.cells[board.CAT_DEAD].count, 1)
         self.assertEqual(col.cells[board.CAT_RISK].count, 1)
         self.assertEqual(col.dead_but_risk, 1)
-        html = panel_view.board_page(board=build(project([row("r1", 1, status="疑似受限",
-                                                                  tags=["风控中"])])),
-                                     error="", fetched_at=NOW_MS / 1000)
+        html = page(build(project([row("r1", 1, status="疑似受限", tags=["风控中"])])),
+                    fetched_at=NOW_MS / 1000)
         self.assertIn("另有 1 篇也是疑似受限 / 已失效 / 刷新失败", visible_text(html))
 
     def test_hot_and_super_are_exact_names_and_one_tier_per_post(self):
@@ -181,69 +191,131 @@ class TestUnwatched(unittest.TestCase):
         self.assertEqual((col.cells[board.CAT_ALL].count, col.cells[board.CAT_DEAD].frozen), (2, 1))
 
 
-# ---------------------------------------------------------------- 执行期
+# ---------------------------------------------------------------- 时间范围、项目
 
-class TestPeriods(unittest.TestCase):
-    def test_days_are_beijing_and_inclusive_at_both_ends(self):
+class TestTimeRange(unittest.TestCase):
+    def test_default_is_the_last_30_days_including_today(self):
+        # 今天 12-08：最近 30 天 = 11-09 0 点到 12-08 23:59（北京时间）
+        p = project([row("a", 1, publish=bj(11, 9, 0, 0)),      # 第一天 0 点：算
+                     row("b", 2, publish=bj(11, 8, 23, 59)),    # 前一天：不算
+                     row("c", 3, publish=bj(12, 8, 23, 59))])   # 今天最后一分钟：算
+        self.assertEqual(sorted(x.record_id for x in build(p).columns[0].posts), ["a", "c"])
+        query, problems = board.parse_board_query({})
+        self.assertEqual((query, problems), (board.BoardQuery(), []))
+        self.assertEqual((query.days, query.limited), (board.DEFAULT_DAYS, True))
+        self.assertEqual(board.DEFAULT_DAYS, 30)
+        self.assertEqual(query.range_text(NOW_MS), "最近 30 天（11.9-12.8）")
+        self.assertEqual(board.parse_board_query({"days": ["7"]})[0].range_text(NOW_MS),
+                         "最近 7 天（12.2-12.8）")
+
+    def test_days_all_is_every_post(self):
+        query, problems = board.parse_board_query({"days": ["all"]})
+        self.assertEqual((query, problems), (ALL_TIME, []))
+        self.assertFalse(query.limited)
+        p = project([row("a", 1, publish=bj(1, 1, year=2025)), row("b", 2)])
+        self.assertEqual(len(build(p, query=query).columns[0].posts), 2)
+        self.assertEqual(len(build(p).columns[0].posts), 1)
+        self.assertEqual(query.range_text(NOW_MS), "不限时间")
+        self.assertEqual(board.board_params(query), [("days", "all")])
+
+    def test_dates_are_beijing_and_inclusive_and_win_over_days(self):
         p = project([row("a", 1, publish=bj(11, 13, 0, 0)),     # 开始那天 0 点：算
                      row("b", 2, publish=bj(11, 12, 23, 59)),   # 前一天：不算
                      row("c", 3, publish=bj(12, 8, 23, 59)),    # 结束那天最后一分钟：算
                      row("d", 4, publish=bj(12, 9, 0, 0))])     # 结束后一天 0 点：不算
-        col = build(p, columns=[{"table_id": "tblA", "name": "期", "from": "2026-11-13",
-                                 "to": "2026-12-08", "group": "current"}]).columns[0]
-        self.assertEqual(sorted(x.record_id for x in col.posts), ["a", "c"])
+        query, problems = board.parse_board_query(
+            {"days": ["7"], "from": ["2026-11-13"], "to": ["2026-12-08"]})
+        self.assertEqual((query.days, query.start, query.end, problems),
+                         (None, "2026-11-13", "2026-12-08", []))
+        self.assertEqual(sorted(x.record_id for x in build(p, query=query).columns[0].posts),
+                         ["a", "c"])
+        self.assertEqual(query.range_text(NOW_MS), "11.13-12.8")
 
-    def test_open_ended_periods(self):
+    def test_open_ended_dates(self):
         p = project([row("a", 1, publish=bj(11, 1)), row("b", 2, publish=bj(12, 1))])
-        cols = build(p, columns=[
-            {"table_id": "tblA", "name": "前", "from": "", "to": "2026-11-15", "group": "ended"},
-            {"table_id": "tblA", "name": "后", "from": "2026-11-13", "to": "", "group": "current"},
-        ]).columns
-        self.assertEqual([[x.record_id for x in c.posts] for c in cols], [["a"], ["b"]])
+        before = board.BoardQuery(days=None, end="2026-11-15")
+        after = board.BoardQuery(days=None, start="2026-11-13")
+        self.assertEqual([x.record_id for x in build(p, query=before).columns[0].posts], ["a"])
+        self.assertEqual([x.record_id for x in build(p, query=after).columns[0].posts], ["b"])
+        self.assertEqual(before.range_text(NOW_MS), "11.15 以前")
+        self.assertEqual(after.range_text(NOW_MS), "11.13 以后")
+        self.assertEqual(board.BoardQuery(days=None, start="2025-12-01", end="2026-01-31")
+                         .range_text(NOW_MS), "2025.12.1-1.31")
+
+    def test_bad_input_is_said_and_falls_back_to_30_days(self):
+        query, problems = board.parse_board_query({"days": ["abc"]})
+        self.assertEqual(query, board.BoardQuery())
+        self.assertIn("最近 30 天", problems[0])
+        query, problems = board.parse_board_query({"from": ["12/01"]})
+        self.assertEqual((query.start, query.days), ("", 30))
+        self.assertIn("YYYY-MM-DD", problems[0])
+        query, problems = board.parse_board_query({"from": ["2026-12-05"], "to": ["2026-12-03"]})
+        self.assertEqual((query.start, query.end), ("2026-12-03", "2026-12-05"))
+        self.assertIn("对调", problems[0])
+
+    def test_query_string_round_trips(self):
+        for params in ({}, {"days": ["7"]}, {"days": ["all"]}, {"from": ["2026-11-13"]},
+                       {"t": ["tblA", "tblB"], "from": ["2026-11-13"], "to": ["2026-12-08"]}):
+            query, _ = board.parse_board_query(params)
+            again, problems = board.parse_board_query(parse_qs(urlparse(
+                "/board?" + urlencode(board.board_params(query))).query))
+            self.assertEqual((again, problems), (query, []), params)
 
     def test_inferred_publish_time_is_used_and_unknown_is_left_out_and_said(self):
-        p = project([row("a", 1, publish=bj(12, 1), inferred=True),
-                     row("b", 2, publish=None)])
+        p = project([row("a", 1, publish=bj(12, 1), inferred=True), row("b", 2)])
         p.report_rows[1].publish_ms = None
-        limited = build(p, columns=[{"table_id": "tblA", "name": "期", "from": "2026-11-13",
-                                     "to": "", "group": "current"}]).columns[0]
+        limited = build(p).columns[0]
         self.assertEqual([x.record_id for x in limited.posts], ["a"])
         self.assertEqual(limited.no_time, 1)
-        html = visible_text(panel_view.board_page(board=build(p, columns=[
-            {"table_id": "tblA", "name": "期", "from": "2026-11-13", "to": "", "group": "current"}]),
-            error="", fetched_at=1.0))
-        self.assertIn("1 篇算不出发布时间", html)
-        unlimited = build(p).columns[0]
+        self.assertIn("1 篇算不出发布时间", visible_text(page(build(p))))
+        unlimited = build(p, query=ALL_TIME).columns[0]
         self.assertEqual((len(unlimited.posts), unlimited.no_time), (2, 0))
 
-    def test_two_periods_of_one_table_and_groups_left_to_right(self):
-        a = project([row("a1", 1, publish=bj(11, 5)), row("a2", 2, publish=bj(11, 25))])
-        b = project([row("b1", 1)], label="项目B", table_id="tblB")
-        result = build(a, b, columns=[
-            {"table_id": "tblA", "name": "A 第2期", "from": "2026-11-21", "to": "", "group": "current"},
-            {"table_id": "tblA", "name": "A 第1期", "from": "2026-11-01", "to": "2026-11-20",
-             "group": "ended"},
-        ])
-        self.assertEqual([c.column.name for c in result.columns], ["A 第1期", "A 第2期", "项目B"])
-        self.assertEqual([c.column.group for c in result.columns], ["ended", "current", "current"])
-        self.assertFalse(result.columns[2].column.stored)    # 设置里没有的表按默认补上
+    def test_a_project_with_only_undated_posts_still_shows(self):
+        p = project([row("b", 2)])
+        p.report_rows[0].publish_ms = None
+        result = build(p)
+        self.assertEqual(([c.label for c in result.columns], result.empty), (["项目A"], []))
+        self.assertEqual((result.columns[0].cells[board.CAT_ALL].count, result.columns[0].no_time),
+                         (0, 1))
 
-    def test_hidden_and_missing_tables(self):
-        result = build(project([row("r1", 1)]), columns=[
-            {"table_id": "tblA", "name": "A", "from": "", "to": "", "group": "hidden"},
-            {"table_id": "tblGone", "name": "停用的", "from": "", "to": "", "group": "ended"},
-        ])
-        self.assertEqual(result.columns, [])
-        self.assertEqual([c.name for c in result.hidden], ["A"])
-        self.assertEqual([c.name for c in result.missing], ["停用的"])
-        self.assertEqual(len(result.editable), 2)
 
-    def test_period_text(self):
-        col = board.Column("tblA", start="2026-11-13", end="2026-12-08")
-        self.assertEqual(col.period_text(2026), "11.13-12.8")
-        self.assertEqual(board.Column("tblA", start="2026-11-13").period_text(2026), "11.13-")
-        self.assertEqual(board.Column("tblA", end="2025-12-08").period_text(2026), "-2025.12.8")
-        self.assertEqual(board.Column("tblA").period_text(2026), "")
+class TestProjects(unittest.TestCase):
+    def test_one_column_per_project_in_panel_order(self):
+        result = build(project([row("a1", 1)]),
+                       project([row("b1", 1)], label="项目B", table_id="tblB"))
+        self.assertEqual([c.label for c in result.columns], ["项目A", "项目B"])
+        self.assertEqual(result.tables, [("tblA", "项目A"), ("tblB", "项目B")])
+
+    def test_projects_with_nothing_in_the_window_are_left_out_and_named(self):
+        a = project([row("a1", 1)])
+        old = project([row("b1", 1, publish=bj(9, 1))], label="项目B", table_id="tblB")
+        none = project([], label="项目C", table_id="tblC")
+        failed = project([], label="项目D", table_id="tblD", error="读记录失败：x")
+        failed.report_rows = None
+        result = build(a, old, none, failed)
+        self.assertEqual([c.label for c in result.columns], ["项目A", "项目D"])   # 读表失败的照摆
+        self.assertEqual(result.empty, ["项目B", "项目C"])
+        self.assertIn("这段时间一篇都没有、没摆出来的项目：项目B、项目C", visible_text(page(result)))
+        # 放宽到不限，项目B 就上来了
+        self.assertEqual([c.label for c in build(a, old, none, query=ALL_TIME).columns],
+                         ["项目A", "项目B"])
+
+    def test_picked_projects_show_even_when_empty(self):
+        a = project([row("a1", 1)])
+        old = project([row("b1", 1, publish=bj(9, 1))], label="项目B", table_id="tblB")
+        result = build(a, old, query=board.BoardQuery(tables=("tblB", "tblGone")))
+        self.assertEqual([c.label for c in result.columns], ["项目B"])
+        self.assertEqual(result.columns[0].cells[board.CAT_ALL].count, 0)
+        self.assertEqual((result.empty, result.unknown_tables), ([], 1))
+        self.assertIn("面板上没有了", visible_text(page(result)))
+
+    def test_nothing_at_all(self):
+        result = build(project([row("a1", 1, publish=bj(9, 1))]))
+        self.assertEqual((result.columns, result.empty), ([], ["项目A"]))
+        html = page(result)
+        self.assertIn("这段时间一篇帖子都没有", html)
+        self.assertNotIn("data-copy=bdTsv", html)
 
 
 class TestUnknownColumns(unittest.TestCase):
@@ -254,72 +326,15 @@ class TestUnknownColumns(unittest.TestCase):
         self.assertEqual(got[board.CAT_ALL], 1)
         for cat in (board.CAT_DEAD, board.CAT_RISK, board.CAT_HOT, board.CAT_SUPER):
             self.assertIsNone(got[cat], cat)
-        html = panel_view.board_page(board=build(p), error="", fetched_at=1.0)
-        self.assertIn("待核实", html)
+        self.assertIn("待核实", page(build(p)))
 
     def test_a_failed_table_says_so(self):
         p = project([], error="读记录失败：x")
         p.report_rows = None
         result = build(p)
         self.assertEqual(result.columns[0].error, "读记录失败：x")
-        self.assertIn("读表失败", panel_view.board_page(board=result, error="", fetched_at=1.0))
+        self.assertIn("读表失败", page(result))
         self.assertIn("读表失败", board.board_tsv(result, Settings()))
-
-
-# ---------------------------------------------------------------- 执行期设置
-
-class TestStoredColumns(unittest.TestCase):
-    KNOWN = {"tblA": "项目A", "tblB": "项目B"}
-
-    def test_junk_in_the_cell_is_skipped(self):
-        raw = {"at": 5, "columns": [
-            "x", {"table_id": "bad id"}, {"table_id": "tblA", "from": "11-13", "group": "zzz"},
-            {"table_id": "tblB", "name": "B" * 99, "from": "2026-11-01", "to": "2026-11-30",
-             "group": "ended"}]}
-        cols = board.stored_columns(raw)
-        self.assertEqual([c.table_id for c in cols], ["tblA", "tblB"])
-        self.assertEqual((cols[0].start, cols[0].group), ("", "current"))
-        self.assertEqual(len(cols[1].name), board.MAX_NAME)
-        self.assertEqual(board.stored_at(raw), 5)
-        self.assertIsNone(board.stored_at({"at": True}))
-        self.assertEqual(board.stored_columns("nonsense"), [])
-
-    def test_clean_columns(self):
-        out = board.clean_columns([{"table_id": "tblA", "name": "  途鸽  ", "from": "2026-11-13",
-                                    "to": "", "group": "current"},
-                                   {"table_id": "tblB", "name": "", "group": "ended"}], self.KNOWN)
-        self.assertEqual(out, [
-            {"table_id": "tblA", "name": "途鸽", "from": "2026-11-13", "to": "", "group": "current"},
-            {"table_id": "tblB", "name": "项目B", "from": "", "to": "", "group": "ended"}])
-        bad = [
-            ([{"table_id": "tblX"}], "面板上没有"),
-            ([{"table_id": "tblA", "from": "2026/11/13"}], "YYYY-MM-DD"),
-            ([{"table_id": "tblA", "from": "2026-12-01", "to": "2026-11-01"}], "晚于"),
-            ([{"table_id": "tblA", "name": "x" * 41}], "超过"),
-            ([{"table_id": "tblA", "group": "nope"}], "分组"),
-            ("nope", "一串列"),
-            ([{"table_id": "tblA"}] * (board.MAX_COLUMNS + 1), "最多"),
-        ]
-        for entries, word in bad:
-            with self.assertRaises(ValueError) as caught:
-                board.clean_columns(entries, self.KNOWN)
-            self.assertIn(word, str(caught.exception))
-
-    def test_save_needs_the_base_it_read(self):
-        first = board.save_value({}, {"base": None, "columns": [{"table_id": "tblA"}]},
-                                 self.KNOWN, 100)
-        self.assertEqual(first["at"], 100)
-        with self.assertRaises(board.Conflict):
-            board.save_value(first, {"base": None, "columns": []}, self.KNOWN, 200)
-        with self.assertRaises(board.Conflict):
-            board.save_value(first, {"base": 99, "columns": []}, self.KNOWN, 200)
-        again = board.save_value(first, {"base": 100, "columns": []}, self.KNOWN, 100)
-        self.assertEqual(again, {"at": 101, "columns": []})   # 同一毫秒再存也往前走
-
-    def test_known_tables_keep_the_ones_that_went_away(self):
-        raw = {"columns": [{"table_id": "tblGone", "name": "停用的"}]}
-        known = board.known_tables(overview(project([], label="项目A")), raw)
-        self.assertEqual(known, {"tblGone": "停用的", "tblA": "项目A"})
 
 
 # ---------------------------------------------------------------- 数据大库
@@ -408,20 +423,24 @@ class TestSearch(unittest.TestCase):
         self.assertEqual((again, problems), (query, []))
 
     def test_a_board_number_links_to_exactly_its_posts(self):
-        """看板上每一格的数字点过去，数据大库筛出来的就是那几篇（同一套口径）。"""
+        """看板上每一格的数字点过去，数据大库筛出来的就是那几篇（同一套口径、同一段时间）。"""
         ov = two_projects()
-        result = board.build(ov, Settings(), {"at": 1, "columns": [
-            {"table_id": "tblA", "name": "A", "from": "2026-12-02", "to": "2026-12-08",
-             "group": "current"}]}, now_ms=NOW_MS)
-        for col in result.columns:
-            for cat, _label, _sub in board.board_rows(Settings()):
-                link = board.data_link(col.column, cat)
-                query, problems = board.parse_query(parse_qs(urlparse(link).query))
-                found = board.search(ov, Settings(), query, now_ms=NOW_MS)
-                want = sorted(p.record_id for p in col.posts if p.has(cat))
-                self.assertEqual(sorted(p.record_id for p in found.posts), want, (col.label, cat))
-                self.assertEqual(problems, [])
-                self.assertEqual(col.cells[cat].count, len(want))
+        for query in (board.BoardQuery(), board.BoardQuery(days=7), ALL_TIME,
+                      board.BoardQuery(days=None, start="2026-12-02", end="2026-12-05"),
+                      board.BoardQuery(days=None, start="2026-12-03"),
+                      board.BoardQuery(days=None, end="2026-11-30")):
+            result = board.build(ov, Settings(), query, now_ms=NOW_MS)
+            self.assertTrue(result.columns, query)
+            for col in result.columns:
+                for cat, _label, _sub in board.board_rows(Settings()):
+                    link = board.data_link(col.table_id, query, cat)
+                    got, problems = board.parse_query(parse_qs(urlparse(link).query))
+                    found = board.search(ov, Settings(), got, now_ms=NOW_MS)
+                    want = sorted(p.record_id for p in col.posts if p.has(cat))
+                    self.assertEqual(sorted(p.record_id for p in found.posts), want,
+                                     (query, col.label, cat))
+                    self.assertEqual(problems, [])
+                    self.assertEqual(col.cells[cat].count, len(want))
 
 
 # ---------------------------------------------------------------- 导出
@@ -440,33 +459,29 @@ class TestExports(unittest.TestCase):
         self.assertIn("2026-12-08 09:00", text)
 
     def test_board_csv_lists_each_category(self):
-        result = board.build(two_projects(), Settings(), {}, now_ms=NOW_MS)
+        result = board.build(two_projects(), Settings(), ALL_TIME, now_ms=NOW_MS)
         lines = board.board_csv(result, Settings()).splitlines()
-        self.assertTrue(lines[0].startswith("﻿看板列,分组,执行期,分类,项目"))
+        self.assertTrue(lines[0].startswith("\ufeff时间范围,分类,项目,素人编号"))
         dead = [line for line in lines if ",疑似受限 / 已失效 / 刷新失败," in line]
         self.assertEqual(len(dead), 2)
-        self.assertFalse(any(",执行期内帖子," in line for line in lines))
+        self.assertTrue(all(line.startswith("不限时间,") for line in lines[1:]))
+        self.assertFalse(any(",这段时间发的帖子," in line for line in lines))
 
     def test_tsv_for_pasting(self):
-        result = board.build(two_projects(), Settings(), {"at": 1, "columns": [
-            {"table_id": "tblA", "name": "A", "from": "2026-11-13", "to": "", "group": "ended"},
-            {"table_id": "tblB", "name": "B", "from": "", "to": "", "group": "current"}]},
-            now_ms=NOW_MS)
+        result = board.build(two_projects(), Settings(), board.BoardQuery(), now_ms=NOW_MS)
         lines = board.board_tsv(result, Settings()).split("\n")
-        self.assertEqual(lines[0].split("\t"), ["", "已结束项目", "当前执行期项目"])
-        self.assertEqual(lines[1].split("\t"), ["", "A(11.13-)", "B"])
-        self.assertEqual(lines[2].split("\t"), ["执行期内帖子", "4", "1"])
-        self.assertEqual(lines[4].split("\t")[0], "其中 已失效（帖子被删除 / 隐藏）")
+        # 左上角是时间范围；项目A 的 a3 是 11-01 发的，不在最近 30 天里
+        self.assertEqual(lines[0].split("\t"), ["最近 30 天（11.9-12.8）", "项目A", "项目B"])
+        self.assertEqual(lines[1].split("\t"), ["这段时间发的帖子", "4", "1"])
+        self.assertEqual(lines[3].split("\t")[0], "其中 已失效（帖子被删除 / 隐藏）")
         self.assertEqual([line.split("\t")[0] for line in lines[-2:]], ["爆贴预备", "建议投流"])
 
     def test_tsv_defuses_formulas_in_names(self):
-        """列名、项目名是人填的：「=1+1」「@x」复制出去前面加 '，粘进 Excel 不当公式算（和 CSV 一样）。"""
-        result = board.build(overview(project([row("r1", 1)], label="@项目")), Settings(),
-                             {"at": 1, "columns": [
-                                 {"table_id": "tblA", "name": "=1+1", "from": "", "to": "",
-                                  "group": "current"}]}, now_ms=NOW_MS)
+        """项目名是人填的：「=1+1」「@x」复制出去前面加 '，粘进 Excel 不当公式算（和 CSV 一样）。"""
+        result = build(project([row("r1", 1)], label="=1+1"),
+                       project([row("r2", 1)], label="@项目", table_id="tblB"))
         lines = board.board_tsv(result, Settings()).split("\n")
-        self.assertEqual(lines[1].split("\t"), ["", "'=1+1"])
+        self.assertEqual(lines[0].split("\t")[1:], ["'=1+1", "'@项目"])
         for line in lines:
             for cell in line.split("\t"):
                 self.assertFalse(cell.startswith(board._FORMULA_LEAD), cell)
@@ -479,9 +494,8 @@ class TestPages(unittest.TestCase):
         bad = "<img src=x onerror=alert(1)>"
         p = project([row("r1", 1, persona=bad, label=bad, tags=[bad], status="已失效")],
                     label=bad)
-        html = panel_view.board_page(board=build(p, columns=[
-            {"table_id": "tblA", "name": bad, "from": "", "to": "", "group": "current"}]),
-            error=bad, fetched_at=1.0, editable=True)
+        html = page(build(p, query=board.BoardQuery(tables=("tblA", bad))), error=bad,
+                    problems=[bad])
         self.assertNotIn(bad, html)
         query, _ = board.parse_query({})
         found = board.search(overview(p), Settings(), query, now_ms=NOW_MS)
@@ -492,7 +506,7 @@ class TestPages(unittest.TestCase):
     def test_tables_scroll_in_their_own_box_and_units_are_spaced(self):
         import re
         p = two_projects().projects
-        pages = [panel_view.board_page(board=build(*p), error="", fetched_at=1.0, editable=True)]
+        pages = [page(build(*p)), page(build(*p, query=board.BoardQuery(tables=("tblNope",))))]
         query, _ = board.parse_query({})
         pages.append(panel_view.data_page(query=query, problems=[], found=board.search(
             overview(*p), Settings(), query, now_ms=NOW_MS), error="", fetched_at=1.0))
@@ -502,17 +516,31 @@ class TestPages(unittest.TestCase):
             text = re.sub(r"<[^>]+>", "", html)
             self.assertEqual(re.findall(r"\d(天|行|个|条|次|张|轮|篇)", text), [])
 
-    def test_editor_only_when_editable(self):
-        result = build(project([row("r1", 1)]))
-        self.assertIn("id=bdSave", panel_view.board_page(board=result, error="", fetched_at=1.0,
-                                                         editable=True))
-        html = panel_view.board_page(board=result, error="", fetched_at=1.0, editable=False,
-                                     settings_error="读执行期设置失败：x")
-        self.assertNotIn("id=bdSave", html)
-        self.assertIn("读执行期设置失败", html)
+    def test_filter_form_keeps_what_was_picked(self):
+        p = two_projects().projects
+        html = page(build(*p, query=board.BoardQuery(days=7, tables=("tblB",))))
+        self.assertIn("<form class=dl-form method=get action=/board>", html)
+        self.assertIn("<option value='7' selected>最近 7 天</option>", html)
+        self.assertIn("<option value='all'>不限</option>", html)
+        self.assertIn("name=t value='tblB' checked>", html)
+        self.assertIn("href='/board.csv?t=tblB&amp;days=7'", html)
+        self.assertIn("清空（回到最近 30 天）", html)
+        self.assertIn("<body data-csrf=\"\">", html)  # 只读：不带 CSRF 令牌，也没有保存按钮
+        self.assertNotIn("bdSave", html)
+        html = page(build(*p, query=board.BoardQuery(days=None, start="2026-11-13")))
+        self.assertIn("name=from value='2026-11-13'", html)
+        self.assertIn("<option value='' selected>按右边的日期</option>", html)
+        self.assertIn("href='/board.csv?from=2026-11-13'", html)
+        html = page(build(*p, query=ALL_TIME))
+        self.assertIn("<option value='all' selected>不限</option>", html)
+        self.assertIn("href='/board.csv?days=all'", html)
+        self.assertIn("不限时间", visible_text(html))
+        # 数字的链接带着同一段时间
+        self.assertIn("href='/data?t=tblA&amp;days=30&amp;cat=dead'", page(build(*p)))
 
     def test_still_loading(self):
-        self.assertIn("第一次读表", panel_view.board_page(board=None, error="", fetched_at=0))
+        self.assertIn("第一次读表", panel_view.board_page(query=board.BoardQuery(), problems=[],
+                                                     board=None, error="", fetched_at=0))
         query, _ = board.parse_query({})
         self.assertIn("第一次读表", panel_view.data_page(query=query, problems=[], found=None,
                                                     error="", fetched_at=0))
@@ -529,9 +557,9 @@ class TestPages(unittest.TestCase):
     def test_script(self):
         script = panel_view._BOARD_SCRIPT
         self.assertEqual(_raw_newline_in_js_string(script), [])
-        self.assertIn('"X-Panel-Token"', script)
-        self.assertEqual(panel.CSRF_HEADER, "X-Panel-Token")
-        self.assertIn("/api/board/columns", script)
+        # 只剩换主题和「复制数字」：不发请求，不存东西
+        for word in ("fetch(", "XMLHttpRequest", "/api/board/columns", "X-Panel-Token"):
+            self.assertNotIn(word, script)
 
 
 class TestReadOnlyModule(unittest.TestCase):
@@ -545,24 +573,6 @@ class TestReadOnlyModule(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- 路由
-
-class FakeHolder:
-    """「面板设置」那一格的替身：走真的 save_value，只是不写飞书。"""
-
-    def __init__(self):
-        self.value = {}
-        self.projects = mock.Mock(enabled=True)
-        self.saves = 0
-
-    def raw(self):
-        return self.value, ""
-
-    def save(self, payload, overview):
-        self.value = board.save_value(self.value, payload,
-                                      board.known_tables(overview, self.value), 1000 + self.saves)
-        self.saves += 1
-        return self.value
-
 
 class TestRoutes(unittest.TestCase):
     PAGES = ("/board", "/data")
@@ -583,15 +593,16 @@ class TestRoutes(unittest.TestCase):
             # 没勾巡查、三天前查过（不在日报那 24 小时里）：看板照样算
             rec("r3", xhs(3), persona="S-1003", checked_hours=72, **{F.monitoring: False,
                                                                      F.refresh_status: "疑似受限"}),
+            # 40 天前发的：默认的最近 30 天里没有，选「不限」才有
+            rec("r4", xhs(4), persona="S-1004", days=40, checked_hours=72, **{F.monitoring: False}),
         ])
         cls.config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
                                        cache_seconds=999)
         cls.cache = panel.Cache(
             lambda: panel.collect([("项目A", cls.table)], Settings(), {}, now=NOW), ttl=999)
         cls.cache.refresh()
-        cls.holder = FakeHolder()
         cls.server = panel.build_server(cls.config, cls.cache, settings=Settings(),
-                                        board_columns=cls.holder, host="localhost")
+                                        host="localhost")
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.05},
                          daemon=True).start()
@@ -641,21 +652,30 @@ class TestRoutes(unittest.TestCase):
             self.assertEqual((status, location), (303, path))
 
     def test_pages_and_unwatched_rows(self):
-        _s, _l, auth, token = self._login()
+        _s, _l, auth, _token = self._login()
         status, body, headers = self._call("/board", headers=auth)
         self.assertEqual((status, headers.get("Cache-Control")), (200, "no-store"))
-        # 看板要存执行期：页面带 CSRF 令牌
-        self.assertIn(f'<body data-csrf="{panel.csrf_token(self.config, token)}">', body)
+        self.assertIn("<body data-csrf=\"\">", body)  # 看板只读，什么都不存
+        self.assertIn("最近 30 天", visible_text(body))
         payload = json.loads(self._call("/api/board", headers=auth)[1])
+        self.assertEqual((payload["range"], payload["query"], payload["problems"]),
+                         ("最近 30 天（11.9-12.8）", [["days", "30"]], []))
         cells = payload["columns"][0]["cells"]
         self.assertEqual(cells["all"], {"count": 3, "frozen": 1})
         self.assertEqual(cells["dead"], {"count": 2, "frozen": 1})
         self.assertEqual(cells["hot"]["count"], 1)
+        everything = json.loads(self._call("/api/board?days=all", headers=auth)[1])
+        self.assertEqual((everything["range"], everything["columns"][0]["cells"]["all"]),
+                         ("不限时间", {"count": 4, "frozen": 2}))
+        week = json.loads(self._call("/api/board?days=7&t=tblA", headers=auth)[1])
+        self.assertEqual(week["columns"][0]["cells"]["all"]["count"], 3)
+        bad = json.loads(self._call("/api/board?days=nope", headers=auth)[1])
+        self.assertEqual((bad["range"], len(bad["problems"])), ("最近 30 天（11.9-12.8）", 1))
         # 日报那边照旧：没勾巡查、24 小时外的那一行不进 report_rows
         overview, _err, _at = self.cache.view()
         snap = overview.projects[0]
         self.assertEqual([r.record_id for r in snap.report_rows], ["r1", "r2"])
-        self.assertEqual([r.record_id for r in snap.unmonitored_rows], ["r3"])
+        self.assertEqual([r.record_id for r in snap.unmonitored_rows], ["r3", "r4"])
         status, body, _ = self._call("/data?cat=dead", headers=auth)
         self.assertEqual(status, 200)
         self.assertIn("S-1003", body)
@@ -675,31 +695,24 @@ class TestRoutes(unittest.TestCase):
         self.assertIn("S-1002", body)
         self.assertNotIn("S-1001", body)
 
-    def test_saving_periods(self):
+    def test_the_old_period_api_is_gone(self):
+        """以前存执行期的 POST 撤了：登录、带 CSRF 头也是 404，什么都不写。"""
         _s, _l, auth, token = self._login()
         csrf = {**auth, panel.CSRF_HEADER: panel.csrf_token(self.config, token),
                 "Content-Type": "application/json"}
-        body = json.dumps({"base": None, "columns": [
-            {"table_id": "tblA", "name": "A 第2期", "from": "2026-12-01", "to": "", "group": "current"}]})
-        # 没有 CSRF 头：拒
-        self.assertEqual(self._call("/api/board/columns", data=body.encode(), headers=auth)[0], 403)
-        self.holder.value, saves = {}, self.holder.saves
-        status, reply, _ = self._call("/api/board/columns", data=body.encode(), headers=csrf)
-        self.assertEqual(status, 200, reply)
-        self.assertEqual(self.holder.saves, saves + 1)
-        stored = json.loads(reply)["stored_at"]
-        payload = json.loads(self._call("/api/board", headers=auth)[1])
-        self.assertEqual(payload["stored_at"], stored)
-        self.assertEqual(payload["columns"][0]["column"]["name"], "A 第2期")
-        # 拿旧的 base 再存：别人刚改过，拦下
-        status, reply, _ = self._call("/api/board/columns", data=body.encode(), headers=csrf)
-        self.assertEqual(status, 409)
-        self.assertIn("刷新", json.loads(reply)["error"])
-        # 格式不对
-        bad = json.dumps({"base": stored, "columns": [{"table_id": "tblNope"}]})
-        status, reply, _ = self._call("/api/board/columns", data=bad.encode(), headers=csrf)
-        self.assertEqual(status, 400)
-        self.assertEqual(self._call("/api/board/columns", data=b"{nope", headers=csrf)[0], 400)
+        body = json.dumps({"base": None, "columns": [{"table_id": "tblA", "from": "2026-12-01"}]})
+        status, _reply, _ = self._call("/api/board/columns", data=body.encode(), headers=csrf)
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(self._call("/api/board", headers=auth)[1])["range"],
+                         "最近 30 天（11.9-12.8）")
+
+    def test_board_csv_follows_the_filter(self):
+        _s, _l, auth, _t = self._login()
+        recent = self._call("/board.csv", headers=auth)[1]
+        everything = self._call("/board.csv?days=all", headers=auth)[1]
+        self.assertTrue(recent.startswith("\ufeff时间范围,分类,"))
+        self.assertNotIn("S-1004", recent)
+        self.assertIn("不限时间,", everything)
 
     def test_main_page_links_to_both(self):
         _s, _l, auth, _t = self._login()
@@ -711,46 +724,22 @@ class TestRoutes(unittest.TestCase):
         before = list(self.table.method_calls)
         self.assertEqual({c[0] for c in before}, {"fields_meta", "search"})
         _s, _l, auth, _t = self._login()
-        for path in (*self.PAGES, *self.READS_ONLY, "/data?days=7&cmin=30"):
+        for path in (*self.PAGES, *self.READS_ONLY, "/data?days=7&cmin=30", "/board?days=all",
+                     "/board?from=2026-11-13&to=2026-12-08&t=tblA", "/board.csv?days=7"):
             self.assertEqual(self._call(path, headers=auth)[0], 200, path)
         self.assertEqual(self.table.method_calls, before, "看板和数据大库不该另读或写业务表")
 
 
-class TestBoardColumnsHolder(unittest.TestCase):
-    def test_reads_and_saves_through_the_settings_store(self):
-        store = mock.Mock()
-        store.get_json.return_value = {"at": 3, "columns": []}
-        store.update_json.side_effect = lambda key, change, default: change({"at": 3, "columns": []})
-        projects = mock.Mock(enabled=True)
-        projects._store.return_value = store
-        holder = panel.BoardColumns(projects, wall=lambda: 10.0)
-        self.assertEqual(holder.raw(), ({"at": 3, "columns": []}, ""))
-        store.get_json.assert_called_once_with(board.KEY, {})
-        value = holder.save({"base": 3, "columns": [{"table_id": "tblA"}]},
-                            overview(project([], label="项目A")))
-        self.assertEqual(value, {"at": 10000, "columns": [
-            {"table_id": "tblA", "name": "项目A", "from": "", "to": "", "group": "current"}]})
-        self.assertEqual(store.update_json.call_args[0][0], board.KEY)
-
-    def test_unreadable_store_does_not_break_the_page(self):
-        projects = mock.Mock(enabled=True)
-        projects._store.return_value.get_json.side_effect = feishu.FeishuError(1, "boom")
-        raw, error = panel.BoardColumns(projects).raw()
-        self.assertEqual(raw, {})
-        self.assertIn("boom", error)
-
-    def test_no_registry_no_saving(self):
-        projects = mock.Mock(enabled=False)
-        projects.why_disabled.return_value = "没配登记表"
-        holder = panel.BoardColumns(projects)
-        self.assertEqual(holder.raw(), ({}, "没配登记表"))
-        with self.assertRaises(PermissionError):
-            holder.save({"base": None, "columns": []}, overview())
-
-    def test_settings_key_is_documented(self):
+class TestNothingStored(unittest.TestCase):
+    def test_the_period_store_is_gone_and_the_old_key_is_documented_as_unused(self):
         from xhsearch import panel_settings
-        self.assertEqual(panel_settings.KEY_BOARD_COLUMNS, board.KEY)
-        self.assertIn(board.KEY, panel_settings.__doc__)
+        self.assertFalse(hasattr(panel, "BoardColumns"))
+        self.assertFalse(hasattr(panel_settings, "KEY_BOARD_COLUMNS"))
+        for name in ("KEY", "Column", "stored_columns", "save_value", "Conflict"):
+            self.assertFalse(hasattr(board, name), name)
+        doc = panel_settings.__doc__
+        self.assertIn("board.columns", doc)
+        self.assertIn("不再用", doc[doc.index("board.columns"):][:80])
 
 
 if __name__ == "__main__":
