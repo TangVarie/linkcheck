@@ -53,7 +53,7 @@ import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -633,6 +633,14 @@ class _DayRun:
             self.log(f"⚠ 搜索可见日检：{_daily(str(exc))}")
             return self._missed()
         state.cap_yuan = self.cap
+        past = state.data["day"]
+        if state.data["unpublished"] and "" < past < self.day:
+            # 换了天，前一天查完了 / 撞上本月上限的那一次结果还没写进去：换天（`roll`）会把那一天
+            # 的页、次数清掉、把那个月归档，所以先按那一天、那个月补写（不发请求），写成了再换天。
+            missed = self._republish(state, replace(self, day=past, month=state.data["month"],
+                                                    round_=round_for(past)))
+            if missed is not None:
+                return missed
         problem = state.roll(self.day, self.month)
         if problem:
             self.log(f"⚠ 搜索可见日检：{problem}")
@@ -663,24 +671,31 @@ class _DayRun:
             return self._missed(state.data["capped"], state.data["unpublished"])
         return self._search(state, days)
 
-    def _republish(self, state: DailyState) -> Optional[Outcome]:
+    def _republish(self, state: DailyState, past: Optional[_DayRun] = None) -> Optional[Outcome]:
         """补写上一次没写进去的结果：读表（免费）、拿账本里今天的页对名次、写那一格。**不发请求。**
-        写成了返回 None（接着走查完了 / 本月上限到了的路）；没写成算一次没进展，下一轮再补。"""
+        写成了返回 None（接着走查完了 / 本月上限到了的路）；没写成算一次没进展，下一轮再补。
+
+        `past`：那一次是前一天的（账本还没换天），按那一天、那个月来。没写成照样记在今天的
+        「没进展」上：账本不换天，今天一个请求都不发。"""
+        run = past or self
         try:
-            days = self._read()
+            days = run._read()
         except _OutOfTime:
             self.log("⏸ 搜索可见日检：读表就用完了这一次的 5 分钟，上一次没写进去的结果下一轮再补")
             return self._missed(state.data["capped"], True)
-        if state.data["done"] == self.day and any(t.column == trial.UNREADABLE for t in days):
+        if past is None and state.data["done"] == self.day \
+                and any(t.column == trial.UNREADABLE for t in days):
             # 查完了的那一天有表这一次没读到：写进去就是一块「这张表没读到、下一轮再读」，可写完
             # 以后走「查完了」的快路，再也不会重读。和 `_search` 一样不拿它当查完了的结果写。
+            # 前一天的不管这条：那一天反正不会再重读，等它读得到才写，一张一直读不到的表
+            # 就把以后每一天都卡住。读到的照写，读不到的那张表标「没读到」。
             self.log("⏸ 搜索可见日检：有表这一次没读到，上一次没写进去的结果下一轮再补（不发请求）")
             return self._missed(state.data["capped"], True)
-        ordered, selection = self._words(state, days)
+        ordered, selection = run._words(state, days)
         price = trial.search_price()
-        today = self._today(state, days, selection, state.data["done"] == self.day,
-                            self._note(state, [d for _w, d in ordered]), price)
-        if not self._publish(today, self._month(state), price):
+        today = run._today(state, days, selection, state.data["done"] == run.day,
+                           run._note(state, [d for _w, d in ordered]), price)
+        if not self._publish(today, run._month(state), price):
             return self._missed(state.data["capped"], True)
         state.data["unpublished"] = False
         try:

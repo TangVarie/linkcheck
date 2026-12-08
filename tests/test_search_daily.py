@@ -878,6 +878,153 @@ class TestUnpublishedResult(unittest.TestCase):
         self.assertEqual(len(day.sender.requests), 5)
         self.assertFalse(day.mark()["unpublished"])
 
+    # —— 换了一天才补写：前一天的页、次数还在账本里，换天之前先按那一天写 ——
+
+    def test_a_capped_days_result_written_the_next_day_is_that_days_result(self):
+        """撞上本月上限的那一天（记了 2 次）结果没写进去，第二天（同一个月）才补写：写进去的是
+        前一天那一份（2 次请求、拿到的 2 页），不是换天清零以后的一份「今天 0 次」。"""
+        day = Day(cap=round(PRICE * 2.5, 4))
+        day.run(one_table(), store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+        day.clock.at = bj(9)
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.status, outcome.requests), ("capped", 0))
+        self.assertEqual(len(day.sender.requests), 2, "补写结果不发请求")
+        result = day.result()
+        today = result["today"]
+        self.assertEqual((today["day"], today["done"], today["requests_today"]),
+                         ("2026-12-08", False, 2))
+        self.assertEqual(today["tables"][0]["words"][0]["pages"], 2)
+        self.assertEqual(today["tables"][0]["counts"]["前20"], 1)
+        self.assertEqual([h["day"] for h in result["history"]], ["2026-12-08"])
+        self.assertEqual(result["month"]["calls"], 2)
+        self.assertTrue(result["month"]["capped"])
+        self.assertFalse(day.state().data["unpublished"])
+        writes = len(day.table.writes)
+        self.assertEqual(day.run(one_table()).status, "capped")
+        self.assertEqual(len(day.table.writes), writes, "补写成了以后回到只读一格的快路")
+
+    def test_a_finished_days_result_is_written_before_the_next_day_searches(self):
+        """查完了的那一天结果没写进去，第二天才补：先按前一天写那一格（不发请求），再查新的
+        一天；新的一天写完以后，前一天那一条还在历史里。"""
+        day = Day()
+        tables = one_table()
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual(len(day.sender.requests), 3)
+        day.clock.at = bj(9)
+        seen = []
+        outcome = day.run(tables, send=watching(day, seen))
+        self.assertEqual((outcome.status, outcome.requests), ("ran", 3))
+        self.assertIsNotNone(seen[0], "新的一天发第一次之前，前一天的结果已经写进去了")
+        old = seen[0]["today"]
+        self.assertEqual((old["day"], old["done"], old["requests_today"]), ("2026-12-08", True, 3))
+        self.assertEqual(old["tables"][0]["counts"]["前20"], 1)
+        result = day.result()
+        self.assertEqual(result["today"]["day"], "2026-12-09")
+        self.assertEqual([h["day"] for h in result["history"]], ["2026-12-09", "2026-12-08"])
+        self.assertTrue(result["history"][1]["done"])
+        self.assertEqual(result["history"][1]["tables"]["bascnA|tblA"]["前20"], 1)
+        self.assertFalse(day.state().data["unpublished"])
+
+    def test_a_past_days_result_that_still_cannot_be_written_holds_the_new_day_without_paying(self):
+        """第二天补写前一天的结果又没写成：一个请求都不发、账本不换天，记新的一天一次「没进展」；
+        飞书好了以后先补写前一天，再查新的一天。"""
+        day = Day()
+        tables = one_table()
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        day.clock.at = bj(9)
+        outcome = day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual((outcome.status, outcome.requests), ("ledger_error", 0))
+        self.assertEqual(len(day.sender.requests), 3, "新的一天一个请求都没发")
+        mark = day.mark()
+        self.assertEqual((mark["day"], mark["unpublished"], mark["misses"]),
+                         ("2026-12-09", True, 1))
+        state = day.state()
+        self.assertEqual((state.data["day"], state.data["day_calls"], state.data["unpublished"]),
+                         ("2026-12-08", 3, True), "账本没换天")
+        self.assertEqual(len(state.data["pages"]), 3)
+        self.assertIsNone(day.table.value(search_daily.KEY_RESULT))
+        day.clock.at += 300                                       # 飞书好了
+        again = day.run(tables)
+        self.assertEqual((again.status, again.requests), ("ran", 3))
+        self.assertEqual([h["day"] for h in day.result()["history"]], ["2026-12-09", "2026-12-08"])
+
+    def test_a_past_days_result_written_in_the_next_month_carries_that_months_numbers(self):
+        """11-30 撞上本月上限、结果没写进去，12-01 才补：那一份带的是 11 月的数（次数、金额、
+        「本月上限到了」），换月归档之前算；之后 12 月从 0 记。"""
+        cap = round(PRICE * 2.5, 4)
+        day = Day(at=bj(30, month=11), cap=cap)
+        tables = [(LABEL_A, biz([record(105, WORD_A, 5, now=day.clock.at)]))]
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual(len(day.sender.requests), 2)
+        day.clock.at = bj(1)
+        seen = []
+        outcome = day.run(tables, send=watching(day, seen))
+        self.assertEqual(outcome.requests, 2, "12 月从 0 记")
+        self.assertIsNotNone(seen[0], "12 月发第一次之前，11-30 的结果已经写进去了")
+        old = seen[0]
+        self.assertEqual((old["today"]["day"], old["today"]["requests_today"]), ("2026-11-30", 2))
+        self.assertEqual((old["month"]["month"], old["month"]["calls"]), ("2026-11", 2))
+        self.assertAlmostEqual(old["month"]["yuan"], round(2 * PRICE, 2))
+        self.assertTrue(old["month"]["capped"])
+        result = day.result()
+        self.assertEqual((result["month"]["month"], result["month"]["calls"]), ("2026-12", 2))
+        self.assertEqual(result["month"]["prev"]["2026-11"]["calls"], 2)
+        self.assertEqual([h["day"] for h in result["history"]], ["2026-12-01", "2026-11-30"])
+
+    def test_a_finished_past_day_is_written_even_if_a_table_cannot_be_read_now(self):
+        """前一天查完了、结果没写进去，第二天补写时有一张表读不到：照样按前一天写（那张表标
+        「没读到」）。那一天以后不会再重读，等它读得到才写，一张一直读不到的表就把以后每一天都卡住。"""
+        day = Day()
+        tables = [*one_table(), *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        self.assertEqual(len(day.sender.requests), 6)
+        day.clock.at = bj(9)
+        (label_a, table_a), (label_b, table_b) = tables
+        seen = []
+        outcome = day.run([(label_a, table_a), (label_b, TableReadFails(table_b))],
+                          send=watching(day, seen))
+        self.assertEqual(outcome.requests, 3, "新的一天照常查读得到的那张表")
+        self.assertIsNotNone(seen[0], "新的一天发第一次之前，前一天的结果已经写进去了")
+        old = seen[0]["today"]
+        self.assertEqual((old["day"], old["done"]), ("2026-12-08", True))
+        first, second = old["tables"]
+        self.assertEqual((first["column"], first["counts"]["前20"]), (trial.COLUMN_OK, 1))
+        self.assertEqual(second["column"], trial.UNREADABLE)
+        self.assertEqual([h["day"] for h in day.result()["history"]], ["2026-12-09", "2026-12-08"])
+        self.assertFalse(day.state().data["unpublished"])
+
+    def test_a_past_days_result_whose_ledger_save_fails_never_covers_the_new_day(self):
+        """补写了前一天，之后存账本没存上：账本还是前一天的、还记着「结果还没写」。新的一天要先
+        把换了天的账本存上才发请求，存不上就不发——那一格里不会有新的一天，下一轮再补写一遍
+        前一天（不花钱）也盖不掉什么。"""
+        day = Day()
+        tables = one_table()
+        day.run(tables, store=ResultWriteFails(logged_store(day.table, day.store_logs)))
+        day.clock.at = bj(9)
+        store = LedgerWriteFailsAfterResult(logged_store(day.table, day.store_logs))
+        outcome = day.run(tables, store=store)
+        self.assertEqual((outcome.status, outcome.requests), ("ledger_error", 0))
+        self.assertEqual(len(day.sender.requests), 3)
+        self.assertEqual(day.result()["today"]["day"], "2026-12-08")
+        self.assertEqual((day.state().data["day"], day.state().data["unpublished"]),
+                         ("2026-12-08", True))
+        day.clock.at += 300
+        again = day.run(tables)
+        self.assertEqual((again.status, again.requests), ("ran", 3))
+        result = day.result()
+        self.assertEqual(result["today"]["day"], "2026-12-09")
+        self.assertEqual([h["day"] for h in result["history"]], ["2026-12-09", "2026-12-08"])
+
+
+def watching(day: Day, seen: list):
+    """发请求的替身：每发一次之前，记下这一刻结果那一格里是哪一份（还没有就是 None）。"""
+    def send(request, timeout):
+        text = day.table.value(search_daily.KEY_RESULT)
+        seen.append(json.loads(text) if text else None)
+        return day.sender(request, timeout)
+    return send
+
 
 # ---------- cli：只在 sweep 收尾、出错不改退出码 ----------
 
