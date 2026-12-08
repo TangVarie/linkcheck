@@ -558,9 +558,9 @@ class TestFlagLines(unittest.TestCase):
         lines, _ = d._flag_lines(snap, True, {"start": None, "start_settling": False})
         self.assertEqual(lines[-1], "上一期结算时面板没记下名单，新出现几条待核实。")
         lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": True})
-        self.assertEqual(lines, ["面板还在记这一期结算时的失效、爆贴、置顶掉了的数，稍后再看。"])
+        self.assertEqual(lines, ["面板还在记这一期结算时的失效、爆贴、置顶掉了、爆了没置顶的数，稍后再看。"])
         lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": False})
-        self.assertEqual(lines, ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"])
+        self.assertEqual(lines, ["这一期结算时面板没记下失效、爆贴、置顶掉了、爆了没置顶的数。"])
 
 
 class FakeTable:

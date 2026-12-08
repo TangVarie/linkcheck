@@ -1367,10 +1367,12 @@ def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
     筛出来的行数也是同一个数。一行可以同时算进好几样。数的是表里此刻的值，分不出是
     机器打的还是人打的；只认精确的选项名。
 
-    → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数,
+    → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数, "pin_blank": 行数,
        "dead_by_status": bool}。读不到那一列的键，行数和名单都是 None（写「待核实」，
     不写 0）。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」数。
     suspect 是「巡查状态=疑似受限」的行：第一次没取到，下次检查再定。
+    pin_blank 是归档线内的小红书爆贴里置顶状态还空着（机器还没判过）的行：爆了没置顶算不进、
+    也不能当成置顶上了，日报当期预览单说一句待核实；和策略面板项目条「N 篇置顶状态空着」同一个数。
     """
     tags = settings.tags
     dead_by_status = not tags.link_dead
@@ -1388,8 +1390,11 @@ def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
     watched = [r for r in project.report_rows or [] if not r.adhoc]
     ids = {key: ([r.record_id for r in watched if tests[key](r)] if known[key] else None)
            for key in FLAG_KEYS}
+    pin_blank = (sum(r.platform == "xhs" and not r.pin_status and not (r.past_line and not r.kept)
+                     and (tests["hot"](r) or tests["super_hot"](r)) for r in watched)
+                 if no_pin else None)
     return {"counts": {key: None if v is None else len(v) for key, v in ids.items()},
-            "ids": ids, "dead_by_status": dead_by_status,
+            "ids": ids, "dead_by_status": dead_by_status, "pin_blank": pin_blank,
             "suspect": (sum(r.refresh_status == runner.STATUS_SUSPECT for r in watched)
                         if statuses else None)}
 
@@ -1433,13 +1438,15 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                 # present_report 出页面之前拿掉，不进 API 响应。
                 "flags": dict.fromkeys(FLAG_KEYS), "flag_ids": None,
                 "flags_dead_by_status": not settings.tags.link_dead, "suspect_rows": None,
+                # 归档线内的小红书爆贴里置顶状态还空着的行（report_flags 的 pin_blank）。
+                "pin_blank_rows": None,
                 "error": project.error}
         if not available:
             out.append(item)
             continue
         flags = report_flags(project, settings)
         item.update({"flags": flags["counts"], "flag_ids": flags["ids"],
-                     "suspect_rows": flags["suspect"]})
+                     "suspect_rows": flags["suspect"], "pin_blank_rows": flags["pin_blank"]})
         groups: dict[str, list[ReportRow]] = {}
         for row in project.report_rows:
             groups.setdefault(row.post_key or f"row:{row.record_id}", []).append(row)

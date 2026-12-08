@@ -903,22 +903,25 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
     close_flags = close_flags if isinstance(close_flags, dict) else {}
     if live:
         if not snapshot.get("available"):
-            return ["失效、风控、爆贴、置顶掉了的条数待核实（现有表暂未读到）。"], {"at": None}
+            return (["失效、风控、爆贴、置顶掉了、爆了没置顶的条数待核实（现有表暂未读到）。"],
+                    {"at": None})
         counts = dict.fromkeys(FLAG_KEYS)
         counts.update(snapshot.get("flags") or {})
         new = new_flags(snapshot.get("flag_ids"), _ids(close_flags.get("start")))
         lead, suspect = "此刻", snapshot.get("suspect_rows")
+        blank = snapshot.get("pin_blank_rows")
         dead_by_status = bool(snapshot.get("flags_dead_by_status"))
     else:
         record = close_flags.get("end")
         if not isinstance(record, dict) or not isinstance(record.get("n"), dict):
             if record is None and close_flags.get("end_settling"):
-                return ["面板还在记这一期结算时的失效、爆贴、置顶掉了的数，稍后再看。"], {"at": None}
-            return ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"], {"at": None}
+                return (["面板还在记这一期结算时的失效、爆贴、置顶掉了、爆了没置顶的数，稍后再看。"],
+                        {"at": None})
+            return ["这一期结算时面板没记下失效、爆贴、置顶掉了、爆了没置顶的数。"], {"at": None}
         counts = dict.fromkeys(FLAG_KEYS)
         counts.update(record["n"])
         new = record.get("new") if isinstance(record.get("new"), dict) else None
-        lead, suspect = "结算时", None
+        lead, suspect, blank = "结算时", None, None
         dead_by_status = bool(snapshot.get("flags_dead_by_status"))
     counts = {k: v if isinstance(v, int) and not isinstance(v, bool) else None
               for k, v in counts.items()}
@@ -952,13 +955,20 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
     else:
         lines.append(with_new(f"置顶掉了 {counts['pin_lost']} 条", "pin_lost") + "。")
     # 第六样：小红书爆贴里置顶状态是「无置顶」的，归档线以内和已归档分开写（和「置顶掉了」不重叠）。
-    if counts["no_pin"] is None and counts["no_pin_archived"] is None:
+    # 置顶状态还空着的爆贴（机器还没判过）算不进来，当期预览在线内那一半后面单说一句待核实。
+    if not live and "no_pin" not in record["n"] and "no_pin_archived" not in record["n"]:
+        lines.append("这一期结算时还没记爆了没置顶。")
+    elif counts["no_pin"] is None and counts["no_pin_archived"] is None:
         lines.append("爆了没置顶（只算小红书）的条数待核实。")
     else:
+        blank_note = (f"（另有 {blank} 条置顶状态还空着，待核实）"
+                      if isinstance(blank, int) and not isinstance(blank, bool) and blank > 0
+                      else "")
         lines.append("爆了没置顶（只算小红书）：" + "；".join(
-            with_new(f"{label} {counts[key]} 条", key) if counts[key] is not None
+            with_new(f"{label} {counts[key]} 条{note}", key) if counts[key] is not None
             else f"{label}待核实"
-            for key, label in (("no_pin", "归档线内"), ("no_pin_archived", "已归档"))) + "。")
+            for key, label, note in (("no_pin", "归档线内", blank_note),
+                                     ("no_pin_archived", "已归档", ""))) + "。")
     if new is None and any(v is not None for v in counts.values()):
         settling = live and close_flags.get("start") is None and close_flags.get("start_settling")
         lines.append("面板还在记上一期结算时的名单，新出现几条稍后再看。" if settling

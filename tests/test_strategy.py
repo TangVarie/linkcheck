@@ -440,7 +440,7 @@ class TestStaleFlag(unittest.TestCase):
         self.assertNotIn("该查没查，最近一次是", html)
 
     def test_stale_project_looks_different_from_unpinned(self):
-        """该查没查：页头下面一句、整行浅红、「最近查到」红字；只是有爆了没置顶的不这样。"""
+        """该查没查：页头下面一句、整行浅红、「最近查到」红字；只是有爆了没置顶或置顶掉了的不这样。"""
         stale = build(snap([rec("r1", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
                                 pin="无置顶")], label="项目B", table_id="tblB"),
                       snap([rec("r2", xhs(2), days=1, checked_hours=3, tags=["爆贴"],
@@ -566,9 +566,10 @@ class TestProjectGroups(unittest.TestCase):
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
         other = html[html.index("id=s-other"):]
         self.assertNotIn("<table", other)
-        self.assertIn("<li><b>项目D</b>：已归档的小红书爆贴里 3 篇没置顶、"
+        self.assertIn("<li><b>项目D</b>：已归档的小红书爆贴里 3 篇没置顶或置顶掉了、"
                       "另有 1 行标着置顶掉了（不是小红书爆贴，同日报）、失效 4；"
                       "最近查到 11-18 08:00，之后不再自动查，状态停在那时。</li>", other)
+        self.assertIn("这一块不写比上次结算新出现，要看就看日报。", other)
 
     def test_other_project_still_checked_and_stale(self):
         """45 天归档线的表：发了 35 天的爆贴还在线内、还在查，只是没按时查。"""
@@ -579,7 +580,7 @@ class TestProjectGroups(unittest.TestCase):
         board = build(project)
         self.assertEqual([p.label for p in board.others], ["项目F"])
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
-        self.assertIn("<li><b>项目F</b>：归档线内 1 篇小红书爆贴没置顶；最近查到 11-30 06:00；"
+        self.assertIn("<li><b>项目F</b>：归档线内 1 篇小红书爆贴没置顶或置顶掉了；最近查到 11-30 06:00；"
                       "<span class=bad>有 1 行该查没查，最近一次是 11-30 06:00，"
                       "先别按这个数下判断</span>。</li>", html)
 
@@ -652,7 +653,7 @@ class TestProjectGroups(unittest.TestCase):
                             rec("r3", xhs(3), tags=["爆贴"], pin="置顶掉了", days=41)]))
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
         self.assertIn("<span><span class=num>1/1</span></span>"
-                      "<span class=strat-also>已归档没置顶 2</span>", html)
+                      "<span class=strat-also>已归档没置顶或掉了 2</span>", html)
 
     def test_strip_meta_only_for_tables_with_their_own_settings(self):
         plain = snap([rec("r1", xhs(1), days=2)], label="项目A", table_id="tblA")
@@ -731,7 +732,7 @@ class TestPageText(unittest.TestCase):
                             rec("c", xhs(3), tags=["大爆"], pin="无置顶", days=4),
                             rec("d", xhs(4), tags=["爆贴"], pin="无置顶", days=40)]))
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
-        self.assertIn("要交给执行的：归档线内 3 篇小红书爆贴没置顶（补置顶 1 篇、安排置顶 2 篇）；"
+        self.assertIn("要交给执行的：归档线内 3 篇小红书爆贴没置顶或置顶掉了（补置顶 1 篇、安排置顶 2 篇）；"
                       "已归档的另有 1 条，在名单下面收着 · 看名单 ↓", visible_text(html))
         self.assertIn("<a href='#s-pin'>看名单 ↓</a>", html)
         self.assertLess(html.index("class=strat-answer"), html.index("id=s-proj"))
@@ -962,7 +963,7 @@ class TestIncompleteData(unittest.TestCase):
         board = build(listed, broken)
         self.assertEqual(len(board.live), 1)
         text = self._text(board)
-        self.assertIn("要交给执行的：归档线内 1 篇小红书爆贴没置顶（补置顶 0 篇、安排置顶 1 篇） · "
+        self.assertIn("要交给执行的：归档线内 1 篇小红书爆贴没置顶或置顶掉了（补置顶 0 篇、安排置顶 1 篇） · "
                       "名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。 看名单 ↓", text)
         self.assertIn("名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。", text)
 

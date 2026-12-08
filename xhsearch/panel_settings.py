@@ -53,8 +53,9 @@ KEY_EDITOR_CHATS = "share.editor_chats"
 KEY_RESOLVED = "todo.resolved"
 # 每期日报结算时各项目的负面处置数（panel.PeriodCloses 写，工作台「比上一期」读）。
 KEY_CLOSES = "metrics.closes"
-# 每期日报结算时各项目的链接失效、风控中、爆贴、大爆、置顶掉了：几行、比上一次结算
-# 新出现几行，和最近两次结算的逐行名单（panel.PeriodCloses 写，日报正文读）。
+# 每期日报结算时各项目的链接失效、风控中、爆贴、大爆、置顶掉了、爆了没置顶（no_pin 线内 /
+# no_pin_archived 已归档，2026-12-08 起）：几行、比上一次结算新出现几行，和最近两次结算的
+# 逐行名单（panel.PeriodCloses 写，日报正文、策略面板读）。
 # 不和上面那一格合用：那一格已经按 35 天 × 项目数在丢旧期，名单再塞进去会把
 # 「比上一期」的历史挤短。
 KEY_CLOSE_FLAGS = "metrics.close_flags"

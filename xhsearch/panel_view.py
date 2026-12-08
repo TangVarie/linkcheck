@@ -5107,7 +5107,8 @@ def _stale_text(p: "strategy_mod.ProjectLine", offset_hours: float) -> str:
 # 新出现的掉帖（失效、风控）红字（计划 §3）。
 _NEW_LABELS = (("link_dead", "失效", True), ("risk", "风控", True), ("hot", "爆贴", False),
                ("super_hot", "大爆", False), ("pin_lost", "置顶掉了", False),
-               ("no_pin", "爆了没置顶", False), ("no_pin_archived", "已归档没置顶", False))
+               ("no_pin", "爆了没置顶（线内）", False),
+               ("no_pin_archived", "爆了没置顶（已归档）", False))
 
 
 def _new_cell(p: "strategy_mod.ProjectLine", settling: bool) -> str:
@@ -5124,8 +5125,10 @@ def _new_cell(p: "strategy_mod.ProjectLine", settling: bool) -> str:
             unknown.append(label)
         elif n:
             hits.append(f"<span class=bad>{label} {n}</span>" if red else f"{label} {n}")
-    if "爆了没置顶" in unknown and "已归档没置顶" in unknown:
-        unknown.remove("已归档没置顶")          # 两个一起缺：说一次「爆了没置顶」就够
+    if "爆了没置顶（线内）" in unknown and "爆了没置顶（已归档）" in unknown:
+        # 两个一起缺：说一次「爆了没置顶」就够
+        unknown[unknown.index("爆了没置顶（线内）")] = "爆了没置顶"
+        unknown.remove("爆了没置顶（已归档）")
     text = "、".join(hits)
     if unknown:
         text += ("；" if hits else "") + f"<span class=muted>{'、'.join(unknown)}待核实</span>"
@@ -5135,7 +5138,7 @@ def _new_cell(p: "strategy_mod.ProjectLine", settling: bool) -> str:
 def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
                 settling: bool = False) -> str:
     """项目条的一行。数字旁边的时刻、标红的几种情况见 docs/面板.md「策略面板」。
-    有该查没查的行：整行浅红底、「最近查到」红字，和「有爆了没置顶」那种红字分得开。"""
+    有该查没查的行：整行浅红底、「最近查到」红字，和「有爆了没置顶或置顶掉了」那种红字分得开。"""
     notes = []
     if p.error:
         notes.append(f"<span class=strat-flag>读不到这张表，下面的数待核实：{_e(p.error)}</span>")
@@ -5163,7 +5166,7 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
         if p.pin_blank:
             also.append(f"{p.pin_blank} 篇置顶状态空着（机器还没判过）")
     if p.unpinned_archived:
-        also.append(f"已归档没置顶 {p.unpinned_archived}")
+        also.append(f"已归档没置顶或掉了 {p.unpinned_archived}")
     pinned += "".join(f"<span class=strat-also>{_e(a)}</span>" for a in also)
     lost = _count(p.pin_lost)
     if p.pin_lost_all is not None and p.pin_lost_all != (p.pin_lost or 0):
@@ -5182,7 +5185,7 @@ def _strat_lines(lines, now_ms: int, offset_hours: float, settling: bool = False
     head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
             "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
             "<th class=right>其中置顶掉了</th><th>失效 · 风控（全表，同日报）</th>"
-            "<th>比上次结算新出现（同日报）</th><th>最近查到</th></tr>")
+            "<th>比上次结算新出现</th><th>最近查到</th></tr>")
     rows = "".join(_strat_line(p, now_ms, offset_hours, settling) for p in lines)
     return (f"<div class='tablewrap strat-wrap'><table class='strat strat-strip'><thead>{head}</thead>"
             f"<tbody>{rows}</tbody></table></div>")
@@ -5193,11 +5196,11 @@ def _other_parts(p: "strategy_mod.ProjectLine") -> list:
     只因为有行该查没查才在这一块（_other_line、_stale_banner 换一种说法）。"""
     parts = []
     if p.unpinned:
-        parts.append(f"归档线内 {p.unpinned} 篇小红书爆贴没置顶")
+        parts.append(f"归档线内 {p.unpinned} 篇小红书爆贴没置顶或置顶掉了")
     if p.pin_blank:
         parts.append(f"归档线内 {p.pin_blank} 篇小红书爆贴置顶状态空着（机器还没判过）")
     if p.unpinned_archived:
-        parts.append(f"已归档的小红书爆贴里 {p.unpinned_archived} 篇没置顶")
+        parts.append(f"已归档的小红书爆贴里 {p.unpinned_archived} 篇没置顶或置顶掉了")
     if p.pin_lost_elsewhere:
         parts.append(f"另有 {p.pin_lost_elsewhere} 行标着置顶掉了（不是小红书爆贴，同日报）")
     if p.link_dead:
@@ -5339,13 +5342,17 @@ def _strat_notes(settings: Settings) -> str:
 
 
 def _new_note(board: "strategy_mod.Board", offset_hours: float) -> str:
-    """项目条上面一句：「比上次结算新出现」和谁比、和日报哪个数是同一个。"""
+    """项目条上面一句：「比上次结算新出现」和谁比、和日报哪个数是同一个。
+    和日报当期预览（还没结算的那一期）是同一个数；16:00 以后日报默认打开刚结算的那一期，
+    那一期比的是再前一次结算，所以不能笼统写「同日报」。"""
     if board.close_ms is None:
         return ("<p class=sub>「比上次结算新出现」待核实：这个面板没接结算记录"
                 "（日报的结算基准存在登记表里）。</p>")
     return ("<p class=sub>「比上次结算新出现」：此刻挂着、"
-            f"{_e(_stamp(board.close_ms, offset_hours))} 结算那一刻没挂着的行，和日报"
-            "「上一期结算后新出现」是同一个数（全表，<b>红字</b>是新出现的失效、风控）。"
+            f"{_e(_stamp(board.close_ms, offset_hours))} 结算那一刻没挂着的行"
+            "（全表，<b>红字</b>是新出现的失效、风控）。和日报当期预览（还没结算的那一期）里"
+            "「上一期结算后新出现」是同一个数；16:00 以后日报默认打开刚结算的那一期，"
+            "那里比的是再前一次结算，数会不一样。"
             "只写有新出现的几样，没写的是 0；那一刻没记下的写待核实。"
             "爆了没置顶是小红书爆贴里置顶状态「无置顶」的（下面名单里「安排置顶」那几行），"
             "置顶掉了另算，两样不重叠。</p>")
@@ -5380,7 +5387,7 @@ def _strat_answer(board: "strategy_mod.Board") -> str:
     pin = len(board.live) - repin
     more = (f"<span class=bad>名单可能不全，{gaps}。</span> " if gaps else "")
     return (f"<p class=strat-answer>要交给执行的：归档线内 <b class=num>{len(board.live)}</b> 篇"
-            f"小红书爆贴没置顶（{strategy_mod.NEXT_REPIN} {repin} 篇、{strategy_mod.NEXT_PIN} "
+            f"小红书爆贴没置顶或置顶掉了（{strategy_mod.NEXT_REPIN} {repin} 篇、{strategy_mod.NEXT_PIN} "
             f"{pin} 篇）{archived} · {more}<a href='#s-pin'>看名单 ↓</a></p>")
 
 
@@ -5511,7 +5518,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   f"表里少了「{_e(settings.fields.traffic_status)}」或"
                   f"「{_e(settings.fields.pinned_status)}」那一列，或者有行该查没查。"
                   "一个项目一句：为什么在这里、最近查到几点。爆了没置顶的那几篇在上面名单里"
-                  "（已归档的在折叠那一块）。</p>"
+                  "（已归档的在折叠那一块）。这一块不写比上次结算新出现，要看就看日报。</p>"
                   "<ul class=strat-others>"
                   + "".join(_other_line(p, now_ms, offset_hours) for p in board.others)
                   + "</ul>")
@@ -5523,7 +5530,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{header}{_stale_banner(board, offset_hours, settings)}{problem}"
         f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"
         "<p class=sub>近 30 天有发帖的项目。爆了、置顶、置顶掉了只算归档线以内（每张表自己的天数）的"
-        "小红书爆贴，和下面名单一个范围；失效、风控是全表的数，同日报。<b>红字</b>：有爆了没置顶的。"
+        "小红书爆贴，和下面名单一个范围；失效、风控是全表的数，同日报。"
+        "<b>红字</b>：归档线内有爆了没置顶或置顶掉了的。"
         f"<b>整行浅红</b>：有行比这张表自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查，"
         "这一行的数先别用。</p>"
         f"{_new_note(board, offset_hours)}"
