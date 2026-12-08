@@ -44,6 +44,14 @@ def ms(moment: datetime) -> int:
 NOW_MS = ms(NOW)
 
 
+class FrozenDatetime(datetime):
+    """面板路由里的 datetime.now() 固定成 NOW（其余照常），路由测试不靠真实日期。"""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
 def xhs(n: int) -> str:
     return "https://www.xiaohongshu.com/explore/" + f"{n:024x}"
 
@@ -1273,6 +1281,10 @@ class TestRoutes(unittest.TestCase):
             rec("r2", xhs(2), tags=["大爆"], pin="置顶掉了", persona="S-1002", days=40),
             rec("r3", dy(3), tags=["爆贴"]),
         ])
+        # 页面按「此刻」算第几天、过没过归档线：把面板的时钟钉在 NOW，测试不随真实日期过期。
+        frozen = mock.patch.object(panel, "datetime", FrozenDatetime)
+        frozen.start()
+        cls.addClassCleanup(frozen.stop)
         cls.config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
                                        cache_seconds=999)
         cls.cache = panel.Cache(

@@ -374,14 +374,18 @@ class TestStrategyRoute(unittest.TestCase):
         import urllib.request
 
         from tests.test_panel import GOOD_PASSWORD
-        from tests.test_strategy import READS, SpyTable
+        from tests.test_strategy import READS, FrozenDatetime, SpyTable
 
         table = SpyTable(rows())
         cache = panel.Cache(lambda: panel.collect([("项目A", table)], Settings(), {}, now=NOW),
                             ttl=999)
         cache.refresh()
         self.addCleanup(cache.stop)
-        at = daily_report.last_close_ms(int(time.time() * 1000))
+        # 面板的时钟钉在 NOW：行的日期都按 NOW 造，测试不随真实日期过期。
+        frozen = mock.patch.object(panel, "datetime", FrozenDatetime)
+        frozen.start()
+        self.addCleanup(frozen.stop)
+        at = daily_report.last_close_ms(NOW_MS)
         base = stored({k: [] for k in FIVE} | {"no_pin": ["in1"], "no_pin_archived": []})
         # 正好跨过 16:00 也不会挂：两次结算都放同一份。
         store = FakeStore({panel_settings.KEY_CLOSE_FLAGS: {
