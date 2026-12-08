@@ -1049,26 +1049,34 @@ class TestJournalRotation(unittest.TestCase):
         for other in ("巡检留痕 备份", "巡检留痕 2026-13-40", "被监控的表"):
             self.assertIsNone(d._table_start(other))
 
-    def old_table_then_new(self, successor):
-        """第一张里攒着 110 天前的东西，然后换到 `successor` 那张写最近的。"""
+    @staticmethod
+    def dated(ms):
+        """那一刻（北京时间）那一天开的留痕表叫什么。"""
+        return f"{d.TABLE_NAME} {datetime.fromtimestamp(ms / 1000, d.SHANGHAI).date().isoformat()}"
+
+    def old_table_then_new(self, successor=None):
+        """第一张里攒着过了保留期 10 天的东西，然后换到 `successor` 那张写最近的。
+        不给就是那之后 5 天开的一张：旧表管的那段连余量都过了保留期，跟着
+        RETENTION_DAYS 走，改了保留期也还是「能清空删掉的旧表」。"""
         self.base.limit = None
         old = END - (d.RETENTION_DAYS + 10) * DAY
+        self.successor = successor or self.dated(old + 5 * DAY)
         self.cron.append([{**COVERAGE, "at": old - DAY}])
         self.cron.append([scan(old, record="gone"), *ran(old + 1000, "old-run")])
         self.cron.append([{**status("processing", old + 2000, record="r1"), "post_key": "xhs:one"}])
         self.cron.append([{**status("resolved", old + 3000, record="r2"), "post_key": "xhs:two"}])
-        self.base.create_table("base", successor, d.FIELDS)
+        self.base.create_table("base", self.successor, d.FIELDS)
         journal = self.journal(log=self.logs.append)
         journal.append([scan(START + HOUR, record="r1", post="xhs:one"),
                         scan(START + HOUR, record="r2", post="xhs:two"), *ran(START + HOUR)])
         return journal
 
     def test_prune_moves_what_is_left_and_drops_the_emptied_old_table(self):
-        journal = self.old_table_then_new("巡检留痕 2026-09-01")
+        journal = self.old_table_then_new()
         before = report(self.journal().read_window(START, END, "tbl1"))
         result = journal.prune(END)
         self.assertEqual((result["deleted"], result["dropped_tables"]), (3, 1))
-        self.assertEqual(list(self.base.names.values()), ["巡检留痕 2026-09-01"])
+        self.assertEqual(list(self.base.names.values()), [self.successor])
         self.assertTrue(any("旧表清空了 1 张" in line for line in self.logs))
         after = report(self.journal().read_window(START, END, "tbl1"))
         self.assertTrue(after["window"]["coverage_complete"])
@@ -1084,12 +1092,34 @@ class TestJournalRotation(unittest.TestCase):
         self.assertIn("巡检留痕", self.base.names.values())
 
         self.setUp()
-        journal = self.old_table_then_new("巡检留痕 2026-09-01")
+        journal = self.old_table_then_new()
         first = self.base.tables["tbl1"]
         broken = [r for r in first.rows if r["fields"][d.COL_KIND] == "status"][0]
         broken["fields"][d.COL_PARTS] = 2             # 这批读不全
         self.assertEqual(journal.prune(END)["dropped_tables"], 0)
         self.assertIn("巡检留痕", self.base.names.values())
+
+    def test_an_old_table_still_reaching_into_retention_is_not_read_at_all(self):
+        """旧表管的那段（到接班那张开用，再加余量）还没整段过保留期：里面可能还有没过期的
+        扫描，整张读了也删不掉，每次 sweep 都翻一遍是白读。整段过了保留期才读、才删。"""
+        successor = self.dated(END - (d.RETENTION_DAYS - 10) * DAY)   # 清理线之后 10 天才换表
+        journal = self.old_table_then_new(successor)
+        first = self.base.tables["tbl1"]
+        first.searches.clear()
+        result = journal.prune(END)
+        self.assertEqual((result["deleted"], result["dropped_tables"]), (3, 0),
+                         "过期的扫描、批次照删（按条件搜），只是不整张读")
+        self.assertNotIn(None, first.searches, "不整张读")
+        self.assertIn("巡检留痕", self.base.names.values())
+
+        until = d._table_start(successor) + d.TABLE_SPAN_SLACK_MS
+        edge = until + d.RETENTION_DAYS * DAY         # 清理线正好压在这张表管的最后一刻
+        self.assertEqual(journal.prune(edge)["dropped_tables"], 0)
+        self.assertNotIn(None, first.searches)
+        result = journal.prune(edge + 1)
+        self.assertEqual(result["dropped_tables"], 1)
+        self.assertIn(None, first.searches, "整段过了保留期：整张读一遍，确认只剩状态和启用记录")
+        self.assertEqual(list(self.base.names.values()), [successor])
 
     def test_a_table_deleted_elsewhere_is_noticed_on_the_next_read_and_write(self):
         self.base.limit = None

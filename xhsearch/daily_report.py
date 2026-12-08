@@ -48,9 +48,11 @@ HISTORY_FULL_SECONDS = 6 * 3600
 # 留痕整段写不进去时什么痕迹都不会留（缺口和批次本身也写在同一张表里），
 # 报出来的就是一张「0 篇、0 条」的完整日报。
 QUIET_RUNS_MS = 12 * 3_600_000
-# 定期清理（Journal.prune）：扫描、批次、缺口留这么多天；面板只看得到最近 90 天的
-# 日报，读批次时还要往前多读一天。超期的处理状态折叠成每篇最后一条，不删。
-RETENTION_DAYS = 100
+# 定期清理（Journal.prune）：扫描、批次、缺口留这么多天。面板只看得到最近 90 天的
+# 日报，但评论处置底稿（tools/export_comment_handling.py 的发现时间、处置时间）也从
+# 这里出，要留得更久。单表 2,000 行那一档最多留 200 天；确认是 2 万行以上那一档再改成
+# 400 天（I-45）。超期的处理状态折叠成每篇最后一条，不删。
+RETENTION_DAYS = 200
 # 超期的状态批次攒到这么多个才折叠一次（折叠后通常只剩几个）。
 COMPACT_MIN_BATCHES = 20
 # 飞书多维表格单表行数上限按版本不同（帮助中心「多维表格行数扩容」）：基础版 / 商业
@@ -341,14 +343,14 @@ class Journal:
         """定期清理，不让留痕越攒越多（每张表都有行数上限，满了就要开新表）。
 
         - 扫描、批次、缺口：超过 retention_days 天的整批删掉。面板只看得到最近
-          90 天的日报，读批次时往前多读一天，留 100 天够用。
+          90 天的日报，但评论处置底稿也从这里读，所以留 200 天（见 RETENTION_DAYS）。
         - 处理状态：是累积的，不能直接删——把超期的那些折叠成「每篇帖子（没有帖子键
           的按行）最后一条」，原时刻原样保留，先写折叠后的、再删旧的（中途断了
           只会多几条重复的，读的时候按事实去重）。旧状态批次不到 COMPACT_MIN_BATCHES
           个就不折叠，省得每次都重写一遍。缺片、内容对不上的批次不动。
         - 启用记录（coverage）一条都不删：日报靠它知道从什么时候开始有记录。
         - 写满换下来的旧表，扫描、批次都过期删光了：剩下的状态和启用记录搬到正在写
-          的那张，删掉整张旧表（见 _drop_empty_tables）。
+          的那张，删掉整张旧表（见 _drop_empty_tables；还没到能删的旧表不读）。
         """
         tables = self._tables(refresh=True)
         if not tables:
@@ -393,19 +395,21 @@ class Journal:
                       - sum(len(item["batch"]) for item in fresh))
         for tid, ids in doomed.items():
             self._bitable(self.app_token, tid).batch_delete(ids)
-        dropped = self._drop_empty_tables(self._tables(refresh=True), now_ms)
+        dropped = self._drop_empty_tables(self._tables(refresh=True), cutoff)
         return {"deleted": sum(len(ids) for ids in doomed.values()), "folded": folded,
                 "dropped_tables": dropped}
 
-    def _drop_empty_tables(self, tables: list[tuple[int, str]], now_ms: int) -> int:
+    def _drop_empty_tables(self, tables: list[tuple[int, str]], cutoff: int) -> int:
         """写满换下来的旧表只剩处理状态和启用记录了（扫描、批次都过期删光了）：
         这些原样搬到正在写的那张，删掉整张旧表。
 
-        接班那张开了不到 TABLE_SPAN_SLACK_MS 的不动：别的进程手里的表单可能还没
-        刷新，正往旧表里写。有一批读不全、内容对不上的，整张表留着不动。"""
+        这张表管的时间段（到接班那张开用为止，再加 TABLE_SPAN_SLACK_MS 余量）还没
+        整段落到清理线 `cutoff` 之前的，整张都不读：里面可能还有没过期的扫描、批次，
+        删不掉，每次 sweep 都翻一整张是白读。接班那张刚开、别的进程手里的表单还没
+        刷新、正往旧表里写的，也在这一条里。有一批读不全、内容对不上的，整张表留着不动。"""
         dropped = 0
         for i, (_begun, tid) in enumerate(tables[:-1]):
-            if tables[i + 1][0] > now_ms - TABLE_SPAN_SLACK_MS:
+            if tables[i + 1][0] + TABLE_SPAN_SLACK_MS >= cutoff:
                 continue
             groups: dict[str, dict] = {}
             _collect(groups, [(tid, row) for row in
