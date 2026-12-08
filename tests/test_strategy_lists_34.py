@@ -441,6 +441,25 @@ class TestDropNew(unittest.TestCase):
         alone = visible_text(section(page(with_close(broken)), "s-drop"))
         self.assertIn("比 12-07 16:00 结算新出现几条待核实（项目B这一趟没读全）。", alone)
 
+    def test_quiet_projects_are_compared_not_unknown(self):
+        """项目都进了「什么都没有」那一行（只剩名字）：比过了就是 0，不写待核实；那个项目那一次没名单才待核实。"""
+        calm = snap([rec("c1", xhs(1), days=40)])
+        board = with_close(calm, base={"tblA": base_without(calm)})
+        self.assertEqual(board.quiet, ["项目A"])
+        text = visible_text(section(page(board), "s-drop"))
+        self.assertIn("比 12-07 16:00 结算新出现：失效 0 条、风控 0 条。", text)
+        self.assertNotIn("待核实", text.split("疑似限流结算时不记")[0])
+        # 有挂着的项目 + 一个 quiet 项目：quiet 的那个没名单 → 点名待核实，不悄悄当 0。
+        project = dropping()
+        quiet_b = snap([rec("c2", xhs(30), days=40)], label="项目B", table_id="tblB")
+        mixed = with_close(project, quiet_b, base={"tblA": base_without(project, "d1")})
+        self.assertEqual(mixed.quiet, ["项目B"])
+        self.assertIn("比 12-07 16:00 结算新出现：失效 1 条、风控 0 条（项目B待核实，没算进来）。",
+                      visible_text(section(page(mixed), "s-drop")))
+        # 只有 quiet 项目、那一次没名单：整句待核实（和别的项目一样）。
+        self.assertIn("比 12-07 16:00 结算新出现几条待核实。",
+                      visible_text(section(page(with_close(calm)), "s-drop")))
+
     def test_only_nonzero_parts_are_red(self):
         project = dropping()
         html = section(page(with_close(project, base={"tblA": base_without(project, "d1")})), "s-drop")

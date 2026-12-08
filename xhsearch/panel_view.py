@@ -5773,7 +5773,8 @@ def _drop_since(board: "strategy_mod.Board", offset_hours: float) -> str:
     全表）；疑似限流结算时不记。没有那一次的名单写待核实，16:00 刚过还在记写「还在记」，不写 0。"""
     if board.close_ms is None:
         return "比上次结算新出现几条待核实：这个面板没接结算记录。"
-    lines = [*board.projects, *board.others]
+    # 什么都没挂着的项目（quiet）也算进来：它们比过了、是 0，不是比不了。
+    lines = [*board.projects, *board.others, *board.quiet_lines]
     totals, unknown, failed = {"link_dead": 0, "risk": 0}, [], []
     for p in lines:
         if p.error:

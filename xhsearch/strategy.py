@@ -428,6 +428,9 @@ class Board:
     projects: list[ProjectLine] = field(default_factory=list)
     others: list[ProjectLine] = field(default_factory=list)
     quiet: list[str] = field(default_factory=list)
+    # quiet 那几个项目的整条（页面上不显示，只给清单④顶上那句「比上次结算新出现」算合计用：
+    # 什么都没挂着的项目也是比过的，不能因为它们只剩名字，就把「失效 0 条」写成待核实）。
+    quiet_lines: list[ProjectLine] = field(default_factory=list)
     live: list[PinRow] = field(default_factory=list)
     archived: list[PinRow] = field(default_factory=list)
     # 数据不全的项目（项目名, 缺什么）：表没读全、缺「流量状态」或「置顶状态」那一列。
@@ -676,6 +679,7 @@ def build(overview: summary.Overview, settings: Settings,
             board.others.append(line)
         else:
             board.quiet.append(line.label)
+            board.quiet_lines.append(line)
     board.live.sort(key=lambda r: _sort_key(r, order))
     board.archived.sort(key=lambda r: _sort_key(r, order))
     board.new_posts.sort(key=lambda r: _new_sort_key(r, order))
