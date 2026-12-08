@@ -319,10 +319,19 @@ def _journal_report(journal, table, report, run_id: str, *, started: bool = True
         if events:
             journal.append(events)
         # 若预先写 run_start 失败，留下明确 gap，而不是用 run_end 假装本轮完整。
-        journal.append([{"type": "run_end" if started else "gap",
-                         "at": int(time.time() * 1000), "table_id": table.table_id,
-                         "run_id": run_id, "mode": mode,
-                         "reason": "本轮开始留痕失败" if not started else ""}])
+        closing = {"type": "run_end" if started else "gap",
+                   "at": int(time.time() * 1000), "table_id": table.table_id,
+                   "run_id": run_id, "mode": mode,
+                   "reason": "本轮开始留痕失败" if not started else ""}
+        # 这一轮这张表熔断了没有（日报「有没有熔断轮」那一句靠它）。在跨表熔断和写回
+        # 之后才走到这里，值是定下来的；样本是这张表在作废之前记下的。gap 那条不带。
+        if started and isinstance(getattr(report, "breaker_tripped", None), bool):
+            closing.update(breaker_tripped=report.breaker_tripped,
+                           breaker_gone=report.breaker_gone,
+                           breaker_attempted=report.breaker_attempted)
+            if report.breaker_tripped and getattr(report, "breaker_scope", ""):
+                closing["breaker_scope"] = report.breaker_scope
+        journal.append([closing])
         if events:
             print(f"🧾 已留痕 {len(events)} 条成功扫描；日报按帖子和评论分别去重")
         return started

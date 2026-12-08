@@ -41,6 +41,7 @@ basic security checks」。用它是为了守住这个项目的零依赖，代�
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import hmac
@@ -53,7 +54,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Collection, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
@@ -467,6 +468,8 @@ def _collect_one(label, table, settings, api_keys, *,
     snap.unmonitored_keys = summary.post_keys_of(unmonitored, settings)
     snap.report_checked_available = f.last_updated in known and f.refresh_status in known
     snap.report_negative_available = f.negative_status in known
+    snap.report_tags_available = f.traffic_status in known
+    snap.report_pin_available = f.pinned_status in known
     snap.adhoc_todos = summary.adhoc_todos(
         label=label, app_token=table.app_token, table_id=table.table_id,
         records=unmonitored, settings=settings, now=now, feishu_base=feishu_base,
@@ -1041,7 +1044,7 @@ class Projects:
             protected=(self.config.label_column,))
 
     def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None):
-        """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、下次检查时间）。
+        """把缺的列建出来（巡查列、截图读数、投流维护、标准业务列、投流和封面文案、下次检查时间）。
         只追加，绝不改已有列的类型。表里有叫法相近的列，没在 `decisions` 里选过就
         不动它、交回去问人；选了「改名」才改名（见 provision.build_missing）。"""
         table = self._bitable(app_token, table_id)
@@ -1346,6 +1349,14 @@ class PeriodCloses:
     存在注册表 base「面板设置」的 metrics.closes：`{table_id: {结算时刻毫秒: {at,
     checked, negative, pending, processing, resolved}}}`，留 KEEP_DAYS 天。只有这个
     线程写它；get() 只看内存，出页面的请求从不为它等飞书。
+
+    同一趟读表还记日报正文要的五样（2026-12-07）：链接失效、风控中、爆贴、大爆、置顶掉了
+    （summary.report_flags），存在另一格 metrics.close_flags：`{table_id: {结算时刻毫秒:
+    {at, n: 五个行数, new: 比上一次结算新出现的五个行数或 null, ids: 五份 record_id}}}`。
+    new = 这一次的名单减去上一次结算（结算时刻减一天）记下的名单；上一次没记下就是 null，
+    日报写「待核实」。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
+    记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。两格也分开写、分开
+    认：一格写成了、另一格飞书报错，下一分钟（还在宽限内）只补没写成的那一格。
     """
 
     GRACE_SECONDS = 3600
@@ -1364,25 +1375,45 @@ class PeriodCloses:
         self.log = log
         self._lock = threading.Lock()
         self._data: Optional[dict] = None
+        self._flags: Optional[dict] = None
         self._recorded: Optional[int] = None
 
     def load(self) -> dict:
         """把存着的读进内存（只读成一次；读失败照抛，run 记一句、下一分钟再试）。"""
         with self._lock:
-            if self._data is not None:
+            if self._data is not None and self._flags is not None:
                 return self._data
-        raw = self.projects._store().get_json(panel_settings.KEY_CLOSES, {})
+        store = self.projects._store()
+        raw = store.get_json(panel_settings.KEY_CLOSES, {})
+        flags = store.get_json(panel_settings.KEY_CLOSE_FLAGS, {})
         with self._lock:
             if self._data is None:
                 self._data = raw if isinstance(raw, dict) else {}
+            if self._flags is None:
+                self._flags = flags if isinstance(flags, dict) else {}
             return self._data
 
     def get(self, table_id: str, close_ms: int) -> Optional[dict]:
         """这张表在那一次结算时记下的数；没记过 → None。只看内存。"""
+        return self._read(self._data, table_id, close_ms)
+
+    def get_flags(self, table_id: str, close_ms: int) -> Optional[dict]:
+        """这张表在那一次结算时记下的五样（含逐行名单，只在服务端用）；没记过 → None。"""
+        return self._read(self._flags, table_id, close_ms)
+
+    def settling(self, close_ms: int, now_ms: int) -> bool:
+        """那一次结算的数可能还没记完：存着的还没读进内存（面板刚起来），或者刚结算、还在
+        宽限内、这一期还没记好。这时候 get / get_flags 的 None 不等于「没记下」。只看内存。"""
         with self._lock:
-            per_table = (self._data or {}).get(table_id)
+            loaded = self._data is not None and self._flags is not None
+        return not loaded or (self._recorded != close_ms
+                              and 0 <= now_ms - close_ms <= self.GRACE_SECONDS * 1000)
+
+    def _read(self, data: Optional[dict], table_id: str, close_ms: int) -> Optional[dict]:
+        with self._lock:
+            per_table = (data or {}).get(table_id)
         record = per_table.get(str(close_ms)) if isinstance(per_table, dict) else None
-        return dict(record) if isinstance(record, dict) else None
+        return copy.deepcopy(record) if isinstance(record, dict) else None
 
     def tick(self, cache: "Cache") -> bool:
         """到点了就记一笔。返回这一次有没有记。"""
@@ -1394,7 +1425,13 @@ class PeriodCloses:
             return False
         if now_ms - close_ms > self.GRACE_SECONDS * 1000:
             return False
-        if any(isinstance(per, dict) and str(close_ms) in per for per in data.values()):
+        # 两格分开认：合在一起认的话，一格写成了就当记过，另一格这一期就永远缺着。
+        def kept(cell: Optional[dict]) -> bool:
+            return any(isinstance(per, dict) and str(close_ms) in per
+                       for per in (cell or {}).values())
+
+        has_closes, has_flags = kept(data), kept(self._flags)
+        if has_closes and has_flags:
             self._recorded = close_ms           # 重启之前已经记过这一期
             return False
         cache.refresh()
@@ -1402,9 +1439,11 @@ class PeriodCloses:
         if overview is None or error:
             return False                        # 这一趟没读成，下一分钟再试（还在宽限内的话）
         resolved = self.resolutions.snapshot() if self.resolutions is not None else {}
-        records = {}
-        for item in summary.snapshot_report(overview, resolved, self.projects.settings,
-                                            close_ms - self.DAY_MS, close_ms, now_ms):
+        records, flags = {}, {}
+        items = summary.snapshot_report(overview, resolved, self.projects.settings,
+                                        close_ms - self.DAY_MS, close_ms, now_ms)
+        read_all = all(item.get("available") for item in items)
+        for item in items:
             states = item.get("post_states") or {}
             record = {"at": now_ms, "checked": item.get("window_checked_posts"),
                       "negative": item.get("negative_posts"),
@@ -1413,8 +1452,30 @@ class PeriodCloses:
                     isinstance(record[k], int) and not isinstance(record[k], bool)
                     for k in ("negative", "pending", "processing", "resolved")):
                 records[item["table_id"]] = record
-        if not records:
+            ids = item.get("flag_ids")
+            if item.get("available") and isinstance(ids, dict) and any(
+                    v is not None for v in ids.values()):
+                flags[item["table_id"]] = {"at": now_ms, "n": dict(item["flags"]), "ids": ids}
+        if has_closes:
+            records = {}
+        if has_flags:
+            flags = {}
+        if not records and not flags:
+            # 记了一格、另一格这一期真没有可记的，才算记完。这一分钟有表没读成（飞书限流时
+            # 写失败和读失败常常一起来），那一格空着不等于没有，宽限内下一分钟再试。
+            if (has_closes or has_flags) and read_all:
+                self._recorded = close_ms
             return False
+        if records:
+            self._save_closes(records, close_ms)
+        if flags:
+            self._save_flags(flags, close_ms)
+        self._recorded = close_ms
+        self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目）和失效、爆贴、"
+                 f"置顶掉了的数（{len(flags)} 个项目），工作台「比上一期」和日报正文用")
+        return True
+
+    def _save_closes(self, records: dict, close_ms: int) -> None:
         floor = close_ms - self.KEEP_DAYS * self.DAY_MS
 
         def change(current):
@@ -1441,9 +1502,54 @@ class PeriodCloses:
         value = self.projects._store().update_json(panel_settings.KEY_CLOSES, change, {})
         with self._lock:
             self._data = value
-        self._recorded = close_ms
-        self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目），工作台「比上一期」用")
-        return True
+
+    def _save_flags(self, flags: dict, close_ms: int) -> None:
+        """记五样。new 在 change 里按存着的上一次名单算（存着的才是准的）。"""
+        floor = close_ms - self.KEEP_DAYS * self.DAY_MS
+        before = str(close_ms - self.DAY_MS)
+
+        def change(current):
+            merged = {}
+            for table_id, per in (current if isinstance(current, dict) else {}).items():
+                kept = {k: v for k, v in (per if isinstance(per, dict) else {}).items()
+                        if k.isdigit() and int(k) >= floor and isinstance(v, dict)}
+                if kept:
+                    merged[table_id] = kept
+            for table_id, record in flags.items():
+                previous = (merged.get(table_id) or {}).get(before) or {}
+                old_ids = previous.get("ids") if isinstance(previous.get("ids"), dict) else None
+                new = None
+                if old_ids is not None:
+                    new = {key: (len(set(ids) - set(old_ids[key]))
+                                 if isinstance(ids, list) and isinstance(old_ids.get(key), list)
+                                 else None)
+                           for key, ids in record["ids"].items()}
+                merged.setdefault(table_id, {})[str(close_ms)] = {**record, "new": new}
+            # 名单只留最近两次结算（这一次和上一次）：再早的用不上了。
+            for per in merged.values():
+                for k, v in per.items():
+                    if int(k) < int(before):
+                        v.pop("ids", None)
+            # 超了一格：先从最早的一期丢起；只剩这一期还超，就丢名单最长的那个项目的名单，
+            # 它下一期的 new 记 null（日报写待核实）。宁可写待核实，也不报错数。
+            while len(json.dumps(merged, ensure_ascii=False)) > self.MAX_CHARS:
+                oldest = min(int(k) for per in merged.values() for k in per)
+                if oldest < close_ms:
+                    for table_id in list(merged):
+                        merged[table_id].pop(str(oldest), None)
+                        if not merged[table_id]:
+                            del merged[table_id]
+                    continue
+                heavy = [per[str(close_ms)] for per in merged.values()
+                         if per.get(str(close_ms), {}).get("ids")]
+                if not heavy:
+                    break
+                max(heavy, key=lambda r: len(json.dumps(r["ids"], ensure_ascii=False)))["ids"] = None
+            return merged
+
+        value = self.projects._store().update_json(panel_settings.KEY_CLOSE_FLAGS, change, {})
+        with self._lock:
+            self._flags = value
 
     def run(self, cache: "Cache", stop: Optional[threading.Event] = None) -> None:
         """后台线程：每分钟看一眼。任何失败只记一句日志，不能把线程带走。"""
@@ -1546,8 +1652,24 @@ class DailyReports:
             if self.warning:
                 report["limitations"].append(self.warning)
                 report["window"]["coverage_complete"] = False
+        # 失效、爆贴、置顶掉了的基准（PeriodCloses 记的 metrics.close_flags）：当期预览要
+        # 本期开始那次结算的名单，已结算的期要本期截止那次结算记下的数。没接就都是 None。
+        # *_settling：那一次结算刚过、还在记（或面板刚起来还没读进来），没有不等于没记下。
+        now_ms = int(now * 1000)
+
+        def flag_closes(table: str) -> dict:
+            if self.closes is None:
+                return {"start": None, "end": None}
+            return {"start": self.closes.get_flags(table, start_ms),
+                    "end": self.closes.get_flags(table, end_ms),
+                    "start_settling": self.closes.settling(start_ms, now_ms),
+                    "end_settling": self.closes.settling(end_ms, now_ms)}
+
+        recheck = self.projects.settings.safety.breaker_recheck_hours
         reports = [daily_report.present_report(report, snapshots.get(report["table_id"]),
-                                               int(now * 1000), journal_error=journal_error)
+                                               int(now * 1000), journal_error=journal_error,
+                                               close_flags=flag_closes(report["table_id"]),
+                                               recheck_hours=recheck)
                    for report in reports]
         if self.closes is not None:
             # 「比上一期」的基准：这一期开始那一刻（= 上一期结算时）记下的数。没记过就是 None。
@@ -1996,15 +2118,15 @@ class Resolutions:
         at = int(self._wall() * 1000) if at_ms is None else at_ms
 
         def change(current):
-            data = self._pruned(current, at, room=1)
+            data = self._pruned(current, at, room=1, keep=(key,))
             replaced = data.pop(key, None)
             _note_reopened(data, key, None)
             data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
             if state == "processing":
                 data[key]["state"] = state
-                handed = at if handoff else _kept_handoff(replaced, post_key, post_alias)
-                if handed is not None:
-                    data[key]["handoff"] = handed
+                _carry_handoffs(data[key], replaced, post_key, post_alias)
+                if handoff:
+                    data[key]["handoff"] = at
             if post_key:
                 data[key]["post_key"] = post_key
             return data
@@ -2025,17 +2147,11 @@ class Resolutions:
         handoff：这一下「正在处理」是点「转交评论区」进来的，值是期望动作的代号
         （handoff.WANTS）。记录里多记一个转交的时刻，留痕的那条状态事件带上 handoff——
         不另开事件类型：没升级的那一方读到它，照常当一条「正在处理」。已转交的行上再记
-        一次普通的「正在处理」，转交的时刻原样留着（_kept_handoff）。"""
+        一次普通的「正在处理」，转交的时刻原样留着（_carry_handoffs，转交执行的时刻也是）。"""
         if handoff and state != "processing":
             raise ValueError("转交只和「正在处理」一起记")
         with self._transition_lock:
-            self.snapshot()
-            with self._lock:
-                stamped = [v.get("at", 0) for v in self._data.values() if isinstance(v, dict)]
-                stamped.extend(e.get("at", 0) for e in (self._data.get(self.OUTBOX) or [])
-                               if isinstance(e, dict))
-            previous = max((v for v in stamped if isinstance(v, int)), default=0)
-            at = max(int(self._wall() * 1000), self._last_transition_ms + 1, previous + 1)
+            at = self._next_at()
             self._last_transition_ms = at
             if reports is None:
                 if state == "pending":
@@ -2045,17 +2161,12 @@ class Resolutions:
                               post_key=post_key, handoff=bool(handoff), post_alias=post_alias)
                 return ""
             key = summary.resolution_key(table_id, record_id)
-            event = {"type": "status", "at": at, "table_id": table_id,
-                     "record_id": record_id, "state": state}
-            if post_key:
-                event["post_key"] = post_key
-                if post_alias and post_alias != post_key:
-                    event["post_alias"] = post_alias
+            event = _status_event(at, table_id, record_id, state, post_key, post_alias)
             if handoff:
                 event["handoff"] = handoff
 
             def change(current):
-                data = self._pruned(current, at, room=int(state != "pending"))
+                data = self._pruned(current, at, room=int(state != "pending"), keep=(key,))
                 self._enqueue(data, [event])
                 undone = data.pop(key, None)
                 if state == "pending":
@@ -2067,9 +2178,9 @@ class Resolutions:
                     data[key] = {"reasons": list(reasons), "seen": seen, "at": at}
                     if state == "processing":
                         data[key]["state"] = state
-                        handed = at if handoff else _kept_handoff(undone, post_key, post_alias)
-                        if handed is not None:
-                            data[key]["handoff"] = handed
+                        _carry_handoffs(data[key], undone, post_key, post_alias)
+                        if handoff:
+                            data[key]["handoff"] = at
                     if post_key:
                         data[key]["post_key"] = post_key
                 return data
@@ -2077,6 +2188,66 @@ class Resolutions:
             # 显示状态与待补写事件同一格原子保存。远程留痕失败后重启也能重试。
             self._commit(change)
             return self._flush_journal(reports)
+
+    def transition_many(self, items: list[dict], reports=None) -> str:
+        """一批行一起标成「正在处理」（「转交执行」用）：一次存「面板设置」那一格、一次写留痕。
+
+        items 每一项：table_id、record_id、reasons、seen、post_key、post_alias，和
+        exec_handoff——这一行转交执行的类别代号（handoff.EXEC_KINDS）。记录里多记一个
+        exec_handoff（转交的时刻），留痕那条状态事件带上这个代号。和「转交评论区」的
+        handoff 分开记、可以并存：旧代码不认这个键，读到的只是一条普通的「正在处理」，
+        回滚之后不会被数成转交评论区。
+
+        一行一行点会把同一格写几十遍，所以整批只存一次；时刻逐行加 1，留痕里先后照旧分得清。
+        给新记录预留的字数按这一批实际的算（_pruned 的 reserve）：按一条一千字预留，一批
+        五十行会挤掉几万字别人早先点的「已处理」，那些行会重新冒出来。"""
+        if not items:
+            return ""
+        with self._transition_lock:
+            first = self._next_at()
+            self._last_transition_ms = first + len(items) - 1
+            fresh, events = {}, []
+            for at, item in enumerate(items, start=first):
+                post_key, post_alias = item.get("post_key") or "", item.get("post_alias") or ""
+                entry = {"reasons": list(item["reasons"]), "seen": item.get("seen"), "at": at,
+                         "state": "processing"}
+                event = _status_event(at, item["table_id"], item["record_id"], "processing",
+                                      post_key, post_alias)
+                if item.get("exec_handoff"):
+                    entry["exec_handoff"], event["exec_handoff"] = at, item["exec_handoff"]
+                if post_key:
+                    entry["post_key"] = post_key
+                fresh[summary.resolution_key(item["table_id"], item["record_id"])] = (
+                    entry, post_key, post_alias)
+                events.append(event)
+            reserve = len(json.dumps({k: v[0] for k, v in fresh.items()}, ensure_ascii=False))
+
+            def change(current):
+                data = self._pruned(current, first, room=len(fresh), reserve=reserve, keep=fresh)
+                if reports is not None:
+                    self._enqueue(data, events)
+                for key, (entry, post_key, post_alias) in fresh.items():
+                    undone = data.pop(key, None)
+                    _note_reopened(data, key, None)
+                    entry = dict(entry)
+                    _carry_handoffs(entry, undone, post_key, post_alias)
+                    data[key] = entry
+                return data
+
+            self._commit(change)
+            self.log(f"✓ 正在处理 {len(items)} 行（转交执行）")
+            return self._flush_journal(reports) if reports is not None else ""
+
+    def _next_at(self) -> int:
+        """下一条状态的时刻（毫秒）：不早于此刻，也不早于已存的任何一条——同一行的先后靠它分。
+        调用方持着 _transition_lock。"""
+        self.snapshot()
+        with self._lock:
+            stamped = [v.get("at", 0) for v in self._data.values() if isinstance(v, dict)]
+            stamped.extend(e.get("at", 0) for e in (self._data.get(self.OUTBOX) or [])
+                           if isinstance(e, dict))
+        previous = max((v for v in stamped if isinstance(v, int)), default=0)
+        return max(int(self._wall() * 1000), self._last_transition_ms + 1, previous + 1)
 
     def _enqueue(self, data: dict, events: list[dict]) -> None:
         """把待补写的留痕事件放进 data 的 OUTBOX（就地改）。满了按 DROPPED 那段的规矩丢。"""
@@ -2163,7 +2334,7 @@ class Resolutions:
         at = int(self._wall() * 1000)
 
         def change(current):
-            data = self._pruned(current, at)
+            data = self._pruned(current, at, keep=(key,))
             if _was_negative_resolution(data.pop(key, None), self._found_label()):
                 _note_reopened(data, key, at)
             return data
@@ -2176,9 +2347,13 @@ class Resolutions:
         return getattr(getattr(settings, "negative_status", None), "found", "") \
             or Settings().negative_status.found
 
-    def _pruned(self, current: Any, now_ms: int, *, room: int = 0) -> dict:
+    def _pruned(self, current: Any, now_ms: int, *, room: int = 0,
+                reserve: Optional[int] = None, keep: Collection[str] = ()) -> dict:
         """去掉过期的、坏掉的；超过上限丢最早点的。room = 给马上要加的那条留几个位置
-        （只有 mark 要留：撤销本来就是删，留了位置会白白多挤掉一条别人的）。"""
+        （只有 mark 要留：撤销本来就是删，留了位置会白白多挤掉一条别人的）。
+        reserve = 给它们预留多少字；不给就按一条一千字（一条记录实际两百来字）。
+        keep = 调用方接着要拿出来换掉（或删掉）的那几条：不挤掉、不占条数（换上去的算在
+        room 里），字数照算。旧记录上的转交时刻、撤销那一笔都要从它读，挤掉了就丢了。"""
         if not isinstance(current, dict):
             return {}
         since = now_ms - self.KEEP_DAYS * 86_400_000
@@ -2186,11 +2361,13 @@ class Resolutions:
                 if isinstance(v, dict) and isinstance(v.get("at"), int)
                 and v["at"] >= since]
         kept.sort(key=lambda kv: kv[1]["at"])
+        held = [kv for kv in kept if kv[0] in keep]
+        kept = [kv for kv in kept if kv[0] not in keep]
         limit = self.MAX_ENTRIES - room
         kept = kept[-limit:] if limit > 0 else []
         # 超字数也丢最早点的：那一行如果还挂着问题会重新出现（多看一眼，不是少看）。
-        size = len(json.dumps(dict(kept), ensure_ascii=False))
-        budget = self.ENTRIES_MAX_CHARS - room * 1000
+        size = len(json.dumps(dict(held + kept), ensure_ascii=False))
+        budget = self.ENTRIES_MAX_CHARS - (room * 1000 if reserve is None else reserve)
         trimmed = 0
         while kept and size > budget:
             key, value = kept.pop(0)
@@ -2199,7 +2376,7 @@ class Resolutions:
         if trimmed:
             self.log(f"⚠ 「已解决」记录快到飞书单格字数上限，先收掉最早的 {trimmed} 条"
                      "（那几行要是还有问题会重新出现）")
-        data = dict(kept)
+        data = dict(held + kept)
         if isinstance(current.get(self.OUTBOX), list) and current[self.OUTBOX]:
             data[self.OUTBOX] = list(current[self.OUTBOX])
         if isinstance(current.get(self.DROPPED), dict) and current[self.DROPPED]:
@@ -2223,8 +2400,10 @@ class Resolutions:
                 self._loaded_at, self._failed_at = self._clock(), None
 
 
-def _kept_handoff(entry: Any, post_key: str, post_alias: str = "") -> Optional[int]:
+def _kept_handoff(entry: Any, post_key: str, post_alias: str = "",
+                  field: str = "handoff") -> Optional[int]:
     """被换掉的旧记录是同一篇帖子的「正在处理」、而且转交过：返回当时转交的时刻。
+    field：handoff（转交评论区）或 exec_handoff（转交执行），两种各管各的。
 
     已转交的行上再点一次普通的「正在处理」（这一行多了个原因、显示回了待处理；或者另一个
     标签页还没同步到转交），记录整条重写，但转交没有被撤回——时刻原样带到新记录上，
@@ -2232,10 +2411,30 @@ def _kept_handoff(entry: Any, post_key: str, post_alias: str = "") -> Optional[i
     之前按链接键记的（post_alias）是同一篇，带。"""
     if (isinstance(entry, dict) and entry.get("state") == "processing"
             and str(entry.get("post_key") or "") in (post_key, post_alias or post_key)):
-        handed = entry.get("handoff")
+        handed = entry.get(field)
         if isinstance(handed, int) and not isinstance(handed, bool):
             return handed
     return None
+
+
+def _carry_handoffs(entry: dict, replaced: Any, post_key: str, post_alias: str = "") -> None:
+    """把被换掉的旧记录上两种转交的时刻带到新的「正在处理」记录上（就地改，见 _kept_handoff）。"""
+    for field in ("handoff", "exec_handoff"):
+        handed = _kept_handoff(replaced, post_key, post_alias, field)
+        if handed is not None:
+            entry[field] = handed
+
+
+def _status_event(at: int, table_id: str, record_id: str, state: str,
+                  post_key: str = "", post_alias: str = "") -> dict:
+    """留痕里的一条状态事件。短链展开之后点的带上展开之前的那个键（见 transition）。"""
+    event = {"type": "status", "at": at, "table_id": table_id,
+             "record_id": record_id, "state": state}
+    if post_key:
+        event["post_key"] = post_key
+        if post_alias and post_alias != post_key:
+            event["post_alias"] = post_alias
+    return event
 
 
 def _was_negative_resolution(entry: Any, found: str) -> bool:
@@ -2281,6 +2480,12 @@ def _dropped_span(value: Any) -> Optional[tuple[int, int, int]]:
             and all(isinstance(v, int) and not isinstance(v, bool) for v in value)):
         return value[0], value[1], value[2]
     return None
+
+
+def _clip_label(label: str, limit: int = 12) -> str:
+    """回包里点名一行用的标题开头（素人编号空着时）。"""
+    label = " ".join((label or "").split())
+    return label if len(label) <= limit else label[:limit] + "…"
 
 
 def _clean_reasons(value: Any) -> list[str]:
@@ -2650,6 +2855,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._resolve_action()
         if path == "/api/handoff":
             return self._handoff_action()
+        if path == "/api/handoff-exec":
+            return self._handoff_exec_action()
         if path == "/api/standby":
             return self._standby_action()
         if path == "/api/keep":
@@ -3021,6 +3228,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             streak=channels_mod.failing_streak(runs),
             resolvable=bool(resolutions and resolutions.enabled),
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
+            risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()))
 
     def _outages(self, balances) -> list:
@@ -3194,6 +3402,121 @@ class PanelHandler(BaseHTTPRequestHandler):
         return self._send_json(200, {"ok": True, "state": "processing", "text": text,
                                      "repeat": repeat, "handoff_at_ms": at,
                                      "work_stats": self._work_stats(), "warning": warning})
+
+    def _handoff_exec_action(self):
+        """「转交执行」（2026-12-07）：勾选的行里链接失效、风控中的那几行拼成一段名单回给页面
+        （handoff.exec_list），这些行一起进入「正在处理」、记成转交执行
+        （Resolutions.transition_many：一次存、一次写留痕）。
+
+        和「转交评论区」同一套规矩：不发消息、不写业务表、不花钱；只认服务端快照里确有的行。
+        一次只收一个项目。整批不因为一行不对就失败：不在待办里的、原因或最近检查对不上的那一行
+        跳过、写明为什么；不是失效 / 风控的行不进名单，只报几行。已经转交过执行、还在处理中的行
+        照样进名单，不重复记（多了个原因、显示回了待处理的也是：按存着的记录认）。"""
+        resolutions = self.deps.resolutions
+        if resolutions is None or not resolutions.enabled:
+            projects = self.deps.projects
+            why = projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"
+            return self._send_json(400, {"error": f"转交记录要存在注册表那个 base 里，现在存不了：{why}"})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("要是一个对象")
+            table_id = str(payload.get("table_id") or "")
+            if not _ID_RE.match(table_id):
+                raise ValueError("table_id 不对")
+            rows = payload.get("rows")
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("rows 要是非空数组")
+            if len(rows) > MAX_QUEUE_ROWS:
+                raise ValueError(f"一次最多勾 {MAX_QUEUE_ROWS} 行")
+            asked: dict[str, tuple] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("rows 里每一项要是对象")
+                if str(row.get("table_id") or table_id) != table_id:
+                    raise ValueError("一次只能转交一个项目的行")
+                record_id = str(row.get("record_id") or "")
+                if not _ID_RE.match(record_id):
+                    raise ValueError("record_id 不对")
+                seen = row.get("checked_at_ms")
+                if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int)):
+                    raise ValueError("checked_at_ms 要是整数")
+                asked.setdefault(record_id, (_clean_reasons(row.get("reasons")), seen))
+        except (ValueError, TypeError) as exc:
+            return self._send_json(400, {"error": f"请求体不对：{exc}"})
+        overview, error, _ = self.deps.cache.view()
+        if overview is None:
+            return self._send_json(409, {"error": error or "监控数据还未就绪，请稍后再试"})
+        project = next((p for p in overview.projects if p.table_id == table_id), None)
+        if project is None or project.error:
+            return self._send_json(409, {"error": "项目已移除或暂时读取失败，请刷新后再试"})
+        settings = self.deps.settings or Settings()
+        todos = {t.record_id: t for t in (*project.todos, *project.adhoc_todos)}
+        picked, skipped, other = [], [], 0
+        for record_id, (reasons, seen) in asked.items():
+            todo = todos.get(record_id)
+            name = (todo.persona or _clip_label(todo.label) or record_id) if todo else record_id
+            if todo is None:
+                skipped.append(f"{name} 已不在待办中")
+            elif not handoff_mod.exec_kinds(todo, settings):
+                # 先按服务端这一行看能不能转交：页面把勾着的行全送来（勾选框和排队刷新共用），
+                # 有负面、卡住了的行扫描变了，也不该说「刷新后再转交」，它刷新了也进不了名单。
+                other += 1
+            elif (set(reasons) != set(todo.reasons)
+                    or (seen is not None and seen != todo.checked_at_ms)):
+                skipped.append(f"{name} 扫描结果已更新，刷新后再转交")
+            else:
+                picked.append(todo)
+        if len(picked) > handoff_mod.EXEC_MAX_ROWS:
+            return self._send_json(400, {"error": f"一批最多转交 {handoff_mod.EXEC_MAX_ROWS} 行"
+                                                  f"（这次 {len(picked)} 行），分几批来"})
+        if not picked:
+            return self._send_json(409, {
+                "error": "勾的行里没有能转交执行的（链接失效 / 风控中）"
+                         + (f"；{'；'.join(skipped)}" if skipped else ""),
+                "skipped": skipped, "other": other})
+        before = resolutions.snapshot()
+        shown = summary.apply_resolutions(overview, before, settings)
+        handed = {t.record_id: t.exec_handoff_at_ms for p in shown.projects
+                  if p.table_id == table_id for t in (*p.todos, *p.adhoc_todos)}
+        # 转交过没有，看存着的记录、不只看显示：转交过的行多了个原因（比如赶上一轮刷新失败），
+        # 显示回了待处理、行上没有转交时刻，记录里的转交还在。这种行重新标成正在处理
+        # （转交时刻由 transition_many 原样带过去），留痕只记一条普通的「正在处理」：
+        # 再记一次转交，日报会把这次转交挪到后一期、再数一遍。
+        kept = {t.record_id for t in picked if _kept_handoff(
+            before.get(summary.resolution_key(table_id, t.record_id)), t.post_key,
+            t.post_alias, "exec_handoff") is not None}
+        fresh = [t for t in picked if handed.get(t.record_id) is None]
+        warning = ""
+        if fresh:
+            try:
+                warning = resolutions.transition_many(
+                    [{"table_id": table_id, "record_id": t.record_id, "reasons": t.reasons,
+                      "seen": t.checked_at_ms, "post_key": t.post_key, "post_alias": t.post_alias,
+                      "exec_handoff": ("" if t.record_id in kept
+                                       else handoff_mod.exec_kinds(t, settings)[0])}
+                     for t in fresh],
+                    self.deps.reports)
+            except feishu.FeishuError as exc:
+                return self._send_json(400, {"error": f"没存上：{exc.msg}", "hint": exc.hint})
+            except Exception as exc:                            # noqa: BLE001
+                return self._send_json(500, {"error": f"没存上：{type(exc).__name__}: {exc}"})
+        stored = resolutions.snapshot()
+        at = {t.record_id: (stored.get(summary.resolution_key(table_id, t.record_id)) or {})
+              .get("exec_handoff") for t in picked}
+        text = handoff_mod.exec_list(picked, settings=settings,
+                                     now_ms=int(resolutions._wall() * 1000))
+        return self._send_json(200, {"ok": True, "state": "processing", "text": text,
+                                     "records": [t.record_id for t in picked],
+                                     "repeat": [t.record_id for t in picked
+                                                if handed.get(t.record_id) is not None
+                                                or t.record_id in kept],
+                                     "exec_handoff_at_ms": at, "skipped": skipped,
+                                     "other": other, "work_stats": self._work_stats(),
+                                     "warning": warning})
 
     def _queue_action(self):
         """把选中的行勾上「排队刷新」。**面板对业务表数据唯一的写路径。**
@@ -3586,7 +3909,7 @@ def _todo_json(t: summary.TodoRow) -> dict:
         "checked_at_ms": t.checked_at_ms, "queued": t.queued,
         "digest": t.digest, "negative_digest": t.negative_digest,
         "work_state": t.work_state, "working_at_ms": t.working_at_ms,
-        "handoff_at_ms": t.handoff_at_ms,
+        "handoff_at_ms": t.handoff_at_ms, "exec_handoff_at_ms": t.exec_handoff_at_ms,
         "resolved_at_ms": t.resolved_at_ms,
     }
 

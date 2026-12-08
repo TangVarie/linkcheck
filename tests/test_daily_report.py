@@ -317,6 +317,251 @@ class TestSnapshotTextMatchesTheMetrics(unittest.TestCase):
         self.assertNotIn("没有帖子", text)
 
 
+COVERED = {"type": "coverage", "at": START - 86_400_000, "table_id": "tbl1"}
+
+
+def closed(at, run_id, *, tripped=None, gone=0, attempted=0, scope="", began=True):
+    """一轮巡检；tripped 不给 = 熔断字段上线之前写的 run_end（不带这几个字段）。"""
+    events = [{"type": "run_start", "at": at, "table_id": "tbl1", "run_id": run_id,
+               "mode": "queue"}] if began else []
+    end = {"type": "run_end", "at": at + 60_000, "table_id": "tbl1", "run_id": run_id,
+           "mode": "queue"}
+    if tripped is not None:
+        end.update(breaker_tripped=tripped, breaker_gone=gone, breaker_attempted=attempted)
+    if scope:
+        end["breaker_scope"] = scope
+    return [*events, end]
+
+
+class TestBreakerInTheReport(unittest.TestCase):
+    """日报带一句「上述时段有没有熔断轮」（2026-12-07 会议要的）。熔断那一轮机器不写爆贴升档，
+    第一次取不到的也不写失效，监控的人看到这一句就知道要盯。不靠 Railway 日志判：那只留最近几百行。"""
+
+    def line(self, events, *, snapshot=None, now=END + HOUR, journal_error=""):
+        shown = d.present_report(report([COVERED, scan(), *events]), snapshot, now,
+                                 journal_error=journal_error)
+        lines = shown["text"].split("\n")
+        # 已结算、结算时没记下五样的期：抬头、「没记下」那一句，然后就是熔断这一句。
+        self.assertIn("面板没记下", lines[1])
+        return lines[2]
+
+    def test_tripped_rounds_are_counted_with_the_latest_sample(self):
+        events = [*closed(START + HOUR, "a", tripped=False, attempted=20),
+                  *closed(START + 2 * HOUR, "b", tripped=True, gone=5, attempted=20),
+                  *closed(START + 5 * HOUR, "c", tripped=True, gone=14, attempted=40)]
+        breaker = report([COVERED, *events])["breaker"]
+        self.assertEqual((breaker["rounds"], breaker["last_ms"], breaker["gone"],
+                          breaker["attempted"], breaker["recorded"], breaker["unknown"]),
+                         (2, START + 5 * HOUR, 14, 40, 3, 0))
+        self.assertEqual(self.line(events),
+                         f"上述时段有 2 轮巡检熔断（最近一次 {d._stamp(START + 5 * HOUR)}，"
+                         "那一轮第一次看的 14/40 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；"
+                         "之前已经取不到过一次的照常进「链接失效」。")
+
+    def test_a_tripped_round_still_convicts_second_looks_and_the_line_says_so(self):
+        """熔断只拦第一次取不到的（runner._void_gone_writes 跳过第二次看的行）：同一轮里
+        之前已经取不到过一次的照常打「链接失效」，这一句不能说那一轮整轮没写失效。
+        用 test_runner 混着第一次、第二次的那批行真跑一轮，再按 cli 记的收尾写日报。"""
+        from tests import test_runner as tr
+        case = tr.RunnerTest()
+        case.setUp()
+        rows = []
+        for i in range(12):
+            row = tr.xhs_row(f"second{i}")
+            row.consecutive_failures = 1
+            rows.append(row)
+        rows += [tr.xhs_row(f"first{i}") for i in range(12)]
+        ran = case.run_with(lambda *a, **k: tr.err(200, 1003, "未找到对应内容"), rows)
+        traffic = case.settings.fields.traffic_status
+        dead = {o.record_id for o in ran.outcomes if "链接失效" in o.fields.get(traffic, [])}
+        self.assertTrue(ran.breaker_tripped)
+        self.assertEqual(dead, {f"second{i}" for i in range(12)}, "熔断轮里第二次看的照常判失效")
+
+        journal = mock.Mock()
+        with redirect_stdout(io.StringIO()):
+            cli._journal_report(journal, SimpleNamespace(table_id="tbl1"), ran, "mixed",
+                                mode="queue")
+        end = next(e for call in journal.append.call_args_list for e in call.args[0]
+                   if e["type"] == "run_end")
+        began = START + HOUR
+        line = self.line([{"type": "run_start", "at": began, "table_id": "tbl1",
+                           "run_id": "mixed", "mode": "queue"}, {**end, "at": began + 60_000}])
+        self.assertNotIn("那一轮没写失效", line)
+        self.assertEqual(line, f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(began)}，那一轮第一次看的"
+                               " 12/12 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，第一次取不到的"
+                               "也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；之前已经取不"
+                               "到过一次的照常进「链接失效」。")
+
+    def test_a_round_belongs_to_the_period_it_started_in(self):
+        events = [*closed(START - 30_000, "before", tripped=True, gone=9, attempted=10),
+                  *closed(END - 30_000, "late", tripped=True, gone=3, attempted=10)]
+        breaker = report([COVERED, *events])["breaker"]
+        self.assertEqual((breaker["rounds"], breaker["last_ms"]), (1, END - 30_000),
+                         "15:59 开跑、16:00 之后收尾的算这一期；上一期开跑的不算")
+
+    def test_no_tripped_round_only_when_every_round_is_recorded(self):
+        events = closed(START + HOUR, "a", tripped=False, attempted=20)
+        self.assertEqual(self.line(events), "上述时段没有熔断轮。")
+        events += closed(START + 2 * HOUR, "old")
+        line = self.line(events)
+        self.assertEqual(line, "上述时段记下的 1 轮巡检没有熔断；另有 1 轮巡检没记熔断情况"
+                               f"（最晚一轮 {d._stamp(START + 2 * HOUR)} 开跑）。")
+        self.assertEqual(self.line(closed(START + HOUR, "old")),
+                         f"上述时段有 1 轮巡检没记熔断情况（最晚一轮 {d._stamp(START + HOUR)} 开跑）。",
+                         "上线之前的批次：不能写成「没有熔断」")
+
+    def test_a_failed_start_and_an_unclosed_round_are_not_called_calm(self):
+        gap = {"type": "gap", "at": START + HOUR, "table_id": "tbl1", "run_id": "g",
+               "mode": "queue", "reason": "本轮开始留痕失败"}
+        killed = {"type": "run_start", "at": START + 2 * HOUR, "table_id": "tbl1",
+                  "run_id": "killed", "mode": "sweep"}
+        line = self.line([*closed(START, "a", tripped=False, attempted=3), gap, killed])
+        self.assertIn("另有 1 轮巡检没记熔断情况", line)
+        self.assertIn("1 轮没收尾，熔断情况不明", line)
+        self.assertNotIn("没有熔断轮", line)
+
+    def test_unreadable_run_batches_are_not_called_calm(self):
+        """开跑、收尾那几批缺了分片：读回来只是一个缺口（不带 run_id），那几批里可能就有
+        熔断的一轮。记下的那一轮没熔断，也不能写「没有熔断轮」。"""
+        table = FakeTable()
+        journal = d.Journal(FakeWorkspace(), lambda *_: table, "base", log=lambda _: None)
+        journal.append(closed(START + HOUR, "a", tripped=False, attempted=20))
+        kept = len(table.rows)
+        for event in closed(START + 2 * HOUR, "b", tripped=True, gone=9, attempted=10):
+            journal.append([event])
+        for row in table.rows[kept:]:
+            row["fields"][d.COL_PARTS] = 2                      # 缺一片
+        events = journal.read_window(START, END, "tbl1")
+        self.assertEqual(self.line(events),
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        self.assertEqual(sorted(str(e.get("kind")) for e in events if e["type"] == "gap"),
+                         ["run_end", "run_start"])
+        lost = [e for e in events if e["type"] == "gap"]
+        calm = closed(START + HOUR, "a", tripped=False)
+        tripped = closed(START + HOUR, "c", tripped=True, gone=5, attempted=20)
+        self.assertTrue(self.line([*tripped, *lost]).endswith(
+            "之前已经取不到过一次的照常进「链接失效」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
+        # 一轮还在跑（实时预览）、别的都读不出来。
+        running = {"type": "run_start", "at": START + 4 * HOUR, "table_id": "tbl1",
+                   "run_id": "now", "mode": "queue"}
+        shown = d.present_report(report([COVERED, scan(), running, *lost],
+                                        as_of=START + 5 * HOUR), None, START + 5 * HOUR)
+        self.assertIn("\n上述时段部分巡检记录没读到，有没有熔断待核实。\n", shown["text"])
+        # 开跑失败记的缺口（带 run_id）那一批读不出来：那一轮也看不到了。
+        self.assertEqual(self.line([*calm, {**lost[0], "kind": "gap"}]),
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        # key 那一格空了的坏行：缺口的 chunk 是空串，照样不能说没有。
+        self.assertEqual(self.line([*calm, {**lost[1], "chunk": ""}]),
+                         "上述时段记下的 1 轮巡检没有熔断；另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        # 缺的是扫描那一批：扫描不带熔断，这一句照旧。
+        self.assertEqual(self.line([*calm, {**lost[0], "kind": "scan"}]), "上述时段没有熔断轮。")
+
+    def test_a_trip_is_still_written_when_its_start_batch_is_unreadable(self):
+        """开跑那批读不出来、收尾那批记着熔断：这一期一条开跑都没读到（quiet），可熔断是
+        确定的，照样写出来，后面带上「没读到」那半句，不能整句换成「没有记到巡检批次」。"""
+        def read(tripped):
+            table = FakeTable()
+            journal = d.Journal(FakeWorkspace(), lambda *_: table, "base", log=lambda _: None)
+            began, end = closed(START + 2 * HOUR, "b", tripped=tripped, gone=9, attempted=10)
+            journal.append([began])
+            table.rows[-1]["fields"][d.COL_PARTS] = 2           # 开跑那批缺一片
+            journal.append([end])
+            return journal.read_window(START, END, "tbl1")
+        events = read(True)
+        breaker = report([COVERED, scan(), *events])["breaker"]
+        self.assertEqual((breaker["quiet"], breaker["rounds"], breaker["unread"]), (True, 1, 1))
+        self.assertEqual(self.line(events),
+                         f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(START + 2 * HOUR + 60_000)}，"
+                         "那一轮第一次看的 9/10 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「链接失效」；"
+                         "之前已经取不到过一次的照常进「链接失效」；"
+                         "另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+        # 收尾记的是没熔断：那一轮照实说没熔断，开跑那批没读到也带上，不说「没有记到巡检批次」。
+        self.assertEqual(self.line(read(False)),
+                         "上述时段记下的 1 轮巡检没有熔断；"
+                         "另有部分巡检记录没读到，那几批里有没有熔断待核实。")
+
+    def test_unreadable_or_missing_records_are_unknown(self):
+        live = {"available": True, "window_checked_posts": 1, "negative_posts": 0,
+                "post_states": dict.fromkeys(d.STATES, 0)}
+        shown = d.present_report(report([], as_of=START + HOUR), live, START + HOUR,
+                                 journal_error="offline")
+        self.assertIn("\n巡检记录没读到，有没有熔断待核实。\n", shown["text"])
+        shown = d.present_report(report([scan()]), None, END + HOUR)
+        self.assertIn("\n这个项目还没有巡检记录，有没有熔断待核实。\n", shown["text"])
+
+    def test_a_cross_table_trip_says_so(self):
+        events = closed(START + HOUR, "x", tripped=True, gone=2, attempted=3, scope="cross")
+        self.assertIn("，那一轮是几个项目一起取不到触发的，本项目第一次看的 2/3 行取不到）",
+                      self.line(events))
+
+
+class TestFlagLines(unittest.TestCase):
+    """链接失效、风控中、爆贴、大爆、置顶掉了：紧接抬头，0 照写，读不到写待核实。"""
+
+    NOW = START + 5 * HOUR
+
+    def present(self, flags=None, *, ids=None, base=None, **snapshot):
+        snap = {"available": True, "monitoring_posts": 10, "window_checked_posts": 5,
+                "as_of_ms": self.NOW, "window_negative_posts": 0, "negative_posts": 0,
+                "post_states": dict.fromkeys(d.STATES, 0),
+                "flags": {"link_dead": 3, "risk": 1, "hot": 5, "super_hot": 2, "pin_lost": 4,
+                          **(flags or {})},
+                "flag_ids": ids, **snapshot}
+        return d.present_report(report([COVERED, scan()], as_of=self.NOW), snap, self.NOW,
+                                close_flags={"start": base, "end": None})
+
+    def test_numbers_come_right_after_the_title_and_zero_is_written(self):
+        lines = self.present({"risk": 0})["text"].split("\n")
+        self.assertEqual(lines[1:4], ["此刻链接失效 3 条、风控中 0 条。", "爆贴 5 条、大爆 2 条。",
+                                      "置顶掉了 4 条。"])
+        self.assertEqual(lines[4 + 0], "上一期结算时面板没记下名单，新出现几条待核实。")
+        self.assertIn("上述时段已检查 5 篇", lines[6])
+
+    def test_new_since_the_last_close_is_a_name_difference(self):
+        ids = {"link_dead": ["a", "b", "c"], "risk": ["a"], "hot": ["h1"], "super_hot": [],
+               "pin_lost": ["p1"]}
+        base = {"ids": {"link_dead": ["a"], "risk": ["a"], "hot": [], "super_hot": ["s1"],
+                        "pin_lost": None}}
+        shown = self.present({"link_dead": 3, "risk": 1, "hot": 1, "super_hot": 0,
+                              "pin_lost": 1}, ids=ids, base=base)
+        lines = shown["text"].split("\n")
+        self.assertEqual(lines[1], "此刻链接失效 3 条、风控中 1 条；上一期结算后新出现失效 2 条、风控 0 条。")
+        self.assertEqual(lines[2], "爆贴 1 条、大爆 0 条；新出现爆贴 1 条、大爆 0 条。")
+        self.assertEqual(lines[3], "置顶掉了 1 条，新出现的待核实。")
+        self.assertNotIn("flag_ids", shown["current_snapshot"], "逐行名单不进 API 响应")
+        self.assertNotIn('"a"', json.dumps(shown, ensure_ascii=False))
+
+    def test_unknown_columns_say_so(self):
+        lines = self.present({"link_dead": None, "risk": None, "pin_lost": None})["text"].split("\n")
+        self.assertEqual(lines[1], "此刻链接失效、风控中的条数待核实。")
+        self.assertEqual(lines[3], "置顶掉了的条数待核实。")
+        self.assertNotIn("None", "\n".join(lines))
+
+    def test_first_misses_and_status_based_dead_links_are_spelled_out(self):
+        line = self.present(suspect_rows=2, flags_dead_by_status=True)["text"].split("\n")[1]
+        self.assertEqual(line, "此刻已失效（按巡查状态数） 3 条、风控中 1 条"
+                               "（另有 2 条第一次没取到，下次检查再定）。")
+
+    def test_the_title_says_internal(self):
+        """正文里有失效、风控的条数：抬头就注明内部，和转交执行的名单一样。"""
+        title = self.present()["text"].split("\n")[0]
+        self.assertTrue(title.endswith("（北京时间，内部，勿外发）"), title)
+
+    def test_a_close_still_being_recorded_is_not_called_missing(self):
+        """16:00 刚过、面板还没记好（或刚起来还没读进来）：不说「没记下」。"""
+        snap = {"available": True, "flags": {"link_dead": 1}, "flag_ids": None}
+        lines, _ = d._flag_lines(snap, True, {"start": None, "start_settling": True})
+        self.assertEqual(lines[-1], "面板还在记上一期结算时的名单，新出现几条稍后再看。")
+        lines, _ = d._flag_lines(snap, True, {"start": None, "start_settling": False})
+        self.assertEqual(lines[-1], "上一期结算时面板没记下名单，新出现几条待核实。")
+        lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": True})
+        self.assertEqual(lines, ["面板还在记这一期结算时的失效、爆贴、置顶掉了的数，稍后再看。"])
+        lines, _ = d._flag_lines(snap, False, {"end": None, "end_settling": False})
+        self.assertEqual(lines, ["这一期结算时面板没记下失效、爆贴、置顶掉了的数。"])
+
+
 class FakeTable:
     def __init__(self, limit=None):
         self.rows, self.tokens, self.searches = [], {}, []
@@ -922,6 +1167,50 @@ class TestCLIJournal(unittest.TestCase):
         modes = {call.args[0][0]["type"]: call.args[0][0].get("mode")
                  for call in journal.append.call_args_list}
         self.assertEqual((modes["run_start"], modes["run_end"]), ("sweep", "sweep"))
+
+    def test_run_end_says_whether_the_table_tripped_the_breaker(self):
+        """日报「有没有熔断轮」那一句靠 run_end 上这几个字段。跨表熔断在写回之前才定，
+        所以要看到的是它之后的值：两张小表各自没熔，合起来熔了，两张的 run_end 都是熔断。"""
+        journal = mock.Mock()
+        reports = {}
+        for table in ("tbl1", "tbl2"):
+            reports[table] = cli.runner.RunReport(outcomes=[cli.runner.Outcome(
+                "r1", cli.runner.STATUS_SUSPECT)], breaker_attempted=6, breaker_gone=6)
+
+        def refreshed(mode, record_ids, settings, api_keys, table, *args, **kwargs):
+            kwargs["before_scan"]()
+            return 0, {"r1"}, 1, .1, (reports[table.table_id], {})
+
+        tables = [("甲", SimpleNamespace(table_id="tbl1")), ("乙", SimpleNamespace(table_id="tbl2"))]
+        with mock.patch.object(cli, "_tables", return_value=tables), \
+                mock.patch.object(cli, "_daily_journal", return_value=journal), \
+                mock.patch.object(cli, "_install_stop_handlers"), \
+                mock.patch.object(cli, "_event_sink", return_value=(None, "")), \
+                mock.patch.object(cli, "_refresh_table", side_effect=refreshed), \
+                mock.patch.object(cli, "_write_back_table", return_value=0), \
+                redirect_stdout(io.StringIO()):
+            cli._run_locked("sweep", None, None, cli.Settings(), {"tikhub": "fake"})
+        ends = {e["table_id"]: e for call in journal.append.call_args_list
+                for e in call.args[0] if e["type"] == "run_end"}
+        for table in ("tbl1", "tbl2"):
+            self.assertEqual({k: ends[table].get(k) for k in (
+                "breaker_tripped", "breaker_gone", "breaker_attempted", "breaker_scope")},
+                {"breaker_tripped": True, "breaker_gone": 6, "breaker_attempted": 6,
+                 "breaker_scope": "cross"})
+
+    def test_a_calm_run_says_so_and_a_failed_start_says_nothing(self):
+        calm = cli.runner.RunReport(breaker_attempted=4)
+        journal = mock.Mock()
+        with redirect_stdout(io.StringIO()):
+            cli._journal_report(journal, SimpleNamespace(table_id="tbl1"), calm, "run")
+            cli._journal_report(journal, SimpleNamespace(table_id="tbl1"), calm, "run2",
+                                started=False)
+        end, gap = (call.args[0][0] for call in journal.append.call_args_list)
+        self.assertEqual((end["breaker_tripped"], end["breaker_gone"], end["breaker_attempted"]),
+                         (False, 0, 4))
+        self.assertNotIn("breaker_scope", end)
+        self.assertEqual(gap["type"], "gap")
+        self.assertNotIn("breaker_tripped", gap, "开跑留痕没写成的那一轮：日报算没记")
 
     def test_sweep_prunes_the_journal_and_queue_does_not(self):
         for mode, expected in (("sweep", 1), ("queue", 0)):

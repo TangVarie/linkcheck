@@ -175,7 +175,7 @@ class BuildResult:
         # 都齐了——其实投流维护三列那时根本不在核对范围里（2026-10-26）。
         return "；".join(parts) or (
             "没有要做的：巡查要用的列、截图读数四列、投流维护三列、标准业务列、"
-            "下次检查时间都已经在表里了")
+            "投流和封面文案的列、下次检查时间都已经在表里了")
 
 
 def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
@@ -437,9 +437,11 @@ def _layout_names(settings: Settings) -> list:
 # 巡查列**不在这里重复定义**：它们的名字和类型只有 schema.expected_schema
 # 一份真相，这里只按角色名引用（"link"、"traffic_status"……），改列名两边不漂。
 
-# 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS：体检、「补齐缺的列」
-# 和这里的建表模板用同一份，新建和补齐建出来的是同一个样子。
-_BIZ = {c.name: c for c in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS)}
+# 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS（投流和封面文案那十列在
+# schema.BOOST_COLUMNS）：体检、「补齐缺的列」和这里的建表模板用同一份，
+# 新建和补齐建出来的是同一个样子。
+_BIZ = {c.name: c for c in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS,
+                            *schema.BOOST_COLUMNS)}
 
 
 def _tier_expr(age_expr: str, tiers) -> str:
@@ -533,6 +535,8 @@ FULL_LAYOUT: tuple = (
     _BIZ["找人备注"],
     _BIZ["内容配图"],
     _BIZ["文案"],
+    # 封面文案（2026-12-07 加，G-26）：写作台导出时写，挨着「文案」。
+    _BIZ[schema.COVER_COPY_COLUMN],
     _BIZ["随贴评论"],
     _BIZ["评论的素人编号"],
     _BIZ["评论配图"],
@@ -551,6 +555,9 @@ FULL_LAYOUT: tuple = (
     # 截图读数后面，因为「维护效果」记的就是投流后 12 小时的曝光增长。三列都
     # 建成空的多选，和「作者」一样，填的时候飞书自动加选项——选项名由运营自己定。
     *(BusinessColumn(name, MULTI) for name, _hint in schema.MAINTENANCE_COLUMNS),
+    # 投流记录九列（2026-12-07 加，G-26）：纯人工，机器不读不写，紧跟投流维护三列。
+    # 定义在 schema.BOOST_COLUMNS（「封面文案」也在那一组，位置在上面「文案」后面）。
+    *(c for c in schema.BOOST_COLUMNS if c.name != schema.COVER_COPY_COLUMN),
     # 蓝词三件套现在是巡查列（机器回填新蓝词、翻「是否截图」），类型和选项
     # 以 schema.expected_schema 为准；位置沿用西屋表，「是否截图」插在中间。
     # 「蓝词来源」（2026-10-22 加）紧跟在后面：记每个词出自哪条评论、什么时候。
@@ -635,7 +642,8 @@ def template_fields(settings: Settings, template: str = "full"
             deferred.append(item)
         else:
             fields.append(schema.create_field_body(
-                item.name, item.type_code, list(item.options) or None))
+                item.name, item.type_code, list(item.options) or None,
+                formatter=item.formatter))
     # expected_schema 以后再加的巡查列，模板还没来得及排位置也不能漏建——
     # 少一列巡查列的后果（体检红、数据落不下来）比排在末尾大得多。
     for name, (allowed, options) in expected.items():

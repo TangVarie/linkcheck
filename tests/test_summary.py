@@ -515,6 +515,87 @@ class TestOverview(unittest.TestCase):
         self.assertEqual([p.label for p in overview.unhealthy_projects], ["坏表"])
 
 
+class TestReportFlags(unittest.TestCase):
+    """日报里的链接失效、风控中、爆贴、大爆、置顶掉了（2026-12-07 会议要的）。
+
+    验收的口径：日报里每个数 = 项目卡「费用、巡检与字段详情」里同名小标签的数 =
+    飞书按「流量状态 包含 X」且勾了「是否巡查」筛出的行数。"""
+
+    def flags(self, snap, settings=None):
+        return summary.snapshot_report(summary.Overview(projects=[snap]), {},
+                                       settings or Settings(), ms(NOW - timedelta(days=1)),
+                                       ms(NOW + timedelta(hours=1)), ms(NOW))[0]
+
+    def test_report_rows_carry_the_current_tags_pin_and_status(self):
+        settings = Settings()
+        snap = snapshot([record("r1", tags=["爆贴", "风控中"], refresh_status="正常",
+                                pin_status=settings.pin_status.pinned_lost)], settings)
+        row = snap.report_rows[0]
+        self.assertEqual(row.tags, ["爆贴", "风控中"])
+        self.assertEqual(row.pin_status, settings.pin_status.pinned_lost)
+        self.assertEqual(row.refresh_status, "正常")
+
+    def test_the_counts_are_the_project_card_counts(self):
+        settings = Settings()
+        snap = snapshot([
+            record("r1", tags=["链接失效", "风控中"]),     # 一行可以同时算进两样
+            record("r2", tags=["爆贴"]),
+            record("r3", tags=["大爆"]),                   # 大爆不算进爆贴：同一行只挂一档
+            record("r4", tags=["爆贴预备"]),               # 人工值，只认精确的选项名
+            record("r5", tags=["无水花"], pin_status=settings.pin_status.pinned_lost),
+            record("r6", pin_status=settings.pin_status.pinned_ok),
+        ], settings)
+        item = self.flags(snap, settings)
+        self.assertEqual(item["flags"], {"link_dead": 1, "risk": 1, "hot": 1, "super_hot": 1,
+                                         "pin_lost": 1})
+        card = snap.traffic_tag_counts
+        self.assertEqual([item["flags"][k] for k in ("link_dead", "risk", "hot", "super_hot")],
+                         [card["链接失效"], card["风控中"], card["爆贴"], card["大爆"]])
+        self.assertEqual(item["flags"]["pin_lost"], snap.pin_lost_rows)
+        self.assertEqual(item["flag_ids"]["link_dead"], ["r1"])
+        self.assertEqual(item["flag_ids"]["pin_lost"], ["r5"])
+
+    def test_rows_not_posts_and_only_watched_rows(self):
+        """同一篇登记两行算两行（飞书筛出来也是两行）；没勾「是否巡查」、最近临时查过的行不算。"""
+        snap = snapshot([record("r1", tags=["爆贴"]), record("r2", tags=["爆贴"])])
+        snap.report_rows.extend(summary.build_report_rows(
+            [record("adhoc", tags=["爆贴", "链接失效"])], Settings(), now=NOW, adhoc=True))
+        item = self.flags(snap)
+        self.assertEqual(item["flags"]["hot"], 2)
+        self.assertEqual(item["flags"]["link_dead"], 0)
+
+    def test_a_missing_column_is_unknown_not_zero(self):
+        snap = snapshot([record("r1", tags=["爆贴"])])
+        snap.report_tags_available = False
+        item = self.flags(snap)
+        self.assertEqual(item["flags"], {"link_dead": None, "risk": None, "hot": None,
+                                         "super_hot": None, "pin_lost": 0})
+        snap.report_tags_available, snap.report_pin_available = True, False
+        item = self.flags(snap)
+        self.assertEqual(item["flags"]["hot"], 1)
+        self.assertIsNone(item["flags"]["pin_lost"])
+        self.assertIsNone(item["flag_ids"]["pin_lost"])
+        broken = summary.ProjectSnapshot("坏表", "x", "y", error="读不到")
+        self.assertEqual(set(self.flags(broken)["flags"].values()), {None})
+
+    def test_tag_names_come_from_the_settings(self):
+        settings = Settings()
+        settings.tags.hot = "爆款"
+        item = self.flags(snapshot([record("r1", tags=["爆款"]), record("r2", tags=["爆贴"])],
+                                   settings), settings)
+        self.assertEqual(item["flag_ids"]["hot"], ["r1"])
+
+    def test_dead_links_fall_back_to_the_status_when_the_tag_is_off(self):
+        settings = Settings()
+        settings.tags.link_dead = ""
+        item = self.flags(snapshot([record("r1", refresh_status=runner.STATUS_GONE),
+                                    record("r2", refresh_status=runner.STATUS_SUSPECT),
+                                    record("r3", refresh_status="正常")], settings), settings)
+        self.assertEqual(item["flag_ids"]["link_dead"], ["r1"])
+        self.assertTrue(item["flags_dead_by_status"])
+        self.assertEqual(item["suspect_rows"], 1, "第一次没取到的单独数，下次检查再定")
+
+
 if __name__ == "__main__":
     unittest.main()
 

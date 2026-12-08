@@ -94,6 +94,13 @@ class TodoRow:
     working_at_ms: Optional[int] = None
     # 「正在处理」是在面板上点「转交评论区」进来的：转交的时刻（毫秒）。没转交过是 None。
     handoff_at_ms: Optional[int] = None
+    # 同上，「转交执行」（链接失效 / 风控中的行整批转交，见 handoff.exec_list）的时刻。
+    # 两种转交分开记、可以并存。
+    exec_handoff_at_ms: Optional[int] = None
+    # 「转交执行」的名单要写的两样：表里的发布时间（毫秒，没填是 None），和巡检记的
+    # 「连续失败次数」（已失效的行据此写「已连续 N 次取不到」）。
+    publish_ms: Optional[int] = None
+    consecutive_failures: int = 0
     post_key: str = ""
     # 短链已经展开成作品 ID 的行：展开之前按链接文字算的那个帖子键（rows.post_aliases）。
     # 面板记处理状态留痕时带上，日报才认得出展开前后点的是同一篇；展开之前点的处理记录
@@ -209,6 +216,10 @@ class ProjectSnapshot:
     report_rows: Optional[list["ReportRow"]] = None
     report_checked_available: bool = True
     report_negative_available: bool = True
+    # 表里有没有「流量状态」「置顶状态」列（panel._collect_one 按读到的列填）。没有那一列，
+    # 日报里按它数的那几样写「待核实」，不写 0。
+    report_tags_available: bool = True
+    report_pin_available: bool = True
 
     @property
     def needs_attention(self) -> int:
@@ -244,6 +255,11 @@ class ReportRow:
     # negative_digest_comments。只有 negative_found 的行才填评论。
     label: str = ""
     negative_comments: list = field(default_factory=list)
+    # 日报数失效、风控、爆贴、置顶掉了用（snapshot_report 的 flags）：这一行此刻的
+    # 「流量状态」「置顶状态」「巡查状态」，都是表里现在的值。
+    tags: list = field(default_factory=list)
+    pin_status: str = ""
+    refresh_status: str = ""
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -685,15 +701,17 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     digest = feishu.read_text(cells.get(f.negative_digest)) if negative else ""
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
+    refresh_status = feishu.read_text(cells.get(f.refresh_status))
     return ReportRow(
         record_id=row.record_id, post_key=_post_key(row), last_checked_ms=row.last_updated_ms,
-        successfully_checked=feishu.read_text(cells.get(f.refresh_status)) == runner.STATUS_OK,
+        successfully_checked=refresh_status == runner.STATUS_OK,
         negative_found=negative, negative_digest_count=count,
         negative_count_lower_bound=lower, reasons=list(reasons), adhoc=adhoc,
         post_alias=_post_alias(row), past_line=past_line,
         label=clean(row_label(row, cells, settings, label_column)),
         negative_comments=[(clean(text), word) for text, word
-                           in negative_digest_comments(digest, settings)])
+                           in negative_digest_comments(digest, settings)],
+        tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status)
 
 
 def build_report_rows(records: list[dict], settings: Settings, *,
@@ -797,6 +815,8 @@ def _make_todo(row: rows_mod.Row, cells: dict, settings: Settings, *,
         digest=(clean(feishu.read_text(cells.get(f.comment_digest)))
                 if show_digest else ""),
         negative_digest=clean(feishu.read_text(cells.get(f.negative_digest))),
+        publish_ms=row.publish_time_ms,
+        consecutive_failures=row.consecutive_failures or 0,
     )
 
 
@@ -878,6 +898,13 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
         reasons.append(settings.tags.risk)
     if settings.tags.throttled and settings.tags.throttled in tags:
         reasons.append(settings.tags.throttled)
+    # 「链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」：帖子没被确认活过来——
+    # 只有一次成功取数机器才摘这个标签。原因里留着
+    # 「已失效」，和标签说的一致；不留的话，点过「正在处理」「已处理」（含转交执行）的
+    # 记录会被当成问题消掉了划掉，日报多记一次自动收起。
+    if (refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
+            and settings.tags.link_dead and settings.tags.link_dead in tags):
+        reasons.append(runner.STATUS_GONE)
     if refresh_status in (runner.STATUS_GONE, runner.STATUS_FAILED,
                           runner.STATUS_SUSPECT):
         reasons.append(refresh_status)
@@ -1214,7 +1241,8 @@ def apply_resolutions(overview: Overview, resolved: dict,
                 and set(todo.reasons) <= set(entry["reasons"])):
             return replace(todo, work_state="processing",
                            working_at_ms=_int_ms(entry.get("at")),
-                           handoff_at_ms=_int_ms(entry.get("handoff")))
+                           handoff_at_ms=_int_ms(entry.get("handoff")),
+                           exec_handoff_at_ms=_int_ms(entry.get("exec_handoff")))
         if entry is None or not still_resolved(todo, entry, sticky):
             return todo
         hidden.append(replace(todo, resolved_at_ms=_int_ms(entry.get("at")),
@@ -1250,6 +1278,49 @@ def work_stats(overview: Overview, resolved: dict, settings: Settings) -> list[d
     return result
 
 
+# 日报按标签数的五样（2026-12-07 会议要的）：链接失效、风控中、爆贴、大爆、置顶掉了。
+# 键固定，标签名按 settings 取。
+FLAG_KEYS = ("link_dead", "risk", "hot", "super_hot", "pin_lost")
+
+
+def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
+    """此刻表里挂着这五样的行（snapshot_report 的 flags / flag_ids）。**纯函数。**
+
+    只数在管的行（不含临时检查的），按表行数、不按帖子去重——和项目卡「费用、巡检与
+    字段详情」里那几个小标签是同一个数，和飞书按「流量状态 包含 X」且勾了「是否巡查」
+    筛出来的行数也是同一个数。一行可以同时算进好几样。数的是表里此刻的值，分不出是
+    机器打的还是人打的；只认精确的选项名。
+
+    → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数,
+       "dead_by_status": bool}。读不到那一列的键，行数和名单都是 None（写「待核实」，
+    不写 0）。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」数。
+    suspect 是「巡查状态=疑似受限」的行：第一次没取到，下次检查再定。
+    """
+    tags = settings.tags
+    dead_by_status = not tags.link_dead
+    statuses = project.report_checked_available
+    known = {"link_dead": statuses if dead_by_status else project.report_tags_available,
+             "risk": project.report_tags_available and bool(tags.risk),
+             "hot": project.report_tags_available and bool(tags.hot),
+             "super_hot": project.report_tags_available and bool(tags.super_hot),
+             "pin_lost": project.report_pin_available}
+    tests = {
+        "link_dead": ((lambda r: r.refresh_status == runner.STATUS_GONE) if dead_by_status
+                      else (lambda r: tags.link_dead in r.tags)),
+        "risk": lambda r: tags.risk in r.tags,
+        "hot": lambda r: tags.hot in r.tags,
+        "super_hot": lambda r: tags.super_hot in r.tags,
+        "pin_lost": lambda r: r.pin_status == settings.pin_status.pinned_lost,
+    }
+    watched = [r for r in project.report_rows or [] if not r.adhoc]
+    ids = {key: ([r.record_id for r in watched if tests[key](r)] if known[key] else None)
+           for key in FLAG_KEYS}
+    return {"counts": {key: None if v is None else len(v) for key, v in ids.items()},
+            "ids": ids, "dead_by_status": dead_by_status,
+            "suspect": (sum(r.refresh_status == runner.STATUS_SUSPECT for r in watched)
+                        if statuses else None)}
+
+
 def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                     start_ms: int, end_ms: int, as_of_ms: int) -> list[dict]:
     """现有业务表快照的可确认数据。当前状态与本窗口最近检查分开，不回造历史。
@@ -1283,10 +1354,18 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
                                    if r.state in (KEEP_ON, KEEP_GONE)}),
                 "kept_interval_hours": project.kept_interval_hours,
                 "archive_days": project.archive_days,
+                # 链接失效、风控中、爆贴、大爆、置顶掉了此刻各几行（report_flags）。
+                # flag_ids 是逐行名单，只在服务端用（算「上一期结算后新出现」），
+                # present_report 出页面之前拿掉，不进 API 响应。
+                "flags": dict.fromkeys(FLAG_KEYS), "flag_ids": None,
+                "flags_dead_by_status": not settings.tags.link_dead, "suspect_rows": None,
                 "error": project.error}
         if not available:
             out.append(item)
             continue
+        flags = report_flags(project, settings)
+        item.update({"flags": flags["counts"], "flag_ids": flags["ids"],
+                     "suspect_rows": flags["suspect"]})
         groups: dict[str, list[ReportRow]] = {}
         for row in project.report_rows:
             groups.setdefault(row.post_key or f"row:{row.record_id}", []).append(row)
