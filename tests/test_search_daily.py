@@ -82,12 +82,15 @@ def logged_store(table, sink: list) -> panel_settings.SettingsStore:
                                         log=lambda *a: sink.append(" ".join(map(str, a))))
 
 
-def record(n: int, words, age_days: float, *, now: float = NOON) -> dict:
+def record(n: int, words, age_days: float, *, now: float = NOON, monitored: bool = True) -> dict:
+    """`monitored=False`：「是否巡查」没勾——飞书对没勾的复选框不返回那一格，这里也就不放。"""
     f = Settings().fields
-    return {"record_id": f"rec{n}", "fields": {
-        f.link: f"https://www.xiaohongshu.com/explore/{nid(n)}",
-        f.publish_time: int((now - age_days * 86400) * 1000),
-        f.search_keywords: words}}
+    fields = {f.link: f"https://www.xiaohongshu.com/explore/{nid(n)}",
+              f.publish_time: int((now - age_days * 86400) * 1000),
+              f.search_keywords: words}
+    if monitored:
+        fields[f.monitoring] = True
+    return {"record_id": f"rec{n}", "fields": fields}
 
 
 def biz(records, *, table_id="tblA", app_token="bascnA"):
@@ -364,6 +367,82 @@ class TestMatching(unittest.TestCase):
         second = day.result()["today"]["tables"][1]
         self.assertEqual((second["counts"]["词"], second["counts"]["帖子"], second["words"]), (0, 0, []))
 
+    # —— 帖子只算勾了「是否巡查」的行；词还是整张表的 ——
+
+    def test_an_unchecked_post_is_not_counted_and_spends_nothing(self):
+        """一张表只有一篇没勾「是否巡查」、发布 5 天的帖子：它的词不查、一分钱不花，也不算一篇帖子。
+        表里有这一列、这一格飞书没返回 = 没勾（和 panel 读表一个分法）。"""
+        day = Day()
+        table = biz([record(105, WORD_A, 5, monitored=False)])
+        self.assertIn(Settings().fields.monitoring, table.fields_meta())
+        outcome = day.run([(LABEL_A, table)])
+        self.assertEqual((outcome.status, outcome.requests, day.sender.requests), ("ran", 0, []))
+        self.assertIn("帖子 0 篇", outcome.line)
+        entry = day.result()["today"]["tables"][0]
+        self.assertEqual((entry["counts"]["词"], entry["counts"]["帖子"], entry["words_total"]), (0, 0, 1))
+        self.assertEqual(entry["skipped"], {visibility.SKIP_UNMONITORED: 1})
+        html = search_daily_view.section(search_daily.view(
+            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
+            now=NOON))
+        self.assertIn("发布 3–14 天、勾了巡查的帖子一篇都没有", html)
+
+    def test_a_table_whose_rows_are_all_unchecked_spends_nothing_next_to_a_checked_one(self):
+        """甲表的行全没勾：甲表的词一个都不查；乙表勾着的照常查。"""
+        day = Day()
+        tables = [(LABEL_A, biz([record(105, WORD_A, 5, monitored=False),
+                                 record(106, WORD_A, 8, monitored=False)])),
+                  *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        outcome = day.run(tables)
+        self.assertEqual(outcome.requests, 3)
+        self.assertEqual({query(r)["keyword"] for r in day.sender.requests}, {WORD_B})
+        first, second = day.result()["today"]["tables"]
+        self.assertEqual((first["counts"]["帖子"], first["skipped"]), (0, {visibility.SKIP_UNMONITORED: 2}))
+        self.assertEqual((second["counts"]["帖子"], second["counts"]["21到40"]), (1, 1))
+
+    def test_words_on_an_unchecked_row_still_count_for_the_table(self):
+        """词是整张表的：只写在没勾的那一行上的词照样查，拿去对勾着的帖子；没勾的那篇不算
+        （它在第 1 页上也不算搜到）。"""
+        day = Day()
+        table = biz([record(105, "", 5), record(106, WORD_A, 5, monitored=False)])
+        outcome = day.run([(LABEL_A, table)])
+        self.assertEqual(outcome.requests, 3)
+        self.assertEqual({query(r)["keyword"] for r in day.sender.requests}, {WORD_A})
+        entry = day.result()["today"]["tables"][0]
+        self.assertEqual((entry["counts"]["词"], entry["counts"]["帖子"], entry["counts"]["前20"]), (1, 1, 1))
+        self.assertEqual([f["note_id"] for f in entry["found"]], [nid(105)])
+
+    def test_a_table_without_the_monitoring_column_counts_every_row(self):
+        """表里根本没有「是否巡查」这一列：分不出来，照旧每一行都算（和 panel 一样）。"""
+        day = Day()
+        table = biz([record(105, WORD_A, 5, monitored=False)])
+        del table._meta[Settings().fields.monitoring]
+        outcome = day.run([(LABEL_A, table)])
+        self.assertEqual(outcome.requests, 3)
+        self.assertEqual(day.result()["today"]["tables"][0]["counts"]["帖子"], 1)
+
+    def test_the_trial_still_counts_unchecked_rows(self):
+        """读表给的 `Row.monitoring` 照实（有这一列：没返回那一格 = 没勾；没这一列：都算在管）；
+        试跑不传 `monitored_only`，行为不变：没勾的行照样拿去对。日检传了，没勾的短链也不展开。"""
+        f = Settings().fields
+        table = biz([record(105, WORD_A, 5), record(106, WORD_A, 5, monitored=False)])
+        read = trial.read_tables([(LABEL_A, table)], Settings())[0]
+        self.assertEqual([row.monitoring for row, _cell in read.pairs], [True, False])
+        info = visibility.intake([read.pairs], resolve=lambda _url: None)
+        self.assertEqual(([p.note_id for p in info.posts], info.keywords),
+                         ([nid(105), nid(106)], [WORD_A]))
+        no_column = biz([record(106, WORD_A, 5, monitored=False)])
+        del no_column._meta[f.monitoring]
+        read = trial.read_tables([(LABEL_A, no_column)], Settings())[0]
+        self.assertEqual([row.monitoring for row, _cell in read.pairs], [True])
+
+        short = record(107, WORD_A, 5, monitored=False)
+        short["fields"][f.link] = "https://xhslink.com/a/abc"
+        read = trial.read_tables([(LABEL_A, biz([record(105, WORD_A, 5), short]))], Settings())[0]
+        expanded = []
+        info = visibility.intake([read.pairs], resolve=expanded.append, monitored_only=True)
+        self.assertEqual(([p.note_id for p in info.posts], expanded), ([nid(105)], []))
+        self.assertEqual(info.skipped, {visibility.SKIP_UNMONITORED: 1})
+
     def test_only_the_first_15_words_of_a_table_are_searched_and_the_rest_are_counted(self):
         day = Day()
         cell = "，".join(f"占位词{i:02d}" for i in range(1, 18))
@@ -477,6 +556,87 @@ class TestMatching(unittest.TestCase):
             day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
             now=NOON))
         self.assertIn("这张表这一次没读到", html)
+        self.assertEqual(day.state().data["passes"], 0, "一个词都没查，一遍都不算")
+
+    # —— 有表没读到的那一次不算一遍：读到以后它的词照样有两遍 ——
+
+    def test_a_run_whose_table_could_not_be_read_is_not_a_pass(self):
+        """甲表头一次一时读不到：它的词一个都没查，这一次不算一遍。读到以后第一遍里第 2 页失败的，
+        同一天照样有第二遍去补；算了的话第二遍还没来就记成查完了，那一篇今天一直是「没查全」。"""
+        day = Day()
+        tables = one_table((105, 5), (999, 5))
+        (label, table), = tables
+        first = day.run([(label, TableReadFails(table))])
+        self.assertEqual((first.status, first.requests), ("ran", 0))
+        self.assertEqual(day.state().data["passes"], 0, "一个词都没查，不算一遍")
+        self.assertFalse(day.mark()["done"])
+        day.clock.at += 300
+        day.sender = Sender([ok(page_of(100)), fail_500(None), fail_500(None)], default=by_page)
+        second = day.run(tables)                      # 读到了：第 1 页拿到，第 2 页失败两次
+        self.assertEqual(second.requests, 3)
+        self.assertEqual(day.state().data["passes"], 1)
+        self.assertFalse(day.mark()["done"], "这才是第一遍：第 2 页同一天还要再补一次")
+        self.assertEqual(day.result()["today"]["tables"][0]["counts"]["没查全"], 1)
+        day.clock.at += 300
+        third = day.run(tables)
+        self.assertEqual((third.status, third.requests), ("ran", 2), "第二遍只补第 2、3 页")
+        self.assertTrue(day.mark()["done"])
+        today = day.result()["today"]
+        self.assertEqual((today["tables"][0]["counts"]["没查全"], today["tables"][0]["counts"]["没搜到"]),
+                         (0, 1))
+        self.assertEqual((today["passes"], today["done"]), (2, True))
+        self.assertFalse(day.mark()["unpublished"])
+        self.assertEqual(day.run(tables).status, "done")
+        self.assertEqual(len(day.sender.requests), 5)
+
+    def test_runs_while_a_table_cannot_be_read_do_not_use_up_its_words_passes(self):
+        """乙表照常查、甲表一时读不到的那几次也不算一遍：甲表读到以后它的词照样有两遍。
+        乙表的词多来几次也只补没拿到的页，每个词一天 6 次的上限照样管着。"""
+        day = Day()
+        tables = [*one_table((105, 5), (999, 5)),
+                  *one_table((210, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        (label_a, table_a), (label_b, table_b) = tables
+        partial = [(label_a, TableReadFails(table_a)), (label_b, table_b)]
+        for _ in range(3):
+            day.run(partial)
+            day.clock.at += 300
+        self.assertEqual(len(day.sender.requests), 3, "乙表的词 3 页拿全了，后面几次一页都不再花")
+        self.assertEqual(day.state().data["passes"], 0)
+        self.assertFalse(day.mark()["done"])
+        self.assertEqual(list(day.result()["history"][0]["tables"]), ["bascnA|tblB"])
+        day.sender = Sender([ok(page_of(100)), fail_500(None), fail_500(None)], default=by_page)
+        day.run(tables)                               # 甲表读到了：第 2 页失败两次
+        self.assertFalse(day.mark()["done"], "甲表的词这才是第一遍")
+        day.clock.at += 300
+        last = day.run(tables)
+        self.assertEqual(last.requests, 2, "第二遍只补甲表那个词的第 2、3 页")
+        self.assertTrue(day.mark()["done"])
+        self.assertEqual([t["counts"]["没查全"] for t in day.result()["today"]["tables"]], [0, 0])
+        self.assertEqual(sorted(day.result()["history"][0]["tables"]), ["bascnA|tblA", "bascnA|tblB"])
+        self.assertFalse(day.mark()["unpublished"])
+
+    def test_a_table_unreadable_all_day_still_bounds_what_the_other_tables_words_spend(self):
+        """甲表一整天读不到、乙表的词第 2 页一直失败：那几次都不算一遍，今天也一直不算查完，
+        可乙表那个词一天最多 6 次；用满了以后一个请求都不发，连着 6 次没进展就今天不再试。"""
+        day = Day()
+        tables = [*one_table((105, 5), label=LABEL_A),
+                  *one_table((210, 6), (999, 6), words=WORD_B, label=LABEL_B, table_id="tblB")]
+        (label_a, table_a), (label_b, table_b) = tables
+        partial = [(label_a, TableReadFails(table_a)), (label_b, table_b)]
+        day.sender = Sender(default=page_2_fails)
+        statuses = []
+        for _ in range(20):
+            statuses.append(day.run(partial).status)
+            day.clock.at += 300
+            if statuses[-1] == "gave_up":
+                break
+        self.assertEqual(statuses[-1], "gave_up")
+        self.assertEqual(len(day.sender.requests), search_daily.CALLS_PER_WORD_PER_DAY)
+        self.assertEqual(day.state().word_calls(visibility.keyword_hash(WORD_B)),
+                         search_daily.CALLS_PER_WORD_PER_DAY)
+        self.assertEqual(day.state().data["passes"], 0)
+        self.assertFalse(day.mark()["done"])
+        self.assertTrue(day.state().data["unpublished"], "甲表没读到：写进去的那一份不全，记号不清")
 
 
 # ---------- 钱 ----------

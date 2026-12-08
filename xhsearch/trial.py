@@ -90,7 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import panel_settings, providers, runner, shortlink, summary, visibility
+from . import feishu, panel_settings, providers, runner, shortlink, summary, visibility
 
 KEY_PREFIX = "trial.search."
 KEY_STATE_PREFIX = KEY_PREFIX + "state."
@@ -663,12 +663,18 @@ def read_tables(tables: Iterable[tuple[str, Any]], settings: Any) -> list[TableR
             read.column, read.error = UNREADABLE, f"读表失败：{exc}"
             continue
         for record in records:
-            cell = (record.get("fields") or {}).get(f.search_keywords)
+            cells = record.get("fields") or {}
+            cell = cells.get(f.search_keywords)
             if cell not in (None, "", []):
                 read.filled += 1
+            row = runner.row_from_record(record, settings)
+            if f.monitoring in meta:
+                # 飞书对没勾的复选框不返回那一格，row_from_record 把「这一格不在」当成「表里没这一列」
+                # → 默认在管。这里已经确认表里有这一列，「这一格不在」就是没勾（和 panel 读表一个分法）。
+                # 只有日检看它（`intake` 的 `monitored_only`），试跑不看。
+                row.monitoring = feishu.read_bool(cells.get(f.monitoring))
             # 多选还是文本只看列类型，不看格子的形状（文本格子里 @人 的分段长得像选项）。
-            read.pairs.append((runner.row_from_record(record, settings),
-                               visibility.keyword_cell(cell, info.get("type"))))
+            read.pairs.append((row, visibility.keyword_cell(cell, info.get("type"))))
         read.rows = len(records)
     return out
 

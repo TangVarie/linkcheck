@@ -1,8 +1,8 @@
 """搜索可见 · 每日日检（2026-12 加，负责人 12-08 定的）。
 
 每天一次：按每张开了「搜索检查」的表自己的「搜索关键词」（读词的规则就是 `visibility.parse_cell`），
-查综合排序前 3 页，看这张表**发布 3–14 天**（北京时间日历日）的帖子排在哪：前 20、21–40、
-40 以后、只在付费位、没搜到、没查全。一张表最多查前 15 个词，多出来的不查、页面上说。
+查综合排序前 3 页，看这张表**发布 3–14 天**（北京时间日历日）、勾了「是否巡查」的帖子排在哪：
+前 20、21–40、40 以后、只在付费位、没搜到、没查全。一张表最多查前 15 个词，多出来的不查、页面上说。
 结果只在策略面板（`/strategy` 最下面那一块）上看。
 
 ## 什么时候跑：搭 sweep 的车，不改 Start Command
@@ -186,7 +186,7 @@ class DailyState(trial.StoredState):
     """日检的账本。形状是试跑那一份（`visibility.State`）再加几样：
 
         "month": 现在这本账是哪个月, "months": {往前几个月: {"calls", "yuan"}}（最多 6 个月）,
-        "day": 现在是哪一天的, "day_calls": 今天记了几次, "passes": 今天查过几遍,
+        "day": 现在是哪一天的, "day_calls": 今天记了几次, "passes": 今天查过几遍（有表没读到的那次不算）,
         "word_calls": {词的哈希: 今天这个词记了几次}（每个词一天最多 6 次就看它）,
         "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）,
         "unpublished": 最近那一次的结果那一格还没写进去（每一次查之前记上、跟着账本存，写成了清掉；
@@ -307,7 +307,7 @@ class TableDay:
     words_total: int = 0
     capped: int = 0                                   # 超过 15 个、今天没查的词
     words: list = field(default_factory=list)         # [(原词, 哈希)]，今天查的
-    posts: list = field(default_factory=list)         # [visibility.Post]，发布 3–14 天的
+    posts: list = field(default_factory=list)         # [visibility.Post]，发布 3–14 天、勾了巡查的
     sentence_cells: int = 0
     too_long: int = 0
     skipped: dict = field(default_factory=dict)
@@ -745,9 +745,10 @@ class _DayRun:
             if read.column != trial.COLUMN_OK:
                 continue
             entry.words_total = len(trial.table_words(read.pairs))
+            # 词是整张表的（没勾巡查的行上写的词也算）；帖子只算勾了巡查的行（试跑不传，照旧每行都算）。
             info = visibility.intake([read.pairs], resolve=resolve, names=[trial.table_name(read)],
-                                     max_words=WORDS_PER_TABLE, accept=accept)
-            # 一篇发布 3–14 天的帖子都没有的表，词一个都不查，「多出来几个没查」也就不说了。
+                                     max_words=WORDS_PER_TABLE, accept=accept, monitored_only=True)
+            # 一篇发布 3–14 天、勾了巡查的帖子都没有的表，词一个都不查，「多出来几个没查」也就不说了。
             entry.capped = info.capped if info.keywords else 0
             entry.words = [(w, visibility.keyword_hash(w)) for w in info.keywords]
             entry.posts = list(info.posts)
@@ -873,9 +874,13 @@ class _DayRun:
             state.data["capped"] = {"month": self.month, "cap": self.cap, "at": int(self.now())}
         elif upstream:
             pass                                   # 见上：下一轮接着，不算一遍
+        elif unreadable:
+            # 有表这一次没读到：那张表的词一个都没查，这一次不算一遍（今天也不算查完），下一轮再读。
+            # 算了的话，读到以后它的词第一遍有页失败，就没有第二遍去补了。
+            pass
         else:
             state.data["passes"] = int(state.data["passes"]) + 1
-            done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES or result.todo == 0)
+            done = int(state.data["passes"]) >= MAX_PASSES or result.todo == 0
         if done:
             # 「查完了」和「结果还没写」（上面记上的）一起先进账本，再写结果：等写完结果再记，
             # 中间一断，下一轮就当没查完，再花钱来一遍。

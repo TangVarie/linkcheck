@@ -14,8 +14,8 @@ from typing import Any, Optional
 from . import search_daily
 from .panel_view import _clock, _e, _icon, _post_cell, _safe_href, _stamp, _strat_fold
 
-SUB = ("每天北京时间 11:00 以后，巡查顺手按各表「搜索关键词」查综合排序前 3 页，看发布 3–14 天的帖子"
-       "排在哪。这一块只看，没有会花钱的按钮。")
+SUB = ("每天北京时间 11:00 以后，巡查顺手按各表「搜索关键词」查综合排序前 3 页，看发布 3–14 天、"
+       "勾了巡查的帖子排在哪。这一块只看，没有会花钱的按钮。")
 # 页面上的写法（计数里的键是 search_daily.LABELS）。
 SHOWN = {search_daily.BANDS[0]: "前20", search_daily.BANDS[1]: "21–40", search_daily.LATER: "40以后",
          search_daily.PAID: "只在付费位", search_daily.NOT_FOUND: "没搜到",
@@ -88,7 +88,7 @@ def _sd_table(t: dict, view: dict) -> str:
         return f"<p class=strat-dy><b>{label}</b>：「搜索关键词」一个词都没写，今天没查。</p>"
     if not _n(counts, search_daily.WORDS_KEY):
         low, high = search_daily.WINDOW_DAYS
-        return (f"<p class=strat-dy><b>{label}</b>：发布 {low}–{high} 天的帖子一篇都没有，"
+        return (f"<p class=strat-dy><b>{label}</b>：发布 {low}–{high} 天、勾了巡查的帖子一篇都没有，"
                 "这张表的词今天没查（不花钱）。</p>")
     low, high = search_daily.WINDOW_DAYS
     parts = [f"<p class=strat-dy><b>{label}</b>：查了 <span class=num>{_n(counts, search_daily.WORDS_KEY)}</span> 个词，"

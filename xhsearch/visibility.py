@@ -139,6 +139,8 @@ SKIP_NO_TIME = "发布时间空着"
 SKIP_NO_WORDS = "所在的表一个词都没写"
 # 日检只看发布 3–14 天的帖子（`intake` 的 `accept`）；试跑不传 `accept`，不会有这一项。
 SKIP_OUT_OF_WINDOW = "发布时间不在这次要看的范围里"
+# 日检只看勾了「是否巡查」的帖子（`intake` 的 `monitored_only`）；试跑不传，不会有这一项。
+SKIP_UNMONITORED = "没勾巡查"
 
 # 一页里有条目、却一条笔记 ID 都认不出来：记在失败清单里的种类名。
 UNREADABLE = "unreadable_page"
@@ -298,7 +300,8 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
            resolve: Optional[Callable[[str], Optional[str]]] = None,
            names: Optional[list[str]] = None,
            max_words: Optional[int] = None,
-           accept: Optional[Callable[[int], bool]] = None) -> Intake:
+           accept: Optional[Callable[[int], bool]] = None,
+           monitored_only: bool = False) -> Intake:
     """一张表一份（行, 那一行「搜索关键词」的原始格子）→ 要查的词和要对的帖子。
 
     **词是表的**：一张表的词 = 它所有行里写过的词合起来（去重，按第一次出现排）。
@@ -312,10 +315,12 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
     `names`：和 `tables` 一一对应的表名，记进每篇帖子的 `Post.table`（面板拿它找回
     是哪张表、拼飞书行的链接）；不给就是空串。
 
-    下面两个只有日检（`search_daily.py`）传，试跑不传、行为不变：
+    下面三个只有日检（`search_daily.py`）传，试跑不传、行为不变：
     `max_words`：一张表最多查前几个词（按第一次出现排），多出来的只记个数（`capped`）。
     `accept`：拿「发布时间」（毫秒）问一句这一篇要不要；不要的记成 `SKIP_OUT_OF_WINDOW`，
     连短链都不展开。一篇都不要的表，它的词也不查（不花钱）。
+    `monitored_only`：没勾「是否巡查」的行（`Row.monitoring` 是 False）不算帖子，记成
+    `SKIP_UNMONITORED`，连短链都不展开；它那一格里写的词照样算这张表的词。
     """
     out = Intake()
     seen_words: dict[str, str] = {}
@@ -352,6 +357,9 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
         seen_posts: set[str] = set()
         pending = 0
         for row, _cell in rows:
+            if monitored_only and not row.monitoring:
+                out._skip(SKIP_UNMONITORED)
+                continue
             link = row.parsed
             if link.platform != "xhs":
                 out._skip(SKIP_NOT_XHS)
