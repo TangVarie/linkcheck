@@ -189,7 +189,8 @@ class DailyState(trial.StoredState):
         "day": 现在是哪一天的, "day_calls": 今天记了几次, "passes": 今天查过几遍,
         "word_calls": {词的哈希: 今天这个词记了几次}（每个词一天最多 6 次就看它）,
         "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）,
-        "unpublished": 查完了 / 本月上限到了的那一次，结果那一格还没写进去（写之前记上，写成了清掉）
+        "unpublished": 最近那一次的结果那一格还没写进去（每一次查之前记上、跟着账本存，写成了清掉；
+                       查完了、本月上限到了、没查完都一样）
 
     `calls` / `yuan` 是**这个月的**。页只留今天的（`roll`），词的编号每天从 K01 重新排。
     """
@@ -544,7 +545,7 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
         log(f"⚠ 搜索可见日检：读不到「今天查完没有」（{type(exc).__name__}），这一次不查，下一轮再看")
         return Outcome("ledger_error")
     today_mark = mark.get("day") == day
-    # 查完了 / 撞上本月上限的那一次结果没写进去：不走下面两条快路，进去先补写（不发请求）。
+    # 上一次的结果没写进去：不走下面两条快路，进去先补写（不发请求）。没查完的那一天本来就不走快路。
     pending = bool(mark.get("unpublished"))
     if today_mark and mark.get("done") and not pending:
         return Outcome("done")
@@ -635,8 +636,9 @@ class _DayRun:
         state.cap_yuan = self.cap
         past = state.data["day"]
         if state.data["unpublished"] and "" < past < self.day:
-            # 换了天，前一天查完了 / 撞上本月上限的那一次结果还没写进去：换天（`roll`）会把那一天
-            # 的页、次数清掉、把那个月归档，所以先按那一天、那个月补写（不发请求），写成了再换天。
+            # 换了天，前一天最后那一次的结果还没写进去（查完了、撞上本月上限、没查完都一样）：换天
+            # （`roll`）会把那一天的页、次数清掉、把那个月归档，所以先按那一天、那个月补写（不发
+            # 请求），写成了再换天。
             missed = self._republish(state, replace(self, day=past, month=state.data["month"],
                                                     round_=round_for(past)))
             if missed is not None:
@@ -673,7 +675,8 @@ class _DayRun:
 
     def _republish(self, state: DailyState, past: Optional[_DayRun] = None) -> Optional[Outcome]:
         """补写上一次没写进去的结果：读表（免费）、拿账本里今天的页对名次、写那一格。**不发请求。**
-        写成了返回 None（接着走查完了 / 本月上限到了的路）；没写成算一次没进展，下一轮再补。
+        写成了返回 None（当天的接着走查完了 / 本月上限到了的路，前一天的接着换天）；没写成算一次
+        没进展，下一轮再补。
 
         `past`：那一次是前一天的（账本还没换天），按那一天、那个月来。没写成照样记在今天的
         「没进展」上：账本不换天，今天一个请求都不发。"""
@@ -824,6 +827,11 @@ class _DayRun:
                 fired.update(why=why, kind=kind)
             return why
 
+        # 从这一次的第一个请求起，账本里就记着「结果还没写」（每次发之前存账本都带着它），写成了再清。
+        # 没写成（飞书出错、硬闹钟响了、最后那一次存账本没存上）：查完了 / 本月上限到了的，下一轮
+        # 先补写（不发请求）再走快路；没查完的，当天下一轮照常接着查、照常写，当天再没写成的，换了天
+        # 先按那一天补写（`go`）——不然换天把这一天付了钱的页清掉，面板上就没有这一天。
+        state.data["unpublished"] = True
         # 一个词一个词地查，每个词一天最多 6 次（按词记在账本里，发之前记上）：一个词一直失败、
         # 每次接着跑又从它开始，也只花掉它自己的。两个词之间至少存两次账本（几趟飞书），
         # 比 run_round 自己的发请求间隔长。
@@ -869,13 +877,9 @@ class _DayRun:
             state.data["passes"] = int(state.data["passes"]) + 1
             done = not unreadable and (int(state.data["passes"]) >= MAX_PASSES or result.todo == 0)
         if done:
+            # 「查完了」和「结果还没写」（上面记上的）一起先进账本，再写结果：等写完结果再记，
+            # 中间一断，下一轮就当没查完，再花钱来一遍。
             state.data["done"] = self.day
-        if done or state.capped_now:
-            # 这之后走「查完了」「本月上限到了」的快路，不会顺手再写结果：写之前先记一笔
-            # 「结果还没写」，写成了再清；没写成（飞书出错、写的时候硬闹钟响了、之后那一次
-            # 存账本没存上），下一轮先补写（不发请求）再走快路。「查完了」和它一起先进账本：
-            # 等写完结果再记，中间一断，下一轮就当没查完，再花钱来一遍。
-            state.data["unpublished"] = True
         try:
             state.save()                           # 查完了、本月上限到了、第几遍、结果还没写：先进账本
         except visibility.StateError as exc:
@@ -886,12 +890,13 @@ class _DayRun:
 
         today = self._today(state, days, selection, done, note, price)
         month = self._month(state)
-        if self._publish(today, month, price) and state.data["unpublished"]:
+        if self._publish(today, month, price):
             state.data["unpublished"] = False
             try:
                 state.save()
             except visibility.StateError:
-                # 结果写成了，只是账本里的记号没清掉：下一轮多补写一遍（不花钱）。
+                # 结果写成了，只是账本里的记号没清掉：之后多补写一遍（不花钱）——查完了 / 本月上限
+                # 到了的在下一轮，没查完的当天下一轮照常查、照常写，换了天还记着才补写。
                 state.data["unpublished"] = True
         if finished or result.fetched > 0 or (result.requests > 0 and not upstream):
             misses = 0
@@ -934,8 +939,9 @@ class _DayRun:
                 "prev": dict(state.data["months"])}
 
     def _publish(self, today: dict, month: dict, price: float) -> bool:
-        """写策略面板要的那一份。读不到上一份（历史会丢）或写不进去都算没写成：没查完的下一轮
-        查的时候再写；查完了 / 本月上限到了的，账本里记着「结果还没写」，下一轮先补写（都不花钱）。"""
+        """写策略面板要的那一份。读不到上一份（历史会丢）或写不进去都算没写成，账本里记着「结果
+        还没写」：没查完的当天下一轮查的时候再写，换了天先补写那一天；查完了 / 本月上限到了的，
+        下一轮先补写（补写都不花钱）。"""
         try:
             previous = _parse(self.settings_store.read_one(KEY_RESULT))
             text = fit(merge_result(previous, today, month, cap=self.cap, price=price,
