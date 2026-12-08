@@ -6546,11 +6546,25 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
     if query.who:
         hidden += f"<input type=hidden name=who value='{_e(query.who)}'>"
     picks = _dl_picks("t", [t for t, _ in collected.projects], query.tables, brands)
+    kinds = found.kinds
+    counts = kinds.people if kinds else {}
+    kind_options = [("", "全部")] + [
+        (k, f"{label}（{counts.get(k, 0)} 人）") for k, label in people_mod.KINDS.items()
+        if k != people_mod.KIND_OTHER or counts.get(k) or query.kind == k]
+    groups = kinds.groups if kinds else []
+    kind_fields = ("<div><span class=lbl>类型（纯数字编号 = 纯素人，带前缀 = 粉丝团）</span>"
+                   f"{_dl_select('kind', kind_options, query.kind, '类型')}</div>")
+    if groups or query.groups:
+        group_picks = _dl_picks("g", [g for g, _ in groups], query.groups,
+                                {g: f"{g}（{n} 人）" for g, n in groups})
+        kind_fields += ("<div class=wide><span class=lbl>只看这几个粉丝团（都不勾 = 不限；勾了就只看粉丝团）"
+                        f"</span>{group_picks}</div>")
     search = (f"<div><span class=lbl>素人编号里有</span><input type=search name=q "
               f"maxlength={people_mod.MAX_TEXT} value='{_e(query.text)}' aria-label=素人编号里有></div>")
     if query.view == people_mod.VIEW_POSTS:
         fields = (
             f"<div class=wide><span class=lbl>品牌（都不勾 = 所有品牌）</span>{picks}</div>"
+            f"{kind_fields}"
             "<div class=two-col><span class=lbl>发帖日期</span><div class=pair>"
             f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
             f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
@@ -6560,6 +6574,7 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
         fields = (
             f"<div class=wide><span class=lbl>在这些品牌发过帖的人（都不勾 = 所有人；"
             f"最近一次发帖仍按所有品牌算）</span>{picks}</div>"
+            f"{kind_fields}"
             "<div><span class=lbl>最近一次发帖在这一天之前（不含这一天）</span>"
             f"<input type=date name=before value='{_e(query.before)}' aria-label=最近一次发帖早于></div>"
             "<div><span class=lbl>或者：至少几天没发（填了就不看左边那一格）</span><div class=pair>"
@@ -6591,7 +6606,9 @@ def _pp_entry_row(entry: "people_mod.Entry") -> str:
     meta = "" if entry.watched else "<span class=todo-meta>没勾巡查</span>"
     return (f"<tr><td class=c-code>{_e(entry.code)}</td>"
             f"<td class='which c-proj'><b>{_e(entry.brand)}</b>{meta}</td>"
-            f"<td class='num nowrap'>{_e(entry.persona)}</td><td class=nowrap>{day}</td>"
+            f"<td class='num nowrap'>{_e(entry.persona)}</td>"
+            f"<td class=nowrap>{_e(people_mod.kind_text(entry.kind, entry.group))}</td>"
+            f"<td class=nowrap>{day}</td>"
             f"<td class=nowrap>{_e(board_mod.PLATFORMS.get(entry.platform, entry.platform)) or '—'}</td>"
             f"<td>{_post_cell(entry.post_url)}</td><td class=nowrap>{record}</td></tr>")
 
@@ -6605,9 +6622,10 @@ def _pp_person_row(person: "people_mod.Person", query: "people_mod.Query", today
                if person.undated else "")
     link = _pp_link(query, view=people_mod.VIEW_POSTS, who=person.persona, start="", end="",
                     before="", idle=None, min_brands=None, text="", sort=people_mod.SORT_LAST,
-                    tables=())
+                    tables=(), kind="", groups=())
     return (f"<tr><td class='num nowrap'><a href='{_e(link)}' title='看这个人发过的每一篇'>"
             f"{_e(person.persona)}</a></td>"
+            f"<td class=nowrap>{_e(people_mod.kind_text(person.kind, person.group))}</td>"
             f"<td class=nowrap>{_e(people_mod.slash(person.last_day)) or '<span class=muted>—</span>'}"
             f"</td><td class='right nowrap'>{idle_text}</td>"
             f"<td class='right nowrap'><span class=num>{person.posts}</span>{undated}</td>"
@@ -6630,7 +6648,8 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
     header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
               "<h1>素人发帖明细</h1><p class=lede>所有品牌的执行单汇成一张，不用一张张开表复制。"
               "「发帖明细」一篇一行（编号、品牌、素人编号、发帖日期）；「按素人」一人一行，"
-              "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。</p></header>")
+              "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
+              "素人编号纯数字的是<b>纯素人</b>，带前缀的是<b>粉丝团</b>，两边可以分开筛。</p></header>")
     notes = ""
     if error:
         notes += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
@@ -6670,7 +6689,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
                  "</p>")
         if rows_found:
-            head = ("<tr><th>编号</th><th>品牌</th><th>素人编号</th><th>发帖日期</th><th>平台</th>"
+            head = ("<tr><th>编号</th><th>品牌</th><th>素人编号</th><th>类型</th><th>发帖日期</th><th>平台</th>"
                     "<th>帖子</th><th>飞书</th></tr>")
             body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
@@ -6698,7 +6717,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的品牌多的在前</a>"
                  + "</p>")
         if rows_found:
-            head = ("<tr><th>素人编号</th><th>最近发帖</th><th class=right>多少天没发</th>"
+            head = ("<tr><th>素人编号</th><th>类型</th><th>最近发帖</th><th class=right>多少天没发</th>"
                     "<th class=right>发帖次数</th><th class=right>品牌数</th><th>发过的品牌（篇数）</th>"
                     "<th>最早发帖</th></tr>")
             body = "".join(_pp_person_row(p, query, today)
@@ -6715,6 +6734,10 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
                  f"<textarea id={copy_id} class=daily-text readonly hidden>"
                  f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
+    if found.kinds and found.kinds.off_list:
+        quick += ("<p class=dl-quick>这些粉丝团前缀不在运营给的名单上（也算粉丝团）："
+                  + "、".join(f"{_e(g)}（{n} 人）" for g, n in found.kinds.off_list)
+                  + "。是新的粉丝团就不用管；是编号填错了，去执行单里改。</p>")
     content = (f"{header}{notes}{_pp_views(query)}{_pp_form(query, found, count)}{quick}"
                f"{summary_line}{tools}{table}")
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
