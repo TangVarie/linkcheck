@@ -334,7 +334,7 @@ def found_tsv(found: Found, now_ms: int) -> str:
     else:
         today = board.today(now_ms)
         rows = [person_cells(p, today)[:6] for p in found.people]
-    return "\n".join("\t".join(board.safe_cell(board._tsv(v)) for v in row) for row in rows)
+    return "\n".join("\t".join(board._tsv(v) for v in row) for row in rows)
 
 
 def found_csv(found: Found, now_ms: int) -> str:

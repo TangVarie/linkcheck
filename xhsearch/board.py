@@ -526,7 +526,9 @@ def board_tsv(board: Board, settings: Settings) -> str:
 
 
 def _tsv(value: str) -> str:
-    return " ".join(str(value).split())
+    """复制出去的一格：空白（含制表符、换行）并成一个空格，再防公式（和 CSV 一样，见 safe_cell）——
+    列名、项目名、标签名都是人填的，「=1+1」粘进 Excel 不该被当公式算。"""
+    return safe_cell(" ".join(str(value).split()))
 
 
 # ---------- 数据大库 ----------

@@ -459,6 +459,18 @@ class TestExports(unittest.TestCase):
         self.assertEqual(lines[4].split("\t")[0], "其中 已失效（帖子被删除 / 隐藏）")
         self.assertEqual([line.split("\t")[0] for line in lines[-2:]], ["爆贴预备", "建议投流"])
 
+    def test_tsv_defuses_formulas_in_names(self):
+        """列名、项目名是人填的：「=1+1」「@x」复制出去前面加 '，粘进 Excel 不当公式算（和 CSV 一样）。"""
+        result = board.build(overview(project([row("r1", 1)], label="@项目")), Settings(),
+                             {"at": 1, "columns": [
+                                 {"table_id": "tblA", "name": "=1+1", "from": "", "to": "",
+                                  "group": "current"}]}, now_ms=NOW_MS)
+        lines = board.board_tsv(result, Settings()).split("\n")
+        self.assertEqual(lines[1].split("\t"), ["", "'=1+1"])
+        for line in lines:
+            for cell in line.split("\t"):
+                self.assertFalse(cell.startswith(board._FORMULA_LEAD), cell)
+
 
 # ---------------------------------------------------------------- 页面
 
