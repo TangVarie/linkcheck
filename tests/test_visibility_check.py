@@ -230,6 +230,27 @@ class TestSecondStrike(VisibilityTest):
         self.assertEqual(outcome.status, runner.STATUS_GONE)
         self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
 
+    def test_a_failed_fetch_does_not_wipe_out_a_suspicion(self):
+        """疑似受限（已归档、计数已清零）这一轮评论页取失败：巡查状态仍写疑似受限，不写刷新失败
+        ——它是这一行仅剩的记号，下一轮评论页好了、detail 没查成，也照样保留。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"), row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(f.consecutive_failures, outcome.fields)
+        self.assertTrue(self.reason(outcome).startswith("⚠ 这一轮没取到（"), self.reason(outcome))
+        self.assertFalse(report.breaker_tripped)
+
+    def test_an_empty_shell_after_a_cleared_count_convicts(self):
+        """计数清零的疑似受限，这一次评论接口回空壳：也是连续第 2 次，判已失效。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_empty_shell, tikhub_deleted_or_hidden_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
+
     def test_a_convicted_post_whose_recheck_did_not_go_through_stays_dead(self):
         """已失效的帖、这一轮 detail 400：评论页照常不算它还在，已失效和「待确认」都留着。"""
         row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_GONE,

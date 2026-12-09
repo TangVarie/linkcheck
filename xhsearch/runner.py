@@ -1260,6 +1260,15 @@ def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings)
 NOTE_UNREACHABLE = "note_unreachable"
 
 
+def _prior_strikes(row: Row) -> int:
+    """这一行之前记过几次「取不到 / 查不到」。已经是「疑似受限」的至少算 1 次：已归档的行
+    自动复查没查成时计数清零（只为停掉自动复查），那一次嫌疑仍然在。"""
+    prior = row.consecutive_failures or 0
+    if row.refresh_status == STATUS_SUSPECT:
+        prior = max(prior, 1)
+    return prior
+
+
 def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.Snapshot,
                          settings: Settings) -> tuple[str, int]:
     """评论页是真的、小红书 detail 却查不到这篇笔记（snapshot.unreachable）时的巡查结论。
@@ -1277,10 +1286,7 @@ def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.S
     已经是「疑似受限」的行至少按记过 1 次算：已归档的行自动复查没查成时计数清零（只为
     停掉自动复查），那一次嫌疑仍然在，运营手动排队再查到一次就该定罪。
     """
-    prior = row.consecutive_failures or 0
-    if row.refresh_status == STATUS_SUSPECT:
-        prior = max(prior, 1)
-    strikes = prior + 1
+    strikes = _prior_strikes(row) + 1
     hold = settings.safety.breaker_recheck_hours
     hold_text = f"{hold:g} 小时"
     if strikes >= settings.safety.strikes_before_gone:
@@ -2077,7 +2083,7 @@ def refresh(
 
         # —— 取不到内容：两击定罪 ——
         if snapshot is None and error is not None and error.kind is protocol.Failure.GONE:
-            strikes = (row.consecutive_failures or 0) + 1
+            strikes = _prior_strikes(row) + 1
             # 上游给出权威结论时（错误码 1008「内容已删除」，规范明写「不要重试」）
             # 不必等第二次——它已经确定了，再等一轮只是让运营晚一天看到。
             if error.definitive or strikes >= settings.safety.strikes_before_gone:
@@ -2100,16 +2106,24 @@ def refresh(
         if snapshot is None:
             reason = error.operator_text() if error else "没有拿到任何数据"
             checked_at = stamp()
+            # 疑似受限的行这一轮没取到：网络失败对「还在不在」没有证据力，不拿「刷新失败」
+            # 盖掉那一次嫌疑（已归档的行计数清零后，巡查状态就是它仅剩的记号）。
+            keep_suspect = row.refresh_status == STATUS_SUSPECT
+            status = STATUS_SUSPECT if keep_suspect else STATUS_FAILED
+            notes = ([f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变，下一轮再查"]
+                     if keep_suspect else [reason])
             outcome = Outcome(
                 row.record_id,
-                STATUS_FAILED,
-                _base_fields(settings, status=STATUS_FAILED, notes=[reason],
+                status,
+                _base_fields(settings, status=status, notes=notes,
                              checked_at=checked_at),
                 reason,
                 credits,
                 cost_yuan,
                 checked_at=checked_at,
             )
+            if keep_suspect:
+                outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
             # ⚠️ 刻意不动「连续失败次数」：超时、5xx、限流这类失败对
             # 「内容还在不在」没有任何证据力。把它们也计进去，等于让一次
             # 网络抖动为下一次非权威 GONE 嫌疑「预热」定罪计数——
