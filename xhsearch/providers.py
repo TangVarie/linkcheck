@@ -222,7 +222,8 @@ TIKHUB_USD = {"xhs": 0.010, "douyin": 0.001}
 # 搜笔记那个端点的单价（美元/次，一次 = 一页结果）。和评论接口同价，但它是计价表里
 # 单独的一行，所以单独记、单独带核对日期：allow_discount=0，每日免费额度不能用。
 # 一次失败的搜索收不收钱**没验过**（另一个仓库见过 HTTP 400 的搜索页，没对过账），
-# 试跑按「发出去就算花了」记（visibility.Ledger）。
+# 试跑、日检按「发出去就算花了」记（visibility.State）；只有 HTTP 400 的回答里 TikHub
+# 自己写明不扣费的那一次不记钱（visibility.not_charged，2026-12-09 加），次数照算。
 TIKHUB_SEARCH_USD = 0.010
 SEARCH_PRICING_CHECKED_ON = "2026-11-16"
 SOCIALDATAX_YUAN = 0.10   # 10 积分 × ¥0.01，全平台统一价

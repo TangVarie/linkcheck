@@ -844,6 +844,29 @@ class TestPaidRun(unittest.TestCase):
         self.assertIn("花费：发了 6 次请求", text)
         self.assertIn("- K01：这个词翻了 3 页", text)
 
+    def test_a_400_tikhub_says_is_not_charged_is_counted_but_not_booked(self):
+        """面板上点的试跑和日检用同一个 run_round：TikHub 写明不扣费的那一次只算次数、不记钱。"""
+        price = trial.search_price()
+        no_charge = transport.Response(400, "application/json", json.dumps({"detail": {
+            "code": 400, "request_id": "rid-400-synthetic",
+            "message_zh": "请求失败，请重试。本次请求不会被扣费。"}}, ensure_ascii=False),
+            "rid-400-synthetic")
+        sender = Sender([no_charge], default=by_page)
+        made = make_trial(self.table, self.tables, sender)
+        job = made.start("first", 6)
+        # K01 第 1 页 400（不重试，后面的页不翻）；K02 3 页。
+        self.assertEqual(len(sender.requests), 4)
+        self.assertEqual((job["run"]["requests"], job["run"]["free"], job["run"]["failed"]), (4, 1, 1))
+        self.assertAlmostEqual(job["run"]["yuan"], round(3 * price, 2))
+        stored = trial_store(self.table).load_state()
+        self.assertEqual(stored.calls, 4)
+        self.assertAlmostEqual(stored.yuan, 3 * price)
+        said = "\n".join(job["lines"])
+        self.assertIn(f"按多了算 ¥{3 * price:.2f}（TikHub 写明不扣费的 1 次没记钱）", said)
+        self.assertIn("（TikHub 写明这次不扣费，没记钱）", said)
+        for secret in ("请求失败", "不会被扣费", "rid-400-synthetic"):
+            self.assertNotIn(secret, said)
+
     def test_nothing_stored_or_logged_holds_client_material(self):
         logs = []
         made = make_trial(self.table, self.tables, Sender(default=by_page))

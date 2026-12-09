@@ -814,6 +814,296 @@ class TestMoney(unittest.TestCase):
 # ---------- 时间、两边同时跑 ----------
 
 
+# ---------- TikHub 搜索回 400 ----------
+
+
+# 2026-11-28、2026-12-09 TikHub 搜索那一组整段不通时回的原话（request_id 是造的）。
+NO_CHARGE_TEXT = ("请求失败，请重试。请查看下方文档核对参数，使用默认演示参数测试，"
+                  "并将响应 JSON 提交给支持团队。本次请求不会被扣费。")
+RID_400 = "rid-400-synthetic"
+WAIT_LINE = "⏸ 搜索可见日检：TikHub 搜索这会儿不通"
+
+
+def tikhub_400(message: str):
+    def send(_request=None):
+        return transport.Response(400, "application/json", json.dumps(
+            {"detail": {"code": 400, "request_id": RID_400, "message_zh": message}},
+            ensure_ascii=False), RID_400)
+    return send
+
+
+outage_400 = tikhub_400(NO_CHARGE_TEXT)          # 写明不扣费
+plain_400 = tikhub_400("请求失败，请重试")          # 没写
+
+
+class TestTikHub400(unittest.TestCase):
+    """2026-12-09 日检头一次真跑：TikHub 搜索那一组整段回 400「……本次请求不会被扣费」（评论、详情
+    照常），两轮就把一整天记成查完了，一页没拿到、账上记了钱。"""
+
+    def test_a_400_tikhub_says_is_not_charged_counts_the_call_but_books_no_money(self):
+        day = Day()
+        day.sender = Sender(default=outage_400)
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.requests, len(day.sender.requests)), (1, 1),
+                         "400 归 unknown，不重试；这个词后面的页不翻")
+        self.assertEqual(outcome.yuan, 0.0)
+        state = day.state()
+        self.assertEqual((state.calls, state.day_calls, state.data["day_free"]), (1, 1, 1))
+        self.assertEqual(state.word_calls(visibility.keyword_hash(WORD_A)), 1, "次数照算")
+        self.assertEqual(state.yuan, 0.0)
+        today = day.result()["today"]
+        self.assertEqual((today["requests_today"], today["free_today"], today["yuan_today"]),
+                         (1, 1, 0.0))
+        self.assertEqual(day.result()["month"]["yuan"], 0.0)
+        self.assertIn("这一次发了 1 次请求 ≈ ¥0.00（TikHub 写明不扣费的 1 次没记钱）", outcome.line)
+        self.assertIn("  K01 第 1 页没拿到（unknown，HTTP 400），这个词后面的页先不翻；再跑一次会补"
+                      "（TikHub 写明这次不扣费，没记钱）", day.logs)
+        text = "\n".join(day.logs + day.store_logs)
+        for secret in ("请求失败", "不会被扣费", RID_400):
+            self.assertNotIn(secret, text, "对方的原话、request_id 不进公开日志")
+        html = search_daily_view.section(search_daily.view(
+            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
+            now=NOON))
+        self.assertIn("其中 <span class=num>1</span> 次 TikHub 写明不扣费，没记钱", html)
+
+    def test_a_400_without_the_no_charge_wording_stays_charged(self):
+        day = Day()
+        day.sender = Sender(default=plain_400)
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.requests, 1)
+        self.assertAlmostEqual(outcome.yuan, PRICE)
+        state = day.state()
+        self.assertEqual((state.calls, state.data["day_free"]), (1, 0))
+        self.assertAlmostEqual(state.yuan, PRICE)
+        self.assertAlmostEqual(day.result()["today"]["yuan_today"], round(PRICE, 2))
+        self.assertNotIn("没记钱", "\n".join(day.logs))
+        self.assertGreater(day.mark()["hold"], 0, "写没写不扣费，整段 400 都是搜索不通")
+
+    def test_a_run_where_every_page_came_back_400_is_not_a_pass_and_waits_an_hour(self):
+        day = Day()
+        tables = one_table(words=many_words(3))
+        day.sender = Sender(default=outage_400)
+        first = day.run(tables)
+        self.assertEqual((first.status, first.requests), ("ran", 3))
+        state = day.state()
+        self.assertEqual((state.data["passes"], state.data["done"]), (0, ""), "不算一遍，也没查完")
+        mark = day.mark()
+        self.assertEqual((mark["done"], mark["misses"]), (False, 0))
+        self.assertAlmostEqual(mark["hold"], NOON + search_daily.OUTAGE_WAIT_SECONDS, delta=1)
+        self.assertIn("；TikHub 搜索这会儿不通（没拿到的 3 页都回 400），这一次不算一遍，一小时后再试",
+                      first.line)
+        self.assertNotIn("下一轮巡查接着查", first.line)
+        # 10 分钟后：只读「今天查完没有」那一格就走——不读表、不拿租约、不发请求、不写飞书。
+        day.clock.at += 600
+        (_label, table), = tables
+        table.fields_meta = mock.Mock(side_effect=AssertionError("等着的时候不该读业务表"))
+        writes, searches, seats = len(day.table.writes), day.table.searches, day.leases()
+        waiting = day.run(tables)
+        self.assertEqual((waiting.status, waiting.requests), ("outage_wait", 0))
+        self.assertEqual(len(day.sender.requests), 3)
+        self.assertEqual((len(day.table.writes), day.leases()), (writes, seats))
+        self.assertEqual(day.table.searches, searches + 1)
+        # 61 分钟后照常再来（这一次好了）：只补没拿到的页，算一遍。
+        del table.fields_meta
+        day.clock.at = NOON + 61 * 60
+        day.sender = Sender(default=by_page)
+        again = day.run(tables)
+        self.assertEqual((again.status, again.requests), ("ran", 9))
+        self.assertEqual(day.state().data["passes"], 1)
+        self.assertTrue(day.mark()["done"])
+        self.assertEqual(day.mark()["hold"], 0)
+
+    def test_the_wait_is_said_in_the_cron_log_at_most_once_an_hour(self):
+        day = Day(at=bj(8, 12, 30))
+        day.sender = Sender(default=outage_400)
+        day.run(one_table())
+        statuses = []
+        for hour, minute in ((12, 35), (12, 55), (13, 1), (13, 10), (13, 25)):
+            day.clock.at = bj(8, hour, minute)
+            statuses.append(day.run(one_table()).status)
+        self.assertEqual(statuses, ["outage_wait"] * 5)
+        said = [line for line in day.logs if line.startswith(WAIT_LINE)]
+        self.assertEqual(said, ["⏸ 搜索可见日检：TikHub 搜索这会儿不通（回 400），13:30（北京时间）以后再试；"
+                                "每个词今天最多 6 次"])
+        self.assertEqual(len(day.sender.requests), 1)
+
+    def test_an_outage_all_day_spends_six_calls_per_word_then_ends_the_day(self):
+        """每 5 分钟一轮巡查、TikHub 搜索一整天都回 400：每个词一小时一次，6 次用满就是「今天的
+        请求次数用满了」，今天查完；之后一个请求都不发，不会一直来。"""
+        day = Day(at=bj(8, 11, 0))
+        tables = one_table(words=many_words(2))
+        day.sender = Sender(default=outage_400)
+        statuses = []
+        while day.clock.at < bj(8, 23, 55):
+            statuses.append(day.run(tables).status)
+            day.clock.at += 300
+        self.assertEqual(statuses.count("ran"), search_daily.CALLS_PER_WORD_PER_DAY)
+        self.assertEqual(statuses[statuses.index("done"):],
+                         ["done"] * (len(statuses) - statuses.index("done")))
+        per_word = {}
+        for request in day.sender.requests:
+            word = query(request)["keyword"]
+            per_word[word] = per_word.get(word, 0) + 1
+        self.assertEqual(sorted(per_word.values()), [6, 6], "每个词一天最多 6 次，没有第 7 次")
+        state = day.state()
+        self.assertEqual((state.data["passes"], state.yuan, state.day_calls), (0, 0.0, 12))
+        self.assertTrue(day.mark()["done"])
+        self.assertIn("今天的请求次数用满了", day.result()["today"]["note"])
+        self.assertEqual(day.result()["today"]["tables"][0]["counts"]["没查全"], 1)
+
+    def test_a_run_with_some_pages_fetched_and_some_400_is_a_pass_as_before(self):
+        day = Day()
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+
+        def b_is_down(request):
+            return outage_400(request) if query(request)["keyword"] == WORD_B else by_page(request)
+        first = day.run(tables, send=Sender(default=b_is_down))
+        self.assertEqual(first.requests, 4)
+        self.assertEqual(day.state().data["passes"], 1, "拿到了页：照旧算一遍")
+        self.assertEqual((day.mark()["done"], day.mark()["hold"]), (False, 0))
+        self.assertTrue(first.line.endswith("；还没查完，下一轮巡查接着查"), first.line)
+        day.clock.at += 300
+        second = day.run(tables, send=Sender(default=by_page))
+        self.assertEqual(second.requests, 3, "第二遍只补乙那个词的 3 页")
+        self.assertEqual(day.state().data["passes"], 2)
+        self.assertTrue(day.mark()["done"])
+
+    def test_a_new_day_ignores_yesterdays_wait(self):
+        day = Day()
+        day.sender = Sender(default=outage_400)
+        day.run(one_table())
+        mark = day.mark()
+        day.clock.at = bj(9, 11, 0)
+        mark["hold"] = int(day.clock.at + 1800)           # 那一格里的「一小时以后再来」还没过
+        store = settings_store(day.table)
+        store.write_text(search_daily.KEY_MARK, json.dumps(dict(mark, day="2026-12-09")))
+        self.assertEqual(day.run(one_table((105, 6), )).status, "outage_wait", "今天的那一格：要等")
+        store.write_text(search_daily.KEY_MARK, json.dumps(mark))
+        day.sender = Sender(default=by_page)
+        outcome = day.run(one_table((105, 6), ))
+        self.assertEqual((outcome.status, outcome.requests), ("ran", 3), "昨天的那一格：不管它")
+
+    def test_a_hold_further_than_an_hour_away_is_not_trusted(self):
+        """钟往回走了、那一格被人手改过：最多只让这一天晚来一小时。"""
+        day = Day()
+        store = settings_store(day.table)
+        store.write_text(search_daily.KEY_MARK, json.dumps(
+            {"v": 1, "day": "2026-12-08", "done": False, "capped": {}, "unpublished": False,
+             "misses": 0, "at": int(NOON), "hold": int(NOON + 5 * 3600)}))
+        self.assertEqual(day.run(one_table()).status, "ran")
+
+    def test_the_count_line_says_tikhub_search_is_down_and_keeps_the_old_wording_otherwise(self):
+        today = {"day": "2026-12-08", "words": 3, "tables": []}
+        head = ("🔎 搜索可见日检 12-08：0 张表、3 个词、发布 3–14 天的帖子 0 篇 → 前20 0 · 21–40 0 · "
+                "40以后 0 · 只在付费位 0 · 没搜到 0 · 没查全 0；")
+        line = search_daily.count_line(today, {"yuan": 0.0}, {
+            "requests": 3, "yuan": 0.0, "free": 3, "outage": True, "http400": 3}, cap=100.0)
+        self.assertEqual(line, head + "这一次发了 3 次请求 ≈ ¥0.00（TikHub 写明不扣费的 3 次没记钱），"
+                                      "本月 ¥0.00 / ¥100；TikHub 搜索这会儿不通（没拿到的 3 页都回 400），"
+                                      "这一次不算一遍，一小时后再试")
+        line = search_daily.count_line(today, {"yuan": 0.22}, {
+            "requests": 3, "yuan": 0.216, "free": 0, "outage": True, "http400": 3}, cap=100.0)
+        self.assertTrue(line.endswith("本月 ¥0.22 / ¥100；TikHub 搜索这会儿不通（没拿到的 3 页都回 400），"
+                                      "这一次不算一遍，一小时后再试"), line)
+        # 以前那几种一个字不变。
+        old = {"requests": 3, "yuan": 0.216, "free": 0, "outage": False, "http400": 0}
+        self.assertEqual(search_daily.count_line(today, {"yuan": 0.22}, old, cap=100.0),
+                         head + "这一次发了 3 次请求 ≈ ¥0.22，本月 ¥0.22 / ¥100；还没查完，下一轮巡查接着查")
+        self.assertEqual(search_daily.count_line(dict(today, done=True), {"yuan": 0.22}, old, cap=100.0),
+                         head + "这一次发了 3 次请求 ≈ ¥0.22，本月 ¥0.22 / ¥100；今天的查完了")
+        self.assertEqual(search_daily.count_line(today, {"yuan": 0.22}, dict(old, stopped="被限流了两次"),
+                                                 cap=100.0),
+                         head + "这一次发了 3 次请求 ≈ ¥0.22，本月 ¥0.22 / ¥100；还没查完（被限流了两次）")
+
+    def test_an_outage_run_that_runs_out_of_time_still_waits_an_hour(self):
+        """词多、一次跑不完（5 分钟用完了）：发出去的又全是 400，照样一小时以后再来。不然前面几个词
+        每 5 分钟又来一遍，半小时就把 6 次用满。"""
+        day = Day()
+        tables = one_table(words=many_words(5))
+
+        def slow400(request, timeout):
+            day.mono.at += 100
+            return outage_400(request)
+        first = day.run(tables, send=slow400)
+        self.assertEqual(first.requests, 3, "第 4 个请求之前 5 分钟用完了")
+        self.assertAlmostEqual(day.mark()["hold"], NOON + search_daily.OUTAGE_WAIT_SECONDS, delta=1)
+        self.assertEqual((day.state().data["passes"], day.mark()["done"]), (0, False))
+        self.assertTrue(first.line.endswith("；TikHub 搜索这会儿不通（没拿到的 3 页都回 400），"
+                                            "这一次不算一遍，一小时后再试"), first.line)
+        self.assertNotIn("5 分钟用完了", first.line)
+        sent = []
+        day.clock.at += 300
+        waiting = day.run(tables, send=lambda r, t: (sent.append(r), slow400(r, t))[1])
+        self.assertEqual((waiting.status, sent), ("outage_wait", []))
+
+    def test_an_outage_run_that_fills_the_per_run_cap_still_waits_an_hour(self):
+        day = Day()
+        tables = one_table(words=many_words(5))
+        with mock.patch.object(search_daily, "REQUESTS_PER_RUN", 2):
+            first = day.run(tables, send=Sender(default=outage_400))
+        self.assertEqual(first.requests, 2)
+        self.assertGreater(day.mark()["hold"], 0)
+        self.assertIn("TikHub 搜索这会儿不通（没拿到的 2 页都回 400）", first.line)
+
+    def test_one_word_that_keeps_getting_400_after_others_were_fetched_is_not_an_outage(self):
+        """搜索好好的，只有一个词一直回 400（TikHub 不认这个词）：第二遍只补它，又是 400——照旧算
+        一遍、今天查完，这个词一天 2 次。不当成 TikHub 搜索不通（每小时再来、用满 6 次、晚几个小时查完）。"""
+        day = Day()
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+
+        def b_is_bad(request):
+            return plain_400(request) if query(request)["keyword"] == WORD_B else by_page(request)
+        day.sender = Sender(default=b_is_bad)
+        first = day.run(tables)
+        self.assertEqual((first.requests, day.state().data["passes"]), (4, 1))
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 1, "第二遍只补乙的第 1 页")
+        self.assertEqual(day.state().data["passes"], 2)
+        self.assertEqual((day.mark()["done"], day.mark()["hold"]), (True, 0))
+        self.assertTrue(second.line.endswith("；今天的查完了"), second.line)
+        self.assertNotIn("TikHub 搜索这会儿不通", second.line)
+        self.assertEqual(sum(query(r)["keyword"] == WORD_B for r in day.sender.requests), 2)
+
+    def test_one_word_whose_later_page_keeps_getting_400_is_not_an_outage_either(self):
+        day = Day()
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+
+        def a_page_2_is_bad(request):
+            q = query(request)
+            return (plain_400(request) if (q["keyword"], q["page"]) == (WORD_A, "2")
+                    else by_page(request))
+        day.sender = Sender(default=a_page_2_is_bad)
+        day.run(tables)
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 1)
+        self.assertEqual((day.mark()["done"], day.mark()["hold"]), (True, 0))
+
+    def test_search_going_down_after_the_first_word_is_still_an_outage_on_the_second_pass(self):
+        """第一遍拿到了 K01，之后整段 400：第二遍补 K02、K03 又全是 400（两个词）——还是搜索不通，等一小时。"""
+        day = Day()
+        tables = one_table(words=many_words(3))
+        day.sender = Sender([ok(page_of(100)), ok(page_of(200)), ok(page_of(300))],
+                            default=outage_400)
+        first = day.run(tables)
+        self.assertEqual((first.requests, day.state().data["passes"]), (5, 1))
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 2)
+        self.assertEqual(day.state().data["passes"], 1, "不算第二遍")
+        self.assertEqual(day.mark()["done"], False)
+        self.assertGreater(day.mark()["hold"], 0)
+
+    def test_the_only_word_getting_400_before_anything_was_fetched_today_is_an_outage(self):
+        """今天一页都还没拿到过：只有一个词也当成搜索不通（表里就一个词的时候分不出来，按不通等）。"""
+        day = Day()
+        day.sender = Sender(default=plain_400)
+        day.run(one_table())
+        self.assertGreater(day.mark()["hold"], 0)
+        self.assertEqual(day.state().data["passes"], 0)
+
+
 class TestTimeAndOverlap(unittest.TestCase):
     def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):
         day = Day()
