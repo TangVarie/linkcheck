@@ -225,6 +225,26 @@ class TestSecondStrike(VisibilityTest):
             self.reason(outcome))
         self.assertFalse(report.breaker_tripped)
 
+    def test_the_comment_scan_is_still_journaled(self):
+        """评论页读到了、detail 查不到：巡查状态不是正常，可这一轮扫过的评论照样记进留痕，
+        日报的扫描覆盖和负面命中不漏这一行。第一次、第二次、没查成接着等，三条路都记。"""
+        cases = [
+            ("第一次", xhs_row(age_days=20), tikhub_deleted_or_hidden_detail,
+             runner.STATUS_SUSPECT),
+            ("第二次", suspect(xhs_row(age_days=20)), tikhub_deleted_or_hidden_detail,
+             runner.STATUS_GONE),
+            ("没查成", suspect(xhs_row(age_days=20)),
+             lambda: tikhub_err(400, "请求失败，请重试"), runner.STATUS_SUSPECT),
+        ]
+        for name, row, detail, status in cases:
+            with self.subTest(name):
+                self.get_calls.clear()
+                report = self.run_vis(tikhub_one_author_comment, detail, row=row)
+                [outcome] = report.outcomes
+                self.assertEqual(outcome.status, status)
+                self.assertIsNotNone(outcome.scan_event)
+                self.assertEqual(outcome.scan_event["visible_comments"], 1)
+
     def test_a_batch_of_hidden_posts_does_not_trip_the_breaker(self):
         """运营成批勾老帖复查，一批里一大半是藏起来的：第一次照样写疑似受限，
         不被熔断改写成「刷新失败：疑似上游故障」。"""

@@ -1515,8 +1515,13 @@ def refresh(
         credits: int,
         cost_yuan: float = 0.0,
         touch_tags: bool = True,
+        comments_read: Optional[bool] = None,
     ) -> Outcome:
         """把判定结果落成待写字段。所有路径都汇总到这里，保证列的写法一致。
+
+        comments_read：这一轮评论页是不是真的读到了（留痕里记不记一条扫描）。默认跟着
+        status == 正常；评论页读到了、detail 却查不到这篇的行（疑似受限 / 已失效）传 True，
+        不然日报的扫描覆盖、负面命中会漏掉这些读过的评论。
 
         touch_tags=False 用于「这一轮没获得关于这篇笔记的任何新信息」的情况
         （链接识别不了、第一次取不到内容）。这时必须完全不碰流量状态——
@@ -1783,7 +1788,9 @@ def refresh(
                 else f"🔵 评论里出现新蓝词：{'、'.join(fresh)}")
 
         scan_event = None
-        if status == STATUS_OK and snapshot is not None and analyze.saw_negative_pool(snapshot):
+        if comments_read is None:
+            comments_read = status == STATUS_OK
+        if comments_read and snapshot is not None and analyze.saw_negative_pool(snapshot):
             identity = row.parsed.content_id
             scan_event = {
                 "type": "scan", "at": int(checked_at.timestamp() * 1000),
@@ -2091,7 +2098,7 @@ def refresh(
             # 评论页是真的、detail 却查不到这篇：两击定罪，不打风控中（见 _unreachable_outcome）。
             status, strikes = _unreachable_outcome(row, verdict, snapshot, settings)
             outcome = finish(row, verdict, snapshot, status=status,
-                             credits=credits, cost_yuan=cost_yuan)
+                             credits=credits, cost_yuan=cost_yuan, comments_read=True)
             outcome.fields[f.consecutive_failures] = strikes
             if status == STATUS_GONE:
                 outcome.fields[f.alive_confirmed] = False
@@ -2128,7 +2135,7 @@ def refresh(
                     f"{hold:g} 小时后再查"))
                 status = STATUS_SUSPECT
             outcome = finish(row, verdict, snapshot, status=status,
-                             credits=credits, cost_yuan=cost_yuan)
+                             credits=credits, cost_yuan=cost_yuan, comments_read=True)
             if strikes is not None:
                 outcome.fields[f.consecutive_failures] = strikes
             outcome.failure_code = NOTE_UNREACHABLE   # 熔断不拦、不算嫌疑：这一轮没有新的死讯
