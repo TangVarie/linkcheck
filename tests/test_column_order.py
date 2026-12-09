@@ -418,11 +418,17 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         self.assertIn("排在最后", notes[-1])
 
     def test_a_rejected_first_request_is_retried_once_the_old_way(self):
+        """飞书明确拒了（参数类的错误码），新 base 里也确实没有这张表：照以前的请求再建一次。"""
         workspace = fake_workspace()
         workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"), "tblNEW"]
+        workspace.list_tables.return_value = [{"table_id": "t0", "name": "数据表"}]
         order = provision.effective_order(self.settings, stored_with("发布时间"))
         _workspace, made = self.make(order, workspace=workspace)
         self.assertEqual(workspace.create_table.call_count, 2)
+        # 先查、再重发：查的是刚建的那个 base。
+        self.assertEqual([c[0] for c in workspace.method_calls][:4],
+                         ["create_base", "create_table", "list_tables", "create_table"])
+        workspace.list_tables.assert_called_once_with("bascnNEW")
         args, kwargs = workspace.create_table.call_args_list[1]
         self.assertEqual(args[2], self.standard)
         self.assertEqual(kwargs, {})
@@ -442,10 +448,63 @@ class TestCreateUsesTheOrder(unittest.TestCase):
                       workspace=workspace)
         self.assertEqual(workspace.create_table.call_count, 1)
 
+    def test_an_inconclusive_code_is_never_resent(self):
+        """飞书回的是「忙 / 自己出错 / 超时」这类码：说明不了请求本身不对，第一张表
+        还可能其实建上了。不重发、不查，原样报出去（和网络断了一样）。"""
+        order = provision.effective_order(self.settings, stored_with("发布时间"))
+        for code in (1254002, 1255001, 1254290, 1254291, 1254607, 1255040):
+            with self.subTest(code=code):
+                workspace = fake_workspace()
+                workspace.create_table.side_effect = [feishu.FeishuError(code, "甲"), "tblNEW"]
+                workspace.list_tables.return_value = []
+                with self.assertRaises(feishu.FeishuError) as caught:
+                    self.make(order, workspace=workspace)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(workspace.create_table.call_count, 1)
+                workspace.list_tables.assert_not_called()
+                workspace.create_field.assert_not_called()
+
+    def test_a_same_named_table_in_the_new_base_is_not_built_again(self):
+        """明确拒了，可新 base 里已经有同名的表：第一次可能其实建上了，不重发，报错点名 base。"""
+        workspace = fake_workspace()
+        workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"), "tblNEW"]
+        workspace.list_tables.return_value = [{"table_id": "t0", "name": "数据表"},
+                                              {"table_id": "tblOLD", "name": "甲"}]
+        with self.assertRaises(feishu.FeishuError) as caught:
+            self.make(provision.effective_order(self.settings, stored_with("发布时间")),
+                      workspace=workspace)
+        self.assertEqual(workspace.create_table.call_count, 1)
+        workspace.create_field.assert_not_called()
+        text = str(caught.exception)
+        self.assertIn("scnNEW", text)
+        self.assertIn("「甲」", text)
+        self.assertIn("可能", text)
+        self.assertIn("参数不对", text)
+
+    def test_an_unreadable_new_base_is_not_built_again(self):
+        """明确拒了，但查不了新 base 里有没有这张表：拿不准就不重发，报错点名 base。"""
+        order = provision.effective_order(self.settings, stored_with("发布时间"))
+        for failure in (feishu.FeishuError(-1, "响应不是 JSON"),
+                        feishu.FeishuError(1254002, "Fail"), OSError("断了")):
+            with self.subTest(failure=repr(failure)):
+                workspace = fake_workspace()
+                workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"),
+                                                      "tblNEW"]
+                workspace.list_tables.side_effect = failure
+                with self.assertRaises(feishu.FeishuError) as caught:
+                    self.make(order, workspace=workspace)
+                self.assertEqual(workspace.create_table.call_count, 1)
+                workspace.create_field.assert_not_called()
+                text = str(caught.exception)
+                self.assertIn("scnNEW", text)
+                self.assertIn("可能", text)
+                self.assertIn("参数不对", text)
+
     def test_a_second_rejection_raises(self):
         workspace = fake_workspace()
         workspace.create_table.side_effect = [feishu.FeishuError(1254001, "甲"),
                                               feishu.FeishuError(1254002, "乙")]
+        workspace.list_tables.return_value = []
         with self.assertRaises(feishu.FeishuError) as caught:
             self.make(workspace=workspace)
         self.assertEqual(caught.exception.code, 1254002)
@@ -458,6 +517,7 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         with self.assertRaises(feishu.FeishuError):
             self.make(workspace=workspace, view_name="")
         self.assertEqual(workspace.create_table.call_count, 1)
+        workspace.list_tables.assert_not_called()
 
 
 class TestFillUsesTheOrder(unittest.TestCase):

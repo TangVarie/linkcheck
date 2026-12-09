@@ -123,6 +123,12 @@ RATE_LIMIT_CODE = 1254290
 INTERNAL_ERROR_CODE = 1255001
 _TRANSIENT_READ_CODES = frozenset({1254002, 1254607, RATE_LIMIT_CODE, WRITE_CONFLICT_CODE,
                                    INTERNAL_ERROR_CODE})
+TIMEOUT_CODE = 1255040
+# 回了这些码，**说明不了请求本身有什么不对**：上面那几个「过一会儿再试」，加上超时。
+# 对不幂等的写（建表）来说，1254002 / 1255001 / 超时还可能其实已经写进去了。
+# 所以不能拿它们当「飞书不收这个请求、换一个再发」的依据（见 provision.create_monitored_table）。
+# 网络断了、回包不是 JSON（-1）是同一类，调用方自己判。
+INCONCLUSIVE_CODES = _TRANSIENT_READ_CODES | {TIMEOUT_CODE}
 # 总共试几次、退避基准（full jitter：第 1 次重试前等 0~2 秒、第 2 次 0~4 秒）。
 # 一张表最多多等几秒，换掉的是「这张表这一轮整张不巡查」。
 _READ_ATTEMPTS = 3

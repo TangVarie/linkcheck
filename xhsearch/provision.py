@@ -732,6 +732,10 @@ SRC_STANDARD = "列的先后是标准顺序"
 TAIL_LINE = "{names}飞书只能等表建好再补，排在最后"
 RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办法又建了一次：标准顺序，"
               "默认视图没改名。这条截图发给工程")
+RETRY_HELD = ("飞书没收第一次的建表请求（{msg}），{why}：第一次的表可能其实建上了。"
+              "没再建，免得多出一张；去这个 base 里看一眼。这条截图发给工程")
+HELD_SAME_NAME = "可新建的 base「{base}」（…{tag}）里已经有一张叫「{name}」的表"
+HELD_UNREAD = "想再建一次之前查不了新建的 base「{base}」（…{tag}）里有没有这张表（{exc}）"
 HINT_AFTER = "「{c}」拖到「{anchor}」后面"
 HINT_FIRST = "「{c}」拖到最前面（第一列是索引列挪不动，就放它后面）"
 HINT_TAIL = "{names}按默认顺序就排在最后，不用拖"
@@ -1162,10 +1166,16 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
     先后。建完再补的 5 列永远在最后，顺序固定。默认视图在同一个请求里起名
     （`view_name`，默认「全部」；空串 = 飞书自己的名字）。
 
-    飞书明确拒了第一次的建表请求（有错误码，表没建出来）、而这次发的又和以前不一样
-    （换了顺序或给视图起了名）时，照以前的请求（标准顺序、不起名）再建一次，结果里
-    说一句——存的顺序出问题，不该让「直接新建一张」建不出表。网络断了、回包不是 JSON
-    这种不知道建没建上的，不重发，照旧报错。
+    第一次的建表请求被拒、而这次发的又和以前不一样（换了顺序或给视图起了名）时，照以前
+    的请求（标准顺序、不起名）再建一次，结果里说一句——存的顺序出问题，不该让「直接
+    新建一张」建不出表。建表不幂等，重发前要拿得准第一次没建上：
+
+    * 网络断了、回包不是 JSON（-1），或者飞书回的是 `feishu.INCONCLUSIVE_CODES` 里的码
+      （忙、它自己出错、超时：说明不了请求本身不对，表还可能其实建上了）——不重发，
+      照旧报错；
+    * 别的错误码，先读一遍新 base 里的表（`list_tables`；base 是刚建的，里面只有飞书
+      自己的默认表）：没有同名的才重发；有同名的、或者读不出来，不重发，报错点名这个
+      base，说第一次的表可能已经在里面了。
 
     结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
     `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、
@@ -1181,7 +1191,8 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
         fields += [body for body in standard if body["field_name"] not in picked]
     sent_names = [body["field_name"] for body in fields]
     standard_names = [body["field_name"] for body in standard]
-    base = workspace.create_base(f"linkcheck · {name}")
+    base_name = f"linkcheck · {name}"
+    base = workspace.create_base(base_name)
     if not base["app_token"]:
         raise feishu.FeishuError(-1, "建 base 失败：飞书没返回 app_token")
     retry_note = ""
@@ -1190,10 +1201,11 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
                                           default_view_name=view_name)
     except feishu.FeishuError as exc:
         differs = bool(view_name) or sent_names != standard_names
-        if exc.code == -1 or not differs:
+        if not differs or exc.code == -1 or exc.code in feishu.INCONCLUSIVE_CODES:
             raise
+        _hold_retry_if_unsure(workspace, base["app_token"], base_name, name, exc, log=log)
         log(f"🧱 [{base['app_token'][-6:]}] 建数据表第一次没收（[{exc.code}] {exc.msg}），"
-            "按标准顺序、不给视图起名再建一次")
+            "新 base 里也没有这张表，按标准顺序、不给视图起名再建一次")
         table_id = workspace.create_table(base["app_token"], name, standard)
         fields, sent_names, view_name = standard, standard_names, ""
         retry_note = RETRY_NOTE.format(msg=f"[{exc.code}] {exc.msg}")
@@ -1263,6 +1275,25 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
             "manual_steps": steps,
             "shared": shared.granted, "share_failures": shared.failures,
             "order_source": source, "order_notes": notes, "view_name": view_name or ""}
+
+
+def _hold_retry_if_unsure(workspace, app_token: str, base_name: str, name: str,
+                          exc: feishu.FeishuError, *, log=print) -> None:
+    """第一次建表被拒之后、照以前的请求重发之前：新 base 里确实没有叫 `name` 的表才放行。
+    有同名的、或者读不出来，抛 FeishuError（还是第一次的错误码），不重发。"""
+    tag = app_token[-6:]
+    try:
+        tables = workspace.list_tables(app_token)
+    except Exception as read_exc:                               # noqa: BLE001
+        why = HELD_UNREAD.format(base=base_name, tag=tag, exc=str(read_exc)[:200])
+    else:
+        if not any(str(t.get("name") or "").strip() == name.strip() for t in tables):
+            return
+        why = HELD_SAME_NAME.format(base=base_name, tag=tag, name=name)
+    # FeishuError 自己会在前面加「[错误码]」，这里只放原文。
+    message = RETRY_HELD.format(msg=exc.msg, why=why)
+    log(f"🧱 [{tag}] [{exc.code}] {message}")
+    raise feishu.FeishuError(exc.code, message, exc.hint) from exc
 
 
 def manual_steps(built: list) -> list:
