@@ -2057,7 +2057,8 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
                 return 1
         print(f"■ 这一轮：新拿到 {result.fetched} 页，沿用 {result.reused} 页，"
               f"没拿到 {result.failed} 页；发了 {result.requests} 次请求，"
-              f"按多了算 ¥{result.yuan:.2f}")
+              f"按多了算 ¥{result.yuan:.2f}"
+              + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else ""))
         if result.stopped:
             print(f"⏹ 中途停了：{result.stopped}。还差 {result.todo} 页；拿到的页都留着，"
                   "再跑同一条命令只补没拿到的")

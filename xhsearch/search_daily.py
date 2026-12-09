@@ -21,6 +21,7 @@
 * 账本是 `DailyState`：`visibility` 那套「先记账、存盘、再发；只有传输层明说没发出去才退；
   失败的照样算钱」一字不改，盘换成登记表 base 的「面板设置」（`trial.TrialStore`，前缀
   `visibility.daily.`）。再发一次会过本月上限就停，这个月剩下的日子都不查（把上限调高才接着查）。
+  2026-12-09 起 TikHub 在 HTTP 400 的回答里写明不扣费的那一次只退钱、次数照算（`State.waive`）。
 * 每个词一天最多 6 次请求（3 页 × 失败重试一次），按词记（账本里只有词的哈希）：一个词一直失败，
   也只花掉它自己的 6 次。一次运行最多 `REQUESTS_PER_RUN` 次。跑到一半过了北京时间零点，下一个请求
   之前就停：零点以后的请求不记在前一天、前一个月的账上。
@@ -188,6 +189,7 @@ class DailyState(trial.StoredState):
         "month": 现在这本账是哪个月, "months": {往前几个月: {"calls", "yuan"}}（最多 6 个月）,
         "day": 现在是哪一天的, "day_calls": 今天记了几次, "passes": 今天查过几遍（有表没读到的那次不算）,
         "word_calls": {词的哈希: 今天这个词记了几次}（每个词一天最多 6 次就看它）,
+        "day_free": 今天的请求里 TikHub 写明不扣费、没记钱的几次（算在 day_calls 里）,
         "done": 查完了的那一天（"" = 今天还没查完）, "capped": {"month", "cap", "at"}（本月上限到了）,
         "unpublished": 最近那一次的结果那一格还没写进去（每一次查之前记上、跟着账本存，写成了清掉；
                        查完了、本月上限到了、没查完都一样；有表这一次没读到的，写进去了也不清）
@@ -200,16 +202,18 @@ class DailyState(trial.StoredState):
     def __init__(self, store: "trial.TrialStore"):
         super().__init__(store)
         self.data.update({"month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
-                          "word_calls": {}, "done": "", "capped": {}, "unpublished": False})
+                          "word_calls": {}, "done": "", "capped": {}, "unpublished": False,
+                          "day_free": 0})
         self.cap_yuan = 0.0          # 这一次按多少的上限查（不存，每次从环境变量来）
         self.capped_now = ""         # 这一次撞上上限了（原因）
         self.word = ""               # 正在查的那个词的哈希（不存）：记账时记到它头上
 
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
         if isinstance(data, dict):
-            # 这两项是后加的：之前存的账本没有它们，不能因此整本账读不了。
+            # 这几项是后加的：之前存的账本没有它们，不能因此整本账读不了。
             data.setdefault("word_calls", {})
             data.setdefault("unpublished", False)
+            data.setdefault("day_free", 0)
         super().adopt(data, where, remedy)
 
     @property
@@ -239,6 +243,11 @@ class DailyState(trial.StoredState):
         self.data["day_calls"] = max(0, self.day_calls - 1)
         if self.word:
             self.data["word_calls"][self.word] = max(0, self.word_calls(self.word) - 1)
+
+    def waive(self, price: float) -> None:
+        """TikHub 写明这一次不扣费：只退钱。今天的次数、这个词的次数都不退（6 次的上限照样管着）。"""
+        super().waive(price)
+        self.data["day_free"] = int(self.data["day_free"]) + 1
 
     def register(self, words: list[str]) -> str:
         """今天的词编号（K01…）。不设总数：每张表 15 个的限制读表时就做了，钱由每月上限管。"""
@@ -270,7 +279,8 @@ class DailyState(trial.StoredState):
             data["rounds"] = {k: v for k, v in data["rounds"].items() if k == name}
             data["failures"] = [f for f in data["failures"]
                                 if isinstance(f, dict) and f.get("round") == name]
-            data.update(day=day, day_calls=0, passes=0, word_calls={}, keywords={}, top={})
+            data.update(day=day, day_calls=0, day_free=0, passes=0, word_calls={}, keywords={},
+                        top={})
         data["failures"] = data["failures"][-FAILURES_KEPT:]
         return ""
 
@@ -443,8 +453,9 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
             f"{today.get('words', 0)} 个词、发布 3–14 天的帖子 {totals[POSTS_KEY]} 篇 → "
             f"前20 {totals[BANDS[0]]} · 21–40 {totals[BANDS[1]]} · 40以后 {totals[LATER]} · "
             f"只在付费位 {totals[PAID]} · 没搜到 {totals[NOT_FOUND]} · 没查全 {totals[INCOMPLETE]}；"
-            f"这一次发了 {run.get('requests', 0)} 次请求 ≈ ¥{run.get('yuan', 0.0):.2f}，"
-            f"本月 ¥{float(month.get('yuan') or 0):.2f} / ¥{cap:g}")
+            f"这一次发了 {run.get('requests', 0)} 次请求 ≈ ¥{run.get('yuan', 0.0):.2f}"
+            + (f"（TikHub 写明不扣费的 {run['free']} 次没记钱）" if run.get("free") else "")
+            + f"，本月 ¥{float(month.get('yuan') or 0):.2f} / ¥{cap:g}")
     capped_words = [int(t.get("capped") or 0) for t in today["tables"] if t.get("capped")]
     if capped_words:
         line += (f"；有 {len(capped_words)} 张表写的词超过 {WORDS_PER_TABLE} 个，"
@@ -846,7 +857,7 @@ class _DayRun:
                 self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
                 guard=guard)
-            for name in ("fetched", "reused", "failed", "requests", "yuan"):
+            for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
             if part.stopped and not word_full[0]:
                 result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
@@ -919,16 +930,17 @@ class _DayRun:
         line = count_line(today, month, {
             "requests": result.requests, "yuan": result.yuan, "why": fired["why"],
             "stopped": _daily(result.stopped) if not state.capped_now else "",
-            "gave_up": misses >= MAX_MISSES}, cap=self.cap)
+            "gave_up": misses >= MAX_MISSES, "free": result.free}, cap=self.cap)
         self.log(line)
         return Outcome("ran", result.requests, result.yuan, line)
 
     def _today(self, state: DailyState, days: list[TableDay], selection: list[str], done: bool,
                note: str, price: float) -> dict:
+        free = int(state.data["day_free"])           # TikHub 写明不扣费的几次：算次数，不算钱
         return {"day": self.day, "done": done, "note": note,
                 "passes": int(state.data["passes"]), "words": len(selection),
-                "requests_today": state.day_calls,
-                "yuan_today": round(state.day_calls * price, 2),
+                "requests_today": state.day_calls, "free_today": free,
+                "yuan_today": round(max(0, state.day_calls - free) * price, 2),
                 "started_at": int(self._started_at(state)), "finished_at": int(self.now()),
                 "tables": summarize(state, self.round_, days)}
 

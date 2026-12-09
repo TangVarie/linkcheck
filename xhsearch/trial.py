@@ -1057,7 +1057,7 @@ class Trial:
                                       guard=lease.check, budget=need)
         job.run = {"fetched": result.fetched, "reused": result.reused, "failed": result.failed,
                    "requests": result.requests, "yuan": round(result.yuan, 2),
-                   "todo": result.todo, "stopped": result.stopped}
+                   "free": result.free, "todo": result.todo, "stopped": result.stopped}
         if lease.lost or state.superseded:
             # 租约丢了 / 账本被别处存过：手里这份账本是旧的（没有接手那一方拿到的页）。
             # 不再写账本，也不出报告——出了会把接手那一方的报告盖掉。
@@ -1079,7 +1079,8 @@ class Trial:
                 return
         job.say(f"■ 这一轮：新拿到 {result.fetched} 页，沿用 {result.reused} 页，"
                 f"没拿到 {result.failed} 页；发了 {result.requests} 次请求，"
-                f"按多了算 ¥{result.yuan:.2f}")
+                f"按多了算 ¥{result.yuan:.2f}"
+                + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else ""))
         if result.stopped:
             job.say(f"⏹ 中途停了：{result.stopped}。还差 {result.todo} 页；拿到的页都留着，"
                     "再点一次同一个按钮只补没拿到的")

@@ -183,7 +183,10 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
         state = "还没查完，下一轮巡查接着查"
     text = (f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
             f"今天记了 <span class=num>{_int(today.get('requests_today'))}</span> 次请求"
-            f"（约 <span class=num>¥{_float(today.get('yuan_today')):.2f}</span>）。")
+            f"（约 <span class=num>¥{_float(today.get('yuan_today')):.2f}</span>"
+            + (f"；其中 <span class=num>{_int(today.get('free_today'))}</span> 次 TikHub 写明不扣费，没记钱"
+               if _int(today.get("free_today")) else "")
+            + "）。")
     if today.get("note"):
         text += _e(today["note"]) + "。"
     lead = ""

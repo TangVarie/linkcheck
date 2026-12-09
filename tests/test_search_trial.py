@@ -776,6 +776,49 @@ class TestRunRound(unittest.TestCase):
         self.assertEqual((again.fetched, again.reused, again.requests), (2, 4, 2))
         self.assertEqual(self.state.calls, 7)
 
+    # TikHub 搜索整段不通时回的原话（2026-11-28、2026-12-09 见过的；request_id 是造的）。
+    NO_CHARGE_400 = transport.Response(400, "application/json", json.dumps({"detail": {
+        "code": 400, "request_id": "rid-400-synthetic",
+        "message_zh": "请求失败，请重试。请查看下方文档核对参数，使用默认演示参数测试，"
+                      "并将响应 JSON 提交给支持团队。本次请求不会被扣费。"}},
+        ensure_ascii=False), "rid-400-synthetic")
+
+    def test_a_400_tikhub_says_is_not_charged_counts_the_call_but_not_the_money(self):
+        price = providers.get_provider("tikhub").yuan_per_call("xhs", providers.SEARCH)
+        sender = Sender([ok(page_of(100)), self.NO_CHARGE_400], default=by_page)
+        result, logs = run("first", self.words[:2], self.state, sender)
+        # 词1：第 1 页拿到、第 2 页 400（写明不扣费）、第 3 页不翻；词2：3 页。
+        self.assertEqual((result.fetched, result.failed, result.requests), (4, 1, 5))
+        self.assertEqual((result.free, result.failed_400), (1, 1))
+        self.assertAlmostEqual(result.yuan, 4 * price)
+        self.assertEqual(self.state.calls, 5, "次数照算：280 次的上限照样管着")
+        self.assertAlmostEqual(self.state.yuan, 4 * price)
+        on_disk = fresh_state(self.dir.name)
+        self.assertEqual(on_disk.calls, 5)
+        self.assertAlmostEqual(on_disk.yuan, 4 * price)
+        self.assertIn("  K01 第 2 页没拿到（unknown，HTTP 400），这个词后面的页先不翻；再跑一次会补"
+                      "（TikHub 写明这次不扣费，没记钱）", logs)
+        for secret in ("请求失败", "不会被扣费", "rid-400-synthetic"):
+            self.assertNotIn(secret, " ".join(logs))
+
+    def test_free_400s_still_count_toward_the_call_cap(self):
+        self.state.data["calls"] = visibility.MAX_CALLS - 1
+        sender = Sender(default=lambda _r: self.NO_CHARGE_400)
+        result, _logs = run("first", self.words[:3], self.state, sender)
+        self.assertEqual(len(sender.requests), 1)
+        self.assertEqual((self.state.calls, self.state.yuan), (visibility.MAX_CALLS, 0.0))
+        self.assertIn("次数上限", result.stopped)
+
+    def test_only_a_400_that_says_so_is_not_charged(self):
+        def err(status, message):
+            return protocol.Err(protocol.Failure.UNKNOWN, str(status), message, http_status=status)
+        for message in ("本次请求不会被扣费。", "失败不扣费", "Request failed. This request will NOT be charged.",
+                        "you will not be charged"):
+            self.assertTrue(visibility.not_charged(err(400, message)), message)
+        for result in (err(400, "请求失败，请重试"), err(500, "本次请求不会被扣费"),
+                       err(429, "will not be charged"), protocol.Ok({})):
+            self.assertFalse(visibility.not_charged(result), result)
+
     def test_server_error_is_retried_once_through_the_ledger(self):
         boom = transport.Response(502, "text/html", "<html>bad gateway</html>")
         sender = Sender([boom, ok(page_of(100))], default=by_page)

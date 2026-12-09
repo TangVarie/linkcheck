@@ -814,6 +814,70 @@ class TestMoney(unittest.TestCase):
 # ---------- 时间、两边同时跑 ----------
 
 
+# ---------- TikHub 搜索回 400 ----------
+
+
+# 2026-11-28、2026-12-09 TikHub 搜索那一组整段不通时回的原话（request_id 是造的）。
+NO_CHARGE_TEXT = ("请求失败，请重试。请查看下方文档核对参数，使用默认演示参数测试，"
+                  "并将响应 JSON 提交给支持团队。本次请求不会被扣费。")
+RID_400 = "rid-400-synthetic"
+
+
+def tikhub_400(message: str):
+    def send(_request=None):
+        return transport.Response(400, "application/json", json.dumps(
+            {"detail": {"code": 400, "request_id": RID_400, "message_zh": message}},
+            ensure_ascii=False), RID_400)
+    return send
+
+
+outage_400 = tikhub_400(NO_CHARGE_TEXT)          # 写明不扣费
+plain_400 = tikhub_400("请求失败，请重试")          # 没写
+
+
+class TestTikHub400(unittest.TestCase):
+    """2026-12-09 日检头一次真跑：TikHub 搜索那一组整段回 400「……本次请求不会被扣费」（评论、详情
+    照常），一页没拿到、账上记了钱。"""
+
+    def test_a_400_tikhub_says_is_not_charged_counts_the_call_but_books_no_money(self):
+        day = Day()
+        day.sender = Sender(default=outage_400)
+        outcome = day.run(one_table())
+        self.assertEqual((outcome.requests, len(day.sender.requests)), (1, 1),
+                         "400 归 unknown，不重试；这个词后面的页不翻")
+        self.assertEqual(outcome.yuan, 0.0)
+        state = day.state()
+        self.assertEqual((state.calls, state.day_calls, state.data["day_free"]), (1, 1, 1))
+        self.assertEqual(state.word_calls(visibility.keyword_hash(WORD_A)), 1, "次数照算")
+        self.assertEqual(state.yuan, 0.0)
+        today = day.result()["today"]
+        self.assertEqual((today["requests_today"], today["free_today"], today["yuan_today"]),
+                         (1, 1, 0.0))
+        self.assertEqual(day.result()["month"]["yuan"], 0.0)
+        self.assertIn("这一次发了 1 次请求 ≈ ¥0.00（TikHub 写明不扣费的 1 次没记钱）", outcome.line)
+        self.assertIn("  K01 第 1 页没拿到（unknown，HTTP 400），这个词后面的页先不翻；再跑一次会补"
+                      "（TikHub 写明这次不扣费，没记钱）", day.logs)
+        text = "\n".join(day.logs + day.store_logs)
+        for secret in ("请求失败", "不会被扣费", RID_400):
+            self.assertNotIn(secret, text, "对方的原话、request_id 不进公开日志")
+        html = search_daily_view.section(search_daily.view(
+            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
+            now=NOON))
+        self.assertIn("其中 <span class=num>1</span> 次 TikHub 写明不扣费，没记钱", html)
+
+    def test_a_400_without_the_no_charge_wording_stays_charged(self):
+        day = Day()
+        day.sender = Sender(default=plain_400)
+        outcome = day.run(one_table())
+        self.assertEqual(outcome.requests, 1)
+        self.assertAlmostEqual(outcome.yuan, PRICE)
+        state = day.state()
+        self.assertEqual((state.calls, state.data["day_free"]), (1, 0))
+        self.assertAlmostEqual(state.yuan, PRICE)
+        self.assertAlmostEqual(day.result()["today"]["yuan_today"], round(PRICE, 2))
+        self.assertNotIn("没记钱", "\n".join(day.logs))
+
+
 class TestTimeAndOverlap(unittest.TestCase):
     def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):
         day = Day()
