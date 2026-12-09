@@ -732,8 +732,9 @@ SRC_STANDARD = "列的先后是标准顺序"
 TAIL_LINE = "{names}飞书只能等表建好再补，排在最后"
 RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办法又建了一次：标准顺序，"
               "默认视图没改名。这条截图发给工程")
-RETRY_HELD = ("飞书没收第一次的建表请求（{msg}），{why}：第一次的表可能其实建上了。"
-              "没再建，免得多出一张；去这个 base 里看一眼。这条截图发给工程")
+RETRY_HELD = ("表没建成：飞书没收第一次的建表请求（{msg}），{why}，第一次的表可能其实建上了，"
+              "所以没再建，免得多出一张。这个 base 在应用自己的云空间里，表建好才给人开权限，"
+              "人在飞书里找不到它；这条截图发给工程，工程用应用自己的权限按 base 名和尾 6 位查")
 HELD_FOUND = "可新建的 base「{base}」（…{tag}）里除了飞书自带的默认表，还有表{found}"
 HELD_UNREAD = "想再建一次之前查不了新建的 base「{base}」（…{tag}）里有没有这张表（{exc}）"
 HELD_NO_DEFAULT = "读到的表里没有这个 base 自带的那张默认表，这份列表信不过"
@@ -1177,8 +1178,9 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
     * 别的错误码，先读一遍新 base 里的表（`list_tables`）。base 是刚建的，里面只该有
       飞书自带的那张默认表（`create_base` 返回它的 id）：读到的正好只有它，才重发。
       还有别的表（不管叫什么，都可能是第一次建上的）、读不出来、或者读到的里面连那张
-      默认表都没有（这份列表信不过），不重发，报错点名这个 base，说第一次的表可能已经
-      在里面了。
+      默认表都没有（这份列表信不过），不重发，报错（「表没建成」打头、带第一次的错误码）
+      点名这个 base，说第一次的表可能已经在里面了。这时 base 还没给人开权限（`share_table`
+      在表建好之后），人找不到它，报错里叫人截图给工程。
 
     结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
     `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、
@@ -1292,7 +1294,10 @@ def _hold_retry_if_unsure(workspace, base: dict, base_name: str,
     try:
         tables = workspace.list_tables(app_token)
     except Exception as read_exc:                               # noqa: BLE001
-        why = HELD_UNREAD.format(base=base_name, tag=tag, exc=str(read_exc)[:200])
+        # 只放一行「[码] 原文」：str(FeishuError) 带「飞书接口报错」前缀和换行的提示。
+        detail = (f"[{read_exc.code}] {read_exc.msg}" if isinstance(read_exc, feishu.FeishuError)
+                  else f"{type(read_exc).__name__}: {read_exc}")
+        why = HELD_UNREAD.format(base=base_name, tag=tag, exc=" ".join(detail.split())[:200])
     else:
         ids = [str(t.get("table_id") or "") for t in tables]
         others = [str(t.get("name") or t.get("table_id") or "") for t in tables
@@ -1303,9 +1308,9 @@ def _hold_retry_if_unsure(workspace, base: dict, base_name: str,
             why = HELD_FOUND.format(base=base_name, tag=tag, found=_quoted(others, limit=3))
         else:
             return
-    # FeishuError 自己会在前面加「[错误码]」，这里只放原文。
-    message = RETRY_HELD.format(msg=exc.msg, why=why)
-    log(f"🧱 [{tag}] [{exc.code}] {message}")
+    # 面板只显示 msg（不带错误码），错误码要放进 msg 里，和 RETRY_NOTE 一样。
+    message = RETRY_HELD.format(msg=f"[{exc.code}] {exc.msg}", why=why)
+    log(f"🧱 [{tag}] {message}")
     raise feishu.FeishuError(exc.code, message, exc.hint) from exc
 
 
