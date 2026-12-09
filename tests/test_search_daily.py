@@ -1015,6 +1015,36 @@ class TestTikHub400(unittest.TestCase):
                                                  cap=100.0),
                          head + "这一次发了 3 次请求 ≈ ¥0.22，本月 ¥0.22 / ¥100；还没查完（被限流了两次）")
 
+    def test_an_outage_run_that_runs_out_of_time_still_waits_an_hour(self):
+        """词多、一次跑不完（5 分钟用完了）：发出去的又全是 400，照样一小时以后再来。不然前面几个词
+        每 5 分钟又来一遍，半小时就把 6 次用满。"""
+        day = Day()
+        tables = one_table(words=many_words(5))
+
+        def slow400(request, timeout):
+            day.mono.at += 100
+            return outage_400(request)
+        first = day.run(tables, send=slow400)
+        self.assertEqual(first.requests, 3, "第 4 个请求之前 5 分钟用完了")
+        self.assertAlmostEqual(day.mark()["hold"], NOON + search_daily.OUTAGE_WAIT_SECONDS, delta=1)
+        self.assertEqual((day.state().data["passes"], day.mark()["done"]), (0, False))
+        self.assertTrue(first.line.endswith("；TikHub 搜索这会儿不通（没拿到的 3 页都回 400），"
+                                            "这一次不算一遍，一小时后再试"), first.line)
+        self.assertNotIn("5 分钟用完了", first.line)
+        sent = []
+        day.clock.at += 300
+        waiting = day.run(tables, send=lambda r, t: (sent.append(r), slow400(r, t))[1])
+        self.assertEqual((waiting.status, sent), ("outage_wait", []))
+
+    def test_an_outage_run_that_fills_the_per_run_cap_still_waits_an_hour(self):
+        day = Day()
+        tables = one_table(words=many_words(5))
+        with mock.patch.object(search_daily, "REQUESTS_PER_RUN", 2):
+            first = day.run(tables, send=Sender(default=outage_400))
+        self.assertEqual(first.requests, 2)
+        self.assertGreater(day.mark()["hold"], 0)
+        self.assertIn("TikHub 搜索这会儿不通（没拿到的 2 页都回 400）", first.line)
+
 
 class TestTimeAndOverlap(unittest.TestCase):
     def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):

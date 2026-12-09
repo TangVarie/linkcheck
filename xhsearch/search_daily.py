@@ -28,7 +28,8 @@
 * TikHub 搜索整段不通（2026-12-09 头一次真跑就是这样：每个词的第 1 页都回 HTTP 400，同一时间
   评论、详情那几个接口都好好的）：这一次发了请求、一页新的都没拿到、没拿到的页全是 400，就不算
   一遍，在「今天查完没有」那一格记上「一小时以后再来」（`OUTAGE_WAIT_SECONDS`）；那之前的巡查
-  只读那一格就走。不然两次 400 就把一整天记成查完了，10 分钟花光一天。每个词一天 6 次照样管着：
+  只读那一格就走。这一次 5 分钟用完了、发满了的也一样等（词多、一次跑不完的时候，不等的话前面几个词
+  每 5 分钟又来一遍）。不然两次 400 就把一整天记成查完了，10 分钟花光一天。每个词一天 6 次照样管着：
   用满了就是「今天的请求次数用满了」，今天查完。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
   每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个负责人
@@ -474,13 +475,13 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
         line += "；本月上限到了，这个月剩下的日子不再查"
     elif today.get("done"):
         line += "；今天的查完了"
+    elif run.get("outage"):                   # 5 分钟用完了、发满了的也是这一句：要等一小时，不是下一轮
+        line += (f"；TikHub 搜索这会儿不通（没拿到的 {int(run.get('http400') or 0)} 页都回 400），"
+                 "这一次不算一遍，一小时后再试")
     elif run.get("why"):
         line += f"；还没查完（{run['why']}）"
     elif run.get("stopped"):
         line += f"；还没查完（{run['stopped']}）"
-    elif run.get("outage"):
-        line += (f"；TikHub 搜索这会儿不通（没拿到的 {int(run.get('http400') or 0)} 页都回 400），"
-                 "这一次不算一遍，一小时后再试")
     else:
         line += "；还没查完，下一轮巡查接着查"
     if run.get("gave_up"):
@@ -923,7 +924,10 @@ class _DayRun:
         if note:
             done = not unreadable
         elif fired["kind"]:
-            pass                                   # 时间到了 / 收到停止信号 / 这一次发满了 / 过了零点：下一轮接着
+            # 时间到了 / 收到停止信号 / 这一次发满了 / 过了零点：下一轮接着。发出去的又全是 400 的，
+            # 照样一小时以后再来：词多、一次跑不完的时候，不等的话前面几个词每 5 分钟又来一遍，
+            # 半小时就把 6 次用满。过了零点的不用（那一格只管当天）。
+            held = outage and fired["kind"] != "midnight"
         elif state.capped_now:
             state.data["capped"] = {"month": self.month, "cap": self.cap, "at": int(self.now())}
         elif upstream:
