@@ -15,6 +15,8 @@
 import json
 import random
 import re
+import shutil
+import subprocess
 import unittest
 from unittest import mock
 
@@ -1218,6 +1220,460 @@ class TestResultRendering(unittest.TestCase):
         self.assertNotIn("carriedPlacement", panel_view._SCRIPT,
                          "拖列提示不在页面上拼：带回建过的列，服务端重新算")
         self.assertIn("j.order_notes", panel_view._SCRIPT)
+
+    def test_projects_section_mounts_column_order_editor(self):
+        cfg = panel.PanelConfig(password="long-enough-password", secret=b"s" * 32)
+        html = panel_view._projects_section(cfg)
+        self.assertIn("id=colOrder", html)
+        self.assertIn(".col-order-panel", panel_view._STYLE)
+
+
+def _run_node(program: str):
+    result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
+                            text=True, check=True)
+    return json.loads(result.stdout)
+
+
+def _col_order_slice() -> str:
+    script = panel_view._SCRIPT
+    start = script.index("  // ---- 新建表 / 补列的默认列顺序 ----")
+    end = script.index("  // ---- 搜索可见试跑 ----", start)
+    return script[start:end]
+
+
+def _sample_state(*, source="standard", base=None, has_previous=False,
+                  readable=True, notes=()):
+    return {
+        "columns": [
+            {"name": "素人编号", "type": "文本", "tail": False, "can_be_first": True},
+            {"name": "发布链接", "type": "超链接", "tail": False, "can_be_first": False},
+            {"name": "发布时间", "type": "日期", "tail": False, "can_be_first": True},
+            {"name": "文案", "type": "文本", "tail": False, "can_be_first": True},
+            {"name": "曝光量", "type": "数字", "tail": True, "can_be_first": False},
+            {"name": "下次检查时间", "type": "公式", "tail": True, "can_be_first": False},
+        ],
+        "source": source,
+        "base": base,
+        "has_previous": has_previous,
+        "readable": readable,
+        "notes": list(notes),
+        "default_view_name": "全部",
+    }
+
+
+@unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+class TestColumnOrderEditorScript(unittest.TestCase):
+    """直接执行 panel_view._SCRIPT 里默认列顺序的纯函数与渲染拼装。"""
+
+    def _eval(self, body: str):
+        program = (
+            "function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;')"
+            ".replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;'); }\n"
+            "function attr(s){ return esc(s).replace(/'/g,'&#39;'); }\n"
+            "function errText(e){ return String((e&&e.message)||e||''); }\n"
+            "var token = 'csrf-tok';\n"
+            "var document = {getElementById: function(){ return null; }};\n"
+            + _col_order_slice() + "\n" + body
+        )
+        return _run_node(program)
+
+    def test_split_and_move_handle_bounds_nan_and_immutability(self):
+        out = self._eval("""
+var state = STATE;
+var split = colOrderSplit(state.columns);
+var names = function(arr){ return arr.map(function(c){ return c.name; }); };
+var down = colOrderMove(split.movable, 0, 2);
+var up = colOrderMove(split.movable, 3, 1);
+var same = colOrderMove(split.movable, 1, 1);
+var oob = colOrderMove(split.movable, -1, 2);
+var nanMove = colOrderMove(split.movable, NaN, 1);
+var floatMove = colOrderMove(split.movable, 1.5, 2);
+process.stdout.write(JSON.stringify({
+  orig: names(split.movable),
+  tail: names(split.tail),
+  down: names(down),
+  up: names(up),
+  same: names(same),
+  oob: names(oob),
+  nanMove: names(nanMove),
+  floatMove: names(floatMove)
+}));
+""".replace("STATE", json.dumps(_sample_state(), ensure_ascii=False)))
+        self.assertEqual(out["orig"], ["素人编号", "发布链接", "发布时间", "文案"])
+        self.assertEqual(out["tail"], ["曝光量", "下次检查时间"])
+        self.assertEqual(out["down"], ["发布链接", "发布时间", "素人编号", "文案"])
+        self.assertEqual(out["up"], ["素人编号", "文案", "发布链接", "发布时间"])
+        self.assertEqual(out["same"], out["orig"])
+        self.assertEqual(out["oob"], out["orig"])
+        self.assertEqual(out["nanMove"], out["orig"])
+        self.assertEqual(out["floatMove"], out["orig"])
+
+    def test_buttons_matrix_guards_first_column_unreadable_and_busy(self):
+        out = self._eval("""
+var s = STATE;
+var split = colOrderSplit(s.columns).movable;
+var validMoved = colOrderMove(split, 2, 0);   // 发布时间（日期）放第 1 列
+var badFirst = colOrderMove(split, 1, 0);     // 发布链接（超链接）放第 1 列
+process.stdout.write(JSON.stringify({
+  cleanStandard: colOrderButtons(s, split, false),
+  dirtyValid: colOrderButtons(s, validMoved, false),
+  dirtyBadFirst: colOrderButtons(s, badFirst, false),
+  dirtyBusy: colOrderButtons(s, validMoved, true),
+  unreadable: colOrderButtons(Object.assign({}, s, {readable: false, source: "stored", has_previous: true}), validMoved, false),
+  corruptStandard: colOrderButtons(Object.assign({}, s, {notes: ["存的列顺序坏了"]}), split, false),
+  storedPrev: colOrderButtons(Object.assign({}, s, {source: "stored", has_previous: true}), split, false)
+}));
+""".replace("STATE", json.dumps(_sample_state(), ensure_ascii=False)))
+        self.assertFalse(out["cleanStandard"]["canSave"])
+        self.assertFalse(out["cleanStandard"]["canDiscard"])
+        self.assertFalse(out["cleanStandard"]["canStandard"])
+        self.assertFalse(out["cleanStandard"]["canPrevious"])
+        self.assertTrue(out["cleanStandard"]["canEdit"])
+
+        self.assertTrue(out["dirtyValid"]["canSave"])
+        self.assertTrue(out["dirtyValid"]["canDiscard"])
+        self.assertEqual(out["dirtyValid"]["firstProblem"], "")
+
+        self.assertFalse(out["dirtyBadFirst"]["canSave"], "第 1 列不是文本/数字/日期时禁止保存")
+        self.assertIn("发布链接", out["dirtyBadFirst"]["firstProblem"])
+        self.assertIn("超链接", out["dirtyBadFirst"]["firstProblem"])
+
+        self.assertFalse(out["dirtyBusy"]["canSave"])
+        self.assertFalse(out["dirtyBusy"]["canEdit"])
+        self.assertFalse(out["dirtyBusy"]["canReload"])
+
+        self.assertFalse(out["unreadable"]["canSave"])
+        self.assertFalse(out["unreadable"]["canEdit"])
+        self.assertFalse(out["unreadable"]["canStandard"])
+        self.assertFalse(out["unreadable"]["canPrevious"])
+        self.assertTrue(out["unreadable"]["canReload"])
+
+        self.assertTrue(out["corruptStandard"]["canStandard"],
+                        "存坏的顺序即使回退成标准顺序，也允许点恢复标准顺序把坏数据清掉")
+        self.assertTrue(out["storedPrev"]["canStandard"])
+        self.assertTrue(out["storedPrev"]["canPrevious"])
+
+    def test_filter_matches_name_or_type_and_row_html_escapes_names(self):
+        out = self._eval(r"""
+var cols = [
+  {name: "素人编号", type: "文本", tail: false, can_be_first: true},
+  {name: "bad'\"<img src=x>", type: "超链接", tail: false, can_be_first: false},
+  {name: "发布时间", type: "日期", tail: false, can_be_first: true}
+];
+var byName = colOrderFilterRows(cols, "发布");
+var byType = colOrderFilterRows(cols, "超链接");
+var htmlBadFirst = colOrderRowHtml({col: cols[1], idx: 0}, 3, true, true);
+process.stdout.write(JSON.stringify({
+  byName: byName.map(function(x){ return x.idx; }),
+  byType: byType.map(function(x){ return x.idx; }),
+  htmlBadFirst: htmlBadFirst
+}));
+""")
+        self.assertEqual(out["byName"], [2])
+        self.assertEqual(out["byType"], [1])
+        self.assertIn("bad-first", out["htmlBadFirst"])
+        self.assertIn("不能放第 1 列", out["htmlBadFirst"])
+        self.assertNotIn("<img", out["htmlBadFirst"])
+        self.assertIn("&#39;", out["htmlBadFirst"])
+
+
+@unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
+class TestColumnOrderEditorFlow(unittest.TestCase):
+    """用模拟 DOM + fetch 跑整段列顺序编辑交互（拖动、上下移、筛选、保存、409、撤销、竞态）。"""
+
+    def _run_flow(self, scenario: str):
+        harness = r"""
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;')
+  .replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function attr(s){ return esc(s).replace(/'/g,'&#39;'); }
+function errText(e){ return String((e&&e.message)||e||''); }
+var token = "csrf-123";
+var listeners = {};
+var byId = {};
+var buttons = {};
+var draggedRows = [];
+function makeBtn(act){
+  return {disabled: false, dataset: {co: act}, closest: function(sel){
+    return sel === "button[data-co]" ? this : null; }};
+}
+function makeBox(){
+  var box = {
+    _html: "",
+    addEventListener: function(t, fn){ (listeners[t] = listeners[t] || []).push(fn); },
+    querySelector: function(sel){
+      var m = sel.match(/button\[data-co='([^']+)'\]/);
+      return m ? (buttons[m[1]] = buttons[m[1]] || makeBtn(m[1])) : null;
+    },
+    querySelectorAll: function(){ return draggedRows; }
+  };
+  Object.defineProperty(box, "innerHTML", {
+    get: function(){ return box._html; },
+    set: function(v){
+      box._html = v;
+      byId.colOrderDirtyChip = v.indexOf("id=colOrderDirtyChip") !== -1 ? {hidden: v.indexOf("id=colOrderDirtyChip class='chip a' hidden") !== -1} : null;
+      byId.colOrderFirstWarn = v.indexOf("id=colOrderFirstWarn") !== -1 ? {hidden: true, textContent: ""} : null;
+      byId.colOrderList = v.indexOf("id=colOrderList") !== -1 ? {innerHTML: "", scrollTop: 0} : null;
+      byId.colOrderMatch = v.indexOf("id=colOrderMatch") !== -1 ? {textContent: ""} : null;
+      var outM = v.match(/<div id=colOrderOut class=out>([\s\S]*?)<\/div>$/);
+      byId.colOrderOut = outM ? {innerHTML: outM[1]} : null;
+    }
+  });
+  return box;
+}
+var colOrderEl = makeBox();
+var document = {
+  getElementById: function(id){
+    if (id === "colOrder") return colOrderEl;
+    return byId[id] || null;
+  }
+};
+function emit(type, ev){
+  (listeners[type] || []).forEach(function(fn){ fn(ev); });
+}
+function clickCo(act){
+  var b = {dataset: {co: act}, closest: function(sel){ return sel === "button[data-co]" ? b : null; }};
+  emit("click", {target: b});
+}
+function clickMove(idx, dir){
+  var b = {dataset: {idx: String(idx), coMove: dir}, closest: function(sel){ return sel === "button[data-co-move]" ? b : null; }};
+  emit("click", {target: b});
+}
+function makeRow(idx){
+  var classes = {};
+  var r = {
+    dataset: {idx: String(idx)},
+    classList: {
+      add: function(c){ classes[c] = true; },
+      remove: function(){ for (var i=0; i<arguments.length; i++) delete classes[arguments[i]]; },
+      toggle: function(c, on){ if (on) classes[c] = true; else delete classes[c]; },
+      has: function(c){ return !!classes[c]; }
+    },
+    closest: function(sel){ return sel.indexOf("col-order-row") !== -1 ? r : null; }
+  };
+  draggedRows.push(r);
+  return r;
+}
+var requests = [];
+var responses = [];
+var confirmAnswer = true;
+var confirmPrompts = [];
+function confirm(msg){ confirmPrompts.push(msg); return confirmAnswer; }
+function fetch(url, opts){
+  requests.push({url: url, method: (opts && opts.method) || "GET",
+                 headers: (opts && opts.headers) || {},
+                 body: opts && opts.body ? JSON.parse(opts.body) : null});
+  var next = responses.shift();
+  if (typeof next === "function") return next();
+  return Promise.resolve({
+    ok: next.status >= 200 && next.status < 300,
+    status: next.status,
+    json: function(){ return Promise.resolve(next.body); }
+  });
+}
+function flush(){ return new Promise(function(r){ setTimeout(r, 0); }); }
+"""
+        program = harness + "\n" + scenario
+        return _run_node(program)
+
+    def test_drag_validate_save_conflict_and_revert_end_to_end(self):
+        state0 = _sample_state(source="standard", base=None, has_previous=False)
+        saved_cols = [state0["columns"][2], state0["columns"][0], state0["columns"][1],
+                      state0["columns"][3], state0["columns"][4], state0["columns"][5]]
+        state1 = {**state0, "columns": saved_cols, "source": "stored", "base": 1000, "has_previous": True}
+        scenario = """
+responses.push({status: 200, body: STATE0});
+responses.push({status: 200, body: STATE1});
+responses.push({status: 409, body: {error: "列顺序刚有人改过，刷新再改"}});
+responses.push({status: 200, body: STATE0});
+SLICE
+flush().then(function(){
+  clickCo("toggle");                                // 展开
+  // 1) 拖动第 2 行（发布链接，超链接）到第 1 行，且从文本节点起拖（Safari 形态）
+  var rowFrom = makeRow(1), rowTo = makeRow(0);
+  var textChild = {nodeType: 3, parentNode: rowFrom};
+  emit("dragstart", {target: textChild, preventDefault: function(){}, dataTransfer: {setData: function(){}}});
+  emit("dragover", {target: rowTo, preventDefault: function(){}, dataTransfer: {}});
+  var overTop = rowTo.classList.has("drag-over");
+  emit("drop", {target: rowTo, preventDefault: function(){}});
+  var afterBadFirst = {
+    saveDisabled: buttons.save.disabled,
+    warnHidden: byId.colOrderFirstWarn.hidden,
+    warnText: byId.colOrderFirstWarn.textContent,
+    dirty: !byId.colOrderDirtyChip.hidden
+  };
+  // 2) 把「发布时间」（日期，此时在索引 2）点两次上移到第 1 位，解除报错
+  clickMove(2, "up");
+  clickMove(1, "up");
+  // 再把「素人编号」（现在在索引 2）上移到索引 1，得到 [发布时间, 素人编号, 发布链接, 文案]
+  clickMove(2, "up");
+  var beforeSave = {
+    saveDisabled: buttons.save.disabled,
+    warnHidden: byId.colOrderFirstWarn.hidden
+  };
+  // 3) 筛选时拖动和上移被拦住，列表文案说清原因
+  emit("input", {target: {id: "colOrderFilter", value: "发布"}});
+  var filteredMatch = byId.colOrderMatch.textContent;
+  clickMove(1, "up");                               // 筛选中无效
+  emit("input", {target: {id: "colOrderFilter", value: ""}});
+  // 4) 保存：只发非 tail 列名、带 X-Panel-Token 和 base
+  clickCo("save");
+  return flush().then(function(){
+    var afterSave = {
+      out: byId.colOrderOut.innerHTML,
+      saveDisabled: buttons.save.disabled,
+      previousDisabled: buttons.previous.disabled,
+      standardDisabled: buttons.standard.disabled
+    };
+    // 5) 再次改动并碰到 409：不丢草稿、旧 ok 横幅已被清除
+    clickMove(1, "down");
+    var okCleared = byId.colOrderOut.innerHTML === "";
+    clickCo("save");
+    return flush().then(function(){
+      var after409 = {
+        out: byId.colOrderOut.innerHTML,
+        dirtyStill: !byId.colOrderDirtyChip.hidden
+      };
+      // 6) 有未保存改动时点恢复标准顺序：先 confirm；点取消不发请求，点确定才发
+      confirmAnswer = false;
+      clickCo("standard");
+      var reqCountAfterCancel = requests.length;
+      confirmAnswer = true;
+      clickCo("standard");
+      return flush().then(function(){
+        process.stdout.write(JSON.stringify({
+          overTop: overTop,
+          afterBadFirst: afterBadFirst,
+          beforeSave: beforeSave,
+          filteredMatch: filteredMatch,
+          afterSave: afterSave,
+          okCleared: okCleared,
+          after409: after409,
+          reqCountAfterCancel: reqCountAfterCancel,
+          confirmPrompts: confirmPrompts,
+          requests: requests
+        }));
+      });
+    });
+  });
+});
+""".replace("STATE0", json.dumps(state0, ensure_ascii=False)).replace(
+            "STATE1", json.dumps(state1, ensure_ascii=False)).replace(
+            "SLICE", _col_order_slice())
+        out = self._run_flow(scenario)
+        self.assertTrue(out["overTop"])
+        self.assertTrue(out["afterBadFirst"]["saveDisabled"])
+        self.assertFalse(out["afterBadFirst"]["warnHidden"])
+        self.assertIn("发布链接", out["afterBadFirst"]["warnText"])
+        self.assertTrue(out["afterBadFirst"]["dirty"])
+
+        self.assertFalse(out["beforeSave"]["saveDisabled"])
+        self.assertTrue(out["beforeSave"]["warnHidden"])
+        self.assertIn("找到 2 列", out["filteredMatch"])
+        self.assertIn("清空筛选后可拖动或上下移", out["filteredMatch"])
+
+        # 保存请求的 order 不包含 tail 列（曝光量、下次检查时间）
+        save_req = out["requests"][1]
+        self.assertEqual(save_req["method"], "POST")
+        self.assertEqual(save_req["headers"]["X-Panel-Token"], "csrf-123")
+        self.assertEqual(save_req["body"], {
+            "base": None, "action": "save",
+            "order": ["发布时间", "素人编号", "发布链接", "文案"],
+        })
+        self.assertIn("存好了", out["afterSave"]["out"])
+        self.assertTrue(out["afterSave"]["saveDisabled"])
+        self.assertFalse(out["afterSave"]["previousDisabled"])
+        self.assertFalse(out["afterSave"]["standardDisabled"])
+
+        self.assertTrue(out["okCleared"], "继续拖动后清掉旧的绿色「存好了」提示")
+        self.assertIn("列顺序刚有人改过", out["after409"]["out"])
+        self.assertIn("你的调整还在下面", out["after409"]["out"])
+        self.assertTrue(out["after409"]["dirtyStill"], "409 冲突不能冲掉用户未保存的调整")
+
+        self.assertEqual(out["reqCountAfterCancel"], 3, "confirm 点取消不发请求")
+        self.assertEqual(out["requests"][3]["body"], {"base": 1000, "action": "standard"})
+
+    def test_unreadable_discard_and_initial_load_retry(self):
+        unreadable = _sample_state(source="standard", readable=False,
+                                   notes=["读不到存的列顺序（FeishuError），这次按标准顺序"])
+        ok_state = _sample_state(source="stored", base=500, has_previous=True)
+        scenario = """
+responses.push({status: 500, body: {error: "暂时读不到"}});
+responses.push({status: 200, body: UNREADABLE});
+responses.push({status: 200, body: OK_STATE});
+SLICE
+flush().then(function(){
+  var hasRetry = colOrderEl.innerHTML.indexOf("data-co=reload") !== -1;
+  clickCo("reload");
+  return flush().then(function(){
+    clickCo("toggle");
+    var unreadableSnapshot = {
+      hasNote: colOrderEl.innerHTML.indexOf("读不到存的列顺序") !== -1,
+      saveDisabled: buttons.save.disabled,
+      reloadDisabled: buttons.reload.disabled,
+      draggableInList: byId.colOrderList.innerHTML.indexOf("draggable=true") !== -1
+    };
+    clickCo("reload");
+    return flush().then(function(){
+      clickMove(0, "down");
+      var dirtyBeforeDiscard = !byId.colOrderDirtyChip.hidden;
+      clickCo("discard");
+      var dirtyAfterDiscard = !byId.colOrderDirtyChip.hidden;
+      process.stdout.write(JSON.stringify({
+        hasRetry: hasRetry,
+        unreadableSnapshot: unreadableSnapshot,
+        dirtyBeforeDiscard: dirtyBeforeDiscard,
+        dirtyAfterDiscard: dirtyAfterDiscard,
+        discardOut: byId.colOrderOut.innerHTML,
+        draftFirst: colOrderDraft[0].name
+      }));
+    });
+  });
+});
+""".replace("UNREADABLE", json.dumps(unreadable, ensure_ascii=False)).replace(
+            "OK_STATE", json.dumps(ok_state, ensure_ascii=False)).replace(
+            "SLICE", _col_order_slice())
+        out = self._run_flow(scenario)
+        self.assertTrue(out["hasRetry"], "首次 500 给重试按钮")
+        self.assertTrue(out["unreadableSnapshot"]["hasNote"])
+        self.assertTrue(out["unreadableSnapshot"]["saveDisabled"])
+        self.assertFalse(out["unreadableSnapshot"]["reloadDisabled"])
+        self.assertFalse(out["unreadableSnapshot"]["draggableInList"], "读不到设置表时禁止拖动")
+        self.assertTrue(out["dirtyBeforeDiscard"])
+        self.assertFalse(out["dirtyAfterDiscard"])
+        self.assertIn("已撤销", out["discardOut"])
+        self.assertEqual(out["draftFirst"], "素人编号")
+
+    def test_stale_get_never_overwrites_newer_reload(self):
+        state_old = _sample_state(source="standard", base=None)
+        state_new = _sample_state(source="stored", base=2000, has_previous=True)
+        scenario = """
+var resolveFirst;
+responses.push(function(){
+  return new Promise(function(resolve){ resolveFirst = resolve; });
+});
+responses.push({status: 200, body: STATE_NEW});
+SLICE
+// 第一次自动 loadColumnOrder 还在路上；手动触发第二次读取且先回来
+colOrderBusy = false;
+clickCo("reload");
+flush().then(function(){
+  // 现在让旧的那一次 GET 晚到
+  resolveFirst({ok: true, status: 200, json: function(){ return Promise.resolve(STATE_OLD); }});
+  return flush().then(function(){
+    process.stdout.write(JSON.stringify({
+      base: colOrderState.base,
+      source: colOrderState.source,
+      htmlHasStored: colOrderEl.innerHTML.indexOf("存的默认顺序") !== -1
+    }));
+  });
+});
+""".replace("STATE_OLD", json.dumps(state_old, ensure_ascii=False)).replace(
+            "STATE_NEW", json.dumps(state_new, ensure_ascii=False)).replace(
+            "SLICE", _col_order_slice())
+        out = self._run_flow(scenario)
+        self.assertEqual(out["base"], 2000)
+        self.assertEqual(out["source"], "stored")
+        self.assertTrue(out["htmlHasStored"])
 
 
 if __name__ == "__main__":
