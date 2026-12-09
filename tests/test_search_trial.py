@@ -1184,6 +1184,24 @@ class TestRunRound(unittest.TestCase):
         self.assertIn("（给技术看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
                       visibility.render_report(report))
 
+    def test_a_session_under_a_key_named_after_the_word_is_reported_without_the_word(self):
+        """对方拿搜的词当键、翻页的值又放在那下面：报告里「翻页的值在哪一层」不带原词（同 `_scrub_shape`；
+        codex review on linkcheck#122）。大小写不同也算同一个词。"""
+        word = "SampleWord"
+        state = visibility.State.load(pathlib.Path(self.dir.name) / "latin.json")
+        state.register([word])
+        deep = transport.Response(200, "application/json", envelope(
+            {"items": page_of(100), "samplEWORD": {"paging": dict(SESSION)}}))
+        sender = Sender([deep], default=by_page)
+        result, _logs = run("first", [(word, visibility.keyword_hash(word))], state, sender)
+        self.assertEqual(result.fetched, 3)
+        self.assertIn("search_id=deep-sid-1", sender.requests[1].url, "翻页照样用找到的值")
+        record = state.page("first", visibility.keyword_hash(word), 1)
+        self.assertEqual(record["sat"], "data.data.<键>.paging")
+        text = visibility.render_report(visibility.build_report(state, [], tz=BJ, now=AT))
+        self.assertIn("data.data.<键>.paging", text)
+        self.assertNotIn(word.casefold(), text.casefold())
+
     def test_a_lone_value_in_a_result_card_is_never_paged_with_nor_paid_for_again(self):
         """结果里第一条是别的卡片、自己带一个 search_id，原来那两层什么都没给：这个值不拿来翻页
         （拿错了的值翻页，对方不认就白花钱，第 1 页留着、值不会换，每次再跑都再付一次第 2 页）。

@@ -627,8 +627,9 @@ class State:
         return float(max((s for s in stamps if isinstance(s, (int, float))), default=0))
 
     def keep_page(self, round_name: str, digest: str, page: int,
-                  data: dict[str, Any], at: float, *, nosid: bool = False) -> dict:
-        """留下一页。`nosid`：第 1 页有笔记、没给翻页的值，有意留下（后面的页翻不了）。"""
+                  data: dict[str, Any], at: float, *, nosid: bool = False, word: str = "") -> dict:
+        """留下一页。`nosid`：第 1 页有笔记、没给翻页的值，有意留下（后面的页翻不了）。
+        `word`：搜的那个词，翻页的值在哪一层（`sat`）里正好是这个词的那一段写成「<键>」（见 `_scrub_path`）。"""
         notes = [n for n in data.get("notes") or [] if isinstance(n, dict)]
         record = {
             "at": int(at),
@@ -647,7 +648,7 @@ class State:
         # `params` 里就有，回答别处没再给的话往深里找会找到这份回显，记下来就成了「在 params 找到的」。
         if page == 1 and isinstance(at_, str) and record["sid"] \
                 and at_ not in providers.SEARCH_SESSION_USUAL:
-            record["sat"] = at_[:200]
+            record["sat"] = _scrub_path(at_, word)[:200]
         self.data["pages"][self.page_key(round_name, digest, page)] = record
         round_ = ROUNDS.get(round_name)
         if page == 1 and round_ is not None and round_.sort == SORT_DEFAULT:
@@ -717,6 +718,16 @@ def _scrub_shape(shape: Any, word: str) -> Any:
         return {(providers.MASKED_KEY if folded and str(k).casefold() == folded else k):
                 _scrub_shape(v, word) for k, v in shape.items()}
     return shape
+
+
+def _scrub_path(path: str, word: str) -> str:
+    """「data.data.items[0].note」这样的一串里，正好是搜的那个词的那一段也写成「<键>」（同 `_scrub_shape`：
+    对方拿词当键、又在那下面给了翻页的值时，原来这一串照原样进报告；codex review on linkcheck#122）。"""
+    folded = word.strip().casefold()
+    if not folded:
+        return path
+    return "".join(providers.MASKED_KEY if part.casefold() == folded else part
+                   for part in re.split(r"(\.|\[\d+\])", path))
 
 
 # ---------- 发请求 ----------
@@ -1013,7 +1024,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                     # 以前不留、下次重拿，同样的第 1 页一次次付钱。回答只有键名的样子留一份，
                     # 好知道那两个值到底在哪（或者根本没给）。
                     at = clock()
-                    state.keep_page(round_.name, digest, page, result.data, at, nosid=True)
+                    state.keep_page(round_.name, digest, page, result.data, at, nosid=True, word=word)
                     state.data["session_probe"] = {
                         "round": round_.name, "kw": digest, "at": int(at),
                         "items": int(result.data.get("items") or 0),
@@ -1024,7 +1035,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                     log(f"  K{number:02d} 第 1 页没给翻页用的会话值：这一页留下了，后面的页翻不了，"
                         "这个词这一轮只看第 1 页")
                     break
-                record = state.keep_page(round_.name, digest, page, result.data, clock())
+                record = state.keep_page(round_.name, digest, page, result.data, clock(), word=word)
                 state.save()
                 out.fetched += 1
             else:
