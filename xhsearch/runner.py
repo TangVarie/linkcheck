@@ -29,7 +29,8 @@ from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
                    format_resolved_id, mark_kept, share_key,
-                   gone_check_call, gone_check_needed, gone_check_reserve)
+                   gone_check_call, gone_check_needed, gone_check_reserve,
+                   hidden_check_needed, hidden_check_reserve)
 from .rows import post_aliases as rows_post_aliases
 from .rows import post_key as rows_post_key
 # 状态常量定义在 rows.py（选行也要认它），这里原样再导出，调用方照旧写 runner.STATUS_*。
@@ -333,6 +334,24 @@ class RunBudget:
                     f"已达本轮金额上限 ¥{b.max_yuan_per_run:.2f}，剩余行留给下一轮")
                 return False
             self.records += 1
+            self.calls += calls
+            self.yuan += yuan
+            return True
+
+    def reserve_more(self, calls: int, yuan: float) -> bool:
+        """给**已经在跑**的那一行追加额度（不占行数名额）。返回 False = 不够，别发。
+
+        给「跑到一半才知道要不要」的那一次用（「有数没条」补查 detail，见
+        _check_hidden_note）：那种行很少，开跑前给每一行都按它预留，会让每轮挨着
+        金额上限的那几行白白提前留给下一轮。追加的额度跟这一行原来的预留一起，
+        跑完照常按实花 settle。不够时不写 stopped_reason：没有哪一行因此被推迟。
+        """
+        b = self._budget
+        with self._lock:
+            if b.max_calls_per_run and self.calls + calls > b.max_calls_per_run:
+                return False
+            if b.max_yuan_per_run and self.yuan + yuan > b.max_yuan_per_run + 1e-9:
+                return False
             self.calls += calls
             self.yuan += yuan
             return True
@@ -853,6 +872,7 @@ def _fetch_one(
     owned_key: Optional[tuple] = None,
     retry_rate_limit: bool = True,
     gone_check: bool = False,
+    hidden_check: Optional[Callable[[], bool]] = None,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -897,7 +917,7 @@ def _fetch_one(
                                disabled=disabled, tally=tally, lock=lock, watch=watch,
                                expand_failure=expand_failure,
                                retry_rate_limit=retry_rate_limit,
-                               gone_check=gone_check)
+                               gone_check=gone_check, hidden_check=hidden_check)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -942,11 +962,16 @@ def _fetch_calls(
     expand_failure: str,
     retry_rate_limit: bool = True,
     gone_check: bool = False,
+    hidden_check: Optional[Callable[[], bool]] = None,
 ) -> _Fetched:
     """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
 
     gone_check=True：小红书评论接口回启发式死讯（空壳）时，当场多发一次 detail
     确认（_confirm_gone）。由行的失败计数决定（rows.gone_check_needed），预算已为它预留。
+
+    hidden_check：小红书评论页「报有 N 条、一条都不给」时，多发一次 detail 看这篇
+    对外还看不看得到（_check_hidden_note）。由 rows.hidden_check_needed 决定要不要给；
+    给的是「向预算追加这一次的额度」的函数，返回 False = 额度不够，别发。
     """
     out = _Fetched()
     guard = lock or threading.Lock()
@@ -1086,7 +1111,61 @@ def _fetch_calls(
         elif out.snapshot is not None:
             analyze.merge_detail(out.snapshot, result.data)
 
+    if (hidden_check is not None and out.snapshot is not None
+            and analyze.comments_hidden(out.snapshot)):
+        _check_hidden_note(out.snapshot, calls, attempt, deadline, hidden_check)
     return out
+
+
+def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
+                       attempt: Callable[[ToolCall], protocol.Result],
+                       deadline: Optional[float], afford: Callable[[], bool]) -> None:
+    """评论页说「有 N 条」却一条都不给：拿同一篇的小红书 detail 看它对外还在不在。
+
+    2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
+    排序策略都在、列表是空的」——不是空壳，巡查写「正常」。对外不可见评论接口看不出来，
+    detail 看得出（回「Note is not available」占位，2026-09-14 实测），而 detail 平时
+    关着（Settings.detail_within_days）。见 Settings.hidden_comments_detail。
+
+    * detail 回占位 → merge_detail 照常译成审核标记 → analyze.decide 打「风控中」；
+    * detail 查不到笔记（data 为 []，或备胎说不存在 / 不可见）→ 同样打「风控中」，
+      不判「已失效」：评论接口这一页不是空壳，两个接口没说同一件事，交给人看；
+      真没了的帖子评论接口迟早回空壳，那条路（_confirm_gone）会一轮定罪；
+    * detail 查得到笔记本体 → 数照常并进来，诊断里说一句对外可见；
+    * detail 没查成 → 诊断里说一句，结论照旧，下一轮再查。
+
+    只改快照，不改这一行的成败：评论页已经量到了，补查失败也不该把整行拖成失败。
+    """
+    if snapshot.platform != "xhs":
+        return
+    check = gone_check_call(calls)
+    if check is None or check in calls:
+        # 计划里本来就有 detail（表开了 detail_within_days）：已经发过、并进来了。
+        return
+    if deadline is not None and time.monotonic() >= deadline:
+        snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+        return
+    if not afford():
+        snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+        return
+    answer = attempt(check)
+    count = snapshot.hidden_comment_count
+    if isinstance(answer, protocol.Err):
+        # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
+        # 笔记：不拿它打风控中，按「没查成」说一句。
+        if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
+            snapshot.censored = True
+            snapshot.censor_reason = (
+                f"评论接口报 {count} 条评论却一条都不给，详情接口也查不到这篇笔记"
+                f"（{answer.message}）——笔记已删除或对外不可见")
+        else:
+            snapshot.hidden_note_check = (
+                f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
+                f"{answer.code}），下一轮再查")
+        return
+    analyze.merge_detail(snapshot, answer.data)
+    if not snapshot.censored:
+        snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
 
 
 CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
@@ -1699,15 +1778,32 @@ def refresh(
                 # 小红书评论接口回空壳时当场确认的那一次 detail（只有第一次看到死讯的行
                 # 才发，见 rows.gone_check_needed）：活帖不发，但预留时不知道这篇还在不在。
                 # 空壳只有 TikHub 会回：本轮用不上 TikHub 的（只配备胎、TikHub 已判死）不预留。
+                tikhub_up = providers.TIKHUB in providers.usable_order(
+                    settings.channels, platform, keys, disabled)
                 gone_check = (platform == "xhs" and gone_check_needed(row, settings)
-                              and providers.TIKHUB in providers.usable_order(
-                                  settings.channels, platform, keys, disabled))
+                              and tikhub_up)
                 if gone_check:
                     extra_calls, extra_yuan = gone_check_reserve(
                         planned, settings, keys, disabled, channels=channels,
                         planned_calls=reserved_calls, planned_yuan=reserved_yuan)
                     reserved_calls += extra_calls
                     reserved_yuan += extra_yuan
+                # 评论页「报有 N 条、一条都不给」时补查的那一次 detail（rows.hidden_check_needed）：
+                # 很少见（12-08 那 14 小时 179 行里 3 行），不在开跑前给每行都留，
+                # 碰上了再向预算追加（RunBudget.reserve_more），追加的跟这一行一起 settle。
+                # 「有数没条」只认 TikHub 那一页（analyze._hidden_count 的 _empty_page）。
+                hidden_check: Optional[Callable[[], bool]] = None
+                if platform == "xhs" and tikhub_up and hidden_check_needed(row, settings):
+                    def afford_hidden_check() -> bool:
+                        nonlocal reserved_calls, reserved_yuan
+                        more_calls, more_yuan = hidden_check_reserve(
+                            planned, settings, keys, disabled, channels=channels)
+                        if not budget.reserve_more(more_calls, more_yuan):
+                            return False
+                        reserved_calls += more_calls
+                        reserved_yuan += more_yuan
+                        return True
+                    hidden_check = afford_hidden_check
                 if not budget.reserve(reserved_calls, reserved_yuan):
                     return Outcome(row.record_id, STATUS_DEFERRED, {},
                                    budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
@@ -1717,6 +1813,7 @@ def refresh(
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
+                    hidden_check=hidden_check,
                 )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。

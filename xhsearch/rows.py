@@ -588,6 +588,37 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
             max(0.0, shell + detail - planned_yuan))
 
 
+def hidden_check_needed(row: Row, settings: Settings) -> bool:
+    """评论页「报有 N 条、一条都不给」时，这一行要不要多花一次小红书 detail
+    看它对外还在不在（runner._check_hidden_note；开关见 Settings.hidden_comments_detail）。
+
+    行上已经挂着「风控中」的不查：那个标签机器只加不减，查出来也还是它。
+    运营把它摘了（比如当成人工标错的），下一轮就又会查。
+    """
+    if not settings.hidden_comments_detail or row.parsed.platform != "xhs":
+        return False
+    risk = settings.tags.risk
+    return not (risk and risk in row.current_tags)
+
+
+def hidden_check_reserve(calls: list[ToolCall], settings: Settings,
+                         keys: Optional[dict[str, str]], disabled: set[str], *,
+                         channels: int) -> tuple[int, float]:
+    """预算闸门为「有数没条」补查那一次 detail **额外**预留多少：(调用数, 元)。
+
+    这条路上计划里的调用照常都发（评论页成功了），detail 是叠在上面的，所以整次
+    detail 都要留（悲观口径，同 gone_check_reserve）。计划里已经有 detail 的不用加。
+    和空壳确认那一次不会在同一行同时发生（评论页要么是空壳、要么不是），
+    两样都可能时调用方取大的那个。
+    """
+    if any(c.platform == "xhs" and c.purpose == "detail" for c in calls):
+        return 0, 0.0
+    check = gone_check_call(calls)
+    if check is None:
+        return 0, 0.0
+    return max(1, channels), _call_price(check, settings, keys, disabled, True)
+
+
 def share_key(calls: list[ToolCall]) -> tuple:
     """这一组调用的「指纹」：指纹相同 = 上游会回同一份东西 = 一轮之内只付一次钱。
 
