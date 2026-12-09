@@ -123,12 +123,23 @@ class TestWhatDetailSays(HiddenTest):
 
 
 class TestOnlyWhenItCanTellSomething(HiddenTest):
-    def test_a_row_already_flagged_is_not_checked_again(self):
-        """风控中机器只加不减：已经挂着的，查了也还是它。"""
+    def test_a_row_already_flagged_is_checked_too(self):
+        """不看行上的标签：恢复可见时诊断里会说一句，运营知道可以摘了。"""
         row = replace(xhs_row(age_days=37), current_tags=[self.settings.tags.risk])
-        report = self.run_hidden(lambda: self.fail("已经是风控中，不该再查"), row=row)
-        self.assertEqual(self.paths(), ["comments"])
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+        report = self.run_hidden(tikhub_ok_detail, row=row)
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertIn("笔记对外可见",
+                      report.outcomes[0].fields[self.settings.fields.failure_reason])
+
+    def test_every_row_of_a_shared_post_gets_the_verdict(self):
+        """Codex 复现：同一篇登记了两行、取数的那一行已经挂着风控中，没标的那一行
+        照抄结果时不能漏掉。"""
+        first = replace(xhs_row("a", age_days=37), current_tags=[self.settings.tags.risk])
+        second = replace(xhs_row("b", age_days=37), link_cell=first.link_cell)
+        report = self.run_hidden(tikhub_hidden_detail, rows_=[first, second])
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        for outcome in report.outcomes:
+            self.assertIn(self.settings.tags.risk, self.tags(outcome))
 
     def test_a_row_whose_risk_tag_was_removed_is_checked_again(self):
         """运营把风控中摘了（以为是人工标错的）：下一轮照查，机器的结论会回来。"""
@@ -160,10 +171,24 @@ class TestOnlyWhenItCanTellSomething(HiddenTest):
         self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
 
     def test_a_table_that_already_plans_detail_reuses_that_call(self):
+        """计划里的那一次 detail 照同一套判，不多发。Codex 复现：它说「查不到」时以前被当成
+        上游矛盾丢掉，不补查的表反而漏标。"""
         self.settings.detail_within_days = 60
-        report = self.run_hidden(tikhub_hidden_detail)
+        for detail, says in ((tikhub_hidden_detail, "Note is not available"),
+                             (tikhub_dead_detail, "详情接口也查不到这篇笔记")):
+            with self.subTest(says=says):
+                self.get_calls.clear()
+                report = self.run_hidden(detail)
+                [outcome] = report.outcomes
+                self.assertEqual(self.paths(), ["comments", "detail"])
+                self.assertEqual(outcome.status, runner.STATUS_OK)
+                self.assertIn(self.settings.tags.risk, self.tags(outcome))
+                self.assertIn(says, outcome.fields[self.settings.fields.failure_reason])
+        self.get_calls.clear()
+        report = self.run_hidden(tikhub_ok_detail)
         self.assertEqual(self.paths(), ["comments", "detail"])
-        self.assertIn(self.settings.tags.risk, self.tags(report.outcomes[0]))
+        self.assertIn("笔记对外可见",
+                      report.outcomes[0].fields[self.settings.fields.failure_reason])
 
 
 def seen_once(record_id="rec1") -> rows.Row:
@@ -202,6 +227,22 @@ class TestBudget(HiddenTest):
         self.assertEqual(sorted(self.paths()), ["comments", "comments", "detail"])
         self.assertLessEqual(report.cost_yuan, 3 * TIKHUB_XHS + 1e-6)
 
+    def test_the_unused_shell_confirmation_reservation_pays_for_it(self):
+        """Codex 复现：第一次看的行已经为空壳确认多留了一次 detail；评论页不是空壳时
+        那一截用不上，补查先拿它抵。上限 ¥0.144 时照样查得成。"""
+        self.settings.budget.max_yuan_per_run = 2 * TIKHUB_XHS + 1e-6
+        report = self.run_hidden(tikhub_hidden_detail)
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
+
+    def test_the_call_cap_is_credited_the_same_way(self):
+        self.settings.budget.max_calls_per_run = 2
+        report = self.run_hidden(tikhub_hidden_detail)
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertIn(self.settings.tags.risk, self.tags(report.outcomes[0]))
+
     def test_the_reservation_is_the_whole_detail(self):
         planned = rows.plan_calls(xhs_row(), self.settings, NOW)
         self.assertEqual(rows.hidden_check_reserve(planned, self.settings, TIKHUB_ONLY, set(),
@@ -222,6 +263,8 @@ class TestNeeded(unittest.TestCase):
         from xhsearch.config import Settings
         settings = Settings()
         self.assertTrue(rows.hidden_check_needed(xhs_row(), settings))
+        flagged = replace(xhs_row(), current_tags=[settings.tags.risk])
+        self.assertTrue(rows.hidden_check_needed(flagged, settings), "不看行上的标签")
         douyin = rows.Row(record_id="d", link_cell="https://www.douyin.com/video/7300000000000000000")
         self.assertFalse(rows.hidden_check_needed(douyin, settings))
 

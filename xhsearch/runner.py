@@ -1009,6 +1009,10 @@ def _fetch_calls(
         out.error = error
         return out
 
+    # 计划里那一次小红书 detail 的原始回答（表开了 detail_within_days）。「有数没条」时
+    # 拿它做可见性判断（_check_hidden_note），不再多发一次——它说「查不到」时下面
+    # 会因为 _looks_alive 被当成上游矛盾丢掉，所以先留一份。
+    planned_detail: Optional[protocol.Result] = None
     for call in calls:
         if call.reply_pages:
             # 展开楼中楼：评论页（和「最新」那一页）已经回来了，按这一轮的评论挑。
@@ -1051,6 +1055,9 @@ def _fetch_calls(
                         "限流等待中到达软截止，本行留给下一轮"))
                 break  # 评论已到手：detail 放弃，按已有数据完成本行
             result = attempt(call)
+
+        if call.platform == "xhs" and call.purpose == "detail":
+            planned_detail = result
 
         if (isinstance(result, protocol.Err) and call.min_count is not None
                 and result.kind not in protocol.FATAL):
@@ -1113,13 +1120,15 @@ def _fetch_calls(
 
     if (hidden_check is not None and out.snapshot is not None
             and analyze.comments_hidden(out.snapshot)):
-        _check_hidden_note(out.snapshot, calls, attempt, deadline, hidden_check)
+        _check_hidden_note(out.snapshot, calls, attempt, deadline, hidden_check,
+                           planned=planned_detail)
     return out
 
 
 def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
                        attempt: Callable[[ToolCall], protocol.Result],
-                       deadline: Optional[float], afford: Callable[[], bool]) -> None:
+                       deadline: Optional[float], afford: Callable[[], bool], *,
+                       planned: Optional[protocol.Result] = None) -> None:
     """评论页说「有 N 条」却一条都不给：拿同一篇的小红书 detail 看它对外还在不在。
 
     2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
@@ -1134,21 +1143,32 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
     * detail 查得到笔记本体 → 数照常并进来，诊断里说一句对外可见；
     * detail 没查成 → 诊断里说一句，结论照旧，下一轮再查。
 
+    计划里本来就有 detail 的（表开了 detail_within_days）不多发，拿那一次的回答
+    （planned）照同一套判：它的 Ok 已经并进快照了，它的「查不到」被 _fetch_calls 当成
+    上游矛盾丢掉了，只在这里用。
+
     只改快照，不改这一行的成败：评论页已经量到了，补查失败也不该把整行拖成失败。
     """
     if snapshot.platform != "xhs":
         return
     check = gone_check_call(calls)
-    if check is None or check in calls:
-        # 计划里本来就有 detail（表开了 detail_within_days）：已经发过、并进来了。
+    if check is None:
         return
-    if deadline is not None and time.monotonic() >= deadline:
-        snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
-        return
-    if not afford():
-        snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
-        return
-    answer = attempt(check)
+    merged = check in calls
+    if merged:
+        if planned is None:
+            # 计划里的那一次没发出去（软截止前就停了）。
+            snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            return
+        answer = planned
+    else:
+        if deadline is not None and time.monotonic() >= deadline:
+            snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            return
+        if not afford():
+            snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+            return
+        answer = attempt(check)
     count = snapshot.hidden_comment_count
     if isinstance(answer, protocol.Err):
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
@@ -1163,7 +1183,8 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
                 f"{answer.code}），下一轮再查")
         return
-    analyze.merge_detail(snapshot, answer.data)
+    if not merged:
+        analyze.merge_detail(snapshot, answer.data)
     if not snapshot.censored:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
 
@@ -1782,15 +1803,19 @@ def refresh(
                     settings.channels, platform, keys, disabled)
                 gone_check = (platform == "xhs" and gone_check_needed(row, settings)
                               and tikhub_up)
+                # 为空壳确认多留的那一截：评论页不是空壳时它用不上，「有数没条」补查先拿它抵。
+                gone_calls, gone_yuan = 0, 0.0
                 if gone_check:
-                    extra_calls, extra_yuan = gone_check_reserve(
+                    gone_calls, gone_yuan = gone_check_reserve(
                         planned, settings, keys, disabled, channels=channels,
                         planned_calls=reserved_calls, planned_yuan=reserved_yuan)
-                    reserved_calls += extra_calls
-                    reserved_yuan += extra_yuan
+                    reserved_calls += gone_calls
+                    reserved_yuan += gone_yuan
                 # 评论页「报有 N 条、一条都不给」时补查的那一次 detail（rows.hidden_check_needed）：
                 # 很少见（12-08 那 14 小时 179 行里 3 行），不在开跑前给每行都留，
                 # 碰上了再向预算追加（RunBudget.reserve_more），追加的跟这一行一起 settle。
+                # 两条路不会在一行里都走（评论页要么是空壳、要么不是）：上面为空壳确认
+                # 多留的那一截这时用不上，先拿它抵，只追加差额。
                 # 「有数没条」只认 TikHub 那一页（analyze._hidden_count 的 _empty_page）。
                 hidden_check: Optional[Callable[[], bool]] = None
                 if platform == "xhs" and tikhub_up and hidden_check_needed(row, settings):
@@ -1798,6 +1823,8 @@ def refresh(
                         nonlocal reserved_calls, reserved_yuan
                         more_calls, more_yuan = hidden_check_reserve(
                             planned, settings, keys, disabled, channels=channels)
+                        more_calls = max(0, more_calls - gone_calls)
+                        more_yuan = max(0.0, more_yuan - gone_yuan)
                         if not budget.reserve_more(more_calls, more_yuan):
                             return False
                         reserved_calls += more_calls

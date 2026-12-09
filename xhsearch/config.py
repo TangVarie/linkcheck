@@ -912,8 +912,8 @@ class Settings:
     #
     # detail 说占位 / 查不到 → 打「风控中」（机器写诊断，请人工确认），巡查状态照旧；
     # detail 查得到笔记本体 → 诊断里说一句「对外可见，看不到的只是评论」。
-    # 行上已经挂着「风控中」的不查（机器只加不减，查了也买不到新结论）；计划里本来
-    # 就有 detail 的（表开了 detail_within_days）用那一次，不多发。
+    # 行上已经挂着「风控中」的照样查（同篇几行共用一次取数，按标签挑会漏；恢复可见时
+    # 诊断会说一句）；计划里本来就有 detail 的（表开了 detail_within_days）用那一次，不多发。
     hidden_comments_detail: bool = True
 
     # SocialDataX 官方 skill 明文要求最多 3 并发，不要突发请求。留一档余量。

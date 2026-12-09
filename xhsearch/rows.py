@@ -592,13 +592,12 @@ def hidden_check_needed(row: Row, settings: Settings) -> bool:
     """评论页「报有 N 条、一条都不给」时，这一行要不要多花一次小红书 detail
     看它对外还在不在（runner._check_hidden_note；开关见 Settings.hidden_comments_detail）。
 
-    行上已经挂着「风控中」的不查：那个标签机器只加不减，查出来也还是它。
-    运营把它摘了（比如当成人工标错的），下一轮就又会查。
+    **不看行上的标签**：已经挂着「风控中」的照样查。同一篇登记在几行时只有一行去取、
+    其余行照抄（FetchShare），按「取的那一行」的标签决定查不查，会让同篇里没标的
+    那几行也跟着漏掉（Codex 审查 2026-12-09）。这种行本来就少，多花的钱可以忽略；
+    帖子恢复可见时诊断里还会说一句「对外可见」，运营知道可以摘标签了。
     """
-    if not settings.hidden_comments_detail or row.parsed.platform != "xhs":
-        return False
-    risk = settings.tags.risk
-    return not (risk and risk in row.current_tags)
+    return settings.hidden_comments_detail and row.parsed.platform == "xhs"
 
 
 def hidden_check_reserve(calls: list[ToolCall], settings: Settings,
