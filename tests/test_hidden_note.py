@@ -1,5 +1,6 @@
 """小红书评论页「报有 N 条、一条都不给」时，补查一次 detail 看笔记对外还在不在
-（runner._check_visibility，Settings.hidden_comments_detail）。
+（runner._check_visibility，Settings.hidden_comments_detail）。查不到笔记走两击定罪
+（runner._unreachable_outcome），detail 回占位（上游审核标记）才打风控中。
 
 2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
 排序策略都在、列表是空的」——不是空壳，巡查写「正常」。对外不可见只有 detail 看得出。
@@ -66,18 +67,19 @@ class TestWhatDetailSays(HiddenTest):
         self.assertEqual(outcome.fields.get(f.consecutive_failures, 0), 0)
         self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
 
-    def test_no_note_at_all_is_flagged_but_not_convicted(self):
-        """detail 查不到笔记（data 为 []）：评论页不是空壳，两个接口没说同一件事。
-        打风控中交给人看，不判已失效、不记失败次数。"""
+    def test_no_note_at_all_is_a_first_strike_not_risk(self):
+        """detail 查不到笔记（data 为 []）：评论页不是空壳，detail 分不清删了还是藏了。
+        2026-12-09 运营定：不打「风控中」（那是人工的），走两击定罪——第一次巡查状态
+        「疑似受限」、记一次失败，诊断第一句就是这件事。熔断不拦、也不算嫌疑。"""
         report = self.run_hidden(tikhub_dead_detail)
         [outcome] = report.outcomes
         f = self.settings.fields
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
         self.assertNotIn(self.settings.tags.link_dead, self.tags(outcome))
-        self.assertIn("评论接口报 1 条评论却一条都不给，详情接口也查不到这篇笔记",
-                      outcome.fields[f.failure_reason])
-        self.assertEqual(outcome.fields.get(f.consecutive_failures, 0), 0)
+        self.assertTrue(outcome.fields[f.failure_reason].startswith(
+            "⚠ 评论接口报 1 条评论却一条都不给，详情接口也查不到这篇笔记"))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
         self.assertFalse(report.breaker_tripped)
         self.assertEqual(report.breaker_gone, 0)
 
@@ -117,8 +119,8 @@ class TestWhatDetailSays(HiddenTest):
             on_post=lambda i: sdx_err(200, 1003, "未找到对应内容"),
             rows=[xhs_row(age_days=37)], keys={"tikhub": "t-key", "socialdatax": "s-key"})
         [outcome] = report.outcomes
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
         self.assertIn("详情接口也查不到这篇笔记", outcome.fields[self.settings.fields.failure_reason])
 
 
@@ -174,15 +176,16 @@ class TestOnlyWhenItCanTellSomething(HiddenTest):
         """计划里的那一次 detail 照同一套判，不多发。Codex 复现：它说「查不到」时以前被当成
         上游矛盾丢掉，不补查的表反而漏标。"""
         self.settings.detail_within_days = 60
-        for detail, says in ((tikhub_hidden_detail, "Note is not available"),
-                             (tikhub_dead_detail, "详情接口也查不到这篇笔记")):
+        for detail, says, status, risk in (
+                (tikhub_hidden_detail, "Note is not available", runner.STATUS_OK, True),
+                (tikhub_dead_detail, "详情接口也查不到这篇笔记", runner.STATUS_SUSPECT, False)):
             with self.subTest(says=says):
                 self.get_calls.clear()
                 report = self.run_hidden(detail)
                 [outcome] = report.outcomes
                 self.assertEqual(self.paths(), ["comments", "detail"])
-                self.assertEqual(outcome.status, runner.STATUS_OK)
-                self.assertIn(self.settings.tags.risk, self.tags(outcome))
+                self.assertEqual(outcome.status, status)
+                self.assertEqual(self.settings.tags.risk in self.tags(outcome), risk)
                 self.assertIn(says, outcome.fields[self.settings.fields.failure_reason])
         self.get_calls.clear()
         report = self.run_hidden(tikhub_ok_detail)

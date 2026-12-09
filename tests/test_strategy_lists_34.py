@@ -146,28 +146,28 @@ class TestCommentScope(unittest.TestCase):
 
     def test_dead_posts_stay_counted_but_get_no_comment_work(self):
         """失效那一趟取不到评论页，评论状态、负面停在失效之前：照样列、照样算进有负面（和日报对得上），
-        下一步换成「链接失效，见掉了的帖」，排最后；同时挂着风控中的标出来，下一步照常。"""
+        下一步换成「已失效，见掉了的帖」，排最后；同时挂着风控中的标出来，下一步照常。"""
         board = build(snap([rec("dead", xhs(1), days=1, tags=["链接失效", "风控中"], **NEG, **HIDDEN),
                             rec("risk", xhs(2), days=6, tags=["风控中"], **NEG),
                             rec("ok", xhs(3), days=9, **HIDDEN)]))
         self.assertEqual([r.record_id for r in board.comments], ["risk", "ok", "dead"])
         rows = {r.record_id: r for r in board.comments}
         self.assertEqual((rows["dead"].drops, rows["dead"].next_steps),
-                         (["link_dead", "risk"], ["链接失效，见掉了的帖"]))
+                         (["link_dead", "risk"], ["已失效，见掉了的帖"]))
         self.assertEqual((rows["risk"].drops, rows["risk"].next_steps), (["risk"], ["转交评论区"]))
         self.assertEqual(rows["ok"].drops, [])
-        self.assertEqual(strategy.comment_steps(True, True, dead=True), ["链接失效，见掉了的帖"])
+        self.assertEqual(strategy.comment_steps(True, True, dead=True), ["已失效，见掉了的帖"])
         html = section(page(board), "s-cmt")
-        self.assertIn("<td class='nowrap c-next'><b>链接失效，见掉了的帖</b> "
+        self.assertIn("<td class='nowrap c-next'><b>已失效，见掉了的帖</b> "
                       "<span class=chip>风控中</span></td>", html)
         self.assertIn("<td class='nowrap c-next'><b>转交评论区</b> <span class=chip>风控中</span></td>",
                       html)
         text = visible_text(html)
-        self.assertIn("（有负面 2 篇、评论没显示 2 篇，其中 1 篇链接失效，一篇可以两样都有）", text)
-        self.assertNotIn("补评或改评</b> <span class=chip>链接失效", html)
+        self.assertIn("（有负面 2 篇、评论没显示 2 篇，其中 1 篇已失效，一篇可以两样都有）", text)
+        self.assertNotIn("补评或改评</b> <span class=chip>已失效", html)
         payload = strategy.board_json(board)
         self.assertEqual(payload["comments"][-1]["drops"], ["link_dead", "risk"])
-        self.assertEqual(payload["comments"][-1]["next_steps"], ["链接失效，见掉了的帖"])
+        self.assertEqual(payload["comments"][-1]["next_steps"], ["已失效，见掉了的帖"])
 
 
 # ---------------------------------------------------------------- 清单③：格子和页面
@@ -239,7 +239,7 @@ class TestCommentCells(unittest.TestCase):
     def test_says_what_the_next_steps_mean(self):
         text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt"))
         self.assertIn("下一步：有负面的转交评论区，我们铺的评论没显示的补评或改评，两样都有的两样都写；"
-                      "链接失效的不动评论区。", text)
+                      "已失效的不动评论区。", text)
         self.assertIn("这一页不读转交记录：已经转交过、还在等评论区处理的照样列着", text)
         self.assertIn("「转交评论区」就是监控面板上那个转交", text)
 
@@ -286,7 +286,7 @@ class TestDropScope(unittest.TestCase):
         self.assertEqual([r.record_id for r in board.dropped_archived], ["old"])
         rows = {r.record_id: r for r in (*board.dropped, *board.dropped_archived)}
         self.assertEqual(rows["d4"].states, ["link_dead", "risk"])
-        self.assertEqual(rows["d4"].names, ["链接失效", "风控中"])
+        self.assertEqual(rows["d4"].names, ["待确认", "风控中"])
         self.assertEqual((rows["d3"].states, rows["d3"].platform), (["throttled"], "douyin"))
         self.assertTrue(rows["old"].archived)
         self.assertNotIn("suspect", rows, "巡查状态「疑似受限」是机器还没下结论，不算掉了")
@@ -348,9 +348,9 @@ class TestDropScope(unittest.TestCase):
         self.assertEqual(board.dropped, [])
         self.assertIsNone(board.projects[0].throttled)
         self.assertEqual(board.drop_gaps,
-                         [("项目A", "链接失效、风控中、疑似限流待核实（表里没有「流量状态」那一列）")])
+                         [("项目A", "待确认、风控中、疑似限流待核实（表里没有「流量状态」那一列）")])
         text = visible_text(section(page(board), "s-drop"))
-        self.assertIn("暂时没查到掉了的帖，但这不是结论：项目A链接失效、风控中、疑似限流待核实", text)
+        self.assertIn("暂时没查到掉了的帖，但这不是结论：项目A待确认、风控中、疑似限流待核实", text)
 
     def test_throttled_only_project_is_not_quiet(self):
         """近 30 天没发帖、只挂着疑似限流的项目：清单④里有它的行，就不能进「什么都没有」那一行。"""
@@ -394,7 +394,7 @@ class TestDropNew(unittest.TestCase):
         self.assertEqual([r.record_id for r in board.dropped][:3], ["d7", "d3", "d1"])
         html = section(page(board), "s-drop")
         self.assertEqual(html.count("<span class=bad>上次结算后新出现</span>"), 1)
-        self.assertIn("项目A：8 条（链接失效 6、风控中 2、疑似限流 1），其中 1 条上次结算后新出现",
+        self.assertIn("项目A：8 条（待确认 6、风控中 2、疑似限流 1），其中 1 条上次结算后新出现",
                       visible_text(html))
 
     def test_top_sentence(self):
@@ -491,7 +491,7 @@ class TestDropPage(unittest.TestCase):
         html = section(page(board), "s-drop")
         self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>掉了哪样</th>"
                       "<th>发布第几天</th><th>评论数（几点查的）</th>", html)
-        self.assertIn("<td class=c-state><span class=chip>链接失效</span><span class=chip>风控中</span>"
+        self.assertIn("<td class=c-state><span class=chip>待确认</span><span class=chip>风控中</span>"
                       "</td>", html)
         self.assertIn("打开</a> <span class=chip>抖音</span>", html)
         self.assertIn("<span class=bad>（12-07 08:00 或更早，该查没查）</span>", html)
@@ -569,7 +569,7 @@ class TestPageWide(unittest.TestCase):
         first = payload["dropped"][0]
         self.assertEqual((first["record_id"], first["states"], first["names"],
                           first["new_since_close"], first["archived"]),
-                         ("d1", ["link_dead"], ["链接失效"], True, False))
+                         ("d1", ["link_dead"], ["待确认"], True, False))
         self.assertEqual([r["record_id"] for r in payload["dropped_archived"]], ["old"])
         self.assertEqual((payload["drop_preview"], payload["drop_gaps"], payload["comment_gaps"]),
                          (5, [], []))

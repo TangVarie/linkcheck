@@ -54,7 +54,7 @@ class TestExecList(unittest.TestCase):
     def test_it_carries_what_the_execution_role_needs_to_find_each_row(self):
         lines = exec_list().split("\n")
         self.assertEqual(lines[0], "【转交执行】项目甲 · 1 条 · 10月28日 15:00 生成（内部，勿外发）")
-        self.assertEqual(lines[1], "1. S-01 / 小红书 / 链接失效")
+        self.assertEqual(lines[1], "1. S-01 / 小红书 / 已失效")
         for line in (f"   帖子链接：{LINK}", "   标题：合成的示例标题", "   发布时间：10月23日 14:00",
                      "   最近一次确认失效：10月28日 14:00（北京时间，已连续 2 次取不到）",
                      "   诊断：合成的诊断：内容取不到", f"   飞书这一行：{ROW_URL}r"):
@@ -70,18 +70,18 @@ class TestExecList(unittest.TestCase):
         self.assertIn("最近检查：10月28日 14:00（北京时间；「风控中」这个标签不记打上的时刻）", text)
         self.assertIn("机器不会自己摘这个标签", text)
         self.assertNotIn("是否巡查", text, "只有风控行就不写失效那两条")
-        self.assertIn("链接失效、风控中", exec_list(todo(reasons=["风控中", "已失效"])))
+        self.assertIn("已失效、风控中", exec_list(todo(reasons=["风控中", "已失效"])))
 
     def test_a_failed_refresh_with_the_tag_still_on_is_not_called_a_confirmation(self):
         text = exec_list(todo(reasons=["已失效", "刷新失败"], refresh_status="刷新失败"))
-        self.assertIn("最近检查：10月28日 14:00（北京时间，这一次刷新失败，「链接失效」标签还在）", text)
+        self.assertIn("最近检查：10月28日 14:00（北京时间，这一次刷新失败，失效标签还在）", text)
         self.assertNotIn("最近一次确认失效", text)
 
     def test_missing_pieces_are_said_plainly_and_long_cells_are_clipped(self):
         text = exec_list(todo(persona="", post_url="", post_key="row:r", label="示例" * 30,
                               publish_ms=None, checked_at_ms=None, diagnosis="诊" * 60,
                               record_url="", consecutive_failures=0, archived=True))
-        self.assertIn("1. 素人编号空着 / 平台未识别 / 链接失效 / 老帖·不自动查", text)
+        self.assertIn("1. 素人编号空着 / 平台未识别 / 已失效 / 老帖·不自动查", text)
         self.assertIn("帖子链接：这一行没有可点开的链接，请按标题找", text)
         self.assertIn("标题：" + "示例" * 12 + "…\n", text)
         self.assertIn("发布时间：表里没填", text)
@@ -490,7 +490,7 @@ class TestExecInTheDailyReport(unittest.TestCase):
         self.assertEqual(r["exec_handoff"], {"sent": 3, "accepted": 2, "accepted_auto": 1,
                                              "accepted_earlier": 1, "accepted_earlier_auto": 0,
                                              "sent_gone": 2, "sent_risk": 1})
-        self.assertIn("时段内转交执行 3 篇（链接失效 2、风控中 1），其中 2 篇已验收（1 篇是不再挂着"
+        self.assertIn("时段内转交执行 3 篇（已失效 2、风控中 1），其中 2 篇已验收（1 篇是不再挂着"
                       "失效或风控、自动收起的，没人点「已处理」）；此前转交执行、时段内验收 1 篇。",
                       r["text"])
         self.assertEqual(r["handoff"]["sent"], 0, "转交执行不算进转交评论区")
@@ -556,7 +556,7 @@ class TestExecReachesTheReport(ExecCase):
         self.assertEqual(self.post()[0], 200)
         shown = self.today()
         self.assertEqual((shown["exec_handoff"]["sent"], shown["exec_handoff"]["accepted"]), (2, 0))
-        self.assertIn("时段内转交执行 2 篇（链接失效 1、风控中 1），其中 0 篇已验收。", shown["text"])
+        self.assertIn("时段内转交执行 2 篇（已失效 1、风控中 1），其中 0 篇已验收。", shown["text"])
         self.clock[0] += 1800
         self.source = overview(todo("r2", reasons=["风控中"], refresh_status="正常"))
         self.assertEqual(self.resolutions.reconcile(self.source), 1)        # r1 链接恢复

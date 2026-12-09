@@ -325,6 +325,34 @@ class Row:
         """
         return self.refresh_status == STATUS_FAILED and (self.consecutive_failures or 0) >= 1
 
+    @property
+    def suspect_recheck_pending(self) -> bool:
+        """上一轮记了一次嫌疑（巡查状态=疑似受限）、等着第二次看的行。
+
+        2026-12-09 运营定：疑似受限的行 1 小时后复查（Safety.breaker_recheck_hours），
+        不等分层间隔（老帖是 72 小时）——第一次查不到的帖要尽快给出第二次结论，
+        品牌方点开打不开的帖不能在表上挂三天「疑似受限」。见 is_due。
+        """
+        return self.refresh_status == STATUS_SUSPECT and (self.consecutive_failures or 0) >= 1
+
+    @property
+    def verdict_unresolved(self) -> bool:
+        """行上挂着一个还没被推翻的「查不到」结论：疑似受限、已失效，或者中间夹了一轮
+        刷新失败、计数还在（刷新失败不动计数和失效标签）。
+
+        这种行复查时评论页照常不算它还在的证据（查不到的帖评论接口也照常回答），要等
+        detail 答上来：计划里没有 detail 时 runner 当场补查一次（_check_visibility 的
+        recheck），detail 没查成时保留原结论。
+        """
+        return (self.refresh_status in (STATUS_SUSPECT, STATUS_GONE)
+                or (self.refresh_status == STATUS_FAILED and (self.consecutive_failures or 0) >= 1))
+
+    # 已归档的疑似受限行只在第一次嫌疑之后这么多小时内给一次复查：运营手动勾「排队刷新」
+    # 查一篇老帖、第一次查不到，1 小时后机器自己补上第二次；更早以前的嫌疑不翻旧账。
+    # 那次复查详情接口没查成时 runner 把计数清零（不再 suspect_recheck_pending），
+    # 不然每次都推进「最近检查时间」，这个窗口跟着往后挪，老帖每小时查一次停不下来。
+    ARCHIVED_SUSPECT_WINDOW_HOURS = 24.0
+
     def in_breaker_hold(self, settings: Settings, now: Optional[datetime] = None) -> bool:
         """熔断记过失败之后的等待期内：**排队勾也不接**。
 
@@ -440,18 +468,36 @@ class Row:
         # 封顶 2^10：计数被人手填成一个离谱的大数时，别算出一个溢出的间隔。
         return slowest * 2 ** min(extra, 10)
 
+    def due_interval_hours(self, settings: Settings,
+                           now: Optional[datetime] = None) -> Optional[float]:
+        """这一行实际按多少小时一刷：分层间隔，再套上两击定罪的提前复查。None = 不自动刷。
+
+        is_due 和派发排序（overdue_hours）共用这一个数：只在 is_due 里提前，积压的
+        轮次里提前复查的行仍按分层间隔排队，1 小时的复查会被拖到 72 小时。
+        """
+        interval = self.refresh_interval_hours(settings, now)
+        recheck = settings.safety.breaker_recheck_hours
+        if interval is None:
+            # 已归档。例外：刚记了一次嫌疑的疑似受限行（多半是运营勾排队刷新查的老帖）
+            # 给一次 1 小时后的复查，把两击定罪走完。
+            if not (self.suspect_recheck_pending
+                    and self.hours_since_check(now) < self.ARCHIVED_SUSPECT_WINDOW_HOURS):
+                return None
+            return recheck
+        if self.breaker_strike_pending or self.suspect_recheck_pending:
+            # 熔断只记了一次失败的行、记了一次嫌疑（疑似受限）的行：不等分层间隔
+            # （老帖是 72 小时），等待期一过就复查，给「两次」一个明确的第二次。
+            interval = min(interval, recheck)
+        return interval
+
     def is_due(self, settings: Settings, now: Optional[datetime] = None) -> bool:
         """按分层策略判断这一行现在该不该刷。"""
-        interval = self.refresh_interval_hours(settings, now)
+        interval = self.due_interval_hours(settings, now)
         if interval is None:
-            return False  # 已归档
+            return False
         updated = _utc(self.last_updated_ms)
         if updated is None:
             return True   # 在管、没归档、从来没刷过
-        if self.breaker_strike_pending:
-            # 熔断只记了一次失败的行：不等分层间隔（老帖是 72 小时），
-            # 等待期一过就复查，给「两次」一个明确的第二次。归档线照旧。
-            interval = min(interval, settings.safety.breaker_recheck_hours)
         now = now or datetime.now(timezone.utc)
         elapsed_hours = (now - updated).total_seconds() / 3600
         # 未来的更新时间同样按「该刷」处理：否则一个填错的日期能让这一行
@@ -473,7 +519,7 @@ class Row:
         它确实需要被刷一次纠正时间戳，但让整列填错的脏数据插到真正饿着的
         行前面更糟——有余量的轮次里它照样会被刷到。
         """
-        interval = self.refresh_interval_hours(settings, now)
+        interval = self.due_interval_hours(settings, now)
         if interval is None:
             return float("-inf")
         return self.hours_since_check(now) - interval

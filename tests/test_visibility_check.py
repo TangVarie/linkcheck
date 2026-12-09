@@ -6,7 +6,11 @@
 ② 留一条评论再隐藏：评论接口照常回那条评论。
 两篇 detail 都说「该笔记已被用户删除或隐藏，无法查看」（data 为 []）。
 评论接口和一篇正常帖一模一样，只有 detail 看得出。① 删掉之后评论接口也还是
-正常形态，detail 回 400。
+正常形态，detail 先回 400，一小时后也回「删除或隐藏」——删了和藏了分不出来。
+
+查不到的帖子走两击定罪（runner._unreachable_outcome，2026-12-09 运营定）：第 1 次巡查
+状态「疑似受限」、1 小时后复查，第 2 次「已失效」、流量状态打失效标签「待确认」。
+机器不碰「风控中」——那是人工判的内容风控，运营要分得出来。
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from dataclasses import replace
 from unittest import mock
 
 import cli
-from xhsearch import rows, runner, transport
+from xhsearch import analyze, rows, runner, transport
 from xhsearch.config import Settings
 
 from tests.test_failover import (
@@ -85,28 +89,39 @@ class VisibilityTest(FailoverTest):
         return outcome.fields.get(self.settings.fields.failure_reason, "")
 
 
+FIRST_STRIKE = "→ 疑似受限（第 1 次，1 小时后复查，连续 2 次查不到判已失效）"
+
+
+def suspect(row: rows.Row) -> rows.Row:
+    """上一轮已经查不到一次、巡查状态写着疑似受限的行。"""
+    return replace(row, refresh_status=runner.STATUS_SUSPECT, consecutive_failures=1)
+
+
 class TestTheTwoTestPosts(VisibilityTest):
-    def test_hidden_with_no_comments_is_flagged(self):
-        """测试帖 ①：以前巡查写「正常」（无水花），谁都看不出。"""
+    def test_hidden_with_no_comments_is_a_first_strike(self):
+        """测试帖 ①：以前巡查写「正常」（无水花），谁都看不出。现在第一次查不到：
+        巡查状态疑似受限，诊断第一句就是它，不打风控中、也还不打失效标签。"""
         report = self.run_vis(tikhub_no_comments_yet, tikhub_deleted_or_hidden_detail)
         [outcome] = report.outcomes
-        f = self.settings.fields
+        f, t = self.settings.fields, self.settings.tags
         self.assertEqual(self.paths(), ["comments", "detail"])
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(self.settings.tags.risk, self.tags(outcome))
-        self.assertNotIn(self.settings.tags.link_dead, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.refresh_status], runner.STATUS_SUSPECT)
+        self.assertNotIn(t.risk, self.tags(outcome))
+        self.assertNotIn(t.link_dead, self.tags(outcome))
         reason = self.reason(outcome)
-        self.assertIn("评论接口照常回答，详情接口却查不到这篇笔记", reason)
-        self.assertIn("笔记已删除或对外不可见，别人打不开 → 风控中，请人工确认", reason)
-        self.assertEqual(outcome.fields.get(f.consecutive_failures, 0), 0)
+        self.assertTrue(reason.startswith("⚠ 评论接口照常回答，详情接口却查不到这篇笔记"), reason)
+        self.assertIn("笔记可能已删除或对外不可见，别人打不开 " + FIRST_STRIKE, reason)
+        self.assertNotIn("风控中", reason)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
         self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
 
-    def test_hidden_with_comments_showing_is_flagged(self):
+    def test_hidden_with_comments_showing_is_a_first_strike(self):
         """测试帖 ②：评论照常显示、别人却打不开。评论数照常写。"""
         report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail)
         [outcome] = report.outcomes
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
         self.assertEqual(outcome.fields[self.settings.fields.comment_count], 1)
         self.assertIn("详情接口却查不到这篇笔记", self.reason(outcome))
 
@@ -120,6 +135,311 @@ class TestTheTwoTestPosts(VisibilityTest):
         self.assertIn("想用详情接口确认这篇对外还看不看得到，没查成（transport/", self.reason(outcome))
 
 
+class TestSecondStrike(VisibilityTest):
+    def test_the_second_strike_convicts_with_the_dead_tag_not_risk(self):
+        """1 小时后再查还是查不到：巡查状态已失效，流量状态打「待确认」，评论数照写。"""
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        f, t = self.settings.fields, self.settings.tags
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertEqual(t.link_dead, "待确认")
+        self.assertIn(t.link_dead, self.tags(outcome))
+        self.assertNotIn(t.risk, self.tags(outcome))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 2)
+        self.assertIs(outcome.fields[f.alive_confirmed], False)
+        self.assertEqual(outcome.fields[f.comment_count], 1)
+        reason = self.reason(outcome)
+        self.assertTrue(reason.startswith("⚠ 评论接口照常回答，详情接口却查不到这篇笔记"), reason)
+        self.assertIn("（连续第 2 次）→ 已失效，流量状态打「待确认」，请点开确认是删了还是被藏了",
+                      reason)
+
+    def test_a_manual_risk_tag_is_left_alone_and_not_explained_away(self):
+        """行上人工打的风控中（内容被封）：机器不摘，也不再说「可以摘掉」。"""
+        row = replace(xhs_row(age_days=37), current_tags=[self.settings.tags.risk])
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertNotIn("摘", self.reason(outcome))
+        self.assertIn(self.settings.tags.risk, outcome.tag_plan.sticky)
+
+    def test_a_suspect_that_opens_again_goes_back_to_normal(self):
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail,
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 0)
+
+    def test_a_convicted_post_that_opens_again_loses_the_dead_tag(self):
+        row = replace(xhs_row(age_days=37), refresh_status=runner.STATUS_GONE,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertNotIn("待确认", outcome.fields.get(self.settings.fields.traffic_status, []))
+
+    def test_a_suspect_whose_recheck_did_not_go_through_stays_suspect(self):
+        """上一轮疑似受限、这一轮 detail 400：评论页本来就是好的，证明不了别人打得开。"""
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=suspect(xhs_row(age_days=20)))
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 上一轮查不到这篇（疑似受限），这一轮详情接口没查成，1 小时后再查"))
+        self.assertFalse(report.breaker_tripped)
+
+    def test_an_archived_suspect_is_not_retried_every_hour_forever(self):
+        """已归档的老帖：复查没查成就不再自动复查（计数清零），疑似受限留着等人看。
+        不然每次没查成都推进「最近检查时间」，24 小时的窗口跟着挪，每小时花一次钱停不下来。"""
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 上一轮查不到这篇（疑似受限），这一轮详情接口没查成；帖子已归档，不再自动复查"),
+            self.reason(outcome))
+        written = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0,
+                          last_updated_ms=int(NOW.timestamp() * 1000))
+        from datetime import timedelta
+        self.assertFalse(written.is_due(self.settings, NOW + timedelta(hours=1.1)))
+
+    def test_a_hand_queued_archived_suspect_is_still_held(self):
+        """已归档、自动复查已经停了（计数清零）的疑似受限，运营手动排队刷新，detail 又 400：
+        仍然疑似受限，不放回正常。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 之前查不到这篇（疑似受限），这一轮详情接口还是没查成，结论先不变"),
+            self.reason(outcome))
+
+    def test_a_cleared_count_still_counts_as_the_first_strike(self):
+        """已归档的行自动复查没查成、计数清零（只为停掉自动复查）；运营手动排队再查到一次
+        查不到，就是连续第 2 次，判已失效。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
+
+    def test_a_failed_fetch_does_not_wipe_out_a_suspicion(self):
+        """疑似受限（已归档、计数已清零）这一轮评论页取失败：巡查状态仍写疑似受限，不写刷新失败
+        ——它是这一行仅剩的记号，下一轮评论页好了、detail 没查成，也照样保留。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"), row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(f.consecutive_failures, outcome.fields)
+        self.assertTrue(self.reason(outcome).startswith("⚠ 这一轮没取到（"), self.reason(outcome))
+        self.assertFalse(report.breaker_tripped)
+
+    def test_an_archived_suspect_stops_after_a_failed_fetch(self):
+        """已归档、刚记了一次嫌疑的疑似受限，1 小时后的复查评论页没取到：同样只给这一次，
+        计数清零、疑似受限留着。不然每次没取到都推进「最近检查时间」，24 小时窗口跟着挪，
+        老帖每小时花一次钱停不下来。"""
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"),
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertIn("帖子已归档，不再自动复查", self.reason(outcome))
+        written = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0,
+                          last_updated_ms=int(NOW.timestamp() * 1000))
+        from datetime import timedelta
+        self.assertFalse(written.is_due(self.settings, NOW + timedelta(hours=1.1)))
+
+    def test_a_live_suspect_keeps_its_count_after_a_failed_fetch(self):
+        """没归档的疑似受限这一轮没取到：计数不动，1 小时后照常再查。"""
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"),
+                              row=suspect(xhs_row(age_days=3)))
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.fields.consecutive_failures, outcome.fields)
+        self.assertIn("下一轮再查", self.reason(outcome))
+
+    def test_an_empty_shell_after_a_cleared_count_convicts(self):
+        """计数清零的疑似受限，这一次评论接口回空壳：也是连续第 2 次，判已失效。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_empty_shell, tikhub_deleted_or_hidden_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
+
+    def test_a_convicted_post_whose_recheck_did_not_go_through_stays_dead(self):
+        """已失效的帖、这一轮 detail 400：评论页照常不算它还在，已失效和「待确认」都留着。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_GONE,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+        self.assertIn("待确认", outcome.fields.get(f.traffic_status, ["待确认"]))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 2)
+        self.assertNotIn(f.alive_confirmed, outcome.fields)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 这篇已判已失效（连续 2 次查不到），这一轮详情接口没查成，结论不变，下一轮再查"),
+            self.reason(outcome))
+        self.assertFalse(report.breaker_tripped)
+
+    def test_a_failed_round_in_between_does_not_reset_a_convicted_post(self):
+        """已失效 → 中间一轮评论页取失败（巡查状态刷新失败，「待确认」和计数都还在）→
+        这一轮评论页好了、detail 400：仍然已失效，不能因为上一轮状态是刷新失败就放行。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 2)
+        self.assertNotIn(f.alive_confirmed, outcome.fields)
+
+    def test_a_failed_round_in_between_does_not_clear_a_first_strike(self):
+        """疑似受限 → 中间一轮刷新失败（计数 1 还在）→ 评论页好了、detail 400：回到疑似受限，
+        1 小时后再查，不写正常。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=1)
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 之前查不到过这篇（连续 1 次），这一轮详情接口没查成 → 疑似受限，1 小时后再查"),
+            self.reason(outcome))
+
+    def test_a_failed_round_then_a_visible_post_goes_back_to_normal(self):
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertNotIn("待确认", self.tags(outcome))
+
+    def test_the_comment_scan_is_still_journaled(self):
+        """评论页读到了、detail 查不到：巡查状态不是正常，可这一轮扫过的评论照样记进留痕，
+        日报的扫描覆盖和负面命中不漏这一行。第一次、第二次、没查成接着等，三条路都记。"""
+        cases = [
+            ("第一次", xhs_row(age_days=20), tikhub_deleted_or_hidden_detail,
+             runner.STATUS_SUSPECT),
+            ("第二次", suspect(xhs_row(age_days=20)), tikhub_deleted_or_hidden_detail,
+             runner.STATUS_GONE),
+            ("没查成", suspect(xhs_row(age_days=20)),
+             lambda: tikhub_err(400, "请求失败，请重试"), runner.STATUS_SUSPECT),
+        ]
+        for name, row, detail, status in cases:
+            with self.subTest(name):
+                self.get_calls.clear()
+                report = self.run_vis(tikhub_one_author_comment, detail, row=row)
+                [outcome] = report.outcomes
+                self.assertEqual(outcome.status, status)
+                self.assertIsNotNone(outcome.scan_event)
+                self.assertEqual(outcome.scan_event["visible_comments"], 1)
+
+    def test_a_batch_of_hidden_posts_does_not_trip_the_breaker(self):
+        """运营成批勾老帖复查，一批里一大半是藏起来的：第一次照样写疑似受限，
+        不被熔断改写成「刷新失败：疑似上游故障」。"""
+        batch = [xhs_row(f"r{i}", age_days=37) for i in range(12)]
+        report = self.run_vis(tikhub_no_comments_yet, tikhub_deleted_or_hidden_detail,
+                              rows_=batch)
+        self.assertFalse(report.breaker_tripped)
+        self.assertEqual({o.status for o in report.outcomes}, {runner.STATUS_SUSPECT})
+
+
+class TestRecheckWithTheSwitchOff(VisibilityTest):
+    """VISIBILITY_CHECK 关着、「有数没条」补查开着（默认）：那条窄路判过的疑似受限，复查时
+    评论页回得像正常帖，也要再查一次 detail，不能只凭评论页放回正常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.visibility_check = False
+        self.settings.hidden_comments_detail = True
+
+    def test_a_suspect_is_rechecked_with_detail_even_when_comments_look_normal(self):
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              row=suspect(xhs_row(age_days=20)))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+
+    def test_a_suspect_that_opens_again_goes_back_to_normal(self):
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail,
+                              row=suspect(xhs_row(age_days=20)))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+
+    def test_a_normal_owner_rechecks_for_its_suspect_sibling(self):
+        """同一篇登记在两行，去取的那一行是正常的、照抄的那一行是疑似受限：取的时候也补查
+        detail，照抄的那一行不会只凭评论页被放回正常。"""
+        owner = xhs_row("a", age_days=20)
+        sibling = suspect(replace(owner, record_id="b"))
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              rows_=[owner, sibling])
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        by_id = {o.record_id: o for o in report.outcomes}
+        self.assertEqual(by_id["a"].status, runner.STATUS_SUSPECT)
+        self.assertEqual(by_id["b"].status, runner.STATUS_GONE)
+
+    def test_a_result_shared_from_an_earlier_table_is_not_taken_as_proof(self):
+        """整次运行共用一个 FetchShare：前一张表的正常行只取了评论页，后一张表同一篇的疑似受限
+        不吃那一份，自己取一次、带补查。"""
+        share = runner.FetchShare()
+        first = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                             rows_=[xhs_row("a", age_days=20)], share=share)
+        self.assertEqual(first.outcomes[0].status, runner.STATUS_OK)
+        self.assertEqual(self.paths(), ["comments"])
+        second = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              rows_=[suspect(replace(xhs_row("a", age_days=20), record_id="b"))],
+                              share=share)
+        self.assertEqual(self.paths(), ["comments", "comments", "detail"])
+        self.assertEqual(second.outcomes[0].status, runner.STATUS_GONE)
+
+    def test_a_recheck_without_tikhub_keeps_the_verdict(self):
+        """补查用不了（这一轮 TikHub 倒了，没有 afford）：按没查成算，不凭评论页放回正常。"""
+        calls = rows.plan_calls(xhs_row(age_days=20), self.settings, NOW)
+        snapshot = analyze.Snapshot(platform="xhs", comment_count=1)
+        runner._check_visibility(snapshot, calls, lambda c: self.fail("不该发请求"), None, None,
+                                 recheck=True)
+        self.assertTrue(snapshot.visibility_inconclusive)
+        self.assertFalse(snapshot.visibility_answered)
+        fresh = analyze.Snapshot(platform="xhs", comment_count=1)
+        runner._check_visibility(fresh, calls, lambda c: self.fail("不该发请求"), None, None)
+        self.assertFalse(fresh.visibility_inconclusive)
+
+    def test_with_both_switches_off_comments_still_decide(self):
+        """两个开关都关着就是没有这套检查：疑似受限照旧凭评论页回到正常，不多查。"""
+        self.settings.hidden_comments_detail = False
+        report = self.run_vis(tikhub_ok_comments, lambda: self.fail("开关都关着不该查"),
+                              row=suspect(xhs_row(age_days=20)))
+        self.assertEqual(self.paths(), ["comments"])
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+
+    def test_a_normal_row_is_not_charged_for_a_detail(self):
+        report = self.run_vis(tikhub_ok_comments, lambda: self.fail("正常的行不该多查"),
+                              row=xhs_row(age_days=20))
+        self.assertEqual(self.paths(), ["comments"])
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+
+
 class TestOtherAnswers(VisibilityTest):
     def test_a_visible_post_gets_no_extra_words(self):
         report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail)
@@ -128,16 +448,8 @@ class TestOtherAnswers(VisibilityTest):
         self.assertNotIn("详情接口", self.reason(outcome))
         self.assertNotIn("对外", self.reason(outcome))
 
-    def test_a_flagged_post_that_opens_again_says_so(self):
-        """风控中机器只加不摘：帖子恢复可见时得告诉运营可以摘了。"""
-        row = replace(xhs_row(age_days=37), current_tags=[self.settings.tags.risk])
-        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
-        [outcome] = report.outcomes
-        self.assertIn("详情接口查得到这篇笔记，对外打得开", self.reason(outcome))
-        self.assertIn("确认后可以摘掉", self.reason(outcome))
-
     def test_the_placeholder_still_means_risk(self):
-        """2026-09-14 那种「Note is not available」占位：和以前一样打风控中。"""
+        """2026-09-14 那种「Note is not available」占位：上游自己的审核标记，和以前一样打风控中。"""
         report = self.run_vis(tikhub_ok_comments, tikhub_hidden_detail)
         [outcome] = report.outcomes
         self.assertIn(self.settings.tags.risk, self.tags(outcome))
@@ -148,6 +460,7 @@ class TestOtherAnswers(VisibilityTest):
         report = self.run_vis(tikhub_empty_shell, tikhub_deleted_or_hidden_detail)
         [outcome] = report.outcomes
         self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
         self.assertEqual(self.paths(), ["comments", "detail"])
 
     def test_count_but_no_comments_reuses_the_planned_call(self):
@@ -155,13 +468,14 @@ class TestOtherAnswers(VisibilityTest):
         report = self.run_vis(tikhub_count_but_no_comments, tikhub_deleted_or_hidden_detail)
         [outcome] = report.outcomes
         self.assertEqual(self.paths(), ["comments", "detail"])
-        self.assertIn(self.settings.tags.risk, self.tags(outcome))
-        self.assertIn("评论接口报 1 条评论却一条都不给", self.reason(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertTrue(self.reason(outcome).startswith("⚠ 评论接口报 1 条评论却一条都不给"))
 
     def test_a_bare_404_is_not_taken_as_a_missing_note(self):
         report = self.run_vis(tikhub_ok_comments, lambda: tikhub_err(404, "Not Found"))
         [outcome] = report.outcomes
-        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_OK)
         self.assertIn("没查成（gone/", self.reason(outcome))
 
     def test_a_rate_limited_check_does_not_push_the_row_to_the_next_round(self):
@@ -174,14 +488,92 @@ class TestOtherAnswers(VisibilityTest):
         self.assertIn("没查成（rate_limit/", self.reason(outcome))
 
     def test_every_row_of_a_shared_post_gets_the_verdict(self):
-        """同一篇登记在两行：只取一次，两行都打风控中。"""
+        """同一篇登记在两行：只取一次，两行各按自己的计数走（都是第 1 次）。"""
         first = xhs_row("a", age_days=37)
         second = replace(first, record_id="b")
         report = self.run_vis(tikhub_no_comments_yet, tikhub_deleted_or_hidden_detail,
                               rows_=[first, second])
         self.assertEqual(self.paths(), ["comments", "detail"])
         for outcome in report.outcomes:
-            self.assertIn(self.settings.tags.risk, self.tags(outcome))
+            self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+            self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
+
+
+class TestRecheckInAnHour(unittest.TestCase):
+    """疑似受限的行 1 小时后复查（rows.Row.is_due），不等分层间隔。"""
+
+    def setUp(self):
+        self.settings = Settings()
+
+    def row(self, *, age_days, checked_hours_ago, status=runner.STATUS_SUSPECT, strikes=1):
+        from datetime import timedelta
+        checked = NOW - timedelta(hours=checked_hours_ago)
+        return replace(xhs_row(age_days=age_days), refresh_status=status,
+                       consecutive_failures=strikes,
+                       last_updated_ms=int(checked.timestamp() * 1000))
+
+    def test_a_suspect_is_due_after_an_hour_not_after_its_tier(self):
+        self.assertFalse(self.row(age_days=20, checked_hours_ago=0.5).is_due(self.settings, NOW))
+        self.assertTrue(self.row(age_days=20, checked_hours_ago=1.1).is_due(self.settings, NOW))
+        normal = self.row(age_days=20, checked_hours_ago=1.1, status=runner.STATUS_OK, strikes=0)
+        self.assertFalse(normal.is_due(self.settings, NOW))
+
+    def test_an_archived_post_queued_by_hand_gets_its_second_look(self):
+        """运营勾排队刷新查一篇 100 天的老帖，第一次查不到：1 小时后机器自己补第二次。"""
+        self.assertTrue(self.row(age_days=100, checked_hours_ago=1.1).is_due(self.settings, NOW))
+        self.assertFalse(self.row(age_days=100, checked_hours_ago=0.5).is_due(self.settings, NOW))
+
+    def test_dispatch_priority_uses_the_hour_too(self):
+        """积压时按逾期排队：疑似受限的行按 1 小时算逾期，不按分层间隔（老帖 72 小时）排到最后。"""
+        waiting = self.row(age_days=20, checked_hours_ago=2)
+        self.assertAlmostEqual(waiting.overdue_hours(self.settings, NOW), 1.0, places=3)
+        archived = self.row(age_days=100, checked_hours_ago=2)
+        self.assertAlmostEqual(archived.overdue_hours(self.settings, NOW), 1.0, places=3)
+        normal = self.row(age_days=20, checked_hours_ago=2, status=runner.STATUS_OK, strikes=0)
+        self.assertLess(normal.overdue_hours(self.settings, NOW), 0)
+
+    def test_old_suspicions_on_archived_posts_are_left_alone(self):
+        self.assertFalse(self.row(age_days=100, checked_hours_ago=30).is_due(self.settings, NOW))
+        convicted = self.row(age_days=100, checked_hours_ago=1.1, status=runner.STATUS_GONE,
+                             strikes=2)
+        self.assertFalse(convicted.is_due(self.settings, NOW))
+
+
+class TestTheOldDeadTagName(unittest.TestCase):
+    """2026-12-09 起失效标签叫「待确认」，以前叫「链接失效」。"""
+
+    def setUp(self):
+        self.tags = Settings().tags
+
+    def test_both_names_count_as_dead(self):
+        self.assertTrue(self.tags.has_dead(["链接失效"]))
+        self.assertTrue(self.tags.has_dead(["无水花", "待确认"]))
+        self.assertFalse(self.tags.has_dead(["无水花", "风控中"]))
+
+    def test_the_old_name_is_replaced_on_the_next_conviction(self):
+        from xhsearch import tags as tags_mod
+        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待确认"], self.tags.namespace(),
+                                known_options=["爆贴", "待确认", "链接失效", "风控中"],
+                                exclusive=(self.tags.heat_tiers(), self.tags.dead_group()),
+                                sticky=self.tags.sticky())
+        self.assertEqual(set(merged.final), {"爆贴", "待确认"})
+
+    def test_the_old_name_stays_until_the_new_option_exists(self):
+        """表里还没建「待确认」这个选项：旧的「链接失效」先留着，不能一下子什么都没有。"""
+        from xhsearch import tags as tags_mod
+        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待确认"], self.tags.namespace(),
+                                known_options=["爆贴", "链接失效", "风控中"],
+                                exclusive=(self.tags.heat_tiers(), self.tags.dead_group()),
+                                sticky=self.tags.sticky())
+        self.assertEqual(merged.final, ["爆贴", "链接失效"])
+        self.assertEqual(merged.dropped_unknown, ["待确认"])
+
+    def test_a_post_that_comes_back_loses_the_old_name_too(self):
+        from xhsearch import tags as tags_mod
+        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴"], self.tags.namespace(),
+                                exclusive=(self.tags.heat_tiers(), self.tags.dead_group()),
+                                sticky=self.tags.sticky())
+        self.assertEqual(merged.final, ["爆贴"])
 
 
 def _old_comment(cid, nickname, content, t, **extra):
@@ -244,20 +636,22 @@ def tikhub_old_post_detail() -> transport.Response:
 
 class TestOldPostsFromProduction(VisibilityTest):
     """2026-12-09 运营报来两篇老帖：线上巡查只写「无水花」，没报错。用当天取回的
-    原始响应跑一遍，两篇都该打「风控中」。"""
+    原始响应跑一遍：两篇第一次都是「疑似受限」，诊断第一句就是查不到。"""
 
     def check(self, comments, age_hours, count):
         report = self.run_vis(comments, tikhub_old_post_detail,
                               row=xhs_row(age_days=age_hours / 24))
         [outcome] = report.outcomes
         f, t = self.settings.fields, self.settings.tags
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(t.risk, self.tags(outcome))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(t.risk, self.tags(outcome))
         self.assertNotIn(t.link_dead, self.tags(outcome))
         self.assertEqual(outcome.fields[f.comment_count], count)
         reason = self.reason(outcome)
-        self.assertIn(f"发布 {age_hours} 小时评论数仍只有 {count}", reason)
-        self.assertIn("评论接口照常回答，详情接口却查不到这篇笔记", reason)
+        # 2026-12-09 运营要的：这句放最前面，和常规帖子一眼分开；发布多久放后面。
+        self.assertTrue(reason.startswith("⚠ 评论接口照常回答，详情接口却查不到这篇笔记"), reason)
+        self.assertLess(reason.index("详情接口却查不到"),
+                        reason.index(f"发布 {age_hours} 小时评论数仍只有 {count}"))
         self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
 
     def test_old_post_with_no_comments(self):

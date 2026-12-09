@@ -991,7 +991,7 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
     # 「已失效」，和标签说的一致；不留的话，点过「正在处理」「已处理」（含转交执行）的
     # 记录会被当成问题消掉了划掉，日报多记一次自动收起。
     if (refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
-            and settings.tags.link_dead and settings.tags.link_dead in tags):
+            and settings.tags.has_dead(tags)):
         reasons.append(runner.STATUS_GONE)
     if refresh_status in (runner.STATUS_GONE, runner.STATUS_FAILED,
                           runner.STATUS_SUSPECT):
@@ -1379,7 +1379,7 @@ def flag_tests(settings: Settings) -> dict:
     行是 ReportRow（或任何带 tags / pin_status / refresh_status 的东西；no_pin 两个键还要
     platform / past_line / kept）。日报、结算（report_flags）和策略面板（strategy.py）共用这一份，
     所以三处的「爆」「置顶掉了」「爆了没置顶」是同一个数。只认精确的选项名：「爆贴预备」「伪爆贴」
-    这类人工值和「爆贴」不是一个名字，判不进来。「链接失效」这个标签被配成空串时，失效改按
+    这类人工值和「爆贴」不是一个名字，判不进来。失效标签（Tags.link_dead）被配成空串时，失效改按
     「巡查状态=已失效」判。
 
     「爆了没置顶」= 小红书行、流量状态有爆贴或大爆、置顶状态是「无置顶」——就是策略面板清单①里
@@ -1392,7 +1392,7 @@ def flag_tests(settings: Settings) -> dict:
 
     def dead(r) -> bool:
         if tags.link_dead:
-            return tags.link_dead in r.tags
+            return tags.has_dead(r.tags)
         return r.refresh_status == runner.STATUS_GONE
 
     def no_pin(r, archived: bool) -> bool:
@@ -1421,7 +1421,7 @@ def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
 
     → {"counts": {键: 行数}, "ids": {键: [record_id]}, "suspect": 行数, "pin_blank": 行数,
        "dead_by_status": bool}。读不到那一列的键，行数和名单都是 None（写「待核实」，
-    不写 0）。「链接失效」这个标签被配成空串时，失效改按「巡查状态=已失效」数。
+    不写 0）。失效标签（Tags.link_dead）被配成空串时，失效改按「巡查状态=已失效」数。
     suspect 是「巡查状态=疑似受限」的行：第一次没取到，下次检查再定。
     pin_blank 是归档线内的小红书爆贴里置顶状态还空着（机器还没判过）的行：爆了没置顶算不进、
     也不能当成置顶上了，日报当期预览单说一句待核实；和策略面板项目条「N 篇置顶状态空着」同一个数。

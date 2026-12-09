@@ -170,7 +170,7 @@ class TestPeriodCloses(unittest.TestCase):
 
 
 def flagged(table_id, ids=None, *, negative=True):
-    """snapshot_report 的一项，带着链接失效、风控中、爆贴、大爆、置顶掉了的名单。"""
+    """snapshot_report 的一项，带着待确认、风控中、爆贴、大爆、置顶掉了的名单。"""
     ids = {"link_dead": [], "risk": [], "hot": [], "super_hot": [], "pin_lost": [],
            **(ids or {})}
     out = item(table_id)
@@ -381,7 +381,7 @@ class TestReportTextUsesTheCloseFlags(unittest.TestCase):
     def test_the_live_period_counts_what_appeared_since_the_last_close(self):
         payload = self.reports.get(self.overview())
         text = payload["reports"][0]["text"].split("\n")
-        self.assertEqual(text[1], "此刻链接失效 0 条、风控中 0 条；上一期结算后新出现失效 0 条、风控 0 条。")
+        self.assertEqual(text[1], "此刻待确认 0 条、风控中 0 条；上一期结算后新出现失效 0 条、风控 0 条。")
         self.assertEqual(text[2], "爆贴 2 条、大爆 1 条；新出现爆贴 1 条、大爆 1 条。")
         self.assertEqual(text[3], "置顶掉了 0 条，新出现 0 条。")
         serialized = json.dumps(payload, ensure_ascii=False)
@@ -405,7 +405,7 @@ class TestReportTextUsesTheCloseFlags(unittest.TestCase):
         shown = self.reports.get(self.overview(), date="2026-10-27")["reports"][0]
         self.assertEqual(shown["display_mode"], "journal")
         lines = shown["text"].split("\n")
-        self.assertEqual(lines[1], "结算时链接失效 1 条、风控中 0 条；上一期结算后新出现失效 1 条、风控 0 条。")
+        self.assertEqual(lines[1], "结算时待确认 1 条、风控中 0 条；上一期结算后新出现失效 1 条、风控 0 条。")
         self.assertEqual(lines[2], "爆贴 1 条、大爆 0 条；新出现爆贴 0 条、大爆 0 条。",
                          "不拿此刻的 2 条爆贴冒充结算时的数")
         older = self.reports.get(self.overview(), date="2026-10-26")["reports"][0]

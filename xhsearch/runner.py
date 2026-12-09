@@ -873,6 +873,7 @@ def _fetch_one(
     retry_rate_limit: bool = True,
     gone_check: bool = False,
     hidden_check: Optional[Callable[[], bool]] = None,
+    recheck_visibility: bool = False,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -917,7 +918,8 @@ def _fetch_one(
                                disabled=disabled, tally=tally, lock=lock, watch=watch,
                                expand_failure=expand_failure,
                                retry_rate_limit=retry_rate_limit,
-                               gone_check=gone_check, hidden_check=hidden_check)
+                               gone_check=gone_check, hidden_check=hidden_check,
+                               recheck_visibility=recheck_visibility)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -963,6 +965,7 @@ def _fetch_calls(
     retry_rate_limit: bool = True,
     gone_check: bool = False,
     hidden_check: Optional[Callable[[], bool]] = None,
+    recheck_visibility: bool = False,
 ) -> _Fetched:
     """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
 
@@ -972,6 +975,10 @@ def _fetch_calls(
     hidden_check：小红书评论页「报有 N 条、一条都不给」时，多发一次 detail 看这篇
     对外还看不看得到（_check_visibility）。由 rows.hidden_check_needed 决定要不要给；
     给的是「向预算追加这一次的额度」的函数，返回 False = 额度不够，别发。
+
+    recheck_visibility=True：行上挂着还没推翻的「查不到」结论（rows.Row.verdict_unresolved）。
+    计划里没有 detail 时，评论页正常也照样用 hidden_check 补查那一次——不然评论页一回得
+    像正常帖（查不到的帖评论接口也照常回答），这一行就白白放回正常。
     """
     out = _Fetched()
     guard = lock or threading.Lock()
@@ -1134,14 +1141,15 @@ def _fetch_calls(
 
     if out.snapshot is not None:
         _check_visibility(out.snapshot, calls, attempt, deadline, hidden_check,
-                          planned=planned_detail)
+                          planned=planned_detail, recheck=recheck_visibility)
     return out
 
 
 def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
                       attempt: Callable[[ToolCall], protocol.Result],
                       deadline: Optional[float], afford: Optional[Callable[[], bool]], *,
-                      planned: Optional[protocol.Result] = None) -> None:
+                      planned: Optional[protocol.Result] = None,
+                      recheck: bool = False) -> None:
     """拿同一篇的小红书 detail 判这篇对外还打不打得开（评论页已经正常拿到了）。
 
     评论接口看不出帖子被藏了：2026-12-09 两篇测试帖实测，「仅自己可见」的帖评论接口
@@ -1153,16 +1161,17 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
     * 计划里有 detail（开了 VISIBILITY_CHECK，或表开了 detail_within_days）：每一行都拿
       那一次的回答（planned）判，不多发。它的 Ok 已经并进快照；它的「查不到」被
       _fetch_calls 跳过了，只在这里用。
-    * 计划里没有：只有「有数没条」（analyze.comments_hidden）的行、且调用方给了 afford
+    * 计划里没有：「有数没条」（analyze.comments_hidden）的行，或者行上挂着还没推翻的
+      「查不到」结论（recheck，疑似受限 / 已失效）的行，且调用方给了 afford
       （HIDDEN_COMMENTS_DETAIL 开着、TikHub 能用）时，当场补发一次。
 
     判法：
     * detail 回占位 → merge_detail 照常译成审核标记 → analyze.decide 打「风控中」；
-    * detail 查不到笔记（data 为 []、「删除或隐藏」，或备胎说不存在 / 不可见）→ 同样打
-      「风控中」，不判「已失效」：评论页不是空壳，detail 自己也分不清删了还是藏了，
-      交给人看；真没了的帖评论接口迟早回空壳，那条路（_confirm_gone）判已失效；
-    * detail 查得到笔记本体 → 「有数没条」的说一句看不到的只是评论；别的行记下
-      note_visible，行上挂着风控中时 decide 说一句「对外可见」，运营确认后可以摘；
+    * detail 查不到笔记（data 为 []、「删除或隐藏」，或备胎说不存在 / 不可见）→ 记进
+      snapshot.unreachable，**不打「风控中」**（2026-12-09 运营定：风控中留给人工，要分得出
+      内容被封和帖子没了）。detail 自己分不清删了还是藏了，按两击定罪走（_unreachable_outcome）：
+      第 1 次巡查状态「疑似受限」、1 小时后复查，第 2 次「已失效」、流量状态打失效标签；
+    * detail 查得到笔记本体 → 「有数没条」的说一句看不到的只是评论；
     * detail 没查成 / 软截止 / 额度不够 → 诊断里说一句，结论照旧，下一轮再查。
 
     只改快照，不改这一行的成败：评论页已经量到了，可见性没查成也不该把整行拖成失败。
@@ -1178,43 +1187,121 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         if planned is None:
             # 计划里的那一次没发出去（软截止前就停了）。
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
             return
         answer = planned
     else:
-        if not hidden or afford is None:
+        if not (hidden or recheck):
+            return
+        if afford is None:
+            if recheck:
+                # 行上挂着「查不到」结论、这一轮又补查不了（TikHub 这一轮用不了）：
+                # 评论页证明不了别人打得开，按没查成算，保留原结论。
+                snapshot.hidden_note_check = "TikHub 这一轮用不了，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+                snapshot.visibility_inconclusive = True
             return
         if deadline is not None and time.monotonic() >= deadline:
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
             return
         if not afford():
             snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+            snapshot.visibility_inconclusive = True
             return
         answer = attempt(check)
     if isinstance(answer, protocol.Err):
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
         # 笔记：不拿它打风控中，按「没查成」说一句。
         if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
-            snapshot.censored = True
+            snapshot.visibility_answered = True
             if hidden:
-                snapshot.censor_reason = (
+                snapshot.unreachable = (
                     f"评论接口报 {snapshot.hidden_comment_count} 条评论却一条都不给，"
-                    f"详情接口也查不到这篇笔记（{answer.message}）——笔记已删除或对外不可见")
+                    f"详情接口也查不到这篇笔记（{answer.message}）——笔记可能已删除或对外不可见")
             else:
-                snapshot.censor_reason = (
+                snapshot.unreachable = (
                     f"评论接口照常回答，详情接口却查不到这篇笔记（{answer.message}）"
-                    "——笔记已删除或对外不可见，别人打不开")
+                    "——笔记可能已删除或对外不可见，别人打不开")
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
                 f"{answer.code}），下一轮再查")
+            snapshot.visibility_inconclusive = True
         return
     if not merged:
         analyze.merge_detail(snapshot, answer.data)
+    snapshot.visibility_answered = True
     if snapshot.censored:
         return
-    snapshot.note_visible = True
     if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
+
+
+def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings) -> bool:
+    """同篇另一行取来的结果（_Fetched.shared）这一行不能直接吃：这一行挂着还没推翻的
+    「查不到」结论（Row.verdict_unresolved），而那份结果里 detail 没对可见性给过回答。
+
+    同一轮里同篇的行在派发前已经汇总过（refresh 的 unresolved_keys），去取的那一行会补查；
+    这里兜的是跨表共用一个 FetchShare（前一张表已经取过、只有评论页）和短链展开后
+    才对上的指纹。「有数没条」补查关着时不管（没有这套检查，照旧凭评论页）。
+    """
+    if fetched is None or not getattr(fetched, "shared", False):
+        return False
+    snap = fetched.snapshot
+    if snap is None or snap.platform != "xhs" or not row.verdict_unresolved:
+        return False
+    if not hidden_check_needed(row, settings):
+        return False
+    return not (snap.visibility_answered or snap.visibility_inconclusive)
+
+
+# 「评论页是真的、detail 查不到这篇」那一类巡查结论的失败签名（Outcome.failure_code）。
+# 熔断不拦它（_breaker_exempt）：两个接口各回了一个正常形态的答案，和 shell_no_note 同理。
+NOTE_UNREACHABLE = "note_unreachable"
+
+
+def _prior_strikes(row: Row) -> int:
+    """这一行之前记过几次「取不到 / 查不到」。已经是「疑似受限」的至少算 1 次：已归档的行
+    自动复查没查成时计数清零（只为停掉自动复查），那一次嫌疑仍然在。"""
+    prior = row.consecutive_failures or 0
+    if row.refresh_status == STATUS_SUSPECT:
+        prior = max(prior, 1)
+    return prior
+
+
+def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.Snapshot,
+                         settings: Settings) -> tuple[str, int]:
+    """评论页是真的、小红书 detail 却查不到这篇笔记（snapshot.unreachable）时的巡查结论。
+
+    2026-12-09 运营定，走两击定罪，和评论接口取不到时一个规矩：
+    * 第 1 次：巡查状态「疑似受限」，流量状态不加失效标签；1 小时后复查（rows.Row.is_due）；
+    * 连续第 2 次：巡查状态「已失效」，流量状态打失效标签（Tags.link_dead，「待确认」）。
+    两次都**不打「风控中」**：风控中留给人工判的内容风控，运营要分得出那是人打的还是
+    帖子没了。detail 自己分不清删了还是藏了（仅作者可见、平台限流），所以要人点开确认。
+
+    评论页这一轮是真的拿到了：评论数、热度档位、蓝词、负面照常按它写，只是巡查状态
+    和诊断换成这件事。这句话放在诊断最前面——它比「发布多少小时评论数多少」要紧。
+    返回 (巡查状态, 写回的连续失败次数)。
+
+    已经是「疑似受限」的行至少按记过 1 次算：已归档的行自动复查没查成时计数清零（只为
+    停掉自动复查），那一次嫌疑仍然在，运营手动排队再查到一次就该定罪。
+    """
+    strikes = _prior_strikes(row) + 1
+    hold = settings.safety.breaker_recheck_hours
+    hold_text = f"{hold:g} 小时"
+    if strikes >= settings.safety.strikes_before_gone:
+        dead = settings.tags.link_dead
+        if dead:
+            verdict.tags.add(dead)
+        tail = f"，流量状态打「{dead}」" if dead else ""
+        verdict.notes.insert(0, (
+            f"⚠ {snapshot.unreachable}（连续第 {strikes} 次）→ {STATUS_GONE}{tail}，"
+            "请点开确认是删了还是被藏了"))
+        return STATUS_GONE, strikes
+    verdict.notes.insert(0, (
+        f"⚠ {snapshot.unreachable} → {STATUS_SUSPECT}（第 {strikes} 次，{hold_text}后复查，"
+        f"连续 {settings.safety.strikes_before_gone} 次查不到判{STATUS_GONE}）"))
+    return STATUS_SUSPECT, strikes
 
 
 CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
@@ -1476,8 +1563,13 @@ def refresh(
         credits: int,
         cost_yuan: float = 0.0,
         touch_tags: bool = True,
+        comments_read: Optional[bool] = None,
     ) -> Outcome:
         """把判定结果落成待写字段。所有路径都汇总到这里，保证列的写法一致。
+
+        comments_read：这一轮评论页是不是真的读到了（留痕里记不记一条扫描）。默认跟着
+        status == 正常；评论页读到了、detail 却查不到这篇的行（疑似受限 / 已失效）传 True，
+        不然日报的扫描覆盖、负面命中会漏掉这些读过的评论。
 
         touch_tags=False 用于「这一轮没获得关于这篇笔记的任何新信息」的情况
         （链接识别不了、第一次取不到内容）。这时必须完全不碰流量状态——
@@ -1523,7 +1615,7 @@ def refresh(
                 verdict.tags,
                 settings.tags.namespace(),
                 known_options=known_options,
-                exclusive=(settings.tags.heat_tiers(),),
+                exclusive=(settings.tags.heat_tiers(), settings.tags.dead_group()),
                 sticky=sticky,
             )
             # 记下重算所需的材料：写回前会拿**那一刻**的现值再 merge 一次，
@@ -1533,7 +1625,7 @@ def refresh(
                 computed=sorted(verdict.tags),
                 namespace=list(settings.tags.namespace()),
                 known_options=None if known_options is None else list(known_options),
-                exclusive=(tuple(settings.tags.heat_tiers()),),
+                exclusive=(tuple(settings.tags.heat_tiers()), settings.tags.dead_group()),
                 snapshot_tags=list(row.current_tags or []),
                 sticky=sticky,
             )
@@ -1744,7 +1836,9 @@ def refresh(
                 else f"🔵 评论里出现新蓝词：{'、'.join(fresh)}")
 
         scan_event = None
-        if status == STATUS_OK and snapshot is not None and analyze.saw_negative_pool(snapshot):
+        if comments_read is None:
+            comments_read = status == STATUS_OK
+        if comments_read and snapshot is not None and analyze.saw_negative_pool(snapshot):
             identity = row.parsed.content_id
             scan_event = {
                 "type": "scan", "at": int(checked_at.timestamp() * 1000),
@@ -1808,6 +1902,10 @@ def refresh(
         try:
             if key is not None and not owned:
                 fetched = share.wait(key)
+                if fetched is not None and _needs_own_look(row, fetched, settings):
+                    # 同篇另一行取的结果里没有 detail 的回答，这一行挂着「查不到」结论：
+                    # 评论页证明不了它还在，自己去取（搭车的行就原样不动）。
+                    fetched = None
             if fetched is None and not row.ride_along:
                 # —— 预算：在发请求**之前**预留（SUP-001）——
                 # 预留必须是**悲观**的：预留时主通道是健康的，可跑到一半它倒了、
@@ -1863,13 +1961,27 @@ def refresh(
                     return Outcome(row.record_id, STATUS_DEFERRED, {},
                                    budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
                 reserved = True
+                # 行上（或同篇另一行上）挂着还没推翻的「查不到」结论：评论页正常也补查 detail。
+                # 「有数没条」补查关着时不补，照旧凭评论页（两个开关都关着就是没有这套检查）。
+                recheck_visibility = (platform == "xhs" and hidden_check_needed(row, settings)
+                                      and (row.verdict_unresolved or key in unresolved_keys))
                 fetched = _fetch_one(
                     row, keys, settings, now=now, deadline=deadline, timeout=timeout,
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
-                    hidden_check=hidden_check,
+                    hidden_check=hidden_check, recheck_visibility=recheck_visibility,
                 )
+                if _needs_own_look(row, fetched, settings):
+                    # 拿到的是同篇另一行（可能是前一张表）取的、没有 detail 回答的结果：
+                    # 不吃，自己取一份、带补查。预留的预算还在（抄来的那份不花钱）。
+                    fetched = _fetch_one(
+                        row, keys, settings, now=now, deadline=deadline, timeout=timeout,
+                        disabled=disabled, tally=tally, lock=lock, resolver=resolver,
+                        share=None, watch=watch, owned_key=None,
+                        retry_rate_limit=not single_attempt, gone_check=gone_check,
+                        hidden_check=hidden_check, recheck_visibility=recheck_visibility,
+                    )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。
             # 请求数按预留值保守留着——中止路径拿不到真实计数，宁可多算。
@@ -1971,7 +2083,7 @@ def refresh(
 
         # —— 取不到内容：两击定罪 ——
         if snapshot is None and error is not None and error.kind is protocol.Failure.GONE:
-            strikes = (row.consecutive_failures or 0) + 1
+            strikes = _prior_strikes(row) + 1
             # 上游给出权威结论时（错误码 1008「内容已删除」，规范明写「不要重试」）
             # 不必等第二次——它已经确定了，再等一轮只是让运营晚一天看到。
             if error.definitive or strikes >= settings.safety.strikes_before_gone:
@@ -1994,17 +2106,37 @@ def refresh(
         if snapshot is None:
             reason = error.operator_text() if error else "没有拿到任何数据"
             checked_at = stamp()
+            # 疑似受限的行这一轮没取到：网络失败对「还在不在」没有证据力，不拿「刷新失败」
+            # 盖掉那一次嫌疑（已归档的行计数清零后，巡查状态就是它仅剩的记号）。
+            keep_suspect = row.refresh_status == STATUS_SUSPECT
+            # 已归档的疑似受限行：1 小时后的复查只给一次（同上面详情没查成的那条）。
+            # 这一轮没取到也推进「最近检查时间」，计数不清零的话 24 小时窗口跟着往后挪，
+            # 老帖每小时花一次钱停不下来；计数清零，疑似受限留在表上等人看。
+            stop_archived = (keep_suspect and bool(row.consecutive_failures)
+                             and row.refresh_interval_hours(settings, now) is None)
+            status = STATUS_SUSPECT if keep_suspect else STATUS_FAILED
+            if stop_archived:
+                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变；"
+                         "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"]
+            elif keep_suspect:
+                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变，下一轮再查"]
+            else:
+                notes = [reason]
             outcome = Outcome(
                 row.record_id,
-                STATUS_FAILED,
-                _base_fields(settings, status=STATUS_FAILED, notes=[reason],
+                status,
+                _base_fields(settings, status=status, notes=notes,
                              checked_at=checked_at),
                 reason,
                 credits,
                 cost_yuan,
                 checked_at=checked_at,
             )
-            # ⚠️ 刻意不动「连续失败次数」：超时、5xx、限流这类失败对
+            if keep_suspect:
+                outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
+            if stop_archived:
+                outcome.fields[f.consecutive_failures] = 0
+            # ⚠️ 刻意不涨「连续失败次数」（上面已归档的那条只清零）：超时、5xx、限流这类失败对
             # 「内容还在不在」没有任何证据力。把它们也计进去，等于让一次
             # 网络抖动为下一次非权威 GONE 嫌疑「预热」定罪计数——
             # 单次嫌疑就能把活帖标成已失效，正是两击定罪要防的误伤。
@@ -2047,6 +2179,72 @@ def refresh(
                 report.points_balance = (
                     snapshot.points_balance if report.points_balance is None
                     else min(report.points_balance, snapshot.points_balance))
+
+        if snapshot.unreachable:
+            # 评论页是真的、detail 却查不到这篇：两击定罪，不打风控中（见 _unreachable_outcome）。
+            status, strikes = _unreachable_outcome(row, verdict, snapshot, settings)
+            outcome = finish(row, verdict, snapshot, status=status,
+                             credits=credits, cost_yuan=cost_yuan, comments_read=True)
+            outcome.fields[f.consecutive_failures] = strikes
+            if status == STATUS_GONE:
+                outcome.fields[f.alive_confirmed] = False
+            outcome.failure_code = NOTE_UNREACHABLE
+            return remember(outcome)
+
+        # 之前判过已失效 / 记过一次查不到、这一轮详情没查成：评论页本来就是好的（查不到的帖
+        # 评论接口照常回答），证明不了别人打得开。结论不动，等详情接口真的答上来。
+        # 不只看上一轮的巡查状态：中间夹一轮刷新失败，状态是「刷新失败」，失效标签和
+        # 计数却都还在（刷新失败不动它们），照样算。
+        strikes = row.consecutive_failures
+        held_gone = row.refresh_status == STATUS_GONE or (
+            row.refresh_status == STATUS_FAILED
+            and (settings.tags.has_dead(row.current_tags)
+                 or (strikes or 0) >= settings.safety.strikes_before_gone))
+        # 疑似受限不看计数：已归档的行停止自动复查时计数清零，运营再手动排队刷新、
+        # detail 又没查成，也不能就此放回正常。
+        held_strike = row.refresh_status == STATUS_SUSPECT or (
+            row.refresh_status == STATUS_FAILED and (strikes or 0) >= 1)
+        if snapshot.visibility_inconclusive and (held_gone or held_strike):
+            if held_gone:
+                # 失效标签也留着：不加回去的话 tags.merge 会把它当机器结论撤掉。
+                dead = settings.tags.link_dead
+                if dead and settings.tags.has_dead(row.current_tags):
+                    verdict.tags.add(dead)
+                verdict.notes.insert(0, (
+                    f"⚠ 这篇已判{STATUS_GONE}（连续 {strikes or 0} 次查不到），"
+                    "这一轮详情接口没查成，结论不变，下一轮再查"))
+                status = STATUS_GONE
+            elif not strikes:
+                # 已归档、自动复查已经停了（计数清零）的疑似受限，运营手动排队刷新又没查成。
+                verdict.notes.insert(0, (
+                    f"⚠ 之前查不到这篇（{STATUS_SUSPECT}），这一轮详情接口还是没查成，"
+                    "结论先不变；请点开确认，或过一会儿再勾「排队刷新」"))
+                status = STATUS_SUSPECT
+            elif row.refresh_interval_hours(settings, now) is None:
+                # 已归档：1 小时后的复查只给一次（rows.Row.ARCHIVED_SUSPECT_WINDOW_HOURS）。
+                # 每次没查成都推进「最近检查时间」，窗口跟着往后挪，老帖会每小时花一次钱
+                # 停不下来。计数清零就不再自动复查；疑似受限留在表上（今日待办）等人看。
+                verdict.notes.insert(0, (
+                    f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成；"
+                    "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"))
+                strikes = 0
+                status = STATUS_SUSPECT
+            else:
+                hold = settings.safety.breaker_recheck_hours
+                if row.refresh_status == STATUS_SUSPECT:
+                    note = (f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成，"
+                            f"{hold:g} 小时后再查")
+                else:
+                    note = (f"⚠ 之前查不到过这篇（连续 {strikes} 次），这一轮详情接口没查成"
+                            f" → {STATUS_SUSPECT}，{hold:g} 小时后再查")
+                verdict.notes.insert(0, note)
+                status = STATUS_SUSPECT
+            outcome = finish(row, verdict, snapshot, status=status,
+                             credits=credits, cost_yuan=cost_yuan, comments_read=True)
+            if strikes is not None:
+                outcome.fields[f.consecutive_failures] = strikes
+            outcome.failure_code = NOTE_UNREACHABLE   # 熔断不拦、不算嫌疑：这一轮没有新的死讯
+            return remember(outcome)
 
         outcome = finish(row, verdict, snapshot, status=STATUS_OK,
                          credits=credits, cost_yuan=cost_yuan)
@@ -2093,19 +2291,25 @@ def refresh(
     # 前一行（又付一次预算），搭车的行还可能抢在到期行前面看见空的。
     # 搭车的行不认领：它们只吃现成的。
     owners: dict[int, tuple] = {}
+    # 同篇里有哪一行挂着还没推翻的「查不到」结论（Row.verdict_unresolved）：去取的那一行
+    # 也要补查 detail，不然照抄的那一行拿到一份只有评论页的结果，就被放回正常了。
+    unresolved_keys: set[tuple] = set()
     for row in pending:
         try:
-            if row.ride_along or not row.parsed.usable:
+            if not row.parsed.usable:
                 continue
             planned = plan_calls(row, settings, now)
         except Exception:  # noqa: BLE001
             # 行级异常隔离（ROB-003）同样管到这里：这一行不认领，让它进了
             # 线程池之后照常在 guarded 里被记成「刷新失败」，别的行不受影响。
             continue
-        if planned:
-            claimed = share_key(planned)
-            if share.claim(claimed):
-                owners[id(row)] = claimed
+        if not planned:
+            continue
+        claimed = share_key(planned)
+        if row.verdict_unresolved:
+            unresolved_keys.add(claimed)
+        if not row.ride_along and share.claim(claimed):
+            owners[id(row)] = claimed
 
     def dispatch(row: Row) -> Outcome:
         try:
@@ -2257,7 +2461,8 @@ def _is_second_look(outcome: Outcome, settings: Settings) -> bool:
 
 
 def _breaker_exempt(outcome: Outcome) -> bool:
-    """评论、详情两个接口都确认没了的死讯（shell_no_note）：熔断不拦，也不算嫌疑。
+    """评论、详情两个接口都确认没了的死讯（shell_no_note），以及评论页是真的、详情查不到
+    这篇的那一类（note_unreachable）：熔断不拦，也不算嫌疑。
 
     熔断防的是上游出故障、却回了一个看着像「内容没了」的答案。这种行是两个
     不同接口各回了一个正常形态的答案（评论接口的空壳、detail 的 data 为 []），
@@ -2272,6 +2477,11 @@ def _breaker_exempt(outcome: Outcome) -> bool:
     它仍算「打过上游」的样本（分母），只是不算嫌疑（分子）：同一批里剩下的
     启发式空壳照常按比例熔断。
     """
+    if outcome.failure_code == NOTE_UNREACHABLE:
+        # 评论页是真的、detail 说没有这篇（_unreachable_outcome）：同样是两个接口各回了一个
+        # 正常形态的答案。它本来就走两击定罪，熔断再拦一次只会把第一次的「疑似受限」
+        # 改写成「刷新失败：疑似上游故障」——运营成批勾老帖复查时，一批里藏起来的多是常事。
+        return outcome.status in (STATUS_GONE, STATUS_SUSPECT)
     return outcome.status == STATUS_GONE and outcome.failure_code == providers.SHELL_NO_NOTE
 
 

@@ -314,11 +314,11 @@ class TestNoPointlessFailover(FailoverTest):
         self.assertNotIn("tikhub", report.used_providers)
         self.assertEqual(report.used_providers, {"socialdatax": 2})
 
-    def test_no_note_behind_a_real_comment_page_is_flagged_not_convicted(self):
+    def test_no_note_behind_a_real_comment_page_is_a_first_strike(self):
         """评论页是正常形态（作者、排序策略都在，零评论）、detail 却返回空 data：
-        以前一轮判已失效。2026-12-09 两篇测试帖实测，被藏起来（仅自己可见）的帖子
-        和刚删的帖子评论接口都是这个样子，detail 也分不清删了还是藏了——
-        打「风控中」交给人看，不判已失效、不记失败次数。"""
+        2026-12-09 两篇测试帖实测，被藏起来（仅自己可见）的帖子和刚删的帖子评论接口
+        都是这个样子，detail 也分不清删了还是藏了。运营定：走两击定罪，第一次只记
+        「疑似受限」，不打「风控中」（那是人工的），也不打失效标签。"""
         row = xhs_row()
         row.consecutive_failures = 0
         dead_detail = transport.Response(200, "application/json", json.dumps({
@@ -331,16 +331,19 @@ class TestNoPointlessFailover(FailoverTest):
         )
         [outcome] = report.outcomes
         f = self.settings.fields
-        self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertIn(self.settings.tags.risk, set(outcome.tag_plan.computed))
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.tags.risk, set(outcome.tag_plan.computed))
         self.assertNotIn(self.settings.tags.link_dead, set(outcome.tag_plan.computed))
-        self.assertIn("评论接口照常回答，详情接口却查不到这篇笔记", outcome.fields[f.failure_reason])
-        self.assertEqual(outcome.fields.get(f.consecutive_failures, 0), 0)
+        self.assertTrue(outcome.fields[f.failure_reason].startswith(
+            "⚠ 评论接口照常回答，详情接口却查不到这篇笔记"))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
 
     def test_live_note_is_not_killed_by_a_contradictory_detail(self):
         """评论接口刚拿回 150 条评论、detail 却说笔记不存在 —— 那是上游自相矛盾。
 
-        这时候信 detail 就是拿一次抖动杀掉一条好帖子，正是这个项目最不能犯的错。
+        这时候信 detail 一次就判死，就是拿一次抖动杀掉一条好帖子，正是这个项目最不能
+        犯的错。评论照常、别人却打不开的帖（2026-12-09 测试帖 ②）也是这个样子，所以
+        记一次嫌疑（疑似受限），评论数照写，1 小时后再看。
         """
         dead_detail = transport.Response(200, "application/json", json.dumps({
             "code": 200, "data": {"code": 0, "success": True, "data": []},
@@ -349,11 +352,12 @@ class TestNoPointlessFailover(FailoverTest):
             on_get=lambda i: [tikhub_ok_comments(count=150), dead_detail][i],
             on_post=lambda i: self.fail("不该降级"),
         )
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
-        self.assertEqual(report.outcomes[0].fields[self.settings.fields.comment_count], 150)
-        # 不杀，但也不装没看见：评论照常、别人却打不开的帖（2026-12-09 测试帖 ②）
-        # 就是这个样子 → 风控中，请人工确认。
-        self.assertIn(self.settings.tags.risk, set(report.outcomes[0].tag_plan.computed))
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[self.settings.fields.comment_count], 150)
+        computed = set(outcome.tag_plan.computed)
+        self.assertNotIn(self.settings.tags.risk, computed)
+        self.assertNotIn(self.settings.tags.link_dead, computed)
 
 
 class TestSingleChannelIsUnchanged(FailoverTest):
