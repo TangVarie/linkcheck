@@ -10,6 +10,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from unittest import mock
@@ -1190,7 +1191,8 @@ class TestRunRound(unittest.TestCase):
         probe = self.state.data["session_probe"]
         shape = json.dumps(probe["shape"], ensure_ascii=False)
         report = visibility.render_report(visibility.build_report(
-            self.state, [visibility.Post(nid(105), (word,), days_before(1))], tz=BJ, now=AT))
+            self.state, [visibility.Post(nid(105), (word,), days_before(1))], tz=BJ, now=AT,
+            current_words={digest}))
         self.assertIn("<键>", shape)
         self.assertIn(shape, report)
         for text in (shape, report, "\n".join(logs)):
@@ -2103,6 +2105,147 @@ class TestFirstPageOnly(unittest.TestCase):
         self.assertNotIn("翻不了", text)
 
 
+def keyword_of(request) -> str:
+    return urllib.parse.parse_qs(urllib.parse.urlparse(request.url).query)["keyword"][0]
+
+
+class TestCurrentWords(unittest.TestCase):
+    """2026-12-09：负责人从表里删了 K01–K04、加了 K05–K07。一轮的词定下来就不换（只往空位里补），
+    删掉的词还在这一轮里；报告只列表里现在有的词（`current_words`），删掉的只说一句。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+        self.words = words(7)
+        self.state.register([w for w, _d in self.words])
+        bad = transport.Response(400, "application/json",
+                                 json.dumps({"detail": {"code": 400, "message": "x"}}))
+
+        def k02_fails(request):
+            return bad if keyword_of(request) == self.words[1][0] else by_page(request)
+        run("first", self.words[:4], self.state, Sender(default=k02_fails))
+        run("first", self.words[4:], self.state, Sender(default=by_page))
+        self.now = tuple(w for w, _d in self.words[4:])
+        self.posts = [visibility.Post(nid(105), self.now, days_before(2)),
+                      visibility.Post(nid(999), self.now, days_before(2))]
+        self.current = {d for _w, d in self.words[4:]}
+
+    def test_words_deleted_from_the_table_are_left_out_and_said_in_one_line(self):
+        self.assertEqual(len(self.state.selection("first")[0]), 7)
+        report = visibility.build_report(self.state, self.posts, tz=BJ, now=AT,
+                                         current_words=self.current)
+        block = report["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]], ["K05", "K06", "K07"])
+        self.assertEqual(block["表里已经删掉的词"], ["K01", "K02", "K03", "K04"])
+        self.assertEqual(block["词数"], 3)
+        self.assertEqual(block["页"], {"计划": 9, "拿到": 9, "还差": 0, "失败过": 0})
+        self.assertEqual((report["词"], report["表里已经删掉的词"]), (3, 4))
+        # 钱和请求还是账本的总数（删掉的词那几页的钱也在里面）。
+        self.assertEqual(report["花费"]["已发请求"], 19)
+        self.assertEqual(report["失败的页"], {"first：unknown（HTTP 400）": 1})
+        text = visibility.render_report(report)
+        self.assertIn("这一轮还记着 4 个表里已经删掉的词（K01、K02、K03、K04）：查过的页还在账本里、"
+                      "请求和钱照常算在总数里，不进这份报告。", text)
+        self.assertIn("词 3 个（账本里另有 4 个编过号、表里已经删掉的词），帖子 2 篇。", text)
+        self.assertIn("花费：发了 19 次请求", text)
+        self.assertIn("页：3 个词，每个词翻 3 页，一共计划 9 页；拿到 9，还差 0，失败过 0 次。", text)
+        for gone in ("- K01：", "- K02：", "- K03：", "- K04：", "这一轮没有要对的帖子"):
+            self.assertNotIn(gone, text)
+
+    def test_without_current_words_the_report_is_what_it_always_was(self):
+        plain = visibility.build_report(self.state, self.posts, tz=BJ, now=AT)
+        self.assertEqual(plain, visibility.build_report(self.state, self.posts, tz=BJ, now=AT,
+                                                        current_words=None))
+        block = plain["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]],
+                         ["K01", "K02", "K03", "K04", "K05", "K06", "K07"])
+        self.assertEqual(block["页"], {"计划": 21, "拿到": 18, "还差": 3, "失败过": 1})
+        self.assertEqual(plain["词"], 7)
+        for key in ("表里已经删掉的词", "标题对得上的笔记", "第 1 页留了几篇"):
+            self.assertNotIn(key, plain)
+        self.assertNotIn("表里已经删掉的词", block)
+        text = visibility.render_report(plain)
+        self.assertIn("- K01：这个词翻了 3 页", text)
+        self.assertIn("  这一轮没有要对的帖子", text)
+        self.assertIn("词 7 个，帖子 2 篇。", text)
+        self.assertNotIn("标题对得上", text)
+
+    def test_a_word_deleted_and_typed_in_again_is_current_again(self):
+        current = self.current | {self.words[0][1]}
+        posts = [visibility.Post(nid(105), (*self.now, self.words[0][0]), days_before(2))]
+        block = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                        current_words=current)["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]], ["K01", "K05", "K06", "K07"])
+        self.assertEqual(block["表里已经删掉的词"], ["K02", "K03", "K04"])
+
+
+class TestTitleMatch(unittest.TestCase):
+    """2026-12-09：K05 是照着表里一篇帖子的标题抄的，3 页 58 篇里一篇表里的帖子都没对上。不花钱的自查：
+    这个词自己第 1 页留下的那几篇里，有没有一篇标题和它对得上，有的话是不是表里的那一篇。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+        self.texts = ["标题甲乙丙丁", "Title Alpha Beta", "词丙", "词丁", "词戊", "词己"]
+        self.state.register(self.texts)
+        self.digests = [visibility.keyword_hash(w) for w in self.texts]
+
+    def top(self, index, titles):
+        """第 index 个词第 1 页：每一篇一个标题（None = 没拿到标题），ID 是 index*100 + 名次。"""
+        notes = [{"note_id": nid(index * 100 + rank), "ad": False,
+                  **({"detail": {"title": title}} if title is not None else {})}
+                 for rank, title in enumerate(titles, start=1)]
+        self.state.keep_page("first", self.digests[index], 1,
+                             {"notes": notes, "items": len(notes), "search_id": "s"}, AT)
+
+    def test_normalising_ignores_punctuation_symbols_emoji_spaces_width_and_case(self):
+        self.assertEqual(visibility.plain_text("【ＡＢＣ　标题，甲！】😀❤️ #1️⃣\t"), "abc标题甲1")
+        match = visibility.title_matches
+        self.assertTrue(match("标题甲乙丙丁", "～标题甲乙丙丁～✨"))
+        self.assertTrue(match("Title Alpha Beta", "ＴＩＴＬＥ·alpha—beta!!"))
+        self.assertTrue(match("标题甲乙丙丁", "我的标题甲乙丙丁分享"), "6 个字：包含就算")
+        self.assertTrue(match("我的标题甲乙丙丁分享", "标题甲乙丙丁"), "反过来包含也算")
+        self.assertFalse(match("标题甲乙丙", "我的标题甲乙丙分享"), "5 个字：只认一模一样")
+        self.assertTrue(match("词甲", "「词甲」"))
+        self.assertFalse(match("词甲", "词甲真好用"))
+        self.assertFalse(match("！！", "！！"), "去掉以后什么都不剩的不算")
+
+    def test_each_current_word_gets_one_verdict_without_titles_words_or_ids(self):
+        self.top(0, ["填充甲", "标题甲乙丙丁！", "填充乙", "填充丙", "【标题甲乙丙丁】"])
+        self.top(1, ["填充甲", "填充乙", "TITLE alpha beta 😀"])
+        self.top(2, ["词丙丁戊", "完全不一样"])
+        self.top(3, [None, None])
+        self.top(5, ["词己"])                                  # 表里已经删掉：不出现
+        # 「词戊」（第 4 个）没有留第 1 页：不出现。
+        group = tuple(self.texts[:5])
+        posts = [visibility.Post(nid(2), group, days_before(2)),       # K01 第 2 位就是它
+                 visibility.Post(nid(999), group, days_before(2)),
+                 visibility.Post(nid(103), ("另一张表的词",), days_before(2))]  # 在帖子里，但不带 K02
+        current = set(self.digests[:5]) | {visibility.keyword_hash("另一张表的词")}
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT, current_words=current)
+        self.assertEqual(report["标题对得上的笔记"], {
+            "K01": {"名次": 2, "在表里": True},
+            "K02": {"名次": 3, "在表里": False},
+            "K03": "没有",
+            "K04": "没拿到标题"})
+        self.assertEqual(report["第 1 页留了几篇"], {"K01": 5, "K02": 3, "K03": 2, "K04": 2})
+        text = visibility.render_report(report)
+        self.assertIn("- K01：第 1 页第 2 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n", text)
+        self.assertIn("- K02：第 1 页第 3 位有一篇标题和这个词对得上的笔记，它不在表里的帖子中"
+                      "（表里没有这篇，或者那一行的链接指向的是别的笔记）\n", text)
+        self.assertIn("- K03：第 1 页前 2 位里没有标题和这个词对得上的笔记（TikHub 给的结果里没有它）\n",
+                      text)
+        self.assertIn("- K04：第 1 页没拿到标题，对不了\n", text)
+        self.assertNotIn("- K05：第 1 页", text)
+        self.assertNotIn("- K06：第 1 页", text)
+        dumped = json.dumps(report, ensure_ascii=False)
+        for secret in (*self.texts, "填充", "Alpha", "alpha", nid(2), nid(103), nid(999), "另一张表的词"):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, dumped)
+
+
 # ---------- 命令行 ----------
 
 
@@ -2243,6 +2386,27 @@ class TestCommand(unittest.TestCase):
         self.assertIn("发布 3 天内的帖子 2 篇，综合排序前 3 页里至少在一个词下面搜到 1 篇（50%），"
                       "哪个词下面都没搜到 1 篇。", out)
         self.assertIn("有 1 篇帖子是这一轮查完之后才发的", out)
+
+    def test_report_lists_only_the_words_in_the_table_now(self):
+        with mock.patch.object(visibility, "_send_once", Sender(default=by_page)):
+            self.invoke()
+        for record in self.table._records:
+            if record["fields"]:
+                record["fields"][Settings().fields.search_keywords] = "第二个词"
+        code, out = self.invoke("--report-only")
+        self.assertEqual(code, 0)
+        self.assertIn("这一轮还记着 1 个表里已经删掉的词（K01）：查过的页还在账本里、请求和钱照常算在"
+                      "总数里，不进这份报告。", out)
+        self.assertNotIn("- K01：", out)
+        self.assertIn("- K02：这个词翻了 3 页", out)
+        self.assertIn("- K02：第 1 页前 20 位里没有标题和这个词对得上的笔记", out)
+        # 用 --table 只点了几张表：别的表的词这一次没读，不能当成删掉了，照以前的样子出。
+        out_io = io.StringIO()
+        with redirect_stdout(out_io):
+            code = cli.cmd_search_trial(["--report-only", "--state-dir", self.dir.name], ["甲表"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("表里已经删掉的词", out_io.getvalue())
+        self.assertIn("- K01：这个词翻了 3 页", out_io.getvalue())
 
     def test_unreadable_first_page_exits_non_zero_after_one_call(self):
         odd = [{"model_type": "note", "note": {"noteId": nid(n)}} for n in range(100, 120)]

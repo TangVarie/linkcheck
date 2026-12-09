@@ -74,11 +74,12 @@ import os
 import re
 import statistics
 import time
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Collection, Iterable, Optional
 
 from . import feishu, links, protocol, providers, transport
 from .rows import SORT_DEFAULT, SORT_LATEST, STATUS_GONE, STATUS_SUSPECT, Row
@@ -447,7 +448,8 @@ class State:
 
     `top` 是 2026-11-25 加的：每个词最近一次按综合排序拿到的第 1 页里，排在前面的
     （最多 `TOP_KEEP` 篇）笔记的标题、赞评藏和打开链接要带的 xsec_token。只给登录了的
-    面板页看（`top_lists`），不进报告。之前存的进度文件没有它，读的时候补一个空的。
+    面板页看（`top_lists`），不进报告（2026-12-09 起报告里「标题对得上的笔记」拿它算名次和
+    是不是表里的帖子，标题和 ID 照样不进）。之前存的进度文件没有它，读的时候补一个空的。
 
     `session_probe` 是 2026-12-09 加的（没有就是没遇到过）：最近一次「第 1 页有笔记、却没给翻页
     的值」时那个回答只有键名的样子，只留一份、盖掉上一次：
@@ -1127,6 +1129,64 @@ def _blank() -> dict[str, int]:
     return {"篇数": 0, **{label: 0 for label in RESULT_LABELS}}
 
 
+# —— 标题对得上的笔记（2026-12-09 加，不花钱的自查）——
+# 词是照着表里某篇帖子的标题抄的，搜出来却一篇都没对上：先看那个词自己的第 1 页里有没有一篇
+# 标题和它对得上的笔记，有的话是不是表里的那一篇。
+# 短的那一方至少几个字，「包含」才算对得上；更短的只认一模一样（两三个字的词到处都包含得到）。
+TITLE_MATCH_MIN_CHARS = 6
+# 去掉标点（P）、符号（S，表情也在里面）、空白（Z）、控制和格式字符（C）之外，表情后面跟着的
+# 变体选择符、键帽那个圈也去掉（它们归在 M，跟着表情走）。
+_EMOJI_TAILS = re.compile("[\ufe00-\ufe0f\u20e3\U000e0100-\U000e01ef]")
+
+
+def plain_text(text: Any) -> str:
+    """对标题用的写法：NFKC（全角半角归一）、不分大小写，去掉标点、符号、表情、空白、控制字符。"""
+    folded = _EMOJI_TAILS.sub("", unicodedata.normalize("NFKC", str(text or "")).casefold())
+    return "".join(ch for ch in folded if unicodedata.category(ch)[0] not in "PSZC")
+
+
+def title_matches(word: str, title: str) -> bool:
+    """一个词和一篇笔记的标题对不对得上：去掉标点这些之后一模一样，或者一个包含另一个、
+    短的那个至少 `TITLE_MATCH_MIN_CHARS` 个字。"""
+    a, b = plain_text(word), plain_text(title)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= TITLE_MATCH_MIN_CHARS and short in long_
+
+
+def _title_check(state: State, numbered: list[tuple[int, str]], current: Collection[str],
+                 text_of: dict[str, str], ours: dict[str, set[str]]
+                 ) -> tuple[dict[str, Any], dict[str, int]]:
+    """表里现在有、留着第 1 页排在前面那几篇（`top`）的词 →
+    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}, {"K05": 留了几篇}）。没有 `top` 的词不出现。
+    `text_of`：词的哈希 → 原词（只在内存里）；`ours`：词的哈希 → 带着这个词的帖子的笔记 ID。
+    出来的东西里只有编号、名次、真假和个数：没有词、标题、笔记 ID。"""
+    verdicts: dict[str, Any] = {}
+    kept: dict[str, int] = {}
+    for number, digest in numbered:
+        word = text_of.get(digest)
+        entry = (state.data.get("top") or {}).get(digest)
+        if digest not in current or not word or not isinstance(entry, dict):
+            continue
+        notes = [n for n in entry.get("notes") or [] if isinstance(n, dict) and n.get("id")]
+        k = f"K{number:02d}"
+        kept[k] = len(notes)
+        if not any(n.get("title") for n in notes):
+            verdicts[k] = "没拿到标题"
+            continue
+        hits = sorted((int(n.get("rank") or 0), str(n["id"])) for n in notes
+                      if n.get("title") and title_matches(word, str(n["title"])))
+        if not hits:
+            verdicts[k] = "没有"
+            continue
+        rank, note_id = hits[0]
+        verdicts[k] = {"名次": rank, "在表里": note_id in ours.get(digest, set())}
+    return verdicts, kept
+
+
 def _comment_group(comments: Optional[int], floor: int) -> str:
     if comments is None:
         return "评论数没量到"
@@ -1135,15 +1195,23 @@ def _comment_group(comments: Optional[int], floor: int) -> str:
 
 def build_report(state: State, posts: list[Post], *, tz: timezone,
                  comment_floor: int = 20, now: Optional[float] = None,
-                 intake_info: Optional[Intake] = None) -> dict[str, Any]:
+                 intake_info: Optional[Intake] = None,
+                 current_words: Optional[Collection[str]] = None) -> dict[str, Any]:
     """进度文件 + 这次读到的帖子 → 报告（一个能直接 json.dump 的字典）。**纯函数。**
 
     里面只有计数：没有词、没有笔记 ID、没有链接。词用 K01 这样的编号。
 
+    `current_words`（2026-12-09 加）：表里现在有的词（哈希；试跑传这一次读表读到、交给 `select`
+    的那些）。给了的话：一轮定下来的词里表里已经删掉的，不进「按词」、不进这一轮的页数，
+    只在那一轮下面说一句有几个（钱和请求照常是账本的总数）；另外加一块「标题对得上的笔记」。
+    不给（None）就和以前一模一样。
+
     2026-12-09 加的几样（没有就不出现这个键）：
     一轮里 `页.翻不了`（第 1 页没给翻页的值、后面的页翻不了的页数，不在 `还差` 里）、
     `只看了第 1 页的词`（个数）、`翻页的值在哪一层找到的`（不在原来那两层时，只有键名和下标）、
-    `第 1 页没给翻页的值时的样子`（`session_probe` 的只有键名的样子）；「按词」每一行的 `只看了第 1 页`。
+    `第 1 页没给翻页的值时的样子`（`session_probe` 的只有键名的样子）、`表里已经删掉的词`（["K01"…]）；
+    「按词」每一行的 `只看了第 1 页`；整份的 `表里已经删掉的词`（个数）、`标题对得上的笔记`
+    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}）和 `第 1 页留了几篇`（{"K05": 篇数}）。
 
     怎么对：每一篇帖子带着它那张表的全部词（`Post.keywords`）。一轮里，它和这一轮
     定下来的、属于它那张表的**每一个**词都对一遍；
@@ -1169,6 +1237,7 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             by_word.setdefault(digest, []).append(merged[note_id])
     numbered = sorted(((n, d) for d, n in state.data["keywords"].items()
                        if isinstance(n, int)))
+    current = set(current_words) if current_words is not None else None
     probe = state.data.get("session_probe")
     probe = probe if isinstance(probe, dict) and probe.get("shape") else None
     rounds: dict[str, Any] = {}
@@ -1192,6 +1261,13 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
                 if pair not in chosen:
                     chosen.append(pair)
         chosen.sort()
+        # 本来就只查一部分词的轮（depth 只查 2 个）定满了没有，按定下来的全部词算（删掉的也算）。
+        by_design = round_.keywords < MAX_KEYWORDS and len(chosen) >= round_.keywords
+        gone: list[int] = []
+        if current is not None:
+            # 表里已经删掉的词：拿到过的页还在账本里，这份报告不列它、不数它的页。
+            gone = [n for n, d in chosen if d not in current]
+            chosen = [(n, d) for n, d in chosen if d in current]
         digests = [d for _n, d in chosen]
         listings = {d: listing(round_, d, state) for d in digests}
         by_age = {band: _blank() for band in AGE_BANDS}
@@ -1247,8 +1323,7 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             per_word.append(row)
         # 表里现在有、这一轮却没查的词（多半是查完之后才加进表的）：它下面有没有这篇帖子
         # 不知道，所以别的词下面没搜到的帖子是「没查全」，不能说「没搜到」。
-        # 例外是本来就只查一部分词的轮（depth 只查 2 个）定满了的时候：别的词不归这一轮管。
-        by_design = round_.keywords < MAX_KEYWORDS and len(digests) >= round_.keywords
+        # 例外是本来就只查一部分词的轮（depth 只查 2 个）定满了的时候：别的词不归这一轮管（见上面 `by_design`）。
         in_round = set(digests)
         unsearched: set[str] = set()
         # 一篇帖子一个结论：它那张表在这一轮查的每个词都对过了，合起来看。
@@ -1288,7 +1363,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         pages_line: dict[str, Any] = {
             "计划": round_.pages * len(digests), "拿到": have, "还差": need,
             "失败过": sum(1 for f in state.data["failures"]
-                       if f.get("round") == round_.name)}
+                       if f.get("round") == round_.name
+                       and (current is None or f.get("kw") in in_round))}
         blocked = stuck(round_, digests, state)
         if blocked:
             pages_line["翻不了"] = blocked     # 第 1 页没给翻页的值：再跑也拿不到，不在「还差」里
@@ -1312,6 +1388,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             "按词": per_word,
         }
         block = rounds[round_.name]
+        if gone:
+            block["表里已经删掉的词"] = [f"K{n:02d}" for n in gone]
         first_only_words = sum(1 for d in digests if listings[d].first_only)
         if first_only_words:
             block["只看了第 1 页的词"] = first_only_words
@@ -1371,7 +1449,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
                                         tz=tz).strftime("%Y-%m-%d %H:%M"),
         "花费": {"已发请求": state.calls, "已记金额": round(state.yuan, 2),
                "次数上限": MAX_CALLS, "金额上限": MAX_YUAN, "计划次数": PLANNED_CALLS},
-        "词": len(numbered),
+        "词": (len(numbered) if current is None
+              else sum(1 for _n, d in numbered if d in current)),
         "帖子": len(merged),
         "回答": {
             "问题": "发布 3 天内的帖子，在这张表要查的词下面，综合排序前 3 页里看不看得见",
@@ -1387,6 +1466,19 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         "读不懂的页": unread,
         "余额对账": list(state.data["balance"]),
     }
+    if current is not None:
+        gone_words = sum(1 for _n, d in numbered if d not in current)
+        if gone_words:
+            report["表里已经删掉的词"] = gone_words
+        text_of: dict[str, str] = {}
+        for post in merged.values():
+            for word in post.keywords:
+                text_of.setdefault(keyword_hash(word), word)
+        ours = {digest: {p.note_id for p in group} for digest, group in by_word.items()}
+        verdicts, kept = _title_check(state, numbered, current, text_of, ours)
+        if verdicts:
+            report["标题对得上的笔记"] = verdicts
+            report["第 1 页留了几篇"] = kept
     if intake_info is not None:
         report["读表"] = {"表": intake_info.tables,
                         "写了词的表": intake_info.tables_with_keywords,
@@ -1539,7 +1631,10 @@ def render_report(report: dict[str, Any]) -> str:
         "",
         f"花费：发了 {spend['已发请求']} 次请求，按多了算 ¥{spend['已记金额']:.2f}"
         f"（上限 {spend['次数上限']} 次 / ¥{spend['金额上限']:.0f}，计划 {spend['计划次数']} 次）。",
-        f"词 {report['词']} 个，帖子 {report['帖子']} 篇。",
+        f"词 {report['词']} 个"
+        + (f"（账本里另有 {report['表里已经删掉的词']} 个编过号、表里已经删掉的词）"
+           if report.get("表里已经删掉的词") else "")
+        + f"，帖子 {report['帖子']} 篇。",
     ]
     read = report.get("读表")
     if read:
@@ -1590,6 +1685,10 @@ def render_report(report: dict[str, Any]) -> str:
         lines += ["", f"## {block['说明']}（{name}）", "",
                   f"页：{how}；拿到 {pages['拿到']}，{gap}，"
                   f"失败过 {pages['失败过']} 次。"]
+        gone = block.get("表里已经删掉的词") or []
+        if gone:
+            lines.append(f"这一轮还记着 {len(gone)} 个表里已经删掉的词（{'、'.join(gone)}）：查过的页还在"
+                         "账本里、请求和钱照常算在总数里，不进这份报告。")
         if block.get("只看了第 1 页的词"):
             lines.append(f"{block['只看了第 1 页的词']} 个词的第 1 页没给翻页用的会话值：只看了前 20 位，"
                          "后面的页翻不了。")
@@ -1656,6 +1755,23 @@ def render_report(report: dict[str, Any]) -> str:
         if block.get("第 1 页没给翻页的值时的样子") is not None:
             lines.append("（给技术看）第 1 页没给翻页用的值时，返回长这样（只有键名）："
                          + json.dumps(block["第 1 页没给翻页的值时的样子"], ensure_ascii=False))
+    if report.get("标题对得上的笔记"):
+        lines += ["", "## 标题对得上的笔记（不花钱的自查）", "",
+                  "每个词拿它自己最近一次综合排序第 1 页留下的那几篇（广告不算）的标题来对：去掉标点、符号、"
+                  "表情、空格，不分大小写和全角半角，一模一样、或者一个包含另一个（短的那个至少 "
+                  f"{TITLE_MATCH_MIN_CHARS} 个字）就算对得上。词要是照着表里哪篇帖子的标题抄的，看这里就知道 "
+                  "TikHub 给的结果里有没有它。"]
+        kept = report.get("第 1 页留了几篇") or {}
+        for k, verdict in report["标题对得上的笔记"].items():
+            if isinstance(verdict, dict):
+                where = ("它就是表里的帖子" if verdict.get("在表里")
+                         else "它不在表里的帖子中（表里没有这篇，或者那一行的链接指向的是别的笔记）")
+                lines.append(f"- {k}：第 1 页第 {verdict.get('名次')} 位有一篇标题和这个词对得上的笔记，{where}")
+            elif verdict == "没有":
+                lines.append(f"- {k}：第 1 页前 {kept.get(k, 0)} 位里没有标题和这个词对得上的笔记"
+                             "（TikHub 给的结果里没有它）")
+            else:
+                lines.append(f"- {k}：第 1 页没拿到标题，对不了")
     if report["名次稳不稳"]:
         lines += ["", "## 名次稳不稳（和第一轮比；一篇帖子在一个词下面算一次）", ""]
         for name, tally in report["名次稳不稳"].items():

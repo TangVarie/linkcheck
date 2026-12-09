@@ -807,6 +807,30 @@ class TestPanelLists(unittest.TestCase):
                          (1, "某某品牌的标题"))
         self.assertNotIn("digest", top[0])
 
+    def test_a_word_deleted_from_the_table_leaves_the_top_lists_and_the_report(self):
+        """2026-12-09：负责人从表里删了词。账本里它那一轮的页、它的「排在前面的笔记」还在，
+        面板那一栏和报告只列表里现在有的词，删掉的在报告里说一句。"""
+        made = make_trial(self.table, [("甲表", two_word_table())], Sender(default=by_page))
+        made.start("first", 6)
+        only_b = TrialTable([trial_record(100, WORD_B), trial_record(999, ""),
+                             trial_record(300, WORD_B, age_days=5)])
+        later = make_trial(self.table, [("甲表", only_b)], Sender())     # 发了就炸
+        status = later.status()
+        self.assertEqual([(e["k"], e["word"]) for e in status["top"]], [("K02", WORD_B)])
+        self.assertEqual(status["keywords"]["gone"], 1)
+        job = later.report_only()
+        self.assertEqual((job["error"], job["refused"]), ("", ""))
+        text = later.status()["result"]["text"]
+        self.assertIn("这一轮还记着 1 个表里已经删掉的词（K01）：查过的页还在账本里、请求和钱照常算在"
+                      "总数里，不进这份报告。", text)
+        self.assertIn("页：1 个词，每个词翻 3 页，一共计划 3 页；拿到 3，还差 0，失败过 0 次。", text)
+        self.assertIn("花费：发了 6 次请求", text)
+        self.assertNotIn("- K01：", text)
+        self.assertIn("- K02：第 1 页前 20 位里没有标题和这个词对得上的笔记（TikHub 给的结果里没有它）",
+                      text)
+        for secret in (WORD_A, WORD_B, "某某品牌的标题", nid(100)):
+            self.assertNotIn(secret, text)
+
     def test_an_oversized_found_list_is_cut_before_the_report_is(self):
         store = trial_store(self.table)
         found = [{"note_id": nid(i), "record_url": "https://feishu.cn/" + "x" * 900}

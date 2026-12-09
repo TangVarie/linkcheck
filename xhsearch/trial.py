@@ -1107,10 +1107,12 @@ class Trial:
         「复制报告」不会带上它。"""
         info = survey.info
         tz = self.settings.display.tz()
+        # 只报表里现在有的词（交给 `select` 的那些）：删掉的词还记在这一轮里，报告只说一句有几个。
         report = visibility.build_report(
             state, info.posts, tz=tz,
             comment_floor=self.settings.thresholds.tier_evaluating,
-            intake_info=info, now=self._clock())
+            intake_info=info, now=self._clock(),
+            current_words={visibility.keyword_hash(w) for w in info.keywords})
         try:
             self.store.save_result({"at": int(self._clock()), "kind": job.kind,
                                     "round": job.round, "run": job.run,
@@ -1136,12 +1138,15 @@ class Trial:
         return out
 
     def _top_lists(self, state: visibility.State, survey: _Survey) -> list[dict]:
-        """每个词排在前面的笔记，词的原文跟着（只给登录了的页面）。"""
+        """每个词排在前面的笔记，词的原文跟着（只给登录了的页面）。只列表里现在有的词：
+        已经从表里删掉的词，账本里还留着它的那一份，这里不列（2026-12-09）。"""
         words = {digest: word for word, digest in survey.ordered}
         out = []
         for entry in visibility.top_lists(state):
             digest = entry.pop("digest")
-            entry["word"] = words.get(digest, "")
+            if digest not in words:
+                continue
+            entry["word"] = words[digest]
             out.append(entry)
         return out
 

@@ -2067,9 +2067,12 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         elif result.todo:
             print(f"  还差 {result.todo} 页没拿到。再跑同一条命令只补这几页")
 
+    # 只报表里现在有的词（交给 `select` 的那些）：删掉的词还记在这一轮里，报告只说一句有几个。
+    # 用 --table 只点了一部分表时不这么做：别的表的词不在这一次读到的词里，可它们没被删掉。
     report = visibility.build_report(
         state, info.posts, tz=settings.display.tz(),
-        comment_floor=settings.thresholds.tier_evaluating, intake_info=info)
+        comment_floor=settings.thresholds.tier_evaluating, intake_info=info,
+        current_words=None if selected else {digest for _word, digest in ordered})
     print()
     print(visibility.render_report(report))
     if store is not None and result is None:
