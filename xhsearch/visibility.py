@@ -715,12 +715,22 @@ class RunResult:
 NOT_CHARGED = ("不会被扣费", "不会扣费", "不扣费", "not be charged", "will not be charged")
 
 
-def not_charged(result: Any) -> bool:
-    """这一页是不是 HTTP 400、而且 TikHub 在回答里写明这一次不扣费。只看对方的原话，不往日志里打。"""
-    if not isinstance(result, protocol.Err) or result.http_status != 400:
+def not_charged(response: Any) -> bool:
+    """这一次是不是 HTTP 400、而且 TikHub 在错误信封的那句话（`message_zh` / `message`）里写明这一次
+    不扣费。只认这两格：回答别处可能原样带着发过去的词（词是表里人填的，里面有「不扣费」也不能当成
+    免费），不是 JSON 的回答也不认——认错了就是少记钱。只看对方的原话，不往日志里打。"""
+    if getattr(response, "status", None) != 400:
         return False
-    text = str(result.message or "").lower()
-    return any(phrase in text for phrase in NOT_CHARGED)
+    try:
+        payload = json.loads(getattr(response, "body", "") or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    envelope = payload.get("detail") if isinstance(payload.get("detail"), dict) else payload
+    said = " ".join(v for v in (envelope.get("message_zh"), envelope.get("message"))
+                    if isinstance(v, str)).lower()
+    return any(phrase in said for phrase in NOT_CHARGED)
 
 
 def select(round_: Round, available: list[str],
@@ -818,6 +828,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                guard: Optional[Callable[[], str]], budget: Optional[int] = None) -> None:
     """`run_round` 的正文：一个词一个词、一页一页地拿。停下来的原因写在 `out.stopped`。"""
     last_sent = [0.0]
+    free = [False]                # 最近那一次：TikHub 写明不扣费（`not_charged`），钱没记
 
     def fetch(word: str, digest: str, page: int, session: dict) -> Optional[protocol.Result]:
         """拿一页。None = 整轮该停了（原因在 out.stopped）。"""
@@ -854,16 +865,18 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
             result = provider.parse("xhs", providers.SEARCH, response.status,
                                     response.content_type, response.body,
                                     response.request_id, api_key)
+            free[0] = not unreached and not_charged(response)
             if unreached:
                 # 建连失败：对方根本没收到，这一次不算。
                 state.refund(price)
                 state.save()
-            elif not_charged(result):
+            elif free[0]:
                 # 到了对方那边、回 400，对方写明这一次不扣费：钱不记，次数照算（按次数的上限照样管着重试）。
+                # 不单独存：这一页回到下面，记失败时就存（下一次发之前一定存过）。日检的账本存在飞书里，
+                # 多存一次是几趟飞书，5 分钟就更早用完。这中间断了，账上多记这一次的钱，往多了记。
                 out.requests += 1
                 out.free += 1
                 state.waive(price)
-                state.save()
             else:
                 out.requests += 1
                 out.yuan += price
@@ -923,7 +936,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                     log(f"  K{number:02d} 第 {page} 页没拿到（{result.kind.value}"
                         f"{f'，HTTP {result.http_status}' if result.http_status else ''}），"
                         "这个词后面的页先不翻；再跑一次会补"
-                        + ("（TikHub 写明这次不扣费，没记钱）" if not_charged(result) else ""))
+                        + ("（TikHub 写明这次不扣费，没记钱）" if free[0] else ""))
                     break
                 if unreadable(result.data):
                     # 有条目、没有一条认得出笔记 ID：不留这一页（留了就成了「到底了」，

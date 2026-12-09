@@ -152,7 +152,8 @@ def _month_line(result: dict, view: dict, offset_hours: float) -> str:
             f"<span class=num>{_int(month.get('calls'))}</span> 次请求，按多了记 "
             f"<span class=num>¥{_float(month.get('yuan')):.2f}</span>"
             + (f" / 上限 <span class=num>¥{float(cap):.2f}</span>" if isinstance(cap, (int, float)) else "")
-            + (f"（约 <span class=num>¥{price:.2f}</span> 一次，失败的也算）" if price else "") + "。")
+            + (f"（约 <span class=num>¥{price:.2f}</span> 一次，失败的也算，TikHub 写明不扣费的不算）"
+               if price else "") + "。")
     panel_cap = view.get("cap")
     if isinstance(panel_cap, (int, float)) and isinstance(cap, (int, float)) and abs(panel_cap - cap) > 1e-9:
         line += (f"面板这边看到的上限是 <span class=num>¥{panel_cap:.2f}</span>："

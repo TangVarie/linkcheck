@@ -809,15 +809,58 @@ class TestRunRound(unittest.TestCase):
         self.assertEqual((self.state.calls, self.state.yuan), (visibility.MAX_CALLS, 0.0))
         self.assertIn("次数上限", result.stopped)
 
-    def test_only_a_400_that_says_so_is_not_charged(self):
-        def err(status, message):
-            return protocol.Err(protocol.Failure.UNKNOWN, str(status), message, http_status=status)
-        for message in ("本次请求不会被扣费。", "失败不扣费", "Request failed. This request will NOT be charged.",
-                        "you will not be charged"):
-            self.assertTrue(visibility.not_charged(err(400, message)), message)
-        for result in (err(400, "请求失败，请重试"), err(500, "本次请求不会被扣费"),
-                       err(429, "will not be charged"), protocol.Ok({})):
-            self.assertFalse(visibility.not_charged(result), result)
+    def test_only_a_400_that_says_so_in_its_message_is_not_charged(self):
+        def reply(status, said):
+            text = said if isinstance(said, str) else json.dumps(said, ensure_ascii=False)
+            return transport.Response(status, "application/json", text)
+        for said in ({"detail": {"code": 400, "message_zh": "本次请求不会被扣费。"}},
+                     {"detail": {"code": 400, "message_zh": "失败不扣费"}},
+                     {"detail": {"code": 400, "message": "Request failed. This request will NOT be charged."}},
+                     {"code": 400, "message": "you will not be charged"}):
+            self.assertTrue(visibility.not_charged(reply(400, said)), said)
+        for status, said in (
+                (400, {"detail": {"code": 400, "message_zh": "请求失败，请重试"}}),
+                (500, {"detail": {"code": 500, "message_zh": "本次请求不会被扣费"}}),
+                (429, {"detail": {"code": 429, "message": "will not be charged"}}),
+                # 没有那一句话、别处原样带着发过去的词：词是表里人填的，里面有「不扣费」也不算。
+                (400, {"detail": {"code": 400, "params": {"keyword": "不扣费 占位词"}}}),
+                (400, {"detail": {"code": 400, "message_zh": "请求失败，请重试",
+                                  "params": {"keyword": "you will not be charged"}}}),
+                (400, {"detail": {"code": 400, "message_zh": ["不扣费"]}}),
+                # 不是 JSON（也不是 TikHub 那种信封）的回答不认。
+                (400, "Bad Request: you will not be charged"),
+                (400, '["本次请求不会被扣费"]')):
+            self.assertFalse(visibility.not_charged(reply(status, said)), said)
+        self.assertFalse(visibility.not_charged(transport.Response(0, "", "不扣费", not_sent=True)))
+
+    def test_a_400_that_only_echoes_a_keyword_with_the_wording_stays_charged(self):
+        price = providers.get_provider("tikhub").yuan_per_call("xhs", providers.SEARCH)
+        echo = transport.Response(400, "application/json", json.dumps(
+            {"detail": {"code": 400, "params": {"keyword": "不扣费的占位词"}}}, ensure_ascii=False))
+        result, logs = run("first", self.words[:1], self.state, Sender(default=lambda _r: echo))
+        self.assertEqual((result.requests, result.free, result.failed_400), (1, 0, 1))
+        self.assertAlmostEqual(result.yuan, price)
+        self.assertAlmostEqual(self.state.yuan, price)
+        self.assertNotIn("没记钱", " ".join(logs))
+
+    def test_a_free_400_costs_no_more_ledger_saves_than_a_charged_one(self):
+        """日检的账本存在飞书里，每存一次是几趟飞书（多存就更早撞上 5 分钟）：不扣费的那一次不单独存，
+        下面记失败时一起存，存下来的钱照样是退过的。"""
+        plain = transport.Response(400, "application/json", json.dumps(
+            {"detail": {"code": 400, "message_zh": "请求失败，请重试"}}, ensure_ascii=False))
+        counts, stored = [], []
+        for answer in (plain, self.NO_CHARGE_400):
+            where = tempfile.mkdtemp(dir=self.dir.name)
+            state = fresh_state(where)
+            state.register([w for w, _d in self.words])
+            original = visibility.State.save
+            with mock.patch.object(visibility.State, "save", autospec=True,
+                                   side_effect=original) as save:
+                run("first", self.words[:3], state, Sender(default=lambda _r, a=answer: a))
+            counts.append(save.call_count)
+            stored.append(fresh_state(where).yuan)
+        self.assertEqual(counts[0], counts[1])
+        self.assertEqual(stored[1], 0.0, "存下来的账本里，不扣费的那几次没记钱")
 
     def test_server_error_is_retried_once_through_the_ledger(self):
         boom = transport.Response(502, "text/html", "<html>bad gateway</html>")
