@@ -826,8 +826,8 @@ class TestPanelLists(unittest.TestCase):
         self.assertIn("页：1 个词，每个词翻 3 页，一共计划 3 页；拿到 3，还差 0，失败过 0 次。", text)
         self.assertIn("花费：发了 6 次请求", text)
         self.assertNotIn("- K01：", text)
-        self.assertIn("- K02：第 1 页前 20 位里没有标题和这个词对得上的笔记（TikHub 给的结果里没有它）",
-                      text)
+        self.assertIn("- K02：第 1 页留下的 20 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）", text)
         for secret in (WORD_A, WORD_B, "某某品牌的标题", nid(100)):
             self.assertNotIn(secret, text)
 

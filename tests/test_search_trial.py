@@ -2217,7 +2217,7 @@ class TestCurrentWords(unittest.TestCase):
                          ["K01", "K02", "K03", "K04", "K05", "K06", "K07"])
         self.assertEqual(block["页"], {"计划": 21, "拿到": 18, "还差": 3, "失败过": 1})
         self.assertEqual(plain["词"], 7)
-        for key in ("表里已经删掉的词", "标题对得上的笔记", "第 1 页留了几篇"):
+        for key in ("表里已经删掉的词", "标题对得上的笔记", "第 1 页对了几篇"):
             self.assertNotIn(key, plain)
         self.assertNotIn("表里已经删掉的词", block)
         text = visibility.render_report(plain)
@@ -2285,13 +2285,13 @@ class TestTitleMatch(unittest.TestCase):
             "K02": {"名次": 3, "在表里": False},
             "K03": "没有",
             "K04": "没拿到标题"})
-        self.assertEqual(report["第 1 页留了几篇"], {"K01": 5, "K02": 3, "K03": 2, "K04": 2})
+        self.assertEqual(report["第 1 页对了几篇"], {"K01": 5, "K02": 3, "K03": 2, "K04": 0})
         text = visibility.render_report(report)
         self.assertIn("- K01：第 1 页第 2 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n", text)
         self.assertIn("- K02：第 1 页第 3 位有一篇标题和这个词对得上的笔记，它不在表里的帖子中"
                       "（表里没有这篇，或者那一行的链接指向的是别的笔记）\n", text)
-        self.assertIn("- K03：第 1 页前 2 位里没有标题和这个词对得上的笔记（TikHub 给的结果里没有它）\n",
-                      text)
+        self.assertIn("- K03：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）\n", text)
         self.assertIn("- K04：第 1 页没拿到标题，对不了\n", text)
         self.assertNotIn("- K05：第 1 页", text)
         self.assertNotIn("- K06：第 1 页", text)
@@ -2299,6 +2299,50 @@ class TestTitleMatch(unittest.TestCase):
         for secret in (*self.texts, "填充", "Alpha", "alpha", nid(2), nid(103), nid(999), "另一张表的词"):
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, dumped)
+
+    def test_the_tables_own_post_wins_over_a_better_ranked_match(self):
+        """同标题的别人的笔记排第 1、表里的那篇排第 5：说表里的那篇（不然报告一边说「不在表里」，
+        一边「按词」里又搜到了它）。一个泛泛的 6 个字的标题被词包含、排在前面，也一样。"""
+        self.top(0, ["标题甲乙丙丁！", "填充甲", "填充乙", "填充丙", "【标题甲乙丙丁】"])
+        self.top(1, ["Alpha Beta Gamma", "填充甲", "Title Alpha Beta", "填充乙"])
+        texts = ("标题甲乙丙丁", "Title Alpha Beta")
+        posts = [visibility.Post(nid(5), texts, days_before(2)),
+                 visibility.Post(nid(103), texts, days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"], {"K01": {"名次": 5, "在表里": True},
+                                                       "K02": {"名次": 3, "在表里": True}})
+        self.assertIn("- K01：第 1 页第 5 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n",
+                      visibility.render_report(report))
+        # 表里的那篇不在对得上的里面：还是挑名次最好的那篇。
+        report = visibility.build_report(self.state, posts[1:], tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"]["K01"], {"名次": 1, "在表里": False})
+
+    def test_no_match_says_only_page_one_was_compared_and_counts_titled_notes(self):
+        """没对上只说第 1 页留下的、有标题的那几篇里没有：帖子可能在第 2 页（「按词」里搜到了），
+        不能说 TikHub 的结果里没有它；没标题的几篇没对过，不算进篇数。"""
+        self.top(0, [None, "完全不一样", None, "也不一样"])
+        posts = [visibility.Post(nid(999), (self.texts[0],), days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words={self.digests[0]})
+        self.assertEqual((report["标题对得上的笔记"], report["第 1 页对了几篇"]),
+                         ({"K01": "没有"}, {"K01": 2}))
+        text = visibility.render_report(report)
+        self.assertIn("- K01：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）\n", text)
+        self.assertNotIn("TikHub 给的结果里没有它", text)
+
+    def test_a_post_in_two_tables_gives_both_tables_words_a_verdict(self):
+        """同一篇在两张表里，第二张表没有别的帖子：它的词照样对标题（以前只从每篇留下的第一份里拿词）。"""
+        self.top(0, ["填充甲", "标题甲乙丙丁"])
+        self.top(1, ["TITLE alpha beta", "填充甲"])
+        posts = [visibility.Post(nid(2), (self.texts[0],), days_before(2)),
+                 visibility.Post(nid(2), (self.texts[1],), days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"], {"K01": {"名次": 2, "在表里": True},
+                                                       "K02": {"名次": 1, "在表里": False}})
 
 
 # ---------- 命令行 ----------
@@ -2454,7 +2498,7 @@ class TestCommand(unittest.TestCase):
                       "总数里，不进这份报告。", out)
         self.assertNotIn("- K01：", out)
         self.assertIn("- K02：这个词翻了 3 页", out)
-        self.assertIn("- K02：第 1 页前 20 位里没有标题和这个词对得上的笔记", out)
+        self.assertIn("- K02：第 1 页留下的 20 篇有标题的笔记里，没有标题和这个词对得上的", out)
         # 用 --table 只点了几张表：别的表的词这一次没读，不能当成删掉了，照以前的样子出。
         out_io = io.StringIO()
         with redirect_stdout(out_io):

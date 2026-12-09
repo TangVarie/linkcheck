@@ -1164,30 +1164,34 @@ def _title_check(state: State, numbered: list[tuple[int, str]], current: Collect
                  text_of: dict[str, str], ours: dict[str, set[str]]
                  ) -> tuple[dict[str, Any], dict[str, int]]:
     """表里现在有、留着第 1 页排在前面那几篇（`top`）的词 →
-    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}, {"K05": 留了几篇}）。没有 `top` 的词不出现。
+    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}, {"K05": 有标题、对过的几篇}）。
+    没有 `top` 的词不出现。对得上的有好几篇时，先挑表里的帖子（带着这个词的那几篇），
+    没有表里的才挑名次最好的：不然排在前面的一篇同标题的别人的笔记，会把排在后面的表里那篇遮住。
     `text_of`：词的哈希 → 原词（只在内存里）；`ours`：词的哈希 → 带着这个词的帖子的笔记 ID。
     出来的东西里只有编号、名次、真假和个数：没有词、标题、笔记 ID。"""
     verdicts: dict[str, Any] = {}
-    kept: dict[str, int] = {}
+    compared: dict[str, int] = {}
     for number, digest in numbered:
         word = text_of.get(digest)
         entry = (state.data.get("top") or {}).get(digest)
         if digest not in current or not word or not isinstance(entry, dict):
             continue
-        notes = [n for n in entry.get("notes") or [] if isinstance(n, dict) and n.get("id")]
+        titled = [n for n in entry.get("notes") or []
+                  if isinstance(n, dict) and n.get("id") and n.get("title")]
         k = f"K{number:02d}"
-        kept[k] = len(notes)
-        if not any(n.get("title") for n in notes):
+        compared[k] = len(titled)
+        if not titled:
             verdicts[k] = "没拿到标题"
             continue
-        hits = sorted((int(n.get("rank") or 0), str(n["id"])) for n in notes
-                      if n.get("title") and title_matches(word, str(n["title"])))
+        mine = ours.get(digest, set())
+        hits = sorted((str(n["id"]) not in mine, int(n.get("rank") or 0)) for n in titled
+                      if title_matches(word, str(n["title"])))
         if not hits:
             verdicts[k] = "没有"
             continue
-        rank, note_id = hits[0]
-        verdicts[k] = {"名次": rank, "在表里": note_id in ours.get(digest, set())}
-    return verdicts, kept
+        not_ours, rank = hits[0]
+        verdicts[k] = {"名次": rank, "在表里": not not_ours}
+    return verdicts, compared
 
 
 def _comment_group(comments: Optional[int], floor: int) -> str:
@@ -1214,7 +1218,7 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
     `只看了第 1 页的词`（个数）、`翻页的值在哪一层找到的`（不在原来那两层时，只有键名和下标）、
     `第 1 页没给翻页的值时的样子`（`session_probe` 的只有键名的样子）、`表里已经删掉的词`（["K01"…]）；
     「按词」每一行的 `只看了第 1 页`；整份的 `表里已经删掉的词`（个数）、`标题对得上的笔记`
-    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}）和 `第 1 页留了几篇`（{"K05": 篇数}）。
+    （{"K05": {"名次", "在表里"} / "没有" / "没拿到标题"}）和 `第 1 页对了几篇`（{"K05": 有标题、对过的篇数}）。
 
     怎么对：每一篇帖子带着它那张表的全部词（`Post.keywords`）。一轮里，它和这一轮
     定下来的、属于它那张表的**每一个**词都对一遍；
@@ -1473,15 +1477,17 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         gone_words = sum(1 for _n, d in numbered if d not in current)
         if gone_words:
             report["表里已经删掉的词"] = gone_words
+        # 从全部帖子里拿词（不是 `merged`：同一篇在两张表里时 `merged` 只留第一张表的那一份，
+        # 第二张表的词就对不了）。
         text_of: dict[str, str] = {}
-        for post in merged.values():
+        for post in posts:
             for word in post.keywords:
                 text_of.setdefault(keyword_hash(word), word)
         ours = {digest: {p.note_id for p in group} for digest, group in by_word.items()}
-        verdicts, kept = _title_check(state, numbered, current, text_of, ours)
+        verdicts, compared = _title_check(state, numbered, current, text_of, ours)
         if verdicts:
             report["标题对得上的笔记"] = verdicts
-            report["第 1 页留了几篇"] = kept
+            report["第 1 页对了几篇"] = compared
     if intake_info is not None:
         report["读表"] = {"表": intake_info.tables,
                         "写了词的表": intake_info.tables_with_keywords,
@@ -1762,17 +1768,17 @@ def render_report(report: dict[str, Any]) -> str:
         lines += ["", "## 标题对得上的笔记（不花钱的自查）", "",
                   "每个词拿它自己最近一次综合排序第 1 页留下的那几篇（广告不算）的标题来对：去掉标点、符号、"
                   "表情、空格，不分大小写和全角半角，一模一样、或者一个包含另一个（短的那个至少 "
-                  f"{TITLE_MATCH_MIN_CHARS} 个字）就算对得上。词要是照着表里哪篇帖子的标题抄的，看这里就知道 "
-                  "TikHub 给的结果里有没有它。"]
-        kept = report.get("第 1 页留了几篇") or {}
+                  f"{TITLE_MATCH_MIN_CHARS} 个字）就算对得上；对得上的有好几篇，先说表里的那篇。词要是照着表里"
+                  "哪篇帖子的标题抄的，看这里就知道它在不在 TikHub 第 1 页的结果里（更靠后的页没对标题）。"]
+        compared = report.get("第 1 页对了几篇") or {}
         for k, verdict in report["标题对得上的笔记"].items():
             if isinstance(verdict, dict):
                 where = ("它就是表里的帖子" if verdict.get("在表里")
                          else "它不在表里的帖子中（表里没有这篇，或者那一行的链接指向的是别的笔记）")
                 lines.append(f"- {k}：第 1 页第 {verdict.get('名次')} 位有一篇标题和这个词对得上的笔记，{where}")
             elif verdict == "没有":
-                lines.append(f"- {k}：第 1 页前 {kept.get(k, 0)} 位里没有标题和这个词对得上的笔记"
-                             "（TikHub 给的结果里没有它）")
+                lines.append(f"- {k}：第 1 页留下的 {compared.get(k, 0)} 篇有标题的笔记里，没有标题和这个词"
+                             "对得上的（只对了第 1 页，更靠后的没对过）")
             else:
                 lines.append(f"- {k}：第 1 页没拿到标题，对不了")
     if report["名次稳不稳"]:
