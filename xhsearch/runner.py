@@ -2105,11 +2105,18 @@ def refresh(
             outcome.failure_code = NOTE_UNREACHABLE
             return remember(outcome)
 
-        held_gone = row.refresh_status == STATUS_GONE
-        if snapshot.visibility_inconclusive and (held_gone or row.suspect_recheck_pending):
-            # 上一轮疑似受限 / 已失效、这一轮详情没查成：评论页本来就是好的（查不到的帖
-            # 评论接口照常回答），证明不了别人打得开。结论不动，等详情接口真的答上来。
-            strikes = row.consecutive_failures
+        # 之前判过已失效 / 记过一次查不到、这一轮详情没查成：评论页本来就是好的（查不到的帖
+        # 评论接口照常回答），证明不了别人打得开。结论不动，等详情接口真的答上来。
+        # 不只看上一轮的巡查状态：中间夹一轮刷新失败，状态是「刷新失败」，失效标签和
+        # 计数却都还在（刷新失败不动它们），照样算。
+        strikes = row.consecutive_failures
+        held_gone = row.refresh_status == STATUS_GONE or (
+            row.refresh_status == STATUS_FAILED
+            and (settings.tags.has_dead(row.current_tags)
+                 or (strikes or 0) >= settings.safety.strikes_before_gone))
+        held_strike = (row.refresh_status in (STATUS_SUSPECT, STATUS_FAILED)
+                       and (strikes or 0) >= 1)
+        if snapshot.visibility_inconclusive and (held_gone or held_strike):
             if held_gone:
                 # 失效标签也留着：不加回去的话 tags.merge 会把它当机器结论撤掉。
                 dead = settings.tags.link_dead
@@ -2130,9 +2137,13 @@ def refresh(
                 status = STATUS_SUSPECT
             else:
                 hold = settings.safety.breaker_recheck_hours
-                verdict.notes.insert(0, (
-                    f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成，"
-                    f"{hold:g} 小时后再查"))
+                if row.refresh_status == STATUS_SUSPECT:
+                    note = (f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成，"
+                            f"{hold:g} 小时后再查")
+                else:
+                    note = (f"⚠ 之前查不到过这篇（连续 {strikes} 次），这一轮详情接口没查成"
+                            f" → {STATUS_SUSPECT}，{hold:g} 小时后再查")
+                verdict.notes.insert(0, note)
                 status = STATUS_SUSPECT
             outcome = finish(row, verdict, snapshot, status=status,
                              credits=credits, cost_yuan=cost_yuan, comments_read=True)

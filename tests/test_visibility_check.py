@@ -225,6 +225,43 @@ class TestSecondStrike(VisibilityTest):
             self.reason(outcome))
         self.assertFalse(report.breaker_tripped)
 
+    def test_a_failed_round_in_between_does_not_reset_a_convicted_post(self):
+        """已失效 → 中间一轮评论页取失败（巡查状态刷新失败，「待确认」和计数都还在）→
+        这一轮评论页好了、detail 400：仍然已失效，不能因为上一轮状态是刷新失败就放行。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 2)
+        self.assertNotIn(f.alive_confirmed, outcome.fields)
+
+    def test_a_failed_round_in_between_does_not_clear_a_first_strike(self):
+        """疑似受限 → 中间一轮刷新失败（计数 1 还在）→ 评论页好了、detail 400：回到疑似受限，
+        1 小时后再查，不写正常。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=1)
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 1)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 之前查不到过这篇（连续 1 次），这一轮详情接口没查成 → 疑似受限，1 小时后再查"),
+            self.reason(outcome))
+
+    def test_a_failed_round_then_a_visible_post_goes_back_to_normal(self):
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_FAILED,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertNotIn("待确认", self.tags(outcome))
+
     def test_the_comment_scan_is_still_journaled(self):
         """评论页读到了、detail 查不到：巡查状态不是正常，可这一轮扫过的评论照样记进留痕，
         日报的扫描覆盖和负面命中不漏这一行。第一次、第二次、没查成接着等，三条路都记。"""
