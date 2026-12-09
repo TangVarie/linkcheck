@@ -966,11 +966,23 @@ class TestPaidRun(unittest.TestCase):
         self.assertEqual(len(sender.requests), 1)
         self.assertIn("金额上限到了", job["run"]["stopped"])
 
-    def test_a_first_page_without_a_session_is_not_kept(self):
+    def test_a_first_page_without_a_session_is_kept_and_its_word_stops_there(self):
         sender = Sender([ok(page_of(100), session=False)], default=by_page)
         job = make_trial(self.table, self.tables, sender).start("first", 6)
-        self.assertEqual((job["run"]["failed"], job["run"]["todo"]), (1, 3))
-        self.assertIn("没查全（说不准）1 篇", json.loads(self.table.value(trial.KEY_RESULT))["text"])
+        self.assertEqual(len(sender.requests), 4)
+        self.assertEqual((job["run"]["failed"], job["run"]["todo"], job["run"]["no_session"]),
+                         (0, 0, 1))
+        self.assertIn("；1 个词的第 1 页没给翻页用的会话值，只看了第 1 页", "\n".join(job["lines"]))
+        text = json.loads(self.table.value(trial.KEY_RESULT))["text"]
+        self.assertIn("没查全（说不准）1 篇", text)
+        self.assertIn("差 2 页（其中 2 页翻不了：第 1 页没给翻页用的值）", text)
+        stored = trial_store(self.table).load_state()
+        self.assertEqual(stored.data["failures"], [])
+        self.assertEqual(stored.data["session_probe"]["round"], "first")
+        # 再点一次：那个词一个请求都不发（确认的数是 0）。
+        again = make_trial(self.table, self.tables, Sender()).start("first", 0)
+        self.assertEqual((again["refused"], again["run"]["requests"], again["run"]["reused"]),
+                         ("", 0, 4))
 
     def test_an_unreadable_first_page_stops_the_round_after_one_call(self):
         weird = transport.Response(200, "application/json", json.dumps(

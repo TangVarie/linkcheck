@@ -1104,6 +1104,69 @@ class TestTikHub400(unittest.TestCase):
         self.assertEqual(day.state().data["passes"], 0)
 
 
+class TestFirstPageWithoutSession(unittest.TestCase):
+    """2026-12-09：第 1 页有笔记、却没给翻页用的两个值（试跑里两个新词各三次都这样）。日检和试跑
+    用同一个 run_round：这一页留下，算今天拿到了；后面的页翻不了，第二遍不再为它发请求；它第 1 页上
+    没有的帖子是「没查全」。"""
+
+    def test_the_page_is_kept_counts_as_fetched_and_is_never_paid_for_again_today(self):
+        day = Day()
+        texts = many_words(3).split("，")
+        tables = one_table((105, 5), (999, 5), words=many_words(3))
+        # K01 第 1 页有笔记、没给那两个值；K02、K03 的第 1 页都回 400。
+        day.sender = Sender([ok(page_of(100), session=False)], default=outage_400)
+        first = day.run(tables)
+        self.assertEqual((first.status, first.requests), ("ran", 3))
+        state = day.state()
+        self.assertEqual((state.data["passes"], state.data["done"]), (1, ""),
+                         "拿到了一页：不算搜索不通，照旧算一遍")
+        self.assertEqual(day.mark()["hold"], 0)
+        self.assertNotIn("TikHub 搜索这会儿不通", first.line)
+        self.assertTrue(first.line.endswith("；还没查完，下一轮巡查接着查"), first.line)
+        self.assertIn("  K01 第 1 页没给翻页用的会话值：这一页留下了，后面的页翻不了，"
+                      "这个词这一轮只看第 1 页", day.logs)
+        digest = visibility.keyword_hash(texts[0])
+        round_ = search_daily.round_for("2026-12-08")
+        self.assertTrue(state.page(round_.name, digest, 1)["nosid"])
+        self.assertEqual(visibility.plan(round_, [digest], state), (0, 1))
+        self.assertEqual(sorted(f["kw"] for f in state.data["failures"]),
+                         sorted(visibility.keyword_hash(w) for w in texts[1:]), "K01 没有失败记录")
+        self.assertEqual((state.data["session_probe"]["kw"], state.data["session_probe"]["round"]),
+                         (digest, round_.name))
+        # 第二遍：K01 一个请求都不发，只补 K02、K03。
+        day.clock.at += 300
+        day.sender = Sender(default=by_page)
+        second = day.run(tables)
+        self.assertEqual(second.requests, 6)
+        self.assertNotIn(texts[0], [query(r)["keyword"] for r in day.sender.requests])
+        self.assertIn("  K01 第 1 页上次就没给翻页用的会话值，后面的页翻不了，不再发请求", day.logs)
+        self.assertTrue(day.mark()["done"])
+        self.assertEqual(day.state().word_calls(digest), 1)
+        table = day.result()["today"]["tables"][0]
+        # 105 在 K01 的第 1 页上（K02、K03 下面也有）；999 哪儿都没有，可 K01 只看了第 1 页：没查全。
+        self.assertEqual((table["counts"]["前20"], table["counts"]["没搜到"], table["counts"]["没查全"]),
+                         (1, 0, 1))
+        self.assertEqual([(w["k"], w["pages"], w["complete"], w.get("first_only", False))
+                          for w in table["words"]],
+                         [("K01", 1, False, True), ("K02", 3, True, False), ("K03", 3, True, False)])
+        html = search_daily_view.section(search_daily.view(
+            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
+            now=day.clock.at))
+        self.assertIn("1 页，第 1 页没给翻页用的值，后面的页翻不了", html)
+        logged = "\n".join(day.logs + day.store_logs)
+        for secret in (*texts, nid(100), nid(105), nid(999), "某某品牌的标题"):
+            self.assertNotIn(secret, logged)
+
+    def test_only_sessionless_first_pages_and_400s_are_still_not_an_outage(self):
+        """这一次只拿到一页「没给翻页的值」的第 1 页，别的全是 400：那一页是真拿到的，不算搜索不通。"""
+        day = Day()
+        tables = one_table(words=many_words(2))
+        day.sender = Sender([ok(page_of(100), session=False)], default=plain_400)
+        outcome = day.run(tables)
+        self.assertEqual(outcome.requests, 2)
+        self.assertEqual((day.mark()["hold"], day.state().data["passes"]), (0, 1))
+
+
 class TestTimeAndOverlap(unittest.TestCase):
     def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):
         day = Day()

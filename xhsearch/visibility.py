@@ -48,8 +48,11 @@
 ## 断了能接着跑，拿到的页不付第二次钱
 
 每拿到一页就存盘。再跑同一条命令，拿到过的页直接用，只补没拿到的。
-翻页要用的那两个会话值跟着第一页一起存着。第一页有笔记却没给会话值的，后面的页
-翻不了：这一页**不留**、算没拿到（退出码非零），下次重新拿。
+翻页要用的那两个会话值跟着第一页一起存着。第一页有笔记却没给会话值的（2026-12-09 起）：
+这一页**留下**（页上记 `nosid`），后面的页翻不了，这个词这一轮只看第 1 页；不算失败，
+再跑也不再为它发请求（以前不留、下次重拿，两个新词各白付了好几次第 1 页的钱）。
+它第 1 页上的帖子照常排档，不在第 1 页上的算「没查全」。同时留一份那个回答
+只有键名的样子（`session_probe`），下次好知道那两个值到底在哪（或者根本没给）。
 
 ## 没查到的帖子算「没查全」，后来才发的帖子不算
 
@@ -147,9 +150,10 @@ SKIP_UNMONITORED = "没勾巡查"
 
 # 一页里有条目、却一条笔记 ID 都认不出来：记在失败清单里的种类名。
 UNREADABLE = "unreadable_page"
-# 第 1 页有笔记、却没给翻页要回传的会话值：后面的页翻不了，这一页也不留。
+# 第 1 页有笔记、却没给翻页要回传的会话值。2026-12-09 以前这种第 1 页不留、记一条这个种类名的
+# 失败（下次重拿）；现在第 1 页留下（页上记 `nosid`），不再记失败。旧账本里的这种记录照样读得出来。
 NO_SESSION = "no_session"
-SESSION_KEYS = ("search_id", "search_session_id")
+SESSION_KEYS = providers.SEARCH_SESSION_KEYS
 
 # 排在前面的笔记：每个词留第 1 页前几篇，留哪几样（见 State 的 `top`）。
 TOP_KEEP = 20
@@ -431,7 +435,9 @@ class State:
          "keywords": {词的哈希: 编号（K01 的 1）},
          "pages": {"轮|词的哈希|页": {"at": 秒, "ids": [按顺序的笔记 ID],
                    "ads": [像广告位的那几条在 ids 里的下标], "items", "other",
-                   "types": {类型名: 条数}, "keys": [键名], "sid": {翻页会话}}},
+                   "types": {类型名: 条数}, "keys": [键名], "sid": {翻页会话},
+                   "nosid": 第 1 页没给翻页的值、后面的页翻不了（只有这种页才有这个键）,
+                   "sat": 翻页的值不在原来那两层、往深里找到的那一层（只有这种页才有）}},
          "rounds": {"轮": {"at": 最近一次跑这一轮是哪一刻（秒）,
                           "kw": [这一轮定下来要查的词的哈希]}},
          "failures": [{"round", "kw", "page", "kind", "http", "at"}],
@@ -442,6 +448,10 @@ class State:
     `top` 是 2026-11-25 加的：每个词最近一次按综合排序拿到的第 1 页里，排在前面的
     （最多 `TOP_KEEP` 篇）笔记的标题、赞评藏和打开链接要带的 xsec_token。只给登录了的
     面板页看（`top_lists`），不进报告。之前存的进度文件没有它，读的时候补一个空的。
+
+    `session_probe` 是 2026-12-09 加的（没有就是没遇到过）：最近一次「第 1 页有笔记、却没给翻页
+    的值」时那个回答只有键名的样子，只留一份、盖掉上一次：
+    {"round", "kw": 词的哈希, "at", "items": 那一页几条, "shape": 见 `providers.key_skeleton`}。
     """
 
     NAME = TRIAL_NAME
@@ -558,14 +568,16 @@ class State:
         return f"{round_name}|{digest}|{page}"
 
     def page(self, round_name: str, digest: str, page: int) -> Optional[dict]:
-        """拿到过的那一页；没有就是 None。读不懂的页（见 `unreadable`）、翻不下去的
-        第 1 页（见 `sessionless`）也当没有：现在不会再存这种页，这里是防着进度文件里
-        已经有一份——当没有，下次跑才会重新拿。"""
+        """拿到过的那一页；没有就是 None。读不懂的页（见 `unreadable`）也当没有：现在不会
+        再存这种页，这里是防着进度文件里已经有一份——当没有，下次跑才会重新拿。
+        翻不下去的第 1 页（见 `sessionless`）只认存的时候记了 `nosid` 的（`_run_round` 有意留下的）；
+        没记的（早先的、手改的）照旧当没有。"""
         value = self.data["pages"].get(self.page_key(round_name, digest, page))
         if not isinstance(value, dict) or unreadable(value):
             return None
         round_ = ROUNDS.get(round_name)
-        if page == 1 and round_ is not None and round_.pages > 1 and sessionless(value):
+        if page == 1 and round_ is not None and round_.pages > 1 and sessionless(value) \
+                and not value.get("nosid"):
             return None
         return value
 
@@ -613,7 +625,8 @@ class State:
         return float(max((s for s in stamps if isinstance(s, (int, float))), default=0))
 
     def keep_page(self, round_name: str, digest: str, page: int,
-                  data: dict[str, Any], at: float) -> dict:
+                  data: dict[str, Any], at: float, *, nosid: bool = False) -> dict:
+        """留下一页。`nosid`：第 1 页有笔记、没给翻页的值，有意留下（后面的页翻不了）。"""
         notes = [n for n in data.get("notes") or [] if isinstance(n, dict)]
         record = {
             "at": int(at),
@@ -625,6 +638,11 @@ class State:
             "keys": list(data.get("item_keys") or []),
             "sid": {k: str(data[k]) for k in SESSION_KEYS if data.get(k)},
         }
+        if nosid:
+            record["nosid"] = True
+        at_ = data.get("session_at")
+        if isinstance(at_, str) and record["sid"] and at_ not in providers.SEARCH_SESSION_USUAL:
+            record["sat"] = at_[:200]
         self.data["pages"][self.page_key(round_name, digest, page)] = record
         round_ = ROUNDS.get(round_name)
         if page == 1 and round_ is not None and round_.sort == SORT_DEFAULT:
@@ -680,6 +698,22 @@ def sessionless(page: dict[str, Any]) -> bool:
     return bool(page.get("notes")) and not any(page.get(k) for k in SESSION_KEYS)
 
 
+def first_only(round_: Round, record: Optional[dict]) -> bool:
+    """这个词的第 1 页是有意留下的「没给翻页的值」那种：后面的页翻不了，这一轮只看第 1 页。"""
+    return (round_.pages > 1 and isinstance(record, dict) and bool(record.get("nosid"))
+            and bool(record.get("ids")))
+
+
+def _scrub_shape(shape: Any, word: str) -> Any:
+    """只有键名的样子里，键名正好是搜的那个词的（对方拿词当键）也写成「<键>」。
+    键名本来就只剩字母、数字、下划线，中文的词到不了这儿；这是防着拉丁字母的词。"""
+    folded = word.strip().casefold()
+    if isinstance(shape, dict):
+        return {(providers.MASKED_KEY if folded and str(k).casefold() == folded else k):
+                _scrub_shape(v, word) for k, v in shape.items()}
+    return shape
+
+
 # ---------- 发请求 ----------
 
 
@@ -704,6 +738,7 @@ class RunResult:
     stopped: str = ""         # 非空 = 中途停了，原因
     free: int = 0             # 这次的请求里，TikHub 在 HTTP 400 的回答里写明不扣费、没记钱的
     failed_400: int = 0       # 这次没拿到的页里，回的是 HTTP 400 的
+    no_session: int = 0       # 这次第 1 页有笔记、却没给翻页的值（留下了，后面的页翻不了）的词
 
     @property
     def clean(self) -> bool:
@@ -759,7 +794,8 @@ def select(round_: Round, available: list[str],
 
 def plan(round_: Round, digests: list[str], state: State) -> tuple[int, int]:
     """这一轮（最多还要发几页, 已经拿到几页）。按「每个词都翻满」算，是上界。
-    `digests` 是要算的那几个词（调用方用 `select` 定好的，这里不再截）。"""
+    `digests` 是要算的那几个词（调用方用 `select` 定好的，这里不再截）。
+    第 1 页没给翻页的值、有意留下的词（`first_only`），后面的页翻不了，不算「还要发」。"""
     have = need = 0
     for digest in digests:
         ended = False
@@ -767,10 +803,16 @@ def plan(round_: Round, digests: list[str], state: State) -> tuple[int, int]:
             record = state.page(round_.name, digest, page)
             if record is not None:
                 have += 1
-                ended = not record.get("ids")
+                ended = not record.get("ids") or (page == 1 and first_only(round_, record))
             elif not ended:
                 need += 1
     return need, have
+
+
+def stuck(round_: Round, digests: list[str], state: State) -> int:
+    """这一轮翻不了的页：第 1 页没给翻页的值、有意留下的词，后面那几页。再跑也拿不到，不算「还差」。"""
+    return sum(round_.pages - 1 for digest in digests
+               if first_only(round_, state.page(round_.name, digest, 1)))
 
 
 def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_key: str, *,
@@ -911,10 +953,14 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
         session: dict[str, str] = {}
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
+            if page > 1 and first_only(round_, state.page(round_.name, digest, 1)):
+                # 第 1 页没给翻页的值（以前那一次留下的）：后面的页翻不了，不发、不记账。
+                log(f"  K{number:02d} 第 1 页上次就没给翻页用的会话值，后面的页翻不了，不再发请求")
+                break
             if record is None:
                 if page > 1 and not session:
                     # 第 2 页起要回传第 1 页给的会话值；没给就不翻（翻了多半是白花钱）。
-                    # 正常走不到这儿（这种第 1 页不留，见下面）；走到了也算没拿到。
+                    # 正常走不到这儿（没给会话值的第 1 页记了 `nosid`，上面就停了）；走到了也算没拿到。
                     out.failed += 1
                     log(f"  K{number:02d} 第 1 页没给翻页用的会话值，后面的页不翻；这个词没查全")
                     break
@@ -957,13 +1003,21 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                         "这一页不算数（不是到底了）；这个词记成没查全")
                     break
                 if page == 1 and round_.pages > 1 and sessionless(result.data):
-                    # 有笔记、却没给翻页用的会话值：后面的页翻不了，这个词查不全。
-                    # 这一页也不留——留了以后每次都沿用它，永远补不上后面的页。
-                    out.failed += 1
-                    state.note_failure(round_.name, digest, page, NO_SESSION, None, clock())
+                    # 有笔记、却没给翻页用的会话值（2026-12-09 两个新词各三次都这样）：后面的页翻不了。
+                    # 这一页**留下**，这个词这一轮只看第 1 页；不算失败，再跑也不再为它发请求——
+                    # 以前不留、下次重拿，同样的第 1 页一次次付钱。回答只有键名的样子留一份，
+                    # 好知道那两个值到底在哪（或者根本没给）。
+                    at = clock()
+                    state.keep_page(round_.name, digest, page, result.data, at, nosid=True)
+                    state.data["session_probe"] = {
+                        "round": round_.name, "kw": digest, "at": int(at),
+                        "items": int(result.data.get("items") or 0),
+                        "shape": _scrub_shape(result.data.get("shape"), word)}
                     state.save()
-                    log(f"  K{number:02d} 第 1 页没给翻页用的会话值，后面的页翻不了；"
-                        "这一页不留，这个词记成没查全，再跑一次会重新拿")
+                    out.fetched += 1
+                    out.no_session += 1
+                    log(f"  K{number:02d} 第 1 页没给翻页用的会话值：这一页留下了，后面的页翻不了，"
+                        "这个词这一轮只看第 1 页")
                     break
                 record = state.keep_page(round_.name, digest, page, result.data, clock())
                 state.save()
@@ -1014,6 +1068,8 @@ class Listing:
     ended: bool = False        # 翻到了一条条目都没有的页
     at: float = 0.0            # 第一页是哪一刻拿的
     sizes: list[int] = field(default_factory=list)
+    # 第 1 页没给翻页的值、有意留下的（`first_only`）：只有第 1 页，后面的页翻不了，`complete` 是 False。
+    first_only: bool = False
 
     def rank(self, note_id: str) -> Optional[int]:
         try:
@@ -1059,6 +1115,10 @@ def listing(round_: Round, digest: str, state: State) -> Listing:
             elif note_id not in seen:
                 seen.add(note_id)
                 out.organic.append(note_id)
+        if page == 1 and first_only(round_, record):
+            # 第 1 页上的照常排档；不在第 1 页上的说不准（后面的页翻不了），是「没查全」。
+            out.first_only = True
+            return out
     out.complete = True
     return out
 
@@ -1079,6 +1139,11 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
     """进度文件 + 这次读到的帖子 → 报告（一个能直接 json.dump 的字典）。**纯函数。**
 
     里面只有计数：没有词、没有笔记 ID、没有链接。词用 K01 这样的编号。
+
+    2026-12-09 加的几样（没有就不出现这个键）：
+    一轮里 `页.翻不了`（第 1 页没给翻页的值、后面的页翻不了的页数，不在 `还差` 里）、
+    `只看了第 1 页的词`（个数）、`翻页的值在哪一层找到的`（不在原来那两层时，只有键名和下标）、
+    `第 1 页没给翻页的值时的样子`（`session_probe` 的只有键名的样子）；「按词」每一行的 `只看了第 1 页`。
 
     怎么对：每一篇帖子带着它那张表的全部词（`Post.keywords`）。一轮里，它和这一轮
     定下来的、属于它那张表的**每一个**词都对一遍；
@@ -1104,6 +1169,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             by_word.setdefault(digest, []).append(merged[note_id])
     numbered = sorted(((n, d) for d, n in state.data["keywords"].items()
                        if isinstance(n, int)))
+    probe = state.data.get("session_probe")
+    probe = probe if isinstance(probe, dict) and probe.get("shape") else None
     rounds: dict[str, Any] = {}
     results: dict[str, dict[tuple[str, str], tuple[str, Optional[int]]]] = {}
 
@@ -1134,6 +1201,7 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         sizes: list[int] = []
         types: dict[str, int] = {}
         keys: set[str] = set()
+        deeper: set[str] = set()          # 翻页的值不在原来那两层、往深里找到的那几层
         ads = other = 0
         # 这一轮里每一篇帖子对出来的结果：{笔记 ID: [(词的哈希, 标签, 名次)]}。
         pairs: dict[str, list[tuple[str, str, Optional[int]]]] = {}
@@ -1150,9 +1218,13 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
                 keys.update(record.get("keys") or [])
                 for kind, count in (record.get("types") or {}).items():
                     types[kind] = types.get(kind, 0) + int(count)
+                if isinstance(record.get("sat"), str):
+                    deeper.add(record["sat"])
             row = {"词": f"K{number:02d}", "拿到几页": found.pages,
                    "看了前几位": len(found.organic), "查全了": found.complete,
                    "翻到底了": found.ended, "帖子": _blank(), "按帖龄": {}}
+            if found.first_only:
+                row["只看了第 1 页"] = True
             # 这个词在这一轮是哪一刻查的：有第 1 页就是拿到它的那一刻；一页都没拿到
             # （第 1 页失败了，或者上限先到、还没轮到它）就用这一轮跑的那一刻。
             seen_at = found.at if found.pages and found.at else round_at
@@ -1213,14 +1285,19 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         late = len(touched) - len(pairs)
         outside = len(merged) - len(touched)
         need, have = plan(round_, digests, state)
+        pages_line: dict[str, Any] = {
+            "计划": round_.pages * len(digests), "拿到": have, "还差": need,
+            "失败过": sum(1 for f in state.data["failures"]
+                       if f.get("round") == round_.name)}
+        blocked = stuck(round_, digests, state)
+        if blocked:
+            pages_line["翻不了"] = blocked     # 第 1 页没给翻页的值：再跑也拿不到，不在「还差」里
         rounds[round_.name] = {
             "说明": round_.label,
             "词是当时记下的": recorded,
             "词数": len(digests),
             "每个词翻几页": round_.pages,
-            "页": {"计划": round_.pages * len(digests), "拿到": have, "还差": need,
-                   "失败过": sum(1 for f in state.data["failures"]
-                              if f.get("round") == round_.name)},
+            "页": pages_line,
             "每页笔记数": ({"最少": min(sizes), "中位": statistics.median(sizes),
                          "最多": max(sizes)} if sizes else {}),
             "像广告位的条数": ads,
@@ -1234,6 +1311,14 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             "按评论数": dict(sorted(by_comments.items())),
             "按词": per_word,
         }
+        block = rounds[round_.name]
+        first_only_words = sum(1 for d in digests if listings[d].first_only)
+        if first_only_words:
+            block["只看了第 1 页的词"] = first_only_words
+        if deeper:
+            block["翻页的值在哪一层找到的"] = sorted(deeper)
+        if probe is not None and probe.get("round") == round_.name:
+            block["第 1 页没给翻页的值时的样子"] = probe["shape"]
 
     stability: dict[str, Any] = {}
     base = results.get("first") or {}
@@ -1499,9 +1584,15 @@ def render_report(report: dict[str, Any]) -> str:
         words, per = block.get("词数"), block.get("每个词翻几页")
         how = (f"{words} 个词，每个词翻 {per} 页，一共计划 {pages['计划']} 页"
                if words is not None and per else f"计划 {pages['计划']} 页")
+        stuck_pages = int(pages.get("翻不了") or 0)
+        gap = (f"差 {pages['还差'] + stuck_pages} 页（其中 {stuck_pages} 页翻不了：第 1 页没给翻页用的值）"
+               if stuck_pages else f"还差 {pages['还差']}")
         lines += ["", f"## {block['说明']}（{name}）", "",
-                  f"页：{how}；拿到 {pages['拿到']}，还差 {pages['还差']}，"
+                  f"页：{how}；拿到 {pages['拿到']}，{gap}，"
                   f"失败过 {pages['失败过']} 次。"]
+        if block.get("只看了第 1 页的词"):
+            lines.append(f"{block['只看了第 1 页的词']} 个词的第 1 页没给翻页用的会话值：只看了前 20 位，"
+                         "后面的页翻不了。")
         if not block.get("词是当时记下的", True):
             lines.append("这一轮是早先的进度文件，没记当时查的是哪几个词：下面的词是按留下的页和"
                          "失败记录推的，可能多列了没查过的词（列成「还没查」）。再跑一次这一轮就会记下。")
@@ -1550,13 +1641,21 @@ def render_report(report: dict[str, Any]) -> str:
                 lines += [f"- {row['词']}：还没查，一页都没拿到", *detail]
                 continue
             state_text = ("翻到底了，后面没有了" if row["翻到底了"]
-                          else ("查全了" if row["查全了"] else "没查全，有页没拿到"))
+                          else ("查全了" if row["查全了"]
+                                else ("第 1 页没给翻页用的值，后面的页翻不了" if row.get("只看了第 1 页")
+                                      else "没查全，有页没拿到")))
             lines += [f"- {row['词']}：这个词翻了 {row['拿到几页']} 页，里面一共 {row['看了前几位']} 篇"
                       f"笔记（广告不算；{state_text}）", *detail]
         if block["条目类型"] or block["条目键名"]:
             lines += ["", "（给技术看）结果条目的类型：" + ("、".join(
                 f"{k} {v}" for k, v in block["条目类型"].items()) or "（没有）"),
                       "（给技术看）结果条目里出现过的键名：" + ("、".join(block["条目键名"]) or "（没有）")]
+        if block.get("翻页的值在哪一层找到的"):
+            lines.append("（给技术看）翻页用的值是在 " + "、".join(
+                where or "最外层" for where in block["翻页的值在哪一层找到的"]) + " 那一层找到的。")
+        if block.get("第 1 页没给翻页的值时的样子") is not None:
+            lines.append("（给技术看）第 1 页没给翻页用的值时，返回长这样（只有键名）："
+                         + json.dumps(block["第 1 页没给翻页的值时的样子"], ensure_ascii=False))
     if report["名次稳不稳"]:
         lines += ["", "## 名次稳不稳（和第一轮比；一篇帖子在一个词下面算一次）", ""]
         for name, tally in report["名次稳不稳"].items():

@@ -818,21 +818,150 @@ def _search_item(item: Any) -> tuple[Optional[str], bool, str]:
     return note_id, is_ad, kind
 
 
-def _search_session(inner: dict[str, Any], core: dict[str, Any]) -> dict[str, str]:
-    """翻页要回传的那两个值。在哪一层对方没写，里外两层都找。"""
+SEARCH_SESSION_KEYS = ("search_id", "search_session_id")
+# 翻页的两个值原来就找的那两层（从整个回答的最外层数起）：里层信封、里层的 data。
+SEARCH_SESSION_USUAL = ("data", "data.data")
+# 往深里找翻页的值、画「只有键名」的样子：最多往下几层，一个列表只看前几个。
+SEARCH_PROBE_DEPTH = 5
+SEARCH_PROBE_LIST = 5
+# 「只有键名」的样子最多多少字（按 JSON 算）；超了就少画几层。
+SEARCH_SHAPE_MAX_CHARS = 3000
+# 一层最多列几个键，多出来的只记个数；整个样子最多画多少个节点（再大的回答也只花这么多工夫）。
+SEARCH_SHAPE_KEYS = 40
+SEARCH_SHAPE_NODES = 400
+# 键名像个名字（字母或下划线开头、只有字母数字下划线、不太长）才照原样写，
+# 带一长串十六进制或三位以上数字的（多半是拿 ID 当键）一律写成「<键>」。
+_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
+_ID_IN_KEY = re.compile(r"[0-9A-Fa-f]{8,}|[0-9]{3,}")
+MASKED_KEY = "<键>"
+
+
+def _session_value(value: Any) -> bool:
+    return (isinstance(value, (str, int)) and not isinstance(value, bool)
+            and value not in ("", 0))
+
+
+def _key_name(key: Any) -> str:
+    """键名 → 能写进报告的样子：像个名字的照写，别的（中文、带 ID 的、太长的）写成「<键>」。"""
+    text = str(key)
+    if _PLAIN_KEY.fullmatch(text) and not _ID_IN_KEY.search(text):
+        return text
+    return MASKED_KEY
+
+
+def _join_path(parts: list[Any]) -> str:
+    """[键名或下标] → 「data.data.items[0].note」这样的一串。最外层是空串。"""
+    out = ""
+    for part in parts:
+        if isinstance(part, int):
+            out += f"[{part}]"
+        else:
+            out += ("." if out else "") + part
+    return out
+
+
+def _find_session(root: Any) -> Optional[tuple[dict[str, Any], str]]:
+    """在整个回答里一层一层往下找第一个带 search_id / search_session_id 的对象
+    →（那个对象, 它在哪：键名和下标连成的一串）。先找浅的；最多往下 `SEARCH_PROBE_DEPTH` 层，
+    列表只看前 `SEARCH_PROBE_LIST` 个。找不到是 None。"""
+    level: list[tuple[Any, list[Any]]] = [(root, [])]
+    for depth in range(SEARCH_PROBE_DEPTH + 1):
+        below: list[tuple[Any, list[Any]]] = []
+        for node, path in level:
+            if isinstance(node, dict):
+                if any(_session_value(node.get(k)) for k in SEARCH_SESSION_KEYS):
+                    return node, _join_path(path)
+                below.extend((v, path + [_key_name(k)]) for k, v in node.items()
+                             if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                below.extend((v, path + [i]) for i, v in enumerate(node[:SEARCH_PROBE_LIST])
+                             if isinstance(v, (dict, list)))
+        level = below
+    return None
+
+
+def _skeleton(node: Any, depth: int, left: list[int]) -> Any:
+    """回答 → 只有键名的样子：值换成类型（字符串带长度），列表写成 {"list": 几个, "first": 第一个的样子}。
+    **一个值都不留**。键名按 `_key_name` 处理；同一层被写成「<键>」的几个只画第一个，键名后面记个数。
+    `left`：还能画几个节点，画完了里面的对象只写「dict(几个键)」。"""
+    left[0] -= 1
+    if isinstance(node, dict):
+        if depth <= 0 or left[0] <= 0:
+            return f"dict({len(node)})"
+        out: dict[str, Any] = {}
+        masked = skipped = 0
+        for key, value in node.items():
+            name = _key_name(key)
+            if name == MASKED_KEY:
+                masked += 1
+                if masked > 1:
+                    continue
+            elif len(out) >= SEARCH_SHAPE_KEYS:
+                skipped += 1
+                continue
+            out[name] = _skeleton(value, depth - 1, left)
+        if masked > 1:
+            out[f"{MASKED_KEY}×{masked}"] = out.pop(MASKED_KEY)
+        if skipped:
+            out["…"] = f"还有 {skipped} 个键"
+        return out
+    if isinstance(node, list):
+        if depth <= 0 or left[0] <= 0 or not node:
+            return {"list": len(node)}
+        return {"list": len(node), "first": _skeleton(node[0], depth - 1, left)}
+    if isinstance(node, bool):
+        return "bool"
+    if isinstance(node, str):
+        return f"str({len(node)})"
+    if isinstance(node, (int, float)) or node is None:
+        return type(node).__name__
+    return type(node).__name__[:20]
+
+
+def key_skeleton(root: Any) -> Any:
+    """`_skeleton`：往下第 `SEARCH_PROBE_DEPTH` 层（和找翻页的值一样深）的对象还列出键名；
+    JSON 超过 `SEARCH_SHAPE_MAX_CHARS` 字就少画一层，直到装得下（最少只剩最外层的「dict(几个键)」）。"""
+    for depth in range(SEARCH_PROBE_DEPTH + 1, -1, -1):
+        shape = _skeleton(root, depth, [SEARCH_SHAPE_NODES])
+        if len(json.dumps(shape, ensure_ascii=False)) <= SEARCH_SHAPE_MAX_CHARS:
+            return shape
+    return type(root).__name__
+
+
+def _search_session(inner: dict[str, Any], core: dict[str, Any],
+                    root: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    """翻页要回传的那两个值 → {"search_id", "search_session_id"（有哪个给哪个）, "session_at"}。
+
+    在哪一层对方没写（TikHub 的文档只说「传第一次搜索返回的 search_id 和 search_session_id」）。
+    先找原来那两层（里层的 data、里层信封），每个值各找各的；都没有，再在整个回答里往深里找
+    （`_find_session`：2026-12-09 试跑有两个新词的第 1 页三次都没在这两层给，另一个仓库 12-07
+    也是 33 个第 1 页里 32 个这样），两个值都从找到的那一个对象里拿。
+    `session_at` 是找到的那一层（`SEARCH_SESSION_USUAL` 里的就是原来那两层），只有键名和下标。
+    `root` 是整个回答（带外层信封）；不给就从里层信封算起。"""
     out: dict[str, str] = {}
-    for name in ("search_id", "search_session_id"):
-        for holder in (core, inner):
+    spot = ""
+    for name in SEARCH_SESSION_KEYS:
+        for holder, where in ((core, "data.data" if core is not inner else "data"),
+                              (inner, "data")):
             value = holder.get(name)
-            if isinstance(value, (str, int)) and not isinstance(value, bool) \
-                    and value not in ("", 0):
+            if _session_value(value):
                 out[name] = str(value)
+                spot = spot or where
                 break
+    if out:
+        out["session_at"] = spot
+        return out
+    found = _find_session(root if isinstance(root, dict) else {"data": inner})
+    if found is not None:
+        holder, where = found
+        out.update((name, str(holder[name])) for name in SEARCH_SESSION_KEYS
+                   if _session_value(holder.get(name)))
+        out["session_at"] = where
     return out
 
 
 def _tikhub_search(inner: dict[str, Any], http_status: int, request_id: str,
-                   api_key: str) -> Result:
+                   api_key: str, envelope: Optional[dict[str, Any]] = None) -> Result:
     """搜索那一页 → 归一化形状。留 ID、顺序、几个计数，和每条笔记给人看的几样
     （标题、赞评藏、图文还是视频、打开链接要带的 xsec_token；2026-11-25 加的）。
     作者、正文、图片一个字都不往外带：
@@ -842,7 +971,9 @@ def _tikhub_search(inner: dict[str, Any], http_status: int, request_id: str,
          "items": 这一页一共几条, "other_items": 认不出笔记 ID 的有几条,
          "model_types": {类型名: 条数}, "item_keys": [条目里出现过的键名],
          "note_keys": [笔记本体里出现过的键名],
-         "search_id", "search_session_id"（没给就没有这两个键）}
+         "search_id", "search_session_id"（没给就没有这两个键）,
+         "session_at": 这两个值在哪一层找到的（见 `_search_session`；没找到就没有这个键）,
+         "shape": 一个值都没找到、这一页又有笔记时，整个回答只有键名的样子（`key_skeleton`）}
 
     成功信封实测过的只有外层（另一个仓库在用同一个端点）：
     `{code: 200, data: {code: 0, success: true, data: {items: [...]}}}`。
@@ -885,15 +1016,21 @@ def _tikhub_search(inner: dict[str, Any], http_status: int, request_id: str,
         if detail:
             note["detail"] = detail
         notes.append(note)
-    return Ok({
+    root = envelope if isinstance(envelope, dict) else {"data": inner}
+    session = _search_session(inner, core, root)
+    out = {
         "notes": notes,
         "items": len(raw_items),
         "other_items": other,
         "model_types": model_types,
         "item_keys": sorted(keys)[:60],
         "note_keys": sorted(note_keys)[:80],
-        **_search_session(inner, core),
-    }, request_id=request_id)
+        **session,
+    }
+    if notes and not session:
+        # 有笔记、哪儿都没找到翻页的值：留一份只有键名的样子，下次好知道它们在哪（或者根本没给）。
+        out["shape"] = key_skeleton(root)
+    return Ok(out, request_id=request_id)
 
 
 def _tikhub_refused(inner: dict[str, Any]) -> bool:
@@ -919,7 +1056,7 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
                    http_status=http_status, request_id=request_id)
 
     if platform == "xhs" and purpose == SEARCH:
-        return _tikhub_search(inner, http_status, request_id, api_key)
+        return _tikhub_search(inner, http_status, request_id, api_key, payload)
 
     if platform == "xhs" and purpose in ("comments", "detail") and _tikhub_refused(inner):
         # HTTP 200、里层说没成功：这一次没查成，不是笔记没了。不管带没带一个空的
