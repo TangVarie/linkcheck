@@ -10,7 +10,8 @@
 
 调用次数（已从接口实测核实）：
     小红书 = 1 次评论调用（评论数 + 置顶 + 前 N 条一次拿全）
-             + DETAIL_WITHIN_DAYS 天内的新笔记额外 1 次 detail（**默认 0 = 不调**）
+             + DETAIL_WITHIN_DAYS 天内的新笔记额外 1 次 detail（**默认 0 = 不调**）；
+               开了 VISIBILITY_CHECK 则每次都额外 1 次 detail，不看帖龄
     抖音   = 1 次评论调用 + 恒定 1 次 detail
              （SocialDataX 的 comment_count 是 integer|null，必须兜底；
                detail 还是抖音删帖的确定信号和审核中标记的唯一来源）
@@ -94,13 +95,13 @@ def tier_population(settings: Settings, per_day: float) -> list[tuple[str, float
 def _calls_by_platform(per_day: float, xhs_share: float, settings: Settings):
     """按区间交集算调用次数，返回（小红书调用/天, 抖音调用/天, 评论调用, detail 调用）。
 
-    小红书的 detail 只在 `detail_within_days` 之内补，而这个窗口可以落在
+    小红书的 detail 只在 `xhs_detail_window_days()` 之内补（开了可见性检查 = 全部帖龄），而这个窗口可以落在
     某一档的**中间**（比如 detail 7 天、档位是 3–7/8–30）。按「整档有或没有」
     近似会整档算错；这里取区间交集，误差为零。
     """
     xhs_calls = dy_calls = 0.0
     comment_calls = detail_calls = 0.0
-    detail_window = float(settings.detail_within_days)
+    detail_window = settings.xhs_detail_window_days()
     for start, end, interval_hours in tier_segments(settings):
         refreshes = 24 / interval_hours
         population = per_day * (end - start)
@@ -131,7 +132,7 @@ def estimate(per_day: float, xhs_share: float, settings: Settings) -> dict:
     rows = []
     for (start, end, interval_hours), (label, population, _, refreshes) in zip(
             tier_segments(settings), tiers):
-        detail_days = _overlap(start, end, 0.0, float(settings.detail_within_days))
+        detail_days = _overlap(start, end, 0.0, settings.xhs_detail_window_days())
         tier_calls = (
             population * refreshes                                        # 评论
             + per_day * detail_days * xhs_share * refreshes               # 小红书 detail
@@ -237,7 +238,7 @@ def main() -> int:
 
     print("\n对照组（两家分开报，按当前的 detail 配置）：")
     in_window = _overlap(0.0, float(settings.refresh.archive_after_days) + 1.0,
-                         0.0, float(settings.detail_within_days))
+                         0.0, settings.xhs_detail_window_days())
     flat = flat_daily(result["posts"], xhs_share,
                       xhs_detail_posts=per_day * in_window * xhs_share)
     print(f"【全表日刷】 {flat['calls_per_day']:.0f} 次/天 = "
@@ -252,10 +253,10 @@ def main() -> int:
           f" = TikHub ¥{tik:,.0f}/月，SocialDataX ¥{sdx:,.0f}/月"
           f"  ⚠ 没被点到的行永远不更新，最坏陈旧度无穷大")
 
-    if settings.detail_within_days > 0:
+    if settings.xhs_detail_window_days() > 0:
         other = estimate(per_day, xhs_share, _with_xhs_detail(settings, 0))
         label = "【分层 + 关掉小红书 detail】"
-        cost = "（代价：「仅作者可见」这种风控看不见，死讯晚一轮定罪）"
+        cost = "（代价：被藏起来、别人打不开的帖看不见，死讯晚一轮定罪）"
     else:
         other = estimate(per_day, xhs_share, _with_xhs_detail(settings, 7))
         label = "【分层 + 开小红书 detail 7 天】"
@@ -270,6 +271,7 @@ def _with_xhs_detail(settings: Settings, days: int) -> Settings:
     other = Settings()
     other.refresh = settings.refresh
     other.detail_within_days = days
+    other.visibility_check = False
     return other
 
 

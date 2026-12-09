@@ -171,9 +171,12 @@ class Snapshot:
     # 这种时候 comment_count 记的是**别人看得到的** 0——小红书界面上也不显示
     # 评论数——接口报的原数留在这里，只给诊断信息和存活判断用。
     hidden_comment_count: int = 0
-    # 「有数没条」那一轮补查 detail（runner._check_hidden_note）没打「风控中」时的
-    # 那一句：对外可见、没查成，或到了软截止没查。打了风控中的，话在 censor_reason 里。
+    # 可见性检查（runner._check_visibility）没打「风控中」时要说的那一句：「有数没条」
+    # 但对外可见、没查成，或到了软截止没查。打了风控中的，话在 censor_reason 里。
     hidden_note_check: str = ""
+    # 这一轮小红书 detail 查得到笔记本体（对外打得开）。行上挂着「风控中」时
+    # decide 据此说一句，运营确认后可以摘（风控中机器只加不摘）。
+    note_visible: bool = False
     # 小红书「最新」排序那一页（Settings.latest_comments_over）。只拿来查负面：
     # 置顶、评论状态、评论区快照说的都是默认排序那一屏，不看它。
     # None = 这一轮没取（没开、评论数没超门槛，或者没取到——没取到时
@@ -1408,8 +1411,14 @@ def decide(
             f"接口报评论数 {snapshot.hidden_comment_count}，但评论区一条都看不到"
             "（被删除、被折叠、审核中，或只有发评论的人自己看得到；小红书界面上也不显示）"
             "→ 实时评论数按 0 记，评论状态、负面状态按「没有可见评论」判")
-        if snapshot.hidden_note_check:
-            verdict.notes.append(snapshot.hidden_note_check)
+    # 可见性检查没下结论时的那一句（没查成、软截止、「有数没条」但对外可见）。
+    if snapshot.hidden_note_check:
+        verdict.notes.append(snapshot.hidden_note_check)
+    elif (snapshot.note_visible and not snapshot.censored
+          and t.risk in (current_tags or [])):
+        verdict.notes.append(
+            "详情接口查得到这篇笔记，对外打得开——行上的「风控中」如果是因为别人打不开"
+            "才标的，确认后可以摘掉")
 
     # —— 关键词命中：任一关键词出现在第一页任一条评论里即算命中 ——
     # 只在真的看到了评论页（有评论、或至少知道评论数）时才下结论：

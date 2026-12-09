@@ -200,7 +200,7 @@ class Tags:
     下一轮机器自己摘掉（可撤回，不在 sticky 里）。
 
     **机器只加不减（2026-09-15，owner 拍板）**：风控中 / 疑似限流 一旦在行上，
-    机器永远不摘——运营人工判定的风控（比如「仅作者可见」这种机器抓不到的），
+    机器永远不摘——运营人工判定的风控（比如搜索里搜不到这种机器看不出来的），
     不能被下一轮的「无水花」覆盖掉。摘标签是人的事。
     唯一的例外（2026-10-26 运营定）：机器自己因为评论数腰斩打的「疑似限流」，
     评论数回到限流前的水平之后机器自己摘（见 analyze.decide 和「限流前评论数」）。
@@ -889,7 +889,8 @@ class Settings:
     #    没删，评论都在），只有 detail 回一个 `model_type: "error"` /
     #    `Note is not available` 的占位——providers 把它译成审核标记，
     #    analyze.decide 据此打「风控中」。关掉 detail 这种风控基本看不见（例外：
-    #    评论接口「有数没条」的行会补查一次，见下面 hidden_comments_detail）。
+    #    评论接口「有数没条」的行会补查一次，见下面 hidden_comments_detail；
+    #    要全部看见开下面的 visibility_check，它不看帖龄）。
     #    （in_censor 本身的语义仍没验过，只见过 false。）
     # 2. 「确定性」的死讯。detail 返回空 data 是 definitive=True，一轮定罪；
     #    只有评论接口时退回 definitive=False 的空壳启发式，走两击定罪，
@@ -900,7 +901,7 @@ class Settings:
     detail_within_days: int = 0
 
     # 小红书评论接口说「有 N 条评论」、却一条都不给（analyze.comments_hidden）时，
-    # 当场多发一次 detail，看这篇对外还看不看得到（runner._check_hidden_note）。
+    # 当场多发一次 detail，看这篇对外还看不看得到（runner._check_visibility）。
     # **默认开。** 环境变量 HIDDEN_COMMENTS_DETAIL=0 关。
     #
     # 为什么（2026-12-09）：百健士一条帖子电脑、手机都打不开，TikHub 评论接口却回
@@ -915,6 +916,36 @@ class Settings:
     # 行上已经挂着「风控中」的照样查（同篇几行共用一次取数，按标签挑会漏；恢复可见时
     # 诊断会说一句）；计划里本来就有 detail 的（表开了 detail_within_days）用那一次，不多发。
     hidden_comments_detail: bool = True
+
+    # 可见性检查：小红书**每次**巡查都多调一次 detail，看这篇对外还打不打得开。
+    # **默认关**，环境变量 VISIBILITY_CHECK=1 开（生产 2026-12-09 起开）。
+    #
+    # 为什么（2026-12-09 用两篇测试帖实测，docs/待验证清单.md §8c）：帖子被藏起来
+    # （仅自己可见、被平台限制）时，评论接口和一篇正常帖**一模一样**——作者 id、
+    # 排序策略都在，没评论的回「还没有评论哦」，有评论的照常回评论。只有 detail
+    # 说「该笔记已被用户删除或隐藏，无法查看」。上面 hidden_comments_detail 那条窄路
+    # 只抓得到「有数没条」的那一种；零评论的、评论照常显示的，运营不手点就永远发现
+    # 不了，品牌先点到更糟。
+    #
+    # 判法（runner._check_visibility）：评论页是正常形态、detail 却查不到 → 打
+    # 「风控中」（机器写诊断，请人工确认），**不判已失效**——detail 自己也分不清删了
+    # 还是藏了（它的原话就是「删除或隐藏」），刚删的帖评论接口也还是正常形态。评论页
+    # 是空壳的照旧走 _confirm_gone 判已失效。detail 查得到 → 行上挂着风控中时说一句
+    # 「对外可见」，运营确认后可以摘。
+    #
+    # 钱：小红书每次巡查从 ¥0.072 变 ¥0.144（翻倍），按 12-08 的量一个月多 ¥600 左右。
+    # 单轮金额上限（MAX_YUAN_PER_RUN）要跟着翻倍，不然批量刷新会被拆成更多轮。
+    # 和 detail_within_days 叠加时只发一次（都只是「计划里有没有 detail」）。
+    visibility_check: bool = False
+
+    def xhs_detail_window_days(self) -> float:
+        """小红书计划里排 detail 的帖龄窗口（天）：开了可见性检查就是全部帖龄。
+
+        plan_calls 和成本估算（tools/estimate_cost.py）都按它算，两边口径一致。
+        """
+        if self.visibility_check:
+            return float("inf")
+        return float(self.detail_within_days)
 
     # SocialDataX 官方 skill 明文要求最多 3 并发，不要突发请求。留一档余量。
     max_concurrency: int = 2

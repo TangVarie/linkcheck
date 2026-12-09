@@ -1,5 +1,5 @@
 """小红书评论页「报有 N 条、一条都不给」时，补查一次 detail 看笔记对外还在不在
-（runner._check_hidden_note，Settings.hidden_comments_detail）。
+（runner._check_visibility，Settings.hidden_comments_detail）。
 
 2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
 排序策略都在、列表是空的」——不是空壳，巡查写「正常」。对外不可见只有 detail 看得出。
