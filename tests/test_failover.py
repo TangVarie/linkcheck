@@ -314,8 +314,11 @@ class TestNoPointlessFailover(FailoverTest):
         self.assertNotIn("tikhub", report.used_providers)
         self.assertEqual(report.used_providers, {"socialdatax": 2})
 
-    def test_definitive_death_from_detail_convicts_in_one_round(self):
-        """detail 返回空 data 是干净的死亡信号，不必等第二次。"""
+    def test_no_note_behind_a_real_comment_page_is_flagged_not_convicted(self):
+        """评论页是正常形态（作者、排序策略都在，零评论）、detail 却返回空 data：
+        以前一轮判已失效。2026-12-09 两篇测试帖实测，被藏起来（仅自己可见）的帖子
+        和刚删的帖子评论接口都是这个样子，detail 也分不清删了还是藏了——
+        打「风控中」交给人看，不判已失效、不记失败次数。"""
         row = xhs_row()
         row.consecutive_failures = 0
         dead_detail = transport.Response(200, "application/json", json.dumps({
@@ -326,7 +329,13 @@ class TestNoPointlessFailover(FailoverTest):
             on_post=lambda i: self.fail("GONE 不该触发降级"),
             rows=[row],
         )
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_GONE)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertIn(self.settings.tags.risk, set(outcome.tag_plan.computed))
+        self.assertNotIn(self.settings.tags.link_dead, set(outcome.tag_plan.computed))
+        self.assertIn("评论接口照常回答，详情接口却查不到这篇笔记", outcome.fields[f.failure_reason])
+        self.assertEqual(outcome.fields.get(f.consecutive_failures, 0), 0)
 
     def test_live_note_is_not_killed_by_a_contradictory_detail(self):
         """评论接口刚拿回 150 条评论、detail 却说笔记不存在 —— 那是上游自相矛盾。
@@ -342,6 +351,9 @@ class TestNoPointlessFailover(FailoverTest):
         )
         self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
         self.assertEqual(report.outcomes[0].fields[self.settings.fields.comment_count], 150)
+        # 不杀，但也不装没看见：评论照常、别人却打不开的帖（2026-12-09 测试帖 ②）
+        # 就是这个样子 → 风控中，请人工确认。
+        self.assertIn(self.settings.tags.risk, set(report.outcomes[0].tag_plan.computed))
 
 
 class TestSingleChannelIsUnchanged(FailoverTest):
@@ -982,7 +994,7 @@ class TestCommentsNobodyCanSee(FailoverTest):
             "code": 200, "request_id": "th-1", "data": {"code": 0, "success": True, "data": {
                 "comments": [], "comment_count": 1, "comment_count_l1": 1,
                 "all_sort_strategies": [{"type": "default"}], "user_id": "u9"}}}), "th-1")
-        # 「有数没条」会补查一次 detail（runner._check_hidden_note）：这里笔记对外可见。
+        # 「有数没条」会补查一次 detail（runner._check_visibility）：这里笔记对外可见。
         report = self.run_with(on_get=self.by_path(comments=lambda: hidden,
                                                    detail=tikhub_ok_detail),
                                on_post=lambda i: self.fail("评论接口好好的，不该降级"),

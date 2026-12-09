@@ -493,6 +493,8 @@ def build_settings() -> Settings:
     # 小红书「评论接口报有评论、却一条都不给」时补查一次 detail（见 config.Settings）。
     settings.hidden_comments_detail = _bool_env(
         "HIDDEN_COMMENTS_DETAIL", settings.hidden_comments_detail)
+    # 小红书每次巡查都查一次对外可见性（见 config.Settings.visibility_check）。
+    settings.visibility_check = _bool_env("VISIBILITY_CHECK", settings.visibility_check)
     # 「发布时间」空着时，按链接 ID 推发布时刻的保守量（天）。默认 14，照顾定时发布；
     # 改之前先跑 tools/check_id_time.py 看你们的表里 ID 时间和发布时间最多差几天。
     settings.refresh.inferred_publish_margin_days = _numeric_env(

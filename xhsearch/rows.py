@@ -509,9 +509,9 @@ def plan_calls(row: Row, settings: Settings, now: Optional[datetime] = None) -> 
             calls.append(ToolCall("xhs", PURPOSE_REPLIES, dict(target),
                                   max_calls=settings.reply_pages_per_post))
 
-        want_detail = settings.detail_within_days > 0 and (
-            age_days is None or age_days <= settings.detail_within_days
-        )
+        # 可见性检查开着时不看帖龄，每次都排（Settings.xhs_detail_window_days）。
+        window = settings.xhs_detail_window_days()
+        want_detail = window > 0 and (age_days is None or age_days <= window)
         if want_detail:
             calls.append(ToolCall("xhs", "detail", dict(target)))
 
@@ -544,7 +544,7 @@ def gone_check_needed(row: Row, settings: Settings) -> bool:
 def gone_check_call(calls: list[ToolCall]) -> Optional[ToolCall]:
     """拿哪一次 detail 去确认小红书评论接口的死讯。
 
-    计划里本来就有 xhs detail（表开了 DETAIL_WITHIN_DAYS）就用它；没有就照评论页的
+    计划里本来就有 xhs detail（开了 VISIBILITY_CHECK 或 DETAIL_WITHIN_DAYS）就用它；没有就照评论页的
     参数（去掉排序）现做一次。不是小红书、没有评论页 → None。
     **不进 plan_calls**：活帖不发它，放进计划会让预估、成本模型和探测都按每轮多一次算。
     """
@@ -590,7 +590,7 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
 
 def hidden_check_needed(row: Row, settings: Settings) -> bool:
     """评论页「报有 N 条、一条都不给」时，这一行要不要多花一次小红书 detail
-    看它对外还在不在（runner._check_hidden_note；开关见 Settings.hidden_comments_detail）。
+    看它对外还在不在（runner._check_visibility；开关见 Settings.hidden_comments_detail）。
 
     **不看行上的标签**：已经挂着「风控中」的照样查。同一篇登记在几行时只有一行去取、
     其余行照抄（FetchShare），按「取的那一行」的标签决定查不查，会让同篇里没标的

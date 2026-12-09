@@ -342,7 +342,7 @@ class RunBudget:
         """给**已经在跑**的那一行追加额度（不占行数名额）。返回 False = 不够，别发。
 
         给「跑到一半才知道要不要」的那一次用（「有数没条」补查 detail，见
-        _check_hidden_note）：那种行很少，开跑前给每一行都按它预留，会让每轮挨着
+        _check_visibility）：那种行很少，开跑前给每一行都按它预留，会让每轮挨着
         金额上限的那几行白白提前留给下一轮。追加的额度跟这一行原来的预留一起，
         跑完照常按实花 settle。不够时不写 stopped_reason：没有哪一行因此被推迟。
         """
@@ -970,7 +970,7 @@ def _fetch_calls(
     确认（_confirm_gone）。由行的失败计数决定（rows.gone_check_needed），预算已为它预留。
 
     hidden_check：小红书评论页「报有 N 条、一条都不给」时，多发一次 detail 看这篇
-    对外还看不看得到（_check_hidden_note）。由 rows.hidden_check_needed 决定要不要给；
+    对外还看不看得到（_check_visibility）。由 rows.hidden_check_needed 决定要不要给；
     给的是「向预算追加这一次的额度」的函数，返回 False = 额度不够，别发。
     """
     out = _Fetched()
@@ -1009,9 +1009,9 @@ def _fetch_calls(
         out.error = error
         return out
 
-    # 计划里那一次小红书 detail 的原始回答（表开了 detail_within_days）。「有数没条」时
-    # 拿它做可见性判断（_check_hidden_note），不再多发一次——它说「查不到」时下面
-    # 会因为 _looks_alive 被当成上游矛盾丢掉，所以先留一份。
+    # 计划里那一次小红书 detail 的原始回答（开了 VISIBILITY_CHECK / detail_within_days）。
+    # 循环后拿它做可见性判断（_check_visibility），不再多发一次——它说「查不到」时
+    # 下面不定罪、直接跳过，所以先留一份。
     planned_detail: Optional[protocol.Result] = None
     for call in calls:
         if call.reply_pages:
@@ -1075,10 +1075,24 @@ def _fetch_calls(
                 # 走到这里说明**这个平台**所有通道都是 AUTH/QUOTA，备胎也没了。
                 # 只停这个平台：另一个平台可能配着完全健康的通道。
                 raise _Abort(str(result), call.platform, out.credits, out.yuan)
+            if (result.kind is protocol.Failure.RATE_LIMIT and call.platform == "xhs"
+                    and call.purpose == "detail" and out.snapshot is not None):
+                # 小红书 detail 只为可见性（赞藏不落表）：评论页已经到手，限流了就
+                # 这一轮不判可见性（_check_visibility 说一句「没查成」），评论照常写——
+                # 可见性检查开着时每一行都有这一次，不能因为它把整行推到下一轮。
+                continue
             if result.kind is protocol.Failure.RATE_LIMIT:
                 # 二连限流（或者这一轮已经改成只问一次）：把这一行留给下一轮，
                 # 别拖垮整批。
                 return done(result)
+            if (result.kind is protocol.Failure.GONE and call.platform == "xhs"
+                    and call.purpose == "detail" and out.snapshot is not None):
+                # 小红书评论页是正常形态（不是空壳），detail 却说查不到：对外不可见
+                # （被藏了，或刚删），不是这里能定罪的死讯。2026-12-09 两篇测试帖实测：
+                # 藏起来的帖评论接口和正常帖一模一样，detail 回「该笔记已被用户删除或
+                # 隐藏」；刚删的帖评论接口也还是正常形态。循环后 _check_visibility 打
+                # 「风控中」交给人看；真没了的帖评论接口迟早回空壳，那条路照旧判已失效。
+                continue
             if result.kind is protocol.Failure.GONE and not _looks_alive(out.snapshot):
                 # 「内容没了」是行级结论，不管它是从评论接口还是 detail 冒出来的。
                 # TikHub 通道上最干净的死亡信号恰恰在 detail 里（小红书 data 为 []、
@@ -1118,36 +1132,40 @@ def _fetch_calls(
         elif out.snapshot is not None:
             analyze.merge_detail(out.snapshot, result.data)
 
-    if (hidden_check is not None and out.snapshot is not None
-            and analyze.comments_hidden(out.snapshot)):
-        _check_hidden_note(out.snapshot, calls, attempt, deadline, hidden_check,
-                           planned=planned_detail)
+    if out.snapshot is not None:
+        _check_visibility(out.snapshot, calls, attempt, deadline, hidden_check,
+                          planned=planned_detail)
     return out
 
 
-def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
-                       attempt: Callable[[ToolCall], protocol.Result],
-                       deadline: Optional[float], afford: Callable[[], bool], *,
-                       planned: Optional[protocol.Result] = None) -> None:
-    """评论页说「有 N 条」却一条都不给：拿同一篇的小红书 detail 看它对外还在不在。
+def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
+                      attempt: Callable[[ToolCall], protocol.Result],
+                      deadline: Optional[float], afford: Optional[Callable[[], bool]], *,
+                      planned: Optional[protocol.Result] = None) -> None:
+    """拿同一篇的小红书 detail 判这篇对外还打不打得开（评论页已经正常拿到了）。
 
-    2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
-    排序策略都在、列表是空的」——不是空壳，巡查写「正常」。对外不可见评论接口看不出来，
-    detail 看得出（回「Note is not available」占位，2026-09-14 实测），而 detail 平时
-    关着（Settings.detail_within_days）。见 Settings.hidden_comments_detail。
+    评论接口看不出帖子被藏了：2026-12-09 两篇测试帖实测，「仅自己可见」的帖评论接口
+    和正常帖一模一样（作者 id、排序策略都在，没评论的回「还没有评论哦」，有评论的照常
+    回评论），只有 detail 说「该笔记已被用户删除或隐藏，无法查看」。2026-12-08 百健士
+    那一条被平台限制的帖，评论接口回「评论数 1、列表是空的」，detail 也查不到。
 
+    两条路：
+    * 计划里有 detail（开了 VISIBILITY_CHECK，或表开了 detail_within_days）：每一行都拿
+      那一次的回答（planned）判，不多发。它的 Ok 已经并进快照；它的「查不到」被
+      _fetch_calls 跳过了，只在这里用。
+    * 计划里没有：只有「有数没条」（analyze.comments_hidden）的行、且调用方给了 afford
+      （HIDDEN_COMMENTS_DETAIL 开着、TikHub 能用）时，当场补发一次。
+
+    判法：
     * detail 回占位 → merge_detail 照常译成审核标记 → analyze.decide 打「风控中」；
-    * detail 查不到笔记（data 为 []，或备胎说不存在 / 不可见）→ 同样打「风控中」，
-      不判「已失效」：评论接口这一页不是空壳，两个接口没说同一件事，交给人看；
-      真没了的帖子评论接口迟早回空壳，那条路（_confirm_gone）会一轮定罪；
-    * detail 查得到笔记本体 → 数照常并进来，诊断里说一句对外可见；
-    * detail 没查成 → 诊断里说一句，结论照旧，下一轮再查。
+    * detail 查不到笔记（data 为 []、「删除或隐藏」，或备胎说不存在 / 不可见）→ 同样打
+      「风控中」，不判「已失效」：评论页不是空壳，detail 自己也分不清删了还是藏了，
+      交给人看；真没了的帖评论接口迟早回空壳，那条路（_confirm_gone）判已失效；
+    * detail 查得到笔记本体 → 「有数没条」的说一句看不到的只是评论；别的行记下
+      note_visible，行上挂着风控中时 decide 说一句「对外可见」，运营确认后可以摘；
+    * detail 没查成 / 软截止 / 额度不够 → 诊断里说一句，结论照旧，下一轮再查。
 
-    计划里本来就有 detail 的（表开了 detail_within_days）不多发，拿那一次的回答
-    （planned）照同一套判：它的 Ok 已经并进快照了，它的「查不到」被 _fetch_calls 当成
-    上游矛盾丢掉了，只在这里用。
-
-    只改快照，不改这一行的成败：评论页已经量到了，补查失败也不该把整行拖成失败。
+    只改快照，不改这一行的成败：评论页已经量到了，可见性没查成也不该把整行拖成失败。
     """
     if snapshot.platform != "xhs":
         return
@@ -1155,6 +1173,7 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
     if check is None:
         return
     merged = check in calls
+    hidden = analyze.comments_hidden(snapshot)
     if merged:
         if planned is None:
             # 计划里的那一次没发出去（软截止前就停了）。
@@ -1162,6 +1181,8 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
             return
         answer = planned
     else:
+        if not hidden or afford is None:
+            return
         if deadline is not None and time.monotonic() >= deadline:
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
             return
@@ -1169,15 +1190,19 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
             snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
             return
         answer = attempt(check)
-    count = snapshot.hidden_comment_count
     if isinstance(answer, protocol.Err):
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
         # 笔记：不拿它打风控中，按「没查成」说一句。
         if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
             snapshot.censored = True
-            snapshot.censor_reason = (
-                f"评论接口报 {count} 条评论却一条都不给，详情接口也查不到这篇笔记"
-                f"（{answer.message}）——笔记已删除或对外不可见")
+            if hidden:
+                snapshot.censor_reason = (
+                    f"评论接口报 {snapshot.hidden_comment_count} 条评论却一条都不给，"
+                    f"详情接口也查不到这篇笔记（{answer.message}）——笔记已删除或对外不可见")
+            else:
+                snapshot.censor_reason = (
+                    f"评论接口照常回答，详情接口却查不到这篇笔记（{answer.message}）"
+                    "——笔记已删除或对外不可见，别人打不开")
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
@@ -1185,7 +1210,10 @@ def _check_hidden_note(snapshot: analyze.Snapshot, calls: list[ToolCall],
         return
     if not merged:
         analyze.merge_detail(snapshot, answer.data)
-    if not snapshot.censored:
+    if snapshot.censored:
+        return
+    snapshot.note_visible = True
+    if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
 
 
@@ -1214,7 +1242,7 @@ def _confirm_gone(comments: ToolCall, suspicion: protocol.Err, calls: list[ToolC
 
     只做小红书：抖音评论接口本来不出启发式死讯，抖音 detail 在视频没了却没带
     filter_list 时也只是非权威的 no_aweme，拿它当「还活着」的反证会出错。
-    用哪一次 detail 确认见 rows.gone_check_call：表开了 DETAIL_WITHIN_DAYS、计划里本来就有
+    用哪一次 detail 确认见 rows.gone_check_call：开了 VISIBILITY_CHECK / DETAIL_WITHIN_DAYS、计划里本来就有
     detail 的，就用那一次（钱本来就要花）；没有的，只在 extra_allowed（这一次死讯单独
     定不了罪，见 rows.gone_check_needed；预算已为它预留）时现做一次。
     """
