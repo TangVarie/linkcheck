@@ -1158,11 +1158,11 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
 
     判法：
     * detail 回占位 → merge_detail 照常译成审核标记 → analyze.decide 打「风控中」；
-    * detail 查不到笔记（data 为 []、「删除或隐藏」，或备胎说不存在 / 不可见）→ 同样打
-      「风控中」，不判「已失效」：评论页不是空壳，detail 自己也分不清删了还是藏了，
-      交给人看；真没了的帖评论接口迟早回空壳，那条路（_confirm_gone）判已失效；
-    * detail 查得到笔记本体 → 「有数没条」的说一句看不到的只是评论；别的行记下
-      note_visible，行上挂着风控中时 decide 说一句「对外可见」，运营确认后可以摘；
+    * detail 查不到笔记（data 为 []、「删除或隐藏」，或备胎说不存在 / 不可见）→ 记进
+      snapshot.unreachable，**不打「风控中」**（2026-12-09 运营定：风控中留给人工，要分得出
+      内容被封和帖子没了）。detail 自己分不清删了还是藏了，按两击定罪走（_unreachable_outcome）：
+      第 1 次巡查状态「疑似受限」、1 小时后复查，第 2 次「已失效」、流量状态打失效标签；
+    * detail 查得到笔记本体 → 「有数没条」的说一句看不到的只是评论；
     * detail 没查成 / 软截止 / 额度不够 → 诊断里说一句，结论照旧，下一轮再查。
 
     只改快照，不改这一行的成败：评论页已经量到了，可见性没查成也不该把整行拖成失败。
@@ -1178,6 +1178,7 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         if planned is None:
             # 计划里的那一次没发出去（软截止前就停了）。
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
             return
         answer = planned
     else:
@@ -1185,36 +1186,74 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
             return
         if deadline is not None and time.monotonic() >= deadline:
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
             return
         if not afford():
             snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+            snapshot.visibility_inconclusive = True
             return
         answer = attempt(check)
     if isinstance(answer, protocol.Err):
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
         # 笔记：不拿它打风控中，按「没查成」说一句。
         if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
-            snapshot.censored = True
             if hidden:
-                snapshot.censor_reason = (
+                snapshot.unreachable = (
                     f"评论接口报 {snapshot.hidden_comment_count} 条评论却一条都不给，"
-                    f"详情接口也查不到这篇笔记（{answer.message}）——笔记已删除或对外不可见")
+                    f"详情接口也查不到这篇笔记（{answer.message}）——笔记可能已删除或对外不可见")
             else:
-                snapshot.censor_reason = (
+                snapshot.unreachable = (
                     f"评论接口照常回答，详情接口却查不到这篇笔记（{answer.message}）"
-                    "——笔记已删除或对外不可见，别人打不开")
+                    "——笔记可能已删除或对外不可见，别人打不开")
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
                 f"{answer.code}），下一轮再查")
+            snapshot.visibility_inconclusive = True
         return
     if not merged:
         analyze.merge_detail(snapshot, answer.data)
     if snapshot.censored:
         return
-    snapshot.note_visible = True
     if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
+
+
+# 「评论页是真的、detail 查不到这篇」那一类巡查结论的失败签名（Outcome.failure_code）。
+# 熔断不拦它（_breaker_exempt）：两个接口各回了一个正常形态的答案，和 shell_no_note 同理。
+NOTE_UNREACHABLE = "note_unreachable"
+
+
+def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.Snapshot,
+                         settings: Settings) -> tuple[str, int]:
+    """评论页是真的、小红书 detail 却查不到这篇笔记（snapshot.unreachable）时的巡查结论。
+
+    2026-12-09 运营定，走两击定罪，和评论接口取不到时一个规矩：
+    * 第 1 次：巡查状态「疑似受限」，流量状态不加失效标签；1 小时后复查（rows.Row.is_due）；
+    * 连续第 2 次：巡查状态「已失效」，流量状态打失效标签（Tags.link_dead，「待处理」）。
+    两次都**不打「风控中」**：风控中留给人工判的内容风控，运营要分得出那是人打的还是
+    帖子没了。detail 自己分不清删了还是藏了（仅作者可见、平台限流），所以要人点开确认。
+
+    评论页这一轮是真的拿到了：评论数、热度档位、蓝词、负面照常按它写，只是巡查状态
+    和诊断换成这件事。这句话放在诊断最前面——它比「发布多少小时评论数多少」要紧。
+    返回 (巡查状态, 写回的连续失败次数)。
+    """
+    strikes = (row.consecutive_failures or 0) + 1
+    hold = settings.safety.breaker_recheck_hours
+    hold_text = f"{hold:g} 小时"
+    if strikes >= settings.safety.strikes_before_gone:
+        dead = settings.tags.link_dead
+        if dead:
+            verdict.tags.add(dead)
+        tail = f"，流量状态打「{dead}」" if dead else ""
+        verdict.notes.insert(0, (
+            f"⚠ {snapshot.unreachable}（连续第 {strikes} 次）→ {STATUS_GONE}{tail}，"
+            "请点开确认是删了还是被藏了"))
+        return STATUS_GONE, strikes
+    verdict.notes.insert(0, (
+        f"⚠ {snapshot.unreachable} → {STATUS_SUSPECT}（第 {strikes} 次，{hold_text}后复查，"
+        f"连续 {settings.safety.strikes_before_gone} 次查不到判{STATUS_GONE}）"))
+    return STATUS_SUSPECT, strikes
 
 
 CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
@@ -1523,7 +1562,7 @@ def refresh(
                 verdict.tags,
                 settings.tags.namespace(),
                 known_options=known_options,
-                exclusive=(settings.tags.heat_tiers(),),
+                exclusive=(settings.tags.heat_tiers(), settings.tags.dead_group()),
                 sticky=sticky,
             )
             # 记下重算所需的材料：写回前会拿**那一刻**的现值再 merge 一次，
@@ -1533,7 +1572,7 @@ def refresh(
                 computed=sorted(verdict.tags),
                 namespace=list(settings.tags.namespace()),
                 known_options=None if known_options is None else list(known_options),
-                exclusive=(tuple(settings.tags.heat_tiers()),),
+                exclusive=(tuple(settings.tags.heat_tiers()), settings.tags.dead_group()),
                 snapshot_tags=list(row.current_tags or []),
                 sticky=sticky,
             )
@@ -2048,6 +2087,30 @@ def refresh(
                     snapshot.points_balance if report.points_balance is None
                     else min(report.points_balance, snapshot.points_balance))
 
+        if snapshot.unreachable:
+            # 评论页是真的、detail 却查不到这篇：两击定罪，不打风控中（见 _unreachable_outcome）。
+            status, strikes = _unreachable_outcome(row, verdict, snapshot, settings)
+            outcome = finish(row, verdict, snapshot, status=status,
+                             credits=credits, cost_yuan=cost_yuan)
+            outcome.fields[f.consecutive_failures] = strikes
+            if status == STATUS_GONE:
+                outcome.fields[f.alive_confirmed] = False
+            outcome.failure_code = NOTE_UNREACHABLE
+            return remember(outcome)
+
+        if snapshot.visibility_inconclusive and row.suspect_recheck_pending:
+            # 上一轮疑似受限、这一轮详情没查成：评论页本来就是好的，证明不了别人打得开。
+            # 保留疑似受限和计数，1 小时后再查（rows.Row.is_due）。
+            hold = settings.safety.breaker_recheck_hours
+            verdict.notes.insert(0, (
+                f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成，"
+                f"{hold:g} 小时后再查"))
+            outcome = finish(row, verdict, snapshot, status=STATUS_SUSPECT,
+                             credits=credits, cost_yuan=cost_yuan)
+            outcome.fields[f.consecutive_failures] = row.consecutive_failures
+            outcome.failure_code = NOTE_UNREACHABLE   # 熔断不拦、不算嫌疑：这一轮没有新的死讯
+            return remember(outcome)
+
         outcome = finish(row, verdict, snapshot, status=STATUS_OK,
                          credits=credits, cost_yuan=cost_yuan)
         outcome.fields[f.consecutive_failures] = 0
@@ -2257,7 +2320,8 @@ def _is_second_look(outcome: Outcome, settings: Settings) -> bool:
 
 
 def _breaker_exempt(outcome: Outcome) -> bool:
-    """评论、详情两个接口都确认没了的死讯（shell_no_note）：熔断不拦，也不算嫌疑。
+    """评论、详情两个接口都确认没了的死讯（shell_no_note），以及评论页是真的、详情查不到
+    这篇的那一类（note_unreachable）：熔断不拦，也不算嫌疑。
 
     熔断防的是上游出故障、却回了一个看着像「内容没了」的答案。这种行是两个
     不同接口各回了一个正常形态的答案（评论接口的空壳、detail 的 data 为 []），
@@ -2272,6 +2336,11 @@ def _breaker_exempt(outcome: Outcome) -> bool:
     它仍算「打过上游」的样本（分母），只是不算嫌疑（分子）：同一批里剩下的
     启发式空壳照常按比例熔断。
     """
+    if outcome.failure_code == NOTE_UNREACHABLE:
+        # 评论页是真的、detail 说没有这篇（_unreachable_outcome）：同样是两个接口各回了一个
+        # 正常形态的答案。它本来就走两击定罪，熔断再拦一次只会把第一次的「疑似受限」
+        # 改写成「刷新失败：疑似上游故障」——运营成批勾老帖复查时，一批里藏起来的多是常事。
+        return outcome.status in (STATUS_GONE, STATUS_SUSPECT)
     return outcome.status == STATUS_GONE and outcome.failure_code == providers.SHELL_NO_NOTE
 
 

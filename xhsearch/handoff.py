@@ -11,7 +11,7 @@ PANEL_SHOW_DIGEST——关着（默认）只写条数和命中词，评论里的
 （summary.negative_digest_comments：第一个「冒号加空格」之前、不超过 24 个字的那一段），
 昵称本身带「: 」或者超过 24 个字的剥不干净，会跟着正文出去。
 
-「转交执行」（2026-12-07）：链接失效、风控中的行按项目整批转给执行的人去查原因、补发。
+「转交执行」（2026-12-07）：已失效、风控中的行按项目整批转给执行的人去查原因、补发。
 名单同样只用面板已经读回来的那几行拼（exec_list），诊断信息只截开头——那一格里是
 上游的错误说明和命中词，没有评论正文。名单里有失效信息和飞书行链接，只发内部。
 """
@@ -38,7 +38,7 @@ _BEIJING = timezone(timedelta(hours=8))
 # 转交执行的两类，键是留痕里 exec_handoff 的代号（日报按它拆数），值是名单上写的字。
 # 名单写「链接失效」（飞书里筛的是流量状态这个标签），面板上这一行的原因叫「已失效」。
 # 「疑似受限」不算：机器还没下结论，下一轮自己复核。
-EXEC_KINDS = {"gone": "链接失效", "risk": "风控中"}
+EXEC_KINDS = {"gone": "已失效", "risk": "风控中"}
 # 一批最多几行：整批一次存进「面板设置」一格、状态事件先进待补写（OUTBOX_MAX_CHARS），
 # 一条两百来字，太多会挤掉别的记录或丢事件。
 EXEC_MAX_ROWS = 50
@@ -104,7 +104,7 @@ def _confirmed(todo: summary.TodoRow, kinds: list[str]) -> str:
         return f"最近检查：{when}；「风控中」这个标签不记打上的时刻）"
     if todo.refresh_status != STATUS_GONE:
         return (f"最近检查：{when}，这一次{todo.refresh_status or '没有结论'}，"
-                f"「{EXEC_KINDS['gone']}」标签还在）")
+                "失效标签还在）")
     streak = f"，已连续 {todo.consecutive_failures} 次取不到" if todo.consecutive_failures else ""
     return f"最近一次确认失效：{when}{streak}）"
 

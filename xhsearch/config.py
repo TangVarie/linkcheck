@@ -194,10 +194,12 @@ class Tags:
     风控中只认**硬证据**：上游返回了审查/受限标记。评论数的异常都不进风控——
     腰斩是 疑似限流，起不来是 无水花，口径分开，运营才知道每个标签背后是什么证据。
 
-    链接失效（两击定罪之后）打它自己的「链接失效」（2026-10-26 运营定）：以前打
+    链接失效（两击定罪之后）打它自己的标签（2026-10-26 运营定）：以前打
     「风控中」，而下游参考库把带「风控中」的帖子一律当风控处理，一条爆过、后来
-    被删的帖会因此被撤出参考库。「链接失效」是机器的结论，链接又取得到了，
-    下一轮机器自己摘掉（可撤回，不在 sticky 里）。
+    被删的帖会因此被撤出参考库。这是机器的结论，链接又取得到了，
+    下一轮机器自己摘掉（可撤回，不在 sticky 里）。2026-12-09 起这个标签叫「待处理」
+    （运营定：品牌方看到「链接失效」太重）；旧名「链接失效」进 retired_dead，
+    下一次写这一行时换成新名，统计里新旧两个名字都算失效（dead_tags）。
 
     **机器只加不减（2026-09-15，owner 拍板）**：风控中 / 疑似限流 一旦在行上，
     机器永远不摘——运营人工判定的风控（比如搜索里搜不到这种机器看不出来的），
@@ -216,13 +218,19 @@ class Tags:
     super_hot: str = "大爆"
     risk: str = "风控中"
     throttled: str = "疑似限流"
-    link_dead: str = "链接失效"
+    link_dead: str = "待处理"
 
     # 已退役的机器标签：不再产出，但仍算机器管辖——留在 namespace 里，
     # 旧行上残留的「已失效」才会在下一轮被自动摘掉（失效现在并入「风控中」）。
     # 关掉「观察中」时它的默认名也会被追加进来（见 cli.build_settings），
     # 否则已经写出去的那些「观察中」会永远撤不回来。
     retired: tuple[str, ...] = ("已失效",)
+
+    # 失效标签用过的旧名字（2026-12-09 前叫「链接失效」）。和 retired 一样算机器管辖、
+    # 下一次写这一行时摘掉换成 link_dead；但它们说的仍是「这篇取不到了」：日报、项目条、
+    # 待办数失效时照样算（dead_tags），「待处理」选项还没建的表上也先留着不摘
+    # （dead_group 当互斥组传给 tags.merge）。
+    retired_dead: tuple[str, ...] = ("链接失效",)
 
     def heat_tiers(self) -> list[str]:
         """热度档位，由低到高。互斥，同时只留一个。
@@ -238,7 +246,28 @@ class Tags:
         可撤回的只是其中的热度档位（见 retractable / sticky）。
         """
         return [*self.heat_tiers(), self.risk, self.throttled,
-                *([self.link_dead] if self.link_dead else []), *self.retired]
+                *([self.link_dead] if self.link_dead else []), *self.retired,
+                *(t for t in self.retired_dead if t != self.link_dead)]
+
+    def dead_tags(self) -> list[str]:
+        """算「这篇取不到了」的标签：现在的 link_dead 加上它的旧名字。
+
+        数失效（日报、项目条、待办原因）用这个，不要只认 link_dead——改名之前打上去、
+        之后再没刷过的行（勾掉了巡查的、归档了的）还挂着旧名字。
+        link_dead 被配成空串时返回空列表，调用方改按「巡查状态=已失效」数。
+        """
+        if not self.link_dead:
+            return []
+        return list(dict.fromkeys((self.link_dead, *self.retired_dead)))
+
+    def has_dead(self, labels) -> bool:
+        """这一行的流量状态里有没有失效标签（新名字或旧名字）。"""
+        dead = self.dead_tags()
+        return any(t in dead for t in (labels or []))
+
+    def dead_group(self) -> tuple[str, ...]:
+        """传给 tags.merge 的互斥组：「待处理」写不进去（选项没建）时留住行上的旧名字。"""
+        return tuple(self.dead_tags())
 
     def retractable(self) -> list[str]:
         """机器可以摘掉的标签：热度档位（升档时低档让位）和退役的旧名字

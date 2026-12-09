@@ -1461,7 +1461,7 @@ class PeriodCloses:
     checked, negative, pending, processing, resolved}}}`，留 KEEP_DAYS 天。只有这个
     线程写它；get() 只看内存，出页面的请求从不为它等飞书。
 
-    同一趟读表还记日报正文要的几样（2026-12-07）：链接失效、风控中、爆贴、大爆、置顶掉了，
+    同一趟读表还记日报正文要的几样（2026-12-07）：已失效、风控中、爆贴、大爆、置顶掉了，
     2026-12-08 起加第六样爆了没置顶，按归档线拆成 no_pin / no_pin_archived 两个键
     （summary.report_flags，键是 summary.FLAG_KEYS），存在另一格 metrics.close_flags：
     `{table_id: {结算时刻毫秒: {at, n: 每个键的行数, new: 比上一次结算新出现的行数或 null,
@@ -3734,7 +3734,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                      "work_stats": self._work_stats(), "warning": warning})
 
     def _handoff_exec_action(self):
-        """「转交执行」（2026-12-07）：勾选的行里链接失效、风控中的那几行拼成一段名单回给页面
+        """「转交执行」（2026-12-07）：勾选的行里已失效、风控中的那几行拼成一段名单回给页面
         （handoff.exec_list），这些行一起进入「正在处理」、记成转交执行
         （Resolutions.transition_many：一次存、一次写留痕）。
 
@@ -3805,7 +3805,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                                   f"（这次 {len(picked)} 行），分几批来"})
         if not picked:
             return self._send_json(409, {
-                "error": "勾的行里没有能转交执行的（链接失效 / 风控中）"
+                "error": "勾的行里没有能转交执行的（已失效 / 风控中）"
                          + (f"；{'；'.join(skipped)}" if skipped else ""),
                 "skipped": skipped, "other": other})
         before = resolutions.snapshot()

@@ -325,6 +325,20 @@ class Row:
         """
         return self.refresh_status == STATUS_FAILED and (self.consecutive_failures or 0) >= 1
 
+    @property
+    def suspect_recheck_pending(self) -> bool:
+        """上一轮记了一次嫌疑（巡查状态=疑似受限）、等着第二次看的行。
+
+        2026-12-09 运营定：疑似受限的行 1 小时后复查（Safety.breaker_recheck_hours），
+        不等分层间隔（老帖是 72 小时）——第一次查不到的帖要尽快给出第二次结论，
+        品牌方点开打不开的帖不能在表上挂三天「疑似受限」。见 is_due。
+        """
+        return self.refresh_status == STATUS_SUSPECT and (self.consecutive_failures or 0) >= 1
+
+    # 已归档的疑似受限行只在第一次嫌疑之后这么多小时内给一次复查：运营手动勾「排队刷新」
+    # 查一篇老帖、第一次查不到，1 小时后机器自己补上第二次；更早以前的嫌疑不翻旧账。
+    ARCHIVED_SUSPECT_WINDOW_HOURS = 24.0
+
     def in_breaker_hold(self, settings: Settings, now: Optional[datetime] = None) -> bool:
         """熔断记过失败之后的等待期内：**排队勾也不接**。
 
@@ -443,15 +457,21 @@ class Row:
     def is_due(self, settings: Settings, now: Optional[datetime] = None) -> bool:
         """按分层策略判断这一行现在该不该刷。"""
         interval = self.refresh_interval_hours(settings, now)
+        recheck = settings.safety.breaker_recheck_hours
         if interval is None:
-            return False  # 已归档
+            # 已归档。例外：刚记了一次嫌疑的疑似受限行（多半是运营勾排队刷新查的老帖）
+            # 给一次 1 小时后的复查，把两击定罪走完。
+            if not (self.suspect_recheck_pending
+                    and self.hours_since_check(now) < self.ARCHIVED_SUSPECT_WINDOW_HOURS):
+                return False
+            interval = recheck
         updated = _utc(self.last_updated_ms)
         if updated is None:
             return True   # 在管、没归档、从来没刷过
-        if self.breaker_strike_pending:
-            # 熔断只记了一次失败的行：不等分层间隔（老帖是 72 小时），
-            # 等待期一过就复查，给「两次」一个明确的第二次。归档线照旧。
-            interval = min(interval, settings.safety.breaker_recheck_hours)
+        if self.breaker_strike_pending or self.suspect_recheck_pending:
+            # 熔断只记了一次失败的行、记了一次嫌疑（疑似受限）的行：不等分层间隔
+            # （老帖是 72 小时），等待期一过就复查，给「两次」一个明确的第二次。
+            interval = min(interval, recheck)
         now = now or datetime.now(timezone.utc)
         elapsed_hours = (now - updated).total_seconds() / 3600
         # 未来的更新时间同样按「该刷」处理：否则一个填错的日期能让这一行

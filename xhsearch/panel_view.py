@@ -987,7 +987,7 @@ p.strat-group{margin-top:24px}
   .strat-new td.c-next{order:80}
   .strat-new td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单③：「项目 · 素人编号 …… 打开」/「第 N 天 · 评论 87（09:40）· 评论显示 … · 负面 …」/「→ 转交评论区」。
-   * 清单④：「项目 · 素人编号 …… 打开」/「链接失效 上次结算后新出现」/「第 N 天 · 评论 87（09:40）」。 */
+   * 清单④：「项目 · 素人编号 …… 打开」/「已失效 上次结算后新出现」/「第 N 天 · 评论 87（09:40）」。 */
   .strat-cmt tbody tr::before,.strat-cmt tbody tr::after,
   .strat-drop tbody tr::before,.strat-drop tbody tr::after{content:"";flex-basis:100%;height:0}
   .strat-cmt tbody tr::before,.strat-drop tbody tr::before{order:35}
@@ -1409,7 +1409,7 @@ _SCRIPT = r"""
     return Array.prototype.filter.call(picks, function(x){
       return x.checked && visible(rowsOf(x)); }).map(rowsOf);
   }
-  // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里链接失效 / 风控中的（服务端再核一遍）。
+  // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里已失效 / 风控中的（服务端再核一遍）。
   // 风控标签按按钮上的 data-risk 认（配置里的名字，和服务端 handoff.exec_kinds 同一个）。
   var btnExec = document.getElementById("btnExec"), execN = document.getElementById("execN");
   function reasonsOf(tr){ try { return JSON.parse(tr.dataset.reasons || "[]"); } catch (e) { return []; } }
@@ -1508,10 +1508,10 @@ _SCRIPT = r"""
       .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
   });
 
-  // 「转交执行」：勾着的链接失效 / 风控中的行拼成一段名单，这些行一起进入「正在处理」。
+  // 「转交执行」：勾着的已失效 / 风控中的行拼成一段名单，这些行一起进入「正在处理」。
   // 面板不发消息、不花钱；名单在排队条下面，自己复制发给执行的同事。交完把勾清掉，
   // 免得接着误点「排队刷新」花钱。
-  var EXEC_CHIP = '<span class="chip exec-handoff" title="已转交执行（链接失效 / 风控中），等链接恢复、补发或摘标签后验收">已转交执行</span>';
+  var EXEC_CHIP = '<span class="chip exec-handoff" title="已转交执行（已失效 / 风控中），等链接恢复、补发或摘标签后验收">已转交执行</span>';
   var execBox = document.getElementById("execBox"), execText = document.getElementById("execText");
   var execCopy = document.getElementById("execCopy");
   if (btnExec) btnExec.addEventListener("click", function(){
@@ -1548,7 +1548,7 @@ _SCRIPT = r"""
         var repeat = (j.repeat || []).length, records = (j.records || []).length;
         var msg = "已转交执行 " + records + " 行" + (repeat ? "（其中 " + repeat + " 行之前转交过，没重复记）" : "") +
           "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
-        if (j.other) msg += "另 " + j.other + " 行不是链接失效 / 风控中，没放进名单。";
+        if (j.other) msg += "另 " + j.other + " 行不是已失效 / 风控中，没放进名单。";
         if (j.skipped && j.skipped.length) msg += "没转交的：" + j.skipped.join("；") + "。";
         if (qOut) qOut.textContent = persistentWarning || msg;
         for (var k = 0; k < picks.length; k++) picks[k].checked = false;
@@ -2503,7 +2503,7 @@ _SCRIPT = r"""
         (r.handoff.accepted_earlier || 0) + " 篇（含自动收起的 " + (r.handoff.accepted_earlier_auto || 0) + " 篇）");
       var ex = r.exec_handoff;
       if (ex && (ex.sent || ex.accepted_earlier)) evidence.push(r.label +
-        " · 转交执行：本期转交 " + (ex.sent || 0) + " 篇（链接失效 " + (ex.sent_gone || 0) + "、风控中 " +
+        " · 转交执行：本期转交 " + (ex.sent || 0) + " 篇（已失效 " + (ex.sent_gone || 0) + "、风控中 " +
         (ex.sent_risk || 0) + "），其中已验收 " + (ex.accepted || 0) + " 篇（含自动收起的 " +
         (ex.accepted_auto || 0) + " 篇）；此前转交、本期验收 " + (ex.accepted_earlier || 0) +
         " 篇（含自动收起的 " + (ex.accepted_earlier_auto || 0) + " 篇）");
@@ -3976,13 +3976,13 @@ def _post_link(url: str) -> str:
 _HANDOFF_CHIP = ("<span class='chip handoff' title='已转交评论区，等对方处理完回来验收'>"
                  "已转交</span>")
 # 转交执行之后行上的标记。脚本里（EXEC_CHIP）是同一段。
-_EXEC_CHIP = ("<span class='chip exec-handoff' title='已转交执行（链接失效 / 风控中），"
+_EXEC_CHIP = ("<span class='chip exec-handoff' title='已转交执行（已失效 / 风控中），"
               "等链接恢复、补发或摘标签后验收'>已转交执行</span>")
 # 排队条上的「转交执行」和下面放名单的那一块。只在处理状态存得下的面板上有（同「已处理」）。
 # data-risk 是配置里的风控标签名：脚本按它数能转交的行，和服务端 handoff.exec_kinds 一致。
 def _exec_button(risk_tag: str) -> str:
     return (f"<button type=button id=btnExec data-risk='{_e(risk_tag)}' disabled "
-            "title='勾着的行里链接失效、风控中的那几行"
+            "title='勾着的行里已失效、风控中的那几行"
             "拼成一段名单，这些行进入「正在处理」。面板不发消息、不花钱，名单自己复制发给执行的同事'>"
             "转交执行（<span id=execN>0</span>）</button>")
 
@@ -5566,7 +5566,7 @@ def _muted(text: str) -> str:
 def _seen_count(r, now_ms: int, offset_hours: float) -> str:
     """评论数 +（那个数是几点量到的）。清单②③④共用（行上要有 comment_count / observed_ms / checked_ms /
     overdue）。「评论数观测时间」空着或表里没有这一列：写最近一次检查的时刻加「或更早」——查失败的轮次
-    （链接失效那一趟也是）照样推进检查时刻，评论数还是上一次的，不给旧数盖一个新时间。"""
+    （已失效那一趟也是）照样推进检查时刻，评论数还是上一次的，不给旧数盖一个新时间。"""
     if r.comment_count is None:
         return _muted("—") + ("<span class=bad>（该查没查）</span>" if r.overdue else "")
     if r.observed_ms is not None:
@@ -5769,7 +5769,7 @@ def _comment_row(r: "strategy_mod.CommentRow", now_ms: int, offset_hours: float,
                         settings.comment_status.not_displayed)
     negative = _new_status(r.negative_status, f.negative_status in r.missing,
                            settings.negative_status.found)
-    # 同时挂着清单④的失效、风控：标出来（失效的下一步已经换成「链接失效，见掉了的帖」）。
+    # 同时挂着清单④的失效、风控：标出来（失效的下一步已经换成「已失效，见掉了的帖」）。
     names = strategy_mod.drop_names(settings)
     chips = "".join(f"<span class=chip>{_e(names[k])}</span>" for k in r.drops
                     if not (r.dead and k == "link_dead"))
@@ -5831,15 +5831,15 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
     dead = sum(r.dead for r in rows)
     tally = (f"{_comment_tally(board, f.negative_status, '有负面', sum(r.negative for r in rows))}、"
              f"{_comment_tally(board, f.comment_status, '评论没显示', sum(r.hidden for r in rows))}"
-             f"{f'，其中 {dead} 篇链接失效' if dead else ''}")
+             f"{f'，其中 {dead} 篇已失效' if dead else ''}")
     head = (f"<h2 id=s-cmt>评论区要动的 <span class=n>{len(rows)}</span></h2>"
             f"<p class=sub><b>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
-            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；链接失效的不动评论区。</b>"
+            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。</b>"
             f"勾了「{_e(f.monitoring)}」、"
             f"归档线以内的帖子里，「{_e(f.negative_status)}」是「{_e(settings.negative_status.found)}」或"
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
             f"（{tally}，一篇可以两样都有）。小红书和抖音都在"
-            "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；链接失效的排最后。"
+            "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；已失效的排最后。"
             "不设行数上限。</p>"
             "<p class=strat-dy>本周方向还没有地方登记，策略版本表建好后这里显示。</p>")
     gaps = "；".join(x for x in (_failed_note(board, "帖子"), _gaps_note(board.comment_gaps)) if x)
@@ -5923,7 +5923,7 @@ def _drop_since(board: "strategy_mod.Board", offset_hours: float) -> str:
 def _drop_notes(settings: Settings) -> str:
     tags = settings.tags
     notes = [
-        f"「{_e(tags.link_dead or '链接失效')}」「{_e(tags.risk)}」和项目条、日报是同一个数（全表、两个平台、"
+        f"「{_e(tags.link_dead or '已失效')}」「{_e(tags.risk)}」和项目条、日报是同一个数（全表、两个平台、"
         "按表行数；这里归档线以内的加上收起来的已归档就是）。"
         f"「{_e(tags.throttled)}」是机器看到评论数腰斩打的（也可能是人打的），日报不数它。一行可以挂几样。"
         "巡查状态「疑似受限」（第一次没取到，下次检查再定）不在这里。",
@@ -5932,7 +5932,7 @@ def _drop_notes(settings: Settings) -> str:
         "「或更早」。红字「上次结算后新出现」是此刻挂着、上一次结算那一刻没挂着的（只比失效、风控；一行两样"
         "都是新挂上的也只标一次）。",
         "转交给执行在监控面板「要人管的行」里做：勾上这几行，点「转交执行」"
-        "（只收链接失效、风控中两样）。这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
+        "（只收已失效、风控中两样）。这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
         "写「待核实」的是这张表里没有那一列，不是 0。",
     ]
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
@@ -5945,7 +5945,7 @@ def _drop_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     rows = board.dropped
     preview = strategy_mod.DROP_PREVIEW
     head = (f"<h2 id=s-drop>掉了的帖 <span class=n>{len(rows)}</span></h2>"
-            "<p class=sub><b>只看不处理，处理归执行。</b>挂着链接失效、风控中或疑似限流的帖子，"
+            "<p class=sub><b>只看不处理，处理归执行。</b>挂着已失效、风控中或疑似限流的帖子，"
             "小红书和抖音都在，按项目排，每个项目里上次结算后新出现的在前、再新发的在前；"
             f"每个项目先显示 {preview} 行，点开看全部。过了归档线的收在最下面。</p>"
             f"<p class=strat-dy>{_drop_since(board, offset_hours)}</p>")

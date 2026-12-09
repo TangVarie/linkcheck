@@ -38,11 +38,11 @@
 清单③（CommentRow）：勾了巡查、归档线以内（和清单①同一条线：过了线、不在「老帖继续查」名单上的才算已归档）、
 有负面（ReportRow.negative_found：负面状态是「有负面」，日报「仍有负面的帖子」同一个判法）或我们铺的评论没显示
 （comment_hidden：评论状态是机器写的「没有显示」，和清单②「评论没显示」同一个判法）的行。两个平台都在（这两列机器
-两个平台都判），按表行数。下一步见 comment_steps。先有负面的、再只是评论没显示的，同一组里新发的在前；挂着链接失效的
-排最后（失效那一趟机器取不到评论页，评论状态、负面状态停在失效之前，下一步只写「链接失效，见掉了的帖」，不叫人去
+两个平台都判），按表行数。下一步见 comment_steps。先有负面的、再只是评论没显示的，同一组里新发的在前；挂着已失效的
+排最后（失效那一趟机器取不到评论页，评论状态、负面状态停在失效之前，下一步只写「已失效，见掉了的帖」，不叫人去
 补评、转交）。已归档的同样的行只数个数（comment_archived），不列。
 
-清单④（DropRow）：勾了巡查、挂着链接失效、风控中或疑似限流的行（一行可以挂几样）。失效、风控就是日报那两样
+清单④（DropRow）：勾了巡查、挂着已失效、风控中或疑似限流的行（一行可以挂几样）。失效、风控就是日报那两样
 （flag_tests 的 link_dead / risk，全表：两个平台、含已归档），疑似限流是 Tags.throttled 在流量状态里（监控面板
 「要人管的行」同一个判法；日报和结算不数它）。归档线以内的进 dropped，已归档的进 dropped_archived（页面上收起来），
 两块加起来就是项目条上（日报）的失效、风控数。「上次结算后新出现」用 daily_report.new_ids（new_flags 数的就是它）：
@@ -83,10 +83,10 @@ REASON_SURGE = "起量"
 REASON_NEAR = f"离线不到 {NEAR_LINE} 条"
 REASON_HIDDEN = "评论没显示"
 # 清单③「下一步」只写这两个词：有负面 → 转交评论区（监控面板上那个转交）；评论没显示 → 补评或改评；
-# 两样都有两个都写（comment_steps）。挂着链接失效的帖子没法补评、转交，只写 NEXT_DEAD。
+# 两样都有两个都写（comment_steps）。挂着已失效的帖子没法补评、转交，只写 NEXT_DEAD。
 NEXT_HANDOFF = "转交评论区"
 NEXT_RECOMMENT = "补评或改评"
-NEXT_DEAD = "链接失效，见掉了的帖"
+NEXT_DEAD = "已失效，见掉了的帖"
 # 清单③那一行也挂着清单④的哪几样就标出来（失效、风控这两样归执行管）。
 COMMENT_DROP_KEYS = ("link_dead", "risk")
 # 清单④：三样的键（失效、风控是 summary.FLAG_KEYS 里的，疑似限流不在那里）；比得了「上次结算后新出现」的
@@ -291,7 +291,7 @@ class CommentRow:
 
 def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]:
     """清单③「下一步」：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写（负面在前）。
-    挂着链接失效的（dead）：帖子没了，补评、转交都做不了，只写 NEXT_DEAD。"""
+    挂着已失效的（dead）：帖子没了，补评、转交都做不了，只写 NEXT_DEAD。"""
     if dead:
         return [NEXT_DEAD]
     return [step for step, on in ((NEXT_HANDOFF, negative), (NEXT_RECOMMENT, hidden)) if on]
@@ -299,7 +299,7 @@ def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]
 
 @dataclass
 class DropRow:
-    """清单④的一行：挂着链接失效、风控中、疑似限流里的一样或几样（states 是 DROP_KEYS 里的键，
+    """清单④的一行：挂着已失效、风控中、疑似限流里的一样或几样（states 是 DROP_KEYS 里的键，
     names 是页面上写的名字）。new = 上一次结算后新出现（只比失效、风控）：True / False；None = 比不了
     （没有上一次结算的名单，或这一行只挂着疑似限流）。"""
 
@@ -328,7 +328,7 @@ class DropRow:
 
 
 def drop_names(settings: Settings) -> dict:
-    """清单④三样在页面上的名字（跟着 settings 的标签名走）。「链接失效」标签被配成空串时，失效按
+    """清单④三样在页面上的名字（跟着 settings 的标签名走）。「已失效」标签被配成空串时，失效按
     「巡查状态=已失效」数（flag_tests 的 link_dead），名字也跟着写。"""
     tags = settings.tags
     return {"link_dead": tags.link_dead or f"{STATUS_GONE}（巡查状态）", "risk": tags.risk,

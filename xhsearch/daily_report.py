@@ -17,6 +17,11 @@ import time
 from typing import Any, Callable, Optional
 
 from . import feishu
+from .config import Tags
+
+# 失效标签现在的名字（2026-12-09 起「待处理」，以前叫「链接失效」）。日报只拿快照，
+# 没有 Settings；标签名不随表配置，取默认值。
+DEAD_TAG = Tags().link_dead or "已失效"
 
 TABLE_NAME = "巡检留痕"
 COL_KEY = "留痕键"
@@ -810,7 +815,7 @@ def _exec_handoff_line(handed: dict) -> str:
     parts = []
     if handed.get("sent"):
         split = "、".join(f"{label} {handed[key]}" for key, label in
-                          (("sent_gone", "链接失效"), ("sent_risk", "风控中")) if handed.get(key))
+                          (("sent_gone", "已失效"), ("sent_risk", "风控中")) if handed.get(key))
         parts.append(f"时段内转交执行 {handed['sent']} 篇" + (f"（{split}）" if split else "")
                      + f"，其中 {handed.get('accepted') or 0} 篇已验收"
                      + auto(handed.get("accepted_auto")))
@@ -939,7 +944,7 @@ def _flag_lines(snapshot: dict, live: bool, close_flags: Optional[dict]) -> tupl
     if new is not None:
         new = {k: v if isinstance(v, int) and not isinstance(v, bool) else None
                for k, v in ((k, new.get(k)) for k in FLAG_KEYS)}
-    dead = "已失效（按巡查状态数）" if dead_by_status else "链接失效"
+    dead = "已失效（按巡查状态数）" if dead_by_status else DEAD_TAG
 
     def since(pairs: list[tuple[str, str]], first: bool) -> str:
         """「；上一期结算后新出现失效 2 条、风控 0 条」。这一行的数都读不到就不写。"""
@@ -1008,8 +1013,8 @@ def _breaker_line(breaker: Optional[dict], journal_error: str, recheck_hours: fl
                       if breaker.get("cross") else f"，那一轮第一次看的 {share}")
         line = (f"上述时段有 {rounds} 轮巡检熔断（最近一次 {_stamp(breaker['last_ms'])}{sample}）："
                 "机器按上游故障处理，那一轮没写爆贴升档，第一次取不到的也没写失效，"
-                f"{recheck_hours:g} 小时后自动复查，复查还取不到的才进「链接失效」；"
-                "之前已经取不到过一次的照常进「链接失效」")
+                f"{recheck_hours:g} 小时后自动复查，复查还取不到的才进「{DEAD_TAG}」；"
+                f"之前已经取不到过一次的照常进「{DEAD_TAG}」")
     elif unknown or unclosed or unread:
         line = (f"上述时段记下的 {breaker['recorded']} 轮巡检没有熔断"
                 if breaker.get("recorded") else "")
