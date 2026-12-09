@@ -25,6 +25,11 @@
 * 每个词一天最多 6 次请求（3 页 × 失败重试一次），按词记（账本里只有词的哈希）：一个词一直失败，
   也只花掉它自己的 6 次。一次运行最多 `REQUESTS_PER_RUN` 次。跑到一半过了北京时间零点，下一个请求
   之前就停：零点以后的请求不记在前一天、前一个月的账上。
+* TikHub 搜索整段不通（2026-12-09 头一次真跑就是这样：每个词的第 1 页都回 HTTP 400，同一时间
+  评论、详情那几个接口都好好的）：这一次发了请求、一页新的都没拿到、没拿到的页全是 400，就不算
+  一遍，在「今天查完没有」那一格记上「一小时以后再来」（`OUTAGE_WAIT_SECONDS`）；那之前的巡查
+  只读那一格就走。不然两次 400 就把一整天记成查完了，10 分钟花光一天。每个词一天 6 次照样管着：
+  用满了就是「今天的请求次数用满了」，今天查完。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
   每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个负责人
   开了日检就要删掉的功能，在花钱的路上多加一处竞争，不值。试跑只有人亲手点才花钱。
@@ -96,6 +101,8 @@ MAX_PASSES = 2
 # 同一天连着这么多次「拿到租约、一个请求都没花成、也没查完」（飞书读不到、表读不到、
 # 网络不通），今天就不再试：不然每 5 分钟读一遍全部的表，一直读到半夜。
 MAX_MISSES = 6
+# TikHub 搜索这会儿不通（这一次没拿到的页全回 HTTP 400、一页新的都没拿到）：隔这么久再试。
+OUTAGE_WAIT_SECONDS = 3600.0
 # 一天的「轮」不限词数：每张表前 15 个的限制在读表时就做了。
 ROUND_WORDS = 10_000
 HISTORY_DAYS = 14
@@ -471,6 +478,9 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
         line += f"；还没查完（{run['why']}）"
     elif run.get("stopped"):
         line += f"；还没查完（{run['stopped']}）"
+    elif run.get("outage"):
+        line += (f"；TikHub 搜索这会儿不通（没拿到的 {int(run.get('http400') or 0)} 页都回 400），"
+                 "这一次不算一遍，一小时后再试")
     else:
         line += "；还没查完，下一轮巡查接着查"
     if run.get("gave_up"):
@@ -484,7 +494,10 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
 @dataclass
 class Outcome:
     """这一次做了什么：off / early / no_tables / no_store / no_key / done / capped / gave_up /
-    busy / ledger_error / lost / ran。"""
+    outage_wait / busy / ledger_error / lost / ran。
+
+    `outage_wait`：上一次 TikHub 搜索不通（`OUTAGE_WAIT_SECONDS`），还没到再试的时候：只读了
+    「今天查完没有」那一格，没读表、没拿租约、没发请求。"""
 
     status: str
     requests: int = 0
@@ -505,17 +518,32 @@ def _parse(text: Optional[str]) -> dict:
 
 
 def _write_mark(settings_store: Any, day: str, *, done: bool, capped: Any, misses: int,
-                now: float, unpublished: Any = False) -> None:
+                now: float, unpublished: Any = False, hold: float = 0.0) -> None:
     """「今天查完没有」：只是一份缓存（算数的是账本里的），写不进去不要紧。
-    `unpublished`：结果那一格还没写进去——这时候不走「查完了」「本月上限到了」的快路。"""
+    `unpublished`：结果那一格还没写进去——这时候不走「查完了」「本月上限到了」的快路。
+    `hold`：TikHub 搜索这会儿不通，这一刻（秒）以前不再来（0 = 没有）。只管这一天：
+    换了天就不看它。写不进去顶多早来一次，每个词一天 6 次照样管着。"""
     mark = {"v": 1, "day": day, "done": bool(done),
             "capped": ({"month": capped.get("month"), "cap": capped.get("cap")}
                        if isinstance(capped, dict) and capped.get("month") else {}),
-            "unpublished": bool(unpublished), "misses": int(misses), "at": int(now)}
+            "unpublished": bool(unpublished), "misses": int(misses), "at": int(now),
+            "hold": int(hold) if hold else 0}
     try:
         settings_store.write_text(KEY_MARK, json.dumps(mark, separators=(",", ":")))
     except Exception:                                           # noqa: BLE001
         pass
+
+
+def _hold(mark: dict, at: float) -> float:
+    """那一格里记的「这一刻以前不再来」→ 秒；没有、看不懂、已经过了、或者比一小时以后还远
+    （钟往回走了、被人手改过）都是 0：最多只让这一天晚来一小时。"""
+    try:
+        hold = float(mark.get("hold") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(hold) or not at < hold <= at + OUTAGE_WAIT_SECONDS:
+        return 0.0
+    return hold
 
 
 def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings: Any,
@@ -568,6 +596,14 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
     misses = int(mark.get("misses") or 0) if today_mark else 0
     if misses >= MAX_MISSES:
         return Outcome("gave_up")
+    # 上一次 TikHub 搜索不通（没拿到的页全回 400）：一小时以内不读表、不拿租约、不发请求。
+    # 结果那一格没写进去的也等着：没查完的那一天下一次查的时候照常写。
+    hold = _hold(mark, at) if today_mark else 0.0
+    if hold:
+        if hourly:
+            log(f"⏸ 搜索可见日检：TikHub 搜索这会儿不通（回 400），{_moment(hold):%H:%M}（北京时间）"
+                f"以后再试；每个词今天最多 {CALLS_PER_WORD_PER_DAY} 次")
+        return Outcome("outage_wait")
     store = make_store(settings_store, clock=now, sleep=sleep or time.sleep)
     round_ = round_for(day)
     try:
@@ -876,6 +912,13 @@ class _DayRun:
         # 网络不通、第 1 页读不懂）：后面的词根本没试过，不能算「一遍」，不然两次短暂的限流
         # 就把一整天记成查完了。这一次又一页新的都没拿到的，算一次「没进展」（连着 6 次今天不再试）。
         upstream = bool(result.stopped) and not note and not fired["kind"] and not state.capped_now
+        # TikHub 搜索这会儿不通（2026-12-09 头一次真跑：每个词的第 1 页都回 400，两轮就记成查完了，
+        # 10 分钟花光一天、一页都没拿到）：发了请求、一页新的都没拿到、没拿到的页全是 400。
+        # 不算一遍，一小时以后再试（`run_day` 看那一格）。每个词一天 6 次照样管着：用满了上面的
+        # `note` 就是「今天的请求次数用满了」，今天查完，不会一直来。
+        outage = (result.requests > 0 and result.fetched == 0 and result.failed > 0
+                  and result.failed_400 == result.failed)
+        held = False
         done = False
         if note:
             done = not unreadable
@@ -885,6 +928,8 @@ class _DayRun:
             state.data["capped"] = {"month": self.month, "cap": self.cap, "at": int(self.now())}
         elif upstream:
             pass                                   # 见上：下一轮接着，不算一遍
+        elif outage:
+            held = True                            # 见上：不算一遍，一小时以后再试
         elif unreadable:
             # 有表这一次没读到：那张表的词一个都没查，这一次不算一遍（今天也不算查完），下一轮再读。
             # 算了的话，读到以后它的词第一遍有页失败，就没有第二遍去补了。
@@ -925,12 +970,14 @@ class _DayRun:
         else:
             misses = self.misses + 1
         _write_mark(self.settings_store, self.day, done=finished, capped=state.data["capped"],
-                    misses=misses, now=self.now(), unpublished=state.data["unpublished"])
+                    misses=misses, now=self.now(), unpublished=state.data["unpublished"],
+                    hold=self.now() + OUTAGE_WAIT_SECONDS if held else 0.0)
         today["done"] = finished
         line = count_line(today, month, {
             "requests": result.requests, "yuan": result.yuan, "why": fired["why"],
             "stopped": _daily(result.stopped) if not state.capped_now else "",
-            "gave_up": misses >= MAX_MISSES, "free": result.free}, cap=self.cap)
+            "gave_up": misses >= MAX_MISSES, "free": result.free, "outage": held,
+            "http400": result.failed_400}, cap=self.cap)
         self.log(line)
         return Outcome("ran", result.requests, result.yuan, line)
 
