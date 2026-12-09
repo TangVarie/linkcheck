@@ -2060,16 +2060,21 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         print(f"■ 这一轮：新拿到 {result.fetched} 页，沿用 {result.reused} 页，"
               f"没拿到 {result.failed} 页；发了 {result.requests} 次请求，"
               f"按多了算 ¥{result.yuan:.2f}"
-              + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else ""))
+              + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else "")
+              + (f"；{result.no_session} 个词的第 1 页没给翻页用的会话值，只看了第 1 页"
+                 if result.no_session else ""))
         if result.stopped:
             print(f"⏹ 中途停了：{result.stopped}。还差 {result.todo} 页；拿到的页都留着，"
                   "再跑同一条命令只补没拿到的")
         elif result.todo:
             print(f"  还差 {result.todo} 页没拿到。再跑同一条命令只补这几页")
 
+    # 只报表里现在有的词（交给 `select` 的那些）：删掉的词还记在这一轮里，报告只说一句有几个。
+    # 用 --table 只点了一部分表时不这么做：别的表的词不在这一次读到的词里，可它们没被删掉。
     report = visibility.build_report(
         state, info.posts, tz=settings.display.tz(),
-        comment_floor=settings.thresholds.tier_evaluating, intake_info=info)
+        comment_floor=settings.thresholds.tier_evaluating, intake_info=info,
+        current_words=None if selected else {digest for _word, digest in ordered})
     print()
     print(visibility.render_report(report))
     if store is not None and result is None:
@@ -2087,7 +2092,8 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
                 "run": ({"fetched": result.fetched, "reused": result.reused,
                          "failed": result.failed, "requests": result.requests,
                          "yuan": round(result.yuan, 2), "todo": result.todo,
-                         "stopped": result.stopped} if result is not None else None),
+                         "stopped": result.stopped, "no_session": result.no_session}
+                        if result is not None else None),
                 "text": visibility.render_report(report)})
             print("报告也存了一份到登记表 base 里，面板「搜索可见试跑」那一栏看得到（只有计数）")
         except Exception as exc:                                # noqa: BLE001
