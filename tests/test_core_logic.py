@@ -966,19 +966,19 @@ class TestRiskDetection(unittest.TestCase):
         self.assertIn("疑似限流", v.tags)
 
     def test_gone_maps_to_link_dead_not_risk(self):
-        """2026-10-26 运营定：待处理打「待处理」，不再打「风控中」——下游参考库
+        """2026-10-26 运营定：待确认打「待确认」，不再打「风控中」——下游参考库
         把带「风控中」的一律当风控处理，爆过又被删的帖会被撤出参考库。"""
-        self.assertEqual(analyze.gone_verdict(self.settings).tags, {"待处理"})
+        self.assertEqual(analyze.gone_verdict(self.settings).tags, {"待确认"})
 
     def test_link_dead_comes_off_when_the_link_works_again(self):
-        """「待处理」是机器的结论：链接又取得到了，机器自己摘；「风控中」照旧不摘。"""
+        """「待确认」是机器的结论：链接又取得到了，机器自己摘；「风控中」照旧不摘。"""
         from xhsearch import tags as tags_mod
         t = self.settings.tags
-        merged = tags_mod.merge(["待处理", "风控中", "爆贴"], {"爆贴"}, t.namespace(),
+        merged = tags_mod.merge(["待确认", "风控中", "爆贴"], {"爆贴"}, t.namespace(),
                                 sticky=t.sticky())
-        self.assertNotIn("待处理", merged.final)
+        self.assertNotIn("待确认", merged.final)
         self.assertIn("风控中", merged.final)
-        self.assertIn("待处理", t.machine_written())
+        self.assertIn("待确认", t.machine_written())
 
     def test_a_clear_jump_is_a_surge(self):
         """起量是掉量的镜像：涨幅够 + 增量够，两个闸门都过才算。"""
@@ -1924,11 +1924,11 @@ class TestGoneKeepsHeatHistory(unittest.TestCase):
     def test_gone_verdict_preserves_the_tier(self):
         settings = Settings()
         verdict = analyze.gone_verdict(settings, "已删除", current_tags=["大爆", "已复盘"])
-        self.assertEqual(verdict.tags, {"待处理", "大爆"})
+        self.assertEqual(verdict.tags, {"待确认", "大爆"})
 
     def test_gone_verdict_without_history_stays_minimal(self):
         settings = Settings()
-        self.assertEqual(analyze.gone_verdict(settings).tags, {"待处理"})
+        self.assertEqual(analyze.gone_verdict(settings).tags, {"待确认"})
 
 
 class TestMergeWithMissingOptions(unittest.TestCase):

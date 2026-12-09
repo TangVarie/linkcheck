@@ -286,7 +286,7 @@ class TestDropScope(unittest.TestCase):
         self.assertEqual([r.record_id for r in board.dropped_archived], ["old"])
         rows = {r.record_id: r for r in (*board.dropped, *board.dropped_archived)}
         self.assertEqual(rows["d4"].states, ["link_dead", "risk"])
-        self.assertEqual(rows["d4"].names, ["待处理", "风控中"])
+        self.assertEqual(rows["d4"].names, ["待确认", "风控中"])
         self.assertEqual((rows["d3"].states, rows["d3"].platform), (["throttled"], "douyin"))
         self.assertTrue(rows["old"].archived)
         self.assertNotIn("suspect", rows, "巡查状态「疑似受限」是机器还没下结论，不算掉了")
@@ -348,9 +348,9 @@ class TestDropScope(unittest.TestCase):
         self.assertEqual(board.dropped, [])
         self.assertIsNone(board.projects[0].throttled)
         self.assertEqual(board.drop_gaps,
-                         [("项目A", "待处理、风控中、疑似限流待核实（表里没有「流量状态」那一列）")])
+                         [("项目A", "待确认、风控中、疑似限流待核实（表里没有「流量状态」那一列）")])
         text = visible_text(section(page(board), "s-drop"))
-        self.assertIn("暂时没查到掉了的帖，但这不是结论：项目A待处理、风控中、疑似限流待核实", text)
+        self.assertIn("暂时没查到掉了的帖，但这不是结论：项目A待确认、风控中、疑似限流待核实", text)
 
     def test_throttled_only_project_is_not_quiet(self):
         """近 30 天没发帖、只挂着疑似限流的项目：清单④里有它的行，就不能进「什么都没有」那一行。"""
@@ -394,7 +394,7 @@ class TestDropNew(unittest.TestCase):
         self.assertEqual([r.record_id for r in board.dropped][:3], ["d7", "d3", "d1"])
         html = section(page(board), "s-drop")
         self.assertEqual(html.count("<span class=bad>上次结算后新出现</span>"), 1)
-        self.assertIn("项目A：8 条（待处理 6、风控中 2、疑似限流 1），其中 1 条上次结算后新出现",
+        self.assertIn("项目A：8 条（待确认 6、风控中 2、疑似限流 1），其中 1 条上次结算后新出现",
                       visible_text(html))
 
     def test_top_sentence(self):
@@ -491,7 +491,7 @@ class TestDropPage(unittest.TestCase):
         html = section(page(board), "s-drop")
         self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>掉了哪样</th>"
                       "<th>发布第几天</th><th>评论数（几点查的）</th>", html)
-        self.assertIn("<td class=c-state><span class=chip>待处理</span><span class=chip>风控中</span>"
+        self.assertIn("<td class=c-state><span class=chip>待确认</span><span class=chip>风控中</span>"
                       "</td>", html)
         self.assertIn("打开</a> <span class=chip>抖音</span>", html)
         self.assertIn("<span class=bad>（12-07 08:00 或更早，该查没查）</span>", html)
@@ -569,7 +569,7 @@ class TestPageWide(unittest.TestCase):
         first = payload["dropped"][0]
         self.assertEqual((first["record_id"], first["states"], first["names"],
                           first["new_since_close"], first["archived"]),
-                         ("d1", ["link_dead"], ["待处理"], True, False))
+                         ("d1", ["link_dead"], ["待确认"], True, False))
         self.assertEqual([r["record_id"] for r in payload["dropped_archived"]], ["old"])
         self.assertEqual((payload["drop_preview"], payload["drop_gaps"], payload["comment_gaps"]),
                          (5, [], []))

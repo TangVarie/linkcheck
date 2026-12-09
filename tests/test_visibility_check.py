@@ -9,7 +9,7 @@
 正常形态，detail 先回 400，一小时后也回「删除或隐藏」——删了和藏了分不出来。
 
 查不到的帖子走两击定罪（runner._unreachable_outcome，2026-12-09 运营定）：第 1 次巡查
-状态「疑似受限」、1 小时后复查，第 2 次「已失效」、流量状态打失效标签「待处理」。
+状态「疑似受限」、1 小时后复查，第 2 次「已失效」、流量状态打失效标签「待确认」。
 机器不碰「风控中」——那是人工判的内容风控，运营要分得出来。
 """
 
@@ -137,13 +137,13 @@ class TestTheTwoTestPosts(VisibilityTest):
 
 class TestSecondStrike(VisibilityTest):
     def test_the_second_strike_convicts_with_the_dead_tag_not_risk(self):
-        """1 小时后再查还是查不到：巡查状态已失效，流量状态打「待处理」，评论数照写。"""
+        """1 小时后再查还是查不到：巡查状态已失效，流量状态打「待确认」，评论数照写。"""
         report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
                               row=suspect(xhs_row(age_days=37)))
         [outcome] = report.outcomes
         f, t = self.settings.fields, self.settings.tags
         self.assertEqual(outcome.status, runner.STATUS_GONE)
-        self.assertEqual(t.link_dead, "待处理")
+        self.assertEqual(t.link_dead, "待确认")
         self.assertIn(t.link_dead, self.tags(outcome))
         self.assertNotIn(t.risk, self.tags(outcome))
         self.assertEqual(outcome.fields[f.consecutive_failures], 2)
@@ -151,7 +151,7 @@ class TestSecondStrike(VisibilityTest):
         self.assertEqual(outcome.fields[f.comment_count], 1)
         reason = self.reason(outcome)
         self.assertTrue(reason.startswith("⚠ 评论接口照常回答，详情接口却查不到这篇笔记"), reason)
-        self.assertIn("（连续第 2 次）→ 已失效，流量状态打「待处理」，请点开确认是删了还是被藏了",
+        self.assertIn("（连续第 2 次）→ 已失效，流量状态打「待确认」，请点开确认是删了还是被藏了",
                       reason)
 
     def test_a_manual_risk_tag_is_left_alone_and_not_explained_away(self):
@@ -172,22 +172,57 @@ class TestSecondStrike(VisibilityTest):
 
     def test_a_convicted_post_that_opens_again_loses_the_dead_tag(self):
         row = replace(xhs_row(age_days=37), refresh_status=runner.STATUS_GONE,
-                      consecutive_failures=2, current_tags=["无水花", "待处理"])
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
         report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail, row=row)
         [outcome] = report.outcomes
         self.assertEqual(outcome.status, runner.STATUS_OK)
-        self.assertNotIn("待处理", outcome.fields.get(self.settings.fields.traffic_status, []))
+        self.assertNotIn("待确认", outcome.fields.get(self.settings.fields.traffic_status, []))
 
     def test_a_suspect_whose_recheck_did_not_go_through_stays_suspect(self):
         """上一轮疑似受限、这一轮 detail 400：评论页本来就是好的，证明不了别人打得开。"""
         report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
-                              row=suspect(xhs_row(age_days=37)))
+                              row=suspect(xhs_row(age_days=20)))
         [outcome] = report.outcomes
         f = self.settings.fields
         self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
         self.assertEqual(outcome.fields[f.consecutive_failures], 1)
         self.assertTrue(self.reason(outcome).startswith(
             "⚠ 上一轮查不到这篇（疑似受限），这一轮详情接口没查成，1 小时后再查"))
+        self.assertFalse(report.breaker_tripped)
+
+    def test_an_archived_suspect_is_not_retried_every_hour_forever(self):
+        """已归档的老帖：复查没查成就不再自动复查（计数清零），疑似受限留着等人看。
+        不然每次没查成都推进「最近检查时间」，24 小时的窗口跟着挪，每小时花一次钱停不下来。"""
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 上一轮查不到这篇（疑似受限），这一轮详情接口没查成；帖子已归档，不再自动复查"),
+            self.reason(outcome))
+        written = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0,
+                          last_updated_ms=int(NOW.timestamp() * 1000))
+        from datetime import timedelta
+        self.assertFalse(written.is_due(self.settings, NOW + timedelta(hours=1.1)))
+
+    def test_a_convicted_post_whose_recheck_did_not_go_through_stays_dead(self):
+        """已失效的帖、这一轮 detail 400：评论页照常不算它还在，已失效和「待确认」都留着。"""
+        row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_GONE,
+                      consecutive_failures=2, current_tags=["无水花", "待确认"])
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+        self.assertIn("待确认", outcome.fields.get(f.traffic_status, ["待确认"]))
+        self.assertEqual(outcome.fields[f.consecutive_failures], 2)
+        self.assertNotIn(f.alive_confirmed, outcome.fields)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 这篇已判已失效（连续 2 次查不到），这一轮详情接口没查成，结论不变，下一轮再查"),
+            self.reason(outcome))
         self.assertFalse(report.breaker_tripped)
 
     def test_a_batch_of_hidden_posts_does_not_trip_the_breaker(self):
@@ -220,7 +255,7 @@ class TestOtherAnswers(VisibilityTest):
         report = self.run_vis(tikhub_empty_shell, tikhub_deleted_or_hidden_detail)
         [outcome] = report.outcomes
         self.assertEqual(outcome.status, runner.STATUS_GONE)
-        self.assertIn("待处理", self.tags(outcome))
+        self.assertIn("待确认", self.tags(outcome))
         self.assertEqual(self.paths(), ["comments", "detail"])
 
     def test_count_but_no_comments_reuses_the_planned_call(self):
@@ -291,33 +326,33 @@ class TestRecheckInAnHour(unittest.TestCase):
 
 
 class TestTheOldDeadTagName(unittest.TestCase):
-    """2026-12-09 起失效标签叫「待处理」，以前叫「链接失效」。"""
+    """2026-12-09 起失效标签叫「待确认」，以前叫「链接失效」。"""
 
     def setUp(self):
         self.tags = Settings().tags
 
     def test_both_names_count_as_dead(self):
         self.assertTrue(self.tags.has_dead(["链接失效"]))
-        self.assertTrue(self.tags.has_dead(["无水花", "待处理"]))
+        self.assertTrue(self.tags.has_dead(["无水花", "待确认"]))
         self.assertFalse(self.tags.has_dead(["无水花", "风控中"]))
 
     def test_the_old_name_is_replaced_on_the_next_conviction(self):
         from xhsearch import tags as tags_mod
-        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待处理"], self.tags.namespace(),
-                                known_options=["爆贴", "待处理", "链接失效", "风控中"],
+        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待确认"], self.tags.namespace(),
+                                known_options=["爆贴", "待确认", "链接失效", "风控中"],
                                 exclusive=(self.tags.heat_tiers(), self.tags.dead_group()),
                                 sticky=self.tags.sticky())
-        self.assertEqual(set(merged.final), {"爆贴", "待处理"})
+        self.assertEqual(set(merged.final), {"爆贴", "待确认"})
 
     def test_the_old_name_stays_until_the_new_option_exists(self):
-        """表里还没建「待处理」这个选项：旧的「链接失效」先留着，不能一下子什么都没有。"""
+        """表里还没建「待确认」这个选项：旧的「链接失效」先留着，不能一下子什么都没有。"""
         from xhsearch import tags as tags_mod
-        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待处理"], self.tags.namespace(),
+        merged = tags_mod.merge(["爆贴", "链接失效"], ["爆贴", "待确认"], self.tags.namespace(),
                                 known_options=["爆贴", "链接失效", "风控中"],
                                 exclusive=(self.tags.heat_tiers(), self.tags.dead_group()),
                                 sticky=self.tags.sticky())
         self.assertEqual(merged.final, ["爆贴", "链接失效"])
-        self.assertEqual(merged.dropped_unknown, ["待处理"])
+        self.assertEqual(merged.dropped_unknown, ["待确认"])
 
     def test_a_post_that_comes_back_loses_the_old_name_too(self):
         from xhsearch import tags as tags_mod

@@ -337,6 +337,8 @@ class Row:
 
     # 已归档的疑似受限行只在第一次嫌疑之后这么多小时内给一次复查：运营手动勾「排队刷新」
     # 查一篇老帖、第一次查不到，1 小时后机器自己补上第二次；更早以前的嫌疑不翻旧账。
+    # 那次复查详情接口没查成时 runner 把计数清零（不再 suspect_recheck_pending），
+    # 不然每次都推进「最近检查时间」，这个窗口跟着往后挪，老帖每小时查一次停不下来。
     ARCHIVED_SUSPECT_WINDOW_HOURS = 24.0
 
     def in_breaker_hold(self, settings: Settings, now: Optional[datetime] = None) -> bool:

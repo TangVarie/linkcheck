@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 from . import feishu
 from .config import Tags
 
-# 失效标签现在的名字（2026-12-09 起「待处理」，以前叫「链接失效」）。日报只拿快照，
+# 失效标签现在的名字（2026-12-09 起「待确认」，以前叫「链接失效」）。日报只拿快照，
 # 没有 Settings；标签名不随表配置，取默认值。
 DEAD_TAG = Tags().link_dead or "已失效"
 

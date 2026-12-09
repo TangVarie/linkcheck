@@ -356,12 +356,12 @@ class TestBreakerInTheReport(unittest.TestCase):
         self.assertEqual(self.line(events),
                          f"上述时段有 2 轮巡检熔断（最近一次 {d._stamp(START + 5 * HOUR)}，"
                          "那一轮第一次看的 14/40 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
-                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「待处理」；"
-                         "之前已经取不到过一次的照常进「待处理」。")
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「待确认」；"
+                         "之前已经取不到过一次的照常进「待确认」。")
 
     def test_a_tripped_round_still_convicts_second_looks_and_the_line_says_so(self):
         """熔断只拦第一次取不到的（runner._void_gone_writes 跳过第二次看的行）：同一轮里
-        之前已经取不到过一次的照常打「待处理」，这一句不能说那一轮整轮没写失效。
+        之前已经取不到过一次的照常打「待确认」，这一句不能说那一轮整轮没写失效。
         用 test_runner 混着第一次、第二次的那批行真跑一轮，再按 cli 记的收尾写日报。"""
         from tests import test_runner as tr
         case = tr.RunnerTest()
@@ -374,7 +374,7 @@ class TestBreakerInTheReport(unittest.TestCase):
         rows += [tr.xhs_row(f"first{i}") for i in range(12)]
         ran = case.run_with(lambda *a, **k: tr.err(200, 1003, "未找到对应内容"), rows)
         traffic = case.settings.fields.traffic_status
-        dead = {o.record_id for o in ran.outcomes if "待处理" in o.fields.get(traffic, [])}
+        dead = {o.record_id for o in ran.outcomes if "待确认" in o.fields.get(traffic, [])}
         self.assertTrue(ran.breaker_tripped)
         self.assertEqual(dead, {f"second{i}" for i in range(12)}, "熔断轮里第二次看的照常判失效")
 
@@ -390,8 +390,8 @@ class TestBreakerInTheReport(unittest.TestCase):
         self.assertNotIn("那一轮没写失效", line)
         self.assertEqual(line, f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(began)}，那一轮第一次看的"
                                " 12/12 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，第一次取不到的"
-                               "也没写失效，1 小时后自动复查，复查还取不到的才进「待处理」；之前已经取不"
-                               "到过一次的照常进「待处理」。")
+                               "也没写失效，1 小时后自动复查，复查还取不到的才进「待确认」；之前已经取不"
+                               "到过一次的照常进「待确认」。")
 
     def test_a_round_belongs_to_the_period_it_started_in(self):
         events = [*closed(START - 30_000, "before", tripped=True, gone=9, attempted=10),
@@ -441,7 +441,7 @@ class TestBreakerInTheReport(unittest.TestCase):
         calm = closed(START + HOUR, "a", tripped=False)
         tripped = closed(START + HOUR, "c", tripped=True, gone=5, attempted=20)
         self.assertTrue(self.line([*tripped, *lost]).endswith(
-            "之前已经取不到过一次的照常进「待处理」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
+            "之前已经取不到过一次的照常进「待确认」；另有部分巡检记录没读到，那几批里有没有熔断待核实。"))
         # 一轮还在跑（实时预览）、别的都读不出来。
         running = {"type": "run_start", "at": START + 4 * HOUR, "table_id": "tbl1",
                    "run_id": "now", "mode": "queue"}
@@ -474,8 +474,8 @@ class TestBreakerInTheReport(unittest.TestCase):
         self.assertEqual(self.line(events),
                          f"上述时段有 1 轮巡检熔断（最近一次 {d._stamp(START + 2 * HOUR + 60_000)}，"
                          "那一轮第一次看的 9/10 行取不到）：机器按上游故障处理，那一轮没写爆贴升档，"
-                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「待处理」；"
-                         "之前已经取不到过一次的照常进「待处理」；"
+                         "第一次取不到的也没写失效，1 小时后自动复查，复查还取不到的才进「待确认」；"
+                         "之前已经取不到过一次的照常进「待确认」；"
                          "另有部分巡检记录没读到，那几批里有没有熔断待核实。")
         # 收尾记的是没熔断：那一轮照实说没熔断，开跑那批没读到也带上，不说「没有记到巡检批次」。
         self.assertEqual(self.line(read(False)),
@@ -498,7 +498,7 @@ class TestBreakerInTheReport(unittest.TestCase):
 
 
 class TestFlagLines(unittest.TestCase):
-    """待处理、风控中、爆贴、大爆、置顶掉了：紧接抬头，0 照写，读不到写待核实。"""
+    """待确认、风控中、爆贴、大爆、置顶掉了：紧接抬头，0 照写，读不到写待核实。"""
 
     NOW = START + 5 * HOUR
 
@@ -514,7 +514,7 @@ class TestFlagLines(unittest.TestCase):
 
     def test_numbers_come_right_after_the_title_and_zero_is_written(self):
         lines = self.present({"risk": 0})["text"].split("\n")
-        self.assertEqual(lines[1:5], ["此刻待处理 3 条、风控中 0 条。", "爆贴 5 条、大爆 2 条。",
+        self.assertEqual(lines[1:5], ["此刻待确认 3 条、风控中 0 条。", "爆贴 5 条、大爆 2 条。",
                                       "置顶掉了 4 条。",
                                       "爆了没置顶（只算小红书）：归档线内 2 条；已归档 6 条。"])
         self.assertEqual(lines[5], "上一期结算时面板没记下名单，新出现几条待核实。")
@@ -528,7 +528,7 @@ class TestFlagLines(unittest.TestCase):
         shown = self.present({"link_dead": 3, "risk": 1, "hot": 1, "super_hot": 0,
                               "pin_lost": 1}, ids=ids, base=base)
         lines = shown["text"].split("\n")
-        self.assertEqual(lines[1], "此刻待处理 3 条、风控中 1 条；上一期结算后新出现失效 2 条、风控 0 条。")
+        self.assertEqual(lines[1], "此刻待确认 3 条、风控中 1 条；上一期结算后新出现失效 2 条、风控 0 条。")
         self.assertEqual(lines[2], "爆贴 1 条、大爆 0 条；新出现爆贴 1 条、大爆 0 条。")
         self.assertEqual(lines[3], "置顶掉了 1 条，新出现的待核实。")
         self.assertNotIn("flag_ids", shown["current_snapshot"], "逐行名单不进 API 响应")
@@ -536,7 +536,7 @@ class TestFlagLines(unittest.TestCase):
 
     def test_unknown_columns_say_so(self):
         lines = self.present({"link_dead": None, "risk": None, "pin_lost": None})["text"].split("\n")
-        self.assertEqual(lines[1], "此刻待处理、风控中的条数待核实。")
+        self.assertEqual(lines[1], "此刻待确认、风控中的条数待核实。")
         self.assertEqual(lines[3], "置顶掉了的条数待核实。")
         self.assertNotIn("None", "\n".join(lines))
 

@@ -369,7 +369,7 @@ class TestDeadPostDetection(RunnerTest):
         outcome = report.outcomes[0]
         self.assertEqual(outcome.status, runner.STATUS_GONE)
         final = outcome.fields[self.settings.fields.traffic_status]
-        self.assertIn("待处理", final)   # 2026-10-26 起不再打「风控中」
+        self.assertIn("待确认", final)   # 2026-10-26 起不再打「风控中」
         self.assertNotIn("风控中", final)
         self.assertNotIn("已失效", final)  # 该标签已退役，不再产出
         self.assertIn("已复盘", final)     # 人工标签照样保住
@@ -381,7 +381,7 @@ class TestDeadPostDetection(RunnerTest):
         report = self.run_with([err(200, 1008, "当前作品已删除。")], [xhs_row()])
         outcome = report.outcomes[0]
         self.assertEqual(outcome.status, runner.STATUS_GONE)
-        self.assertIn("待处理", outcome.fields[self.settings.fields.traffic_status])
+        self.assertIn("待确认", outcome.fields[self.settings.fields.traffic_status])
         self.assertNotIn("风控中", outcome.fields[self.settings.fields.traffic_status])
 
     def test_surface_unavailable_is_not_treated_as_dead(self):
@@ -436,7 +436,7 @@ class TestCircuitBreaker(RunnerTest):
         self.assertEqual(report.breaker_attempted, 0, "第二次看的行不进熔断样本")
         for outcome in report.outcomes:
             self.assertEqual(outcome.status, runner.STATUS_GONE)
-            self.assertIn("待处理", outcome.fields[self.settings.fields.traffic_status])
+            self.assertIn("待确认", outcome.fields[self.settings.fields.traffic_status])
             self.assertNotIn("风控中", outcome.fields[self.settings.fields.traffic_status])
             self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
 
@@ -1684,7 +1684,7 @@ class TestRateLimitThenGone(RunnerTest):
             report = runner.refresh([xhs_row()], "fake-key", self.settings, now=NOW)
         outcome = report.outcomes[0]
         self.assertEqual(outcome.status, runner.STATUS_GONE)
-        self.assertIn("待处理", outcome.fields[self.settings.fields.traffic_status])
+        self.assertIn("待确认", outcome.fields[self.settings.fields.traffic_status])
         self.assertNotIn("风控中", outcome.fields[self.settings.fields.traffic_status])
 
 
@@ -2037,7 +2037,7 @@ class TestBreakerLeavesAFootprint(RunnerTest):
         for outcome in report.outcomes:
             self.assertEqual(outcome.status, runner.STATUS_GONE)
             self.assertIs(outcome.fields[f.queued], False)
-            self.assertIn("待处理", outcome.fields[f.traffic_status])
+            self.assertIn("待确认", outcome.fields[f.traffic_status])
             self.assertNotIn("风控中", outcome.fields[f.traffic_status])
 
     def test_recovery_on_the_second_look_clears_the_strike(self):
