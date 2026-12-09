@@ -565,6 +565,8 @@ xhsearch/
   fonts/         上面那两份字体的子集文件、来源说明与 OFL 许可证
   report_ai.py   日报 AI 草稿：DeepSeek Flash，证据最小化、竞品必须可核验
   panel_settings.py  面板上点出来的设置（存在注册表那个 base 里的一张键值表）
+  brand_views.py 品牌对外视图（「帖子清单」开头）的小保护：补列时新列自动藏，
+                 每天查一遍露没露名单以外的列，只报在监控面板的项目卡上
   visibility.py  搜索可见试跑的规则：读词、发请求、记账、出报告（只有人亲手起才会走到：
                  面板「搜索可见试跑」那一栏，或 `cli.py search-trial`；
                  硬上限 280 次 / ¥20，不往项目表写，见 docs/搜索可见试跑.md）；

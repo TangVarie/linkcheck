@@ -39,7 +39,7 @@ class Captured:
     def __call__(self, *args, **kwargs):
         # transport.post_with_retry(url, headers, body, ...) /
         # transport.request_with_retry(method, url, headers, body, ...)
-        if args and args[0] in ("PUT", "DELETE", "GET", "POST"):
+        if args and args[0] in ("PUT", "DELETE", "GET", "POST", "PATCH"):
             method, url, _headers, body = args[0], args[1], args[2], args[3]
         else:
             method, url, _headers, body = "POST", args[0], args[1], args[2]

@@ -35,7 +35,7 @@ from collections import Counter
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import cli  # noqa: E402  —— 复用同一份 .env 加载、表清单、逐表阈值
-from xhsearch import provision, readout  # noqa: E402
+from xhsearch import brand_views, provision, readout  # noqa: E402
 from xhsearch.config import Settings  # noqa: E402
 from xhsearch.feishu import DATE_RESULT  # noqa: E402
 from xhsearch.provision import NEXT_CHECK_COLUMN, FormulaPlan  # noqa: E402
@@ -153,6 +153,13 @@ def run(tables, settings: Settings, apply: bool, out=print) -> int:
             continue
         if creating:
             out("  ✓ 已在表尾建好（视图里可以拖到「最近检查时间」旁边）")
+            # 新列飞书默认在已有视图里显示着：品牌对外视图里马上藏起来（见 brand_views）。
+            done, problems = brand_views.hide_new_columns(table, [plan.column],
+                                                          log=lambda _line: None)
+            for line in done:
+                out(f"  ✓ {line}")
+            for line in problems:
+                out(f"  ⚠ {line}")
         lines, formula_ok = verify(table, per_table, format_sent, plan.column)
         for line in lines:
             out(line)

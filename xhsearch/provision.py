@@ -149,6 +149,9 @@ class BuildResult:
     placement: list = field(default_factory=list)
     # 这次按什么顺序建的、存的顺序有没有读到（面板填，见 panel.Projects.build）。
     order_notes: list = field(default_factory=list)
+    # 新建的列在对外视图（「帖子清单」开头的）里藏好了的，一个视图一句
+    # （面板填，见 brand_views.hide_new_columns；没藏成的进 failures）。
+    brand_hidden: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -158,6 +161,8 @@ class BuildResult:
         parts = []
         if self.created:
             parts.append(f"建了 {len(self.created)} 列（{'、'.join(self.created)}）")
+        if self.brand_hidden:
+            parts.extend(self.brand_hidden)
         if self.renamed:
             done = "、".join(f"{old} → {new}" for old, new in self.renamed)
             parts.append(f"改了 {len(self.renamed)} 列的名（{done}）")
