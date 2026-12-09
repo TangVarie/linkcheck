@@ -1273,8 +1273,14 @@ def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.S
     评论页这一轮是真的拿到了：评论数、热度档位、蓝词、负面照常按它写，只是巡查状态
     和诊断换成这件事。这句话放在诊断最前面——它比「发布多少小时评论数多少」要紧。
     返回 (巡查状态, 写回的连续失败次数)。
+
+    已经是「疑似受限」的行至少按记过 1 次算：已归档的行自动复查没查成时计数清零（只为
+    停掉自动复查），那一次嫌疑仍然在，运营手动排队再查到一次就该定罪。
     """
-    strikes = (row.consecutive_failures or 0) + 1
+    prior = row.consecutive_failures or 0
+    if row.refresh_status == STATUS_SUSPECT:
+        prior = max(prior, 1)
+    strikes = prior + 1
     hold = settings.safety.breaker_recheck_hours
     hold_text = f"{hold:g} 小时"
     if strikes >= settings.safety.strikes_before_gone:

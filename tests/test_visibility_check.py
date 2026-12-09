@@ -221,6 +221,15 @@ class TestSecondStrike(VisibilityTest):
             "⚠ 之前查不到这篇（疑似受限），这一轮详情接口还是没查成，结论先不变"),
             self.reason(outcome))
 
+    def test_a_cleared_count_still_counts_as_the_first_strike(self):
+        """已归档的行自动复查没查成、计数清零（只为停掉自动复查）；运营手动排队再查到一次
+        查不到，就是连续第 2 次，判已失效。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail, row=row)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 2)
+
     def test_a_convicted_post_whose_recheck_did_not_go_through_stays_dead(self):
         """已失效的帖、这一轮 detail 400：评论页照常不算它还在，已失效和「待确认」都留着。"""
         row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_GONE,
@@ -465,6 +474,15 @@ class TestRecheckInAnHour(unittest.TestCase):
         """运营勾排队刷新查一篇 100 天的老帖，第一次查不到：1 小时后机器自己补第二次。"""
         self.assertTrue(self.row(age_days=100, checked_hours_ago=1.1).is_due(self.settings, NOW))
         self.assertFalse(self.row(age_days=100, checked_hours_ago=0.5).is_due(self.settings, NOW))
+
+    def test_dispatch_priority_uses_the_hour_too(self):
+        """积压时按逾期排队：疑似受限的行按 1 小时算逾期，不按分层间隔（老帖 72 小时）排到最后。"""
+        waiting = self.row(age_days=20, checked_hours_ago=2)
+        self.assertAlmostEqual(waiting.overdue_hours(self.settings, NOW), 1.0, places=3)
+        archived = self.row(age_days=100, checked_hours_ago=2)
+        self.assertAlmostEqual(archived.overdue_hours(self.settings, NOW), 1.0, places=3)
+        normal = self.row(age_days=20, checked_hours_ago=2, status=runner.STATUS_OK, strikes=0)
+        self.assertLess(normal.overdue_hours(self.settings, NOW), 0)
 
     def test_old_suspicions_on_archived_posts_are_left_alone(self):
         self.assertFalse(self.row(age_days=100, checked_hours_ago=30).is_due(self.settings, NOW))

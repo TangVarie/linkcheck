@@ -468,8 +468,13 @@ class Row:
         # 封顶 2^10：计数被人手填成一个离谱的大数时，别算出一个溢出的间隔。
         return slowest * 2 ** min(extra, 10)
 
-    def is_due(self, settings: Settings, now: Optional[datetime] = None) -> bool:
-        """按分层策略判断这一行现在该不该刷。"""
+    def due_interval_hours(self, settings: Settings,
+                           now: Optional[datetime] = None) -> Optional[float]:
+        """这一行实际按多少小时一刷：分层间隔，再套上两击定罪的提前复查。None = 不自动刷。
+
+        is_due 和派发排序（overdue_hours）共用这一个数：只在 is_due 里提前，积压的
+        轮次里提前复查的行仍按分层间隔排队，1 小时的复查会被拖到 72 小时。
+        """
         interval = self.refresh_interval_hours(settings, now)
         recheck = settings.safety.breaker_recheck_hours
         if interval is None:
@@ -477,15 +482,22 @@ class Row:
             # 给一次 1 小时后的复查，把两击定罪走完。
             if not (self.suspect_recheck_pending
                     and self.hours_since_check(now) < self.ARCHIVED_SUSPECT_WINDOW_HOURS):
-                return False
-            interval = recheck
-        updated = _utc(self.last_updated_ms)
-        if updated is None:
-            return True   # 在管、没归档、从来没刷过
+                return None
+            return recheck
         if self.breaker_strike_pending or self.suspect_recheck_pending:
             # 熔断只记了一次失败的行、记了一次嫌疑（疑似受限）的行：不等分层间隔
             # （老帖是 72 小时），等待期一过就复查，给「两次」一个明确的第二次。
             interval = min(interval, recheck)
+        return interval
+
+    def is_due(self, settings: Settings, now: Optional[datetime] = None) -> bool:
+        """按分层策略判断这一行现在该不该刷。"""
+        interval = self.due_interval_hours(settings, now)
+        if interval is None:
+            return False
+        updated = _utc(self.last_updated_ms)
+        if updated is None:
+            return True   # 在管、没归档、从来没刷过
         now = now or datetime.now(timezone.utc)
         elapsed_hours = (now - updated).total_seconds() / 3600
         # 未来的更新时间同样按「该刷」处理：否则一个填错的日期能让这一行
@@ -507,7 +519,7 @@ class Row:
         它确实需要被刷一次纠正时间戳，但让整列填错的脏数据插到真正饿着的
         行前面更糟——有余量的轮次里它照样会被刷到。
         """
-        interval = self.refresh_interval_hours(settings, now)
+        interval = self.due_interval_hours(settings, now)
         if interval is None:
             return float("-inf")
         return self.hours_since_check(now) - interval
