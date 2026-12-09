@@ -561,6 +561,34 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .share .lbl{display:inline-block;min-width:7em;color:var(--t3)}
 .share .pick{margin-top:8px;padding:12px 16px;background:var(--fill)}
 .share .pick label{display:block;margin:4px 0}
+/* 默认列顺序拖动排（在建表框里，和协作者同级）：展开后上面搜列、中间可拖可调、底下 5 列固定表尾。 */
+.col-order-panel{margin-top:12px;padding:16px;background:var(--fill)}
+.col-order-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.col-order-bar input[type=search]{flex:1 1 200px;min-width:160px;height:36px}
+.col-order-list{margin:0;padding:0;list-style:none;max-height:420px;overflow:auto;
+  background:var(--surface);border-top:2px solid var(--rule);border-bottom:1px solid var(--hl);
+  scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.col-order-row{display:flex;align-items:center;gap:8px;padding:8px 12px;
+  border-top:1px solid var(--hl);background:var(--surface);
+  transition:background-color var(--t-hover) var(--ease-out),opacity var(--t-hover) var(--ease-out)}
+.col-order-row:first-child{border-top:0}
+.col-order-row[draggable=true]{cursor:grab}
+.col-order-row[draggable=true]:hover{background:var(--fill)}
+.col-order-row.dragging{opacity:.45}
+.col-order-row.drag-over{background:var(--tint-primary);border-top:2px solid var(--rule)}
+.col-order-row.drag-over-after{background:var(--tint-primary);border-bottom:2px solid var(--rule)}
+.col-order-row.bad-first{background:var(--tint-danger)}
+.col-order-row.tail{background:var(--bg2);color:var(--t3)}
+.col-order-num{width:2.4em;flex:none;text-align:right;font-family:var(--f-num);
+  font-variant-numeric:tabular-nums;font-size:var(--mi);color:var(--t3)}
+.col-order-grip{flex:none;font-family:var(--f-mono);font-size:var(--mi);color:var(--t4);
+  user-select:none}
+.col-order-name{flex:1 1 auto;min-width:0;font-weight:600;color:var(--t1);overflow-wrap:anywhere}
+.col-order-row.tail .col-order-name{font-weight:400;color:var(--t2)}
+.col-order-acts{display:flex;gap:4px;flex:none}
+.col-order-acts button{height:28px;padding:0 8px;font-size:var(--mi)}
+.col-order-tail-head{margin:12px 0 6px;font-size:var(--mi);color:var(--t3)}
+.col-order-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
 #trial{margin-top:0;padding:24px;border-top:0}
 .ok{color:var(--success-deep)}
 /* 折叠：一根会转的小箭头说明「点开还有」；各处自己写了提示的（展开 / 收起）不再画箭头 */
@@ -782,7 +810,7 @@ tr.resolvedNote button.link{margin-left:8px}
 .problem,.note,.login,.top-status{border-radius:var(--radius-container)}
 .workbench,.login,.top-status{overflow:clip}
 .card .problem,.card .note,.err,.draft-bar,.fold>summary,.todo-panel #todoEmpty,.share .pick,
-#trialReportText{border-radius:calc(var(--radius-container) - 4px)}
+.col-order-panel,#trialReportText{border-radius:calc(var(--radius-container) - 4px)}
 .side nav a{border-radius:var(--radius-control)}
 .chip,.tabs .cnt,.metric-delta,.work-source,code,.sk{border-radius:calc(var(--radius-control) - 4px)}
 .sk.tall{border-radius:var(--radius-container)}
@@ -3152,6 +3180,413 @@ _SCRIPT = r"""
       btnCreate.disabled = false;
     }).catch(function(err){ say(esc(errText(err)), ""); btnCreate.disabled = false; });
   });
+  // ---- 新建表 / 补列的默认列顺序 ----
+  // 读写 GET / POST /api/column-order（见 panel.Projects.column_order_state / save_column_order）。
+  // 只写「面板设置」provision.column_order 一格，不碰业务表、不花钱。
+  // 前 N 列可拖动或点「上移」「下移」排先后；建完再补的最后 5 列（tail）固定表尾，不能拖。
+  // 第 1 列必须是文本、数字或日期（can_be_first）：放错时立刻红底提示并禁「保存默认顺序」，
+  // 允许先把旧第 1 列拖走再把新第 1 列拖上来，不挡中间动作。
+  function colOrderSplit(columns){
+    var movable = [], tail = [];
+    (columns || []).forEach(function(c){
+      var copy = {name: c.name, type: c.type, tail: !!c.tail, can_be_first: !!c.can_be_first};
+      if (copy.tail) tail.push(copy);
+      else movable.push(copy);
+    });
+    return {movable: movable, tail: tail};
+  }
+  function colOrderMove(list, fromIdx, toIdx){
+    var arr = (list || []).slice();
+    if (typeof fromIdx !== "number" || typeof toIdx !== "number" ||
+        isNaN(fromIdx) || isNaN(toIdx) ||
+        Math.floor(fromIdx) !== fromIdx || Math.floor(toIdx) !== toIdx) return arr;
+    if (fromIdx < 0 || fromIdx >= arr.length || toIdx < 0 || toIdx >= arr.length || fromIdx === toIdx) return arr;
+    var picked = arr.splice(fromIdx, 1)[0];
+    arr.splice(toIdx, 0, picked);
+    return arr;
+  }
+  function colOrderDirty(state, draft){
+    var orig = colOrderSplit(state && state.columns).movable;
+    if (!draft || draft.length !== orig.length) return false;
+    for (var i = 0; i < orig.length; i++) if (draft[i].name !== orig[i].name) return true;
+    return false;
+  }
+  function colOrderFirstProblem(draft){
+    if (!draft || !draft.length || draft[0].can_be_first) return "";
+    return "第 1 列「" + draft[0].name + "」（" + draft[0].type +
+      "）不能放第一列：飞书第一列只能是文本、数字或日期，请把可放第一列的列挪到最前面再保存。";
+  }
+  function colOrderButtons(state, draft, busy){
+    var readable = !!(state && state.readable);
+    var dirty = colOrderDirty(state, draft);
+    var firstProblem = colOrderFirstProblem(draft);
+    var hasNotes = !!(state && state.notes && state.notes.length);
+    return {
+      readable: readable,
+      dirty: dirty,
+      firstProblem: firstProblem,
+      canEdit: readable && !busy,
+      canSave: readable && !busy && dirty && !firstProblem,
+      canDiscard: !busy && dirty,
+      canStandard: readable && !busy && (state.source === "stored" || hasNotes),
+      canPrevious: readable && !busy && !!state.has_previous,
+      canReload: !busy
+    };
+  }
+  function colOrderFilterRows(draft, query){
+    var q = String(query || "").trim().toLowerCase();
+    var out = [];
+    (draft || []).forEach(function(c, idx){
+      if (!q || (c.name || "").toLowerCase().indexOf(q) !== -1 ||
+          (c.type || "").toLowerCase().indexOf(q) !== -1) {
+        out.push({col: c, idx: idx});
+      }
+    });
+    return out;
+  }
+  var colOrderBox = document.getElementById("colOrder");
+  var colOrderState = null, colOrderDraft = [], colOrderTail = [];
+  var colOrderOpen = false, colOrderBusy = false, colOrderQuery = "";
+  var colOrderSeq = 0, colOrderDragFrom = -1;
+  var colOrderMsg = "", colOrderMsgCls = "";
+  function colOrderElOf(target){
+    return target && target.nodeType === 3 ? target.parentNode : target;
+  }
+  function colOrderRowOf(target){
+    var el = colOrderElOf(target);
+    return el && el.closest ? el.closest(".col-order-row[draggable=true]") : null;
+  }
+  function postColumnOrder(payload){
+    return fetch("/api/column-order", {
+      method: "POST",
+      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+      body: JSON.stringify(payload || {})
+    }).then(function(r){ return r.json().then(function(j){
+      if (!r.ok) {
+        var e = new Error((j && j.error) || ("HTTP " + r.status));
+        e.status = r.status;
+        throw e;
+      }
+      return j; }); });
+  }
+  function colOrderSay(html, cls){
+    colOrderMsg = html || "";
+    colOrderMsgCls = cls || "";
+    var o = document.getElementById("colOrderOut");
+    if (o) o.innerHTML = colOrderMsg ? "<div class='" + attr(colOrderMsgCls) + "'>" + colOrderMsg + "</div>" : "";
+  }
+  function applyColumnOrderState(j){
+    colOrderState = j;
+    var split = colOrderSplit(j && j.columns);
+    colOrderDraft = split.movable;
+    colOrderTail = split.tail;
+  }
+  function colOrderRowHtml(item, total, allowDrag, allowButtons){
+    var c = item.col, idx = item.idx;
+    var badFirst = idx === 0 && !c.can_be_first;
+    var cls = "col-order-row" + (badFirst ? " bad-first" : "");
+    var chips = "<span class=chip>" + esc(c.type) + "</span>";
+    if (idx === 0) {
+      chips += badFirst
+        ? "<span class='chip r'>不能放第 1 列</span>"
+        : "<span class='chip g'>第 1 列（索引列）</span>";
+    }
+    return "<li class='" + cls + "' data-idx='" + attr(String(idx)) + "'" +
+      (allowDrag ? " draggable=true" : "") + ">" +
+      "<span class=col-order-grip aria-hidden=true>::</span>" +
+      "<span class=col-order-num>" + (idx + 1) + "</span>" +
+      "<span class=col-order-name>" + esc(c.name) + "</span>" +
+      chips +
+      "<span class=col-order-acts>" +
+      "<button type=button data-co-move=up data-idx='" + attr(String(idx)) + "'" +
+        (!allowButtons || idx === 0 ? " disabled" : "") +
+        " aria-label='上移 " + attr(c.name) + "'>上移</button>" +
+      "<button type=button data-co-move=down data-idx='" + attr(String(idx)) + "'" +
+        (!allowButtons || idx === total - 1 ? " disabled" : "") +
+        " aria-label='下移 " + attr(c.name) + "'>下移</button>" +
+      "</span></li>";
+  }
+  function renderColOrderList(){
+    var listEl = document.getElementById("colOrderList");
+    var matchEl = document.getElementById("colOrderMatch");
+    if (!listEl || !colOrderState) return;
+    var prevScroll = listEl.scrollTop || 0;
+    var ctl = colOrderButtons(colOrderState, colOrderDraft, colOrderBusy);
+    var filtered = colOrderQuery.trim() !== "";
+    var shown = colOrderFilterRows(colOrderDraft, colOrderQuery);
+    var canReorder = ctl.canEdit && !filtered;
+    if (matchEl) {
+      matchEl.textContent = filtered
+        ? "找到 " + shown.length + " 列（共 " + colOrderDraft.length + " 列；清空筛选后可拖动或上下移）"
+        : "前 " + colOrderDraft.length + " 列可拖动或点上移 / 下移；最后 " + colOrderTail.length + " 列固定表尾";
+    }
+    listEl.innerHTML = shown.length
+      ? shown.map(function(item){ return colOrderRowHtml(item, colOrderDraft.length, canReorder, canReorder); }).join("")
+      : "<li class=col-order-row><span class=muted>没有匹配的列，清空筛选再看。</span></li>";
+    listEl.scrollTop = prevScroll;
+  }
+  function syncColOrderControls(){
+    if (!colOrderState) return;
+    var ctl = colOrderButtons(colOrderState, colOrderDraft, colOrderBusy);
+    var dirtyChip = document.getElementById("colOrderDirtyChip");
+    if (dirtyChip) dirtyChip.hidden = !ctl.dirty;
+    var firstWarn = document.getElementById("colOrderFirstWarn");
+    if (firstWarn) {
+      firstWarn.hidden = !ctl.firstProblem;
+      firstWarn.textContent = ctl.firstProblem;
+    }
+    var map = {
+      save: !ctl.canSave,
+      discard: !ctl.canDiscard,
+      standard: !ctl.canStandard,
+      previous: !ctl.canPrevious,
+      reload: !ctl.canReload
+    };
+    Object.keys(map).forEach(function(act){
+      var b = colOrderBox.querySelector("button[data-co='" + act + "']");
+      if (b) b.disabled = map[act];
+    });
+  }
+  function renderColOrder(){
+    if (!colOrderBox || !colOrderState) return;
+    var s = colOrderState;
+    var ctl = colOrderButtons(s, colOrderDraft, colOrderBusy);
+    var total = colOrderDraft.length + colOrderTail.length;
+    var firstSaved = (s.columns && s.columns[0]) ? s.columns[0].name : "";
+    var sourceChip = s.source === "stored"
+      ? "<span class='chip g'>存的默认顺序</span>"
+      : "<span class=chip>标准顺序</span>";
+    var notesHtml = (s.notes && s.notes.length)
+      ? "<div class=note>" + s.notes.map(esc).join("<br>") + "</div>"
+      : "";
+    var tailHtml = colOrderTail.map(function(c, i){
+      return "<li class='col-order-row tail'>" +
+        "<span class=col-order-num>" + (colOrderDraft.length + i + 1) + "</span>" +
+        "<span class=col-order-name>" + esc(c.name) + "</span>" +
+        "<span class=chip>" + esc(c.type) + "</span>" +
+        "<span class='chip o'>固定表尾</span></li>";
+    }).join("");
+    var bodyHtml = "";
+    if (colOrderOpen) {
+      bodyHtml = "<div id=colOrderPanel class=col-order-panel>" +
+        "<div class=muted style='margin-bottom:8px'>新建表一次按这份顺序建齐（默认视图叫「" +
+          esc(s.default_view_name || "全部") + "」）；已有表补列时也按这份顺序提示拖到哪一列后面。" +
+          "第 1 列是飞书的索引列，只能放文本、数字或日期。只改这一处，不碰已有业务表、不花钱。</div>" +
+        "<div class=col-order-bar>" +
+          "<label class=sr-only for=colOrderFilter>筛选列名</label>" +
+          "<input type=search id=colOrderFilter placeholder='搜列名或类型，比如 投流、日期' value='" +
+            attr(colOrderQuery) + "'>" +
+          "<span id=colOrderMatch class=muted></span>" +
+        "</div>" +
+        "<div id=colOrderFirstWarn class=problem" + (ctl.firstProblem ? "" : " hidden") + ">" +
+          esc(ctl.firstProblem) + "</div>" +
+        "<ol id=colOrderList class=col-order-list></ol>" +
+        (colOrderTail.length
+          ? "<div class=col-order-tail-head>建完再补的最后 " + colOrderTail.length +
+            " 列（顺序固定，不能拖动）：</div><ol class=col-order-list>" + tailHtml + "</ol>"
+          : "") +
+        "<div class=col-order-foot>" +
+          "<button type=button class='sm primary' data-co=save>保存默认顺序</button>" +
+          "<button type=button class=sm data-co=discard>撤销未保存改动</button>" +
+          "<button type=button class=sm data-co=standard>恢复标准顺序</button>" +
+          "<button type=button class=sm data-co=previous>恢复上一份</button>" +
+          "<button type=button class=sm data-co=reload>重新读取</button>" +
+        "</div></div>";
+    }
+    colOrderBox.innerHTML =
+      "<div><b>新建表 / 补列的默认列顺序</b> " + sourceChip +
+        " <span id=colOrderDirtyChip class='chip a'" + (ctl.dirty ? "" : " hidden") + ">有未保存的改动</span> " +
+        "<span class=muted>共 " + total + " 列" + (firstSaved ? "，第 1 列「" + esc(firstSaved) + "」" : "") + "。</span> " +
+        "<button type=button class=sm data-co=toggle>" + (colOrderOpen ? "收起" : "调整顺序") + "</button></div>" +
+      notesHtml +
+      bodyHtml +
+      "<div id=colOrderOut class=out>" +
+        (colOrderMsg ? "<div class='" + attr(colOrderMsgCls) + "'>" + colOrderMsg + "</div>" : "") +
+      "</div>";
+    if (colOrderOpen) renderColOrderList();
+    syncColOrderControls();
+  }
+  function loadColumnOrder(){
+    if (!colOrderBox) return;
+    var seq = ++colOrderSeq;
+    colOrderBusy = true;
+    if (!colOrderState) colOrderBox.innerHTML = "<div class=muted>默认列顺序加载中…</div>";
+    else { syncColOrderControls(); renderColOrderList(); }
+    fetch("/api/column-order").then(function(r){ return r.json().then(function(j){
+      if (!r.ok) {
+        var e = new Error((j && j.error) || ("HTTP " + r.status));
+        e.status = r.status;
+        throw e;
+      }
+      return j; }); }).then(function(j){
+      if (seq !== colOrderSeq) return;
+      colOrderBusy = false;
+      applyColumnOrderState(j);
+      colOrderMsg = ""; colOrderMsgCls = "";
+      renderColOrder();
+    }).catch(function(err){
+      if (seq !== colOrderSeq) return;
+      colOrderBusy = false;
+      if (!colOrderState) {
+        var retry = err && err.status === 400
+          ? ""
+          : " <button type=button class=sm data-co=reload>重试</button>";
+        colOrderBox.innerHTML = "<div class=muted>" + esc(errText(err)) + retry + "</div>";
+      } else {
+        syncColOrderControls();
+        renderColOrderList();
+        colOrderSay(esc(errText(err)), "");
+      }
+    });
+  }
+  function runColumnOrderAction(action){
+    if (!colOrderState || colOrderBusy) return;
+    var ctl = colOrderButtons(colOrderState, colOrderDraft, colOrderBusy);
+    if (action === "save" && !ctl.canSave) return;
+    if (action === "standard" && !ctl.canStandard) return;
+    if (action === "previous" && !ctl.canPrevious) return;
+    if ((action === "standard" || action === "previous") && ctl.dirty &&
+        !confirm("当前有没保存的调整，确定放弃？")) return;
+    var payload = {base: colOrderState.base, action: action};
+    if (action === "save") payload.order = colOrderDraft.map(function(c){ return c.name; });
+    var seq = ++colOrderSeq;
+    colOrderBusy = true;
+    syncColOrderControls();
+    renderColOrderList();
+    colOrderSay(action === "save" ? "保存中…" : "处理中…", "muted");
+    postColumnOrder(payload).then(function(j){
+      if (seq !== colOrderSeq) return;
+      colOrderBusy = false;
+      applyColumnOrderState(j);
+      var first = (j.columns && j.columns[0]) ? j.columns[0].name : "";
+      var lines = [];
+      if (action === "save") {
+        lines.push(j.source === "stored"
+          ? "存好了：之后新建的表和补列按这份顺序（第 1 列「" + esc(first) + "」）。"
+          : "存好了：和标准顺序一样，之后新建的表和补列按标准顺序。");
+      } else if (action === "standard") {
+        lines.push("已恢复标准顺序。之后新建的表和补列按标准顺序；上一份留着，随时可恢复。");
+      } else {
+        lines.push("已恢复上一份默认列顺序（第 1 列「" + esc(first) + "」）。再点一次可换回来。");
+      }
+      if (j.notes && j.notes.length) lines.push(j.notes.map(esc).join("\n"));
+      colOrderMsg = lines.join("\n");
+      colOrderMsgCls = "ok";
+      renderColOrder();
+    }).catch(function(err){
+      if (seq !== colOrderSeq) return;
+      colOrderBusy = false;
+      syncColOrderControls();
+      renderColOrderList();
+      var extra = err && err.status === 409
+        ? "（你的调整还在下面，点「重新读取」拿到最新版后再排。）"
+        : "";
+      colOrderSay(esc(errText(err) + extra), "");
+    });
+  }
+  function clearColOrderDragMarks(){
+    if (!colOrderBox) return;
+    colOrderBox.querySelectorAll(".col-order-row.dragging,.col-order-row.drag-over,.col-order-row.drag-over-after")
+      .forEach(function(el){ el.classList.remove("dragging", "drag-over", "drag-over-after"); });
+  }
+  function commitColOrderMove(from, to){
+    colOrderDraft = colOrderMove(colOrderDraft, from, to);
+    if (colOrderMsgCls === "ok") colOrderSay("", "");
+    renderColOrderList();
+    syncColOrderControls();
+  }
+  if (colOrderBox) {
+    loadColumnOrder();
+    colOrderBox.addEventListener("input", function(ev){
+      if (!ev.target || ev.target.id !== "colOrderFilter") return;
+      colOrderQuery = ev.target.value || "";
+      renderColOrderList();
+    });
+    colOrderBox.addEventListener("click", function(ev){
+      var el = colOrderElOf(ev.target);
+      var moveBtn = el && el.closest ? el.closest("button[data-co-move]") : null;
+      if (moveBtn) {
+        if (colOrderBusy || !colOrderState || !colOrderState.readable || colOrderQuery.trim() !== "") return;
+        var idx = Number(moveBtn.dataset.idx);
+        var to = moveBtn.dataset.coMove === "up" ? idx - 1 : idx + 1;
+        commitColOrderMove(idx, to);
+        return;
+      }
+      var b = el && el.closest ? el.closest("button[data-co]") : null;
+      if (!b) return;
+      var act = b.dataset.co;
+      if (act === "toggle") {
+        colOrderOpen = !colOrderOpen;
+        renderColOrder();
+        return;
+      }
+      if (act === "discard") {
+        if (!colOrderState || colOrderBusy) return;
+        colOrderDraft = colOrderSplit(colOrderState.columns).movable;
+        colOrderSay("已撤销未保存的调整。", "muted");
+        renderColOrderList();
+        syncColOrderControls();
+        return;
+      }
+      if (act === "reload") {
+        if (colOrderBusy) return;
+        if (colOrderState && colOrderDirty(colOrderState, colOrderDraft) &&
+            !confirm("当前有没保存的调整，重新读取会放弃它们，确定？")) return;
+        loadColumnOrder();
+        return;
+      }
+      if (act === "save" || act === "standard" || act === "previous") {
+        runColumnOrderAction(act);
+      }
+    });
+    colOrderBox.addEventListener("dragstart", function(ev){
+      var el = colOrderElOf(ev.target);
+      if (el && el.closest && el.closest("button")) {
+        ev.preventDefault();
+        return;
+      }
+      var row = colOrderRowOf(ev.target);
+      if (!row || colOrderBusy || colOrderQuery.trim() !== "") {
+        ev.preventDefault();
+        return;
+      }
+      colOrderDragFrom = Number(row.dataset.idx);
+      row.classList.add("dragging");
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        try { ev.dataTransfer.setData("text/plain", String(colOrderDragFrom)); } catch (e) {}
+      }
+    });
+    colOrderBox.addEventListener("dragover", function(ev){
+      if (colOrderDragFrom < 0) return;
+      var row = colOrderRowOf(ev.target);
+      if (!row) return;
+      var target = Number(row.dataset.idx);
+      if (isNaN(target) || target === colOrderDragFrom) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      colOrderBox.querySelectorAll(".col-order-row.drag-over,.col-order-row.drag-over-after")
+        .forEach(function(item){ if (item !== row) item.classList.remove("drag-over", "drag-over-after"); });
+      row.classList.toggle("drag-over", colOrderDragFrom > target);
+      row.classList.toggle("drag-over-after", colOrderDragFrom < target);
+    });
+    colOrderBox.addEventListener("drop", function(ev){
+      if (colOrderDragFrom < 0) return;
+      var row = colOrderRowOf(ev.target);
+      var from = colOrderDragFrom;
+      colOrderDragFrom = -1;
+      clearColOrderDragMarks();
+      if (!row) return;
+      ev.preventDefault();
+      var target = Number(row.dataset.idx);
+      if (isNaN(target) || target === from) return;
+      commitColOrderMove(from, target);
+    });
+    colOrderBox.addEventListener("dragend", function(){
+      colOrderDragFrom = -1;
+      clearColOrderDragMarks();
+    });
+  }
   // ---- 搜索可见试跑 ----
   // 这一栏的数据全由前端异步拉（/api/trial）：它要读登记表、几张业务表和账本，
   // 读不到不该让整个面板变空白。会花钱的只有 start，而且必须先在页面上看过
@@ -4560,6 +4995,7 @@ def _projects_section(config) -> str:
     接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>
+  <div id=colOrder class=share><div class=muted>默认列顺序加载中…</div></div>
 </div>"""
 
 
