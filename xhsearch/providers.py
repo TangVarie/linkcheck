@@ -861,15 +861,17 @@ def _join_path(parts: list[Any]) -> str:
 
 
 def _find_session(root: Any) -> Optional[tuple[dict[str, Any], str]]:
-    """在整个回答里一层一层往下找第一个带 search_id / search_session_id 的对象
+    """在整个回答里一层一层往下找第一个 search_id 和 search_session_id **两个都有**的对象
     →（那个对象, 它在哪：键名和下标连成的一串）。先找浅的；最多往下 `SEARCH_PROBE_DEPTH` 层，
-    列表只看前 `SEARCH_PROBE_LIST` 个。找不到是 None。"""
+    列表只看前 `SEARCH_PROBE_LIST` 个。找不到是 None。
+    只有一个的不算：深处单独一个 search_id 多半是结果里别的卡片自己带的，拿它翻页，
+    对方不认就白花钱，而且第 1 页留着、这个值不会换，每次再跑都为第 2 页再付一次。"""
     level: list[tuple[Any, list[Any]]] = [(root, [])]
     for depth in range(SEARCH_PROBE_DEPTH + 1):
         below: list[tuple[Any, list[Any]]] = []
         for node, path in level:
             if isinstance(node, dict):
-                if any(_session_value(node.get(k)) for k in SEARCH_SESSION_KEYS):
+                if all(_session_value(node.get(k)) for k in SEARCH_SESSION_KEYS):
                     return node, _join_path(path)
                 below.extend((v, path + [_key_name(k)]) for k, v in node.items()
                              if isinstance(v, (dict, list)))
@@ -930,12 +932,13 @@ def key_skeleton(root: Any) -> Any:
 
 def _search_session(inner: dict[str, Any], core: dict[str, Any],
                     root: Optional[dict[str, Any]] = None) -> dict[str, str]:
-    """翻页要回传的那两个值 → {"search_id", "search_session_id"（有哪个给哪个）, "session_at"}。
+    """翻页要回传的那两个值 → {"search_id", "search_session_id", "session_at"}
+    （原来那两层有哪个给哪个；往深里找的，两个都有才算）。
 
     在哪一层对方没写（TikHub 的文档只说「传第一次搜索返回的 search_id 和 search_session_id」）。
     先找原来那两层（里层的 data、里层信封），每个值各找各的；都没有，再在整个回答里往深里找
     （`_find_session`：2026-12-09 试跑有两个新词的第 1 页三次都没在这两层给，另一个仓库 12-07
-    也是 33 个第 1 页里 32 个这样），两个值都从找到的那一个对象里拿。
+    也是 33 个第 1 页里 32 个这样），两个值得在同一个对象里都有才算，都从那个对象里拿。
     `session_at` 是找到的那一层（`SEARCH_SESSION_USUAL` 里的就是原来那两层），只有键名和下标。
     `root` 是整个回答（带外层信封）；不给就从里层信封算起。"""
     out: dict[str, str] = {}
@@ -954,8 +957,7 @@ def _search_session(inner: dict[str, Any], core: dict[str, Any],
     found = _find_session(root if isinstance(root, dict) else {"data": inner})
     if found is not None:
         holder, where = found
-        out.update((name, str(holder[name])) for name in SEARCH_SESSION_KEYS
-                   if _session_value(holder.get(name)))
+        out.update((name, str(holder[name])) for name in SEARCH_SESSION_KEYS)
         out["session_at"] = where
     return out
 

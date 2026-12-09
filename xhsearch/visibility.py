@@ -438,7 +438,7 @@ class State:
                    "ads": [像广告位的那几条在 ids 里的下标], "items", "other",
                    "types": {类型名: 条数}, "keys": [键名], "sid": {翻页会话},
                    "nosid": 第 1 页没给翻页的值、后面的页翻不了（只有这种页才有这个键）,
-                   "sat": 翻页的值不在原来那两层、往深里找到的那一层（只有这种页才有）}},
+                   "sat": 第 1 页翻页的值不在原来那两层、往深里找到的那一层（只有这种第 1 页才有）}},
          "rounds": {"轮": {"at": 最近一次跑这一轮是哪一刻（秒）,
                           "kw": [这一轮定下来要查的词的哈希]}},
          "failures": [{"round", "kw", "page", "kind", "http", "at"}],
@@ -643,7 +643,10 @@ class State:
         if nosid:
             record["nosid"] = True
         at_ = data.get("session_at")
-        if isinstance(at_, str) and record["sid"] and at_ not in providers.SEARCH_SESSION_USUAL:
+        # 只记第 1 页的（翻页用的就是第 1 页给的值）。第 2 页起发了那两个值，外层信封回显请求的
+        # `params` 里就有，回答别处没再给的话往深里找会找到这份回显，记下来就成了「在 params 找到的」。
+        if page == 1 and isinstance(at_, str) and record["sid"] \
+                and at_ not in providers.SEARCH_SESSION_USUAL:
             record["sat"] = at_[:200]
         self.data["pages"][self.page_key(round_name, digest, page)] = record
         round_ = ROUNDS.get(round_name)
@@ -1294,8 +1297,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
                 keys.update(record.get("keys") or [])
                 for kind, count in (record.get("types") or {}).items():
                     types[kind] = types.get(kind, 0) + int(count)
-                if isinstance(record.get("sat"), str):
-                    deeper.add(record["sat"])
+                if page == 1 and isinstance(record.get("sat"), str):
+                    deeper.add(record["sat"])     # 只看第 1 页的（见 `keep_page`）
             row = {"词": f"K{number:02d}", "拿到几页": found.pages,
                    "看了前几位": len(found.organic), "查全了": found.complete,
                    "翻到底了": found.ended, "帖子": _blank(), "按帖龄": {}}

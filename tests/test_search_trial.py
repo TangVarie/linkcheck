@@ -291,19 +291,29 @@ class TestSearchSessionDeeper(unittest.TestCase):
                              {**SESSION, "session_at": where}, where)
             self.assertNotIn("shape", data)
 
-    def test_both_values_come_from_the_first_object_that_has_one(self):
+    def test_deeper_down_an_object_needs_both_values_to_count(self):
+        """深处单独一个 search_id（多半是结果里别的卡片自己带的）不算：拿它翻页，对方不认就白花钱，
+        第 1 页又留着、这个值不会换，每次再跑都为第 2 页再付一次。两个都有的那个对象才算。"""
         core = {"items": [item(1)], "a": {"search_id": "only-sid"}, "b": {"c": dict(SESSION)}}
         data = self.parse(envelope(core))
-        self.assertEqual((data["search_id"], data["session_at"]), ("only-sid", "data.data.a"))
+        self.assertEqual({k: data.get(k) for k in ("search_id", "search_session_id", "session_at")},
+                         {**SESSION, "session_at": "data.data.b.c"})
+        card = {"model_type": "hint", "hint": {"search_id": "card-sid"}}
+        data = self.parse(envelope({"items": [card, item(1)],
+                                    "x": {"search_session_id": "only-ssid"}}))
+        self.assertNotIn("search_id", data)
         self.assertNotIn("search_session_id", data)
+        self.assertNotIn("session_at", data)
+        self.assertIn("shape", data)
 
     def test_true_false_empty_and_zero_are_not_values(self):
         core = {"items": [item(1)],
-                "a": {"search_id": True, "search_session_id": ""},
+                "a": {"search_id": True, "search_session_id": "ssid-a"},
                 "b": {"search_id": 0, "search_session_id": None},
-                "c": {"d": {"search_id": 12345}}}
+                "c": {"d": {"search_id": 12345, "search_session_id": 678}}}
         data = self.parse(envelope(core))
-        self.assertEqual((data["search_id"], data["session_at"]), ("12345", "data.data.c.d"))
+        self.assertEqual((data["search_id"], data["search_session_id"], data["session_at"]),
+                         ("12345", "678", "data.data.c.d"))
 
     def test_key_names_that_look_like_ids_or_are_not_names_are_masked_in_the_path(self):
         for key in ("a" * 24, "5f3a9c2b", "x1234", "笔记", "has space", "z" * 42):
@@ -1173,6 +1183,51 @@ class TestRunRound(unittest.TestCase):
         self.assertEqual(report["各轮"]["first"]["翻页的值在哪一层找到的"], ["data.data.meta.paging"])
         self.assertIn("（给技术看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
                       visibility.render_report(report))
+
+    def test_a_lone_value_in_a_result_card_is_never_paged_with_nor_paid_for_again(self):
+        """结果里第一条是别的卡片、自己带一个 search_id，原来那两层什么都没给：这个值不拿来翻页
+        （拿错了的值翻页，对方不认就白花钱，第 1 页留着、值不会换，每次再跑都再付一次第 2 页）。
+        这一页当「没给翻页的值」留下，再跑一个请求都不发。"""
+        digest = self.words[0][1]
+        card = {"model_type": "hint", "hint": {"search_id": "card-sid"}}
+        first = transport.Response(200, "application/json",
+                                   envelope({"items": [card] + page_of(100, 19)}))
+        sender = Sender([first])
+        result, _logs = run("first", self.words[:1], self.state, sender)
+        self.assertEqual((result.requests, result.fetched, result.no_session, result.failed),
+                         (1, 1, 1, 0))
+        record = self.state.page("first", digest, 1)
+        self.assertEqual((record["sid"], record.get("nosid")), ({}, True))
+        self.assertNotIn("sat", record)
+        for _ in range(3):
+            again, _logs = run("first", self.words[:1], fresh_state(self.dir.name), Sender())
+            self.assertEqual(again.requests, 0)
+        self.assertEqual(fresh_state(self.dir.name).calls, 1)
+
+    def test_the_request_echo_on_later_pages_is_not_where_the_values_were_found(self):
+        """外层信封把我们发的请求原样回显在 `params` 里。第 2 页起发了那两个值，回显里就有；
+        回答别处没再给的话，往深里找会找到这份回显。报告里「翻页用的值在哪一层」只看第 1 页。"""
+        def echo(request):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(request.url).query))
+            return transport.Response(200, "application/json", envelope(
+                {"items": page_of(int(query["page"]) * 100)}, outer_extra={"params": query}))
+
+        deep = transport.Response(200, "application/json", envelope(
+            {"items": page_of(100), "meta": {"paging": dict(SESSION)}},
+            outer_extra={"params": {"keyword": "x", "page": "1"}}))
+        for first, spots in ((ok(page_of(100)), None), (deep, ["data.data.meta.paging"])):
+            with self.subTest(spots=spots):
+                state = visibility.State.load(pathlib.Path(self.dir.name) / f"{spots}.json")
+                state.register([w for w, _d in self.words[:1]])
+                sender = Sender([first], default=echo)
+                result, _logs = run("first", self.words[:1], state, sender)
+                self.assertEqual((result.requests, result.fetched), (3, 3))
+                self.assertIn("search_id=", sender.requests[2].url)
+                for page in (2, 3):
+                    self.assertNotIn("sat", state.page("first", self.words[0][1], page))
+                report = visibility.build_report(state, [], tz=BJ, now=AT)
+                self.assertEqual(report["各轮"]["first"].get("翻页的值在哪一层找到的"), spots)
+                self.assertNotIn("params", visibility.render_report(report))
 
     def test_nothing_from_a_sessionless_answer_reaches_the_probe_report_or_log(self):
         """第 1 页没给翻页的值时留下的「只有键名的样子」：词、标题、笔记 ID、拿 ID 当键的键名、数字，
