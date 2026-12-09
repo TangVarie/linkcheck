@@ -1587,7 +1587,10 @@ class TestProjectRoutes(unittest.TestCase):
         cfg.app_secret = "s"
         for key, value in overrides.items():
             setattr(cfg, key, value)
-        return panel.Projects(cfg, Settings(), log=lambda *a: None), cfg
+        projects = panel.Projects(cfg, Settings(), log=lambda *a: None)
+        # 「补齐缺的列」会读存的默认列顺序（「面板设置」）：给一份内存版的，别真去连飞书。
+        projects._settings_store = FakeStore()
+        return projects, cfg
 
     def test_disabled_until_the_registry_is_configured(self):
         cfg = config()
@@ -1640,6 +1643,10 @@ class FakeStore:
 
     def get_json(self, key, default):
         return self.data.get(key, default)
+
+    def get_text(self, key):
+        value = self.data.get(key)
+        return None if value is None else json.dumps(value, ensure_ascii=False)
 
     def set_json(self, key, value):
         self.data[key] = value

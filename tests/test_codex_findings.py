@@ -401,7 +401,7 @@ class TestCreatedTableLink(unittest.TestCase):
             return {"app_token": "bascnNEW",
                     "url": "https://x.feishu.cn/base/bascnNEW"}
 
-        def create_table(self, app_token, name, fields):
+        def create_table(self, app_token, name, fields, **_kw):
             return "tblNEW"
 
         def create_field(self, app_token, table_id, body):

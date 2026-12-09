@@ -2704,6 +2704,18 @@ _SCRIPT = r"""
   // 再点「按上面选的处理」会整个换掉结果框，而第二次的回执只带它自己建的列。
   // 按表记着，直到没有要选的了（那一次的结果里照样带上）。
   var carriedSteps = {};
+  // 补的列落在表尾（飞书补列只能加在最后），回执逐列说在飞书里拖到哪一列后面。
+  // 选完相近的列再点一次，结果框整个换掉：前几次建的列按表记着、随请求带回去（placed），
+  // 服务端照表现在的样子和这次建的一起重新算拖到哪儿（中间改了名的列，提示里用新名字）。
+  var carriedPlaced = {};
+  var PLACEMENT_HEADER = "这几列加在了表尾（飞书补列只能加在最后）。想按默认顺序排，在飞书里照下面的先后拖；在哪个视图里拖，只改那个视图：";
+  function mergeLines(held, fresh){
+    var seen = {}, out = [];
+    (held || []).concat(fresh || []).forEach(function(s){
+      if (seen[s]) return; seen[s] = true; out.push(s);
+    });
+    return out;
+  }
   function mergeSteps(held, fresh){
     var seen = {}, out = [];
     (held || []).concat(fresh || []).forEach(function(m){
@@ -2933,6 +2945,7 @@ _SCRIPT = r"""
       if (act === "build" && b.dataset.resolve) {
         var cbox = b.closest(".conflicts");
         body.decisions = cbox ? conflictChoices(cbox) : {};
+        body.placed = carriedPlaced[b.dataset.tbl] || [];
       }
       // 报错要显示在**出错的那一行旁边**。原来一律写进下面「加一张表」那个框，
       // 清单一长就跑到屏幕外，表现成「点了没反应」。
@@ -2956,7 +2969,14 @@ _SCRIPT = r"""
           else delete carriedSteps[b.dataset.tbl];
           var steps = manualLines(stepItems);
           if (steps.length) built.push(steps.join("\n"));
+          var placed = mergeLines(b.dataset.resolve ? carriedPlaced[b.dataset.tbl] : [], j.created);
+          if (pending.length) carriedPlaced[b.dataset.tbl] = placed;
+          else delete carriedPlaced[b.dataset.tbl];
+          var placement = j.placement || [];
+          if (placement.length) built.push(esc(PLACEMENT_HEADER) + "\n· " + placement.map(esc).join("\n· "));
+          if (j.order_notes && j.order_notes.length) built.push(j.order_notes.map(esc).join("\n"));
           // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
+          // 拖列的提示不算没做完：不拖也不影响巡查。
           tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
                j.ok && !steps.length && !pending.length ? "ok" : "");
           // **不重画清单。** 补列不改注册表里的任何一行，而 load() 会整个重画、
@@ -3119,6 +3139,8 @@ _SCRIPT = r"""
       var lines = ["建好了：<a href='" + attr(safeUrl(c.url)) + "' target=_blank rel='noopener noreferrer'>打开它</a>（" + c.columns + " 列）",
                    "链接已经填进上面的输入框，点「体检一下」再入册。"];
       if (c.shared && c.shared.length) lines.push("协作者：" + c.shared.map(esc).join("；"));
+      // 按什么顺序建的、存的顺序读到了什么、最后那 5 列（见 provision.create_monitored_table）。
+      (c.order_notes || []).forEach(function(n){ lines.push(esc(n)); });
       var bad = (c.share_failures || []).concat(c.column_failures || []);
       if (bad.length) lines.push("没成的：\n· " + bad.map(esc).join("\n· "));
       if (c.skipped_columns && c.skipped_columns.length) lines.push("没建的列：" + c.skipped_columns.map(esc).join("；"));
@@ -4534,7 +4556,7 @@ def _projects_section(config) -> str:
   </div>
   <div class=muted>体检不花钱。也可以 <button type=button id=btnCreate>直接新建一张</button>
     —— 连类型带选项一次建齐，一次飞书都不用点。按标准业务表建：素人编号、文案、
-    配图、截图、蓝词、笔记状态……照XIWU表的结构和顺序，六十多列。表要统一，
+    配图、截图、蓝词、笔记状态……按默认列顺序（没存过就是标准顺序），六十多列。表要统一，
     接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>
