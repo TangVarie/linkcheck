@@ -184,6 +184,89 @@ class TestOtherAnswers(VisibilityTest):
             self.assertIn(self.settings.tags.risk, self.tags(outcome))
 
 
+def _old_comment(cid, nickname, content, t, **extra):
+    """线上老帖评论页里的一条（2026-12-09 原样取回，昵称、用户 id 换成占位）。"""
+    return {"id": cid, "content": content, "like_count": 0, "show_tags": [], "hidden": False,
+            "status": 0, "sub_comment_count": 0, "sub_comments": [], "score": 0,
+            "user": {"nickname": nickname, "userid": "u-" + nickname[-1]},
+            "show_type": "common", "show_tags_v2": [], "note_id": "6a94f9e1000000000502b165",
+            "time": t, "comment_type": 0, **extra}
+
+
+def _real(request_id, data) -> transport.Response:
+    return transport.Response(200, "application/json", json.dumps(
+        {"code": 200, "request_id": request_id, "data": data}, ensure_ascii=False), request_id)
+
+
+def tikhub_old_post_no_comments() -> transport.Response:
+    """线上老帖（发布 2460 小时、0 评论）的评论页原文：英文的「No comments yet」，
+    评论数 0，排序方式只有一种。和一篇没人评论的正常帖没有区别。"""
+    return _real("th-1", {"code": 0, "success": True, "msg": "", "version": "v1", "data": {
+        "comment_count": 0, "comment_count_l1": 0, "comments": [], "has_more": False,
+        "guide_info": {"type": "objective_empty", "content": "No comments yet",
+                       "button": "Be the first to comment"},
+        "cursor": "{\"index\":2}", "user_id": "author-id",
+        "all_sort_strategies": [{"type": "default", "optional_name": "Default",
+                                 "suffix_name": ""}],
+        "current_sort_strategy": "default"}})
+
+
+def tikhub_old_post_three_comments() -> transport.Response:
+    """线上老帖（发布 2412 小时、3 条评论）的评论页原文：三条照常返回，带蓝词。"""
+    text = "尽量送小巧一些的礼物 不要挑太占地方的大件儿 不喜欢的话真成负担了[捂脸R]"
+    return _real("th-1", {"code": 0, "success": True, "msg": "", "version": "v1", "data": {
+        "comments": [
+            _old_comment("6a950e500000000015000105", "评论人A", text, 1788153425),
+            _old_comment("6a950e47000000000201110e", "评论人A", text, 1788153415,
+                         show_tags_v2=[{"text": "First comment", "style_id": "gray",
+                                        "pos": "cmt_bottom", "type": "note_first"}]),
+            _old_comment("6a963816000000001402d98e", "评论人B",
+                         "如果是送领导或者长辈，颜色最好保守一点。我买 #西屋[搜索高亮]# 也是选了"
+                         "最普通的深咖色，虽然没那么抢眼，但放在客厅里看着很稳重，也比较耐脏。",
+                         1788229654, score=-1000, status=-2,
+                         hash_tags=[{"name": "西屋", "type": "搜索高亮", "disable_jump": False,
+                                     "link": "xhsdiscover://search/result?keyword=..."}]),
+        ],
+        "cursor": "{\"index\":2}", "user_id": "author-id",
+        "all_sort_strategies": [
+            {"type": "default", "optional_name": "Default", "suffix_name": ""},
+            {"type": "latest_v2", "optional_name": "Latest", "suffix_name": ""},
+            {"type": "like_count", "optional_name": "Most liked", "suffix_name": ""}],
+        "current_sort_strategy": "default", "comment_count": 3, "comment_count_l1": 3,
+        "has_more": False}})
+
+
+def tikhub_old_post_detail() -> transport.Response:
+    """两篇线上老帖的 detail 原文（一字不差，两篇相同）。"""
+    return _real("th-2", {"code": 0, "data": [], "msg": "该笔记已被用户删除或隐藏，无法查看",
+                          "success": True, "version": "v3"})
+
+
+class TestOldPostsFromProduction(VisibilityTest):
+    """2026-12-09 运营报来两篇老帖：线上巡查只写「无水花」，没报错。用当天取回的
+    原始响应跑一遍，两篇都该打「风控中」。"""
+
+    def check(self, comments, age_hours, count):
+        report = self.run_vis(comments, tikhub_old_post_detail,
+                              row=xhs_row(age_days=age_hours / 24))
+        [outcome] = report.outcomes
+        f, t = self.settings.fields, self.settings.tags
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertIn(t.risk, self.tags(outcome))
+        self.assertNotIn(t.link_dead, self.tags(outcome))
+        self.assertEqual(outcome.fields[f.comment_count], count)
+        reason = self.reason(outcome)
+        self.assertIn(f"发布 {age_hours} 小时评论数仍只有 {count}", reason)
+        self.assertIn("评论接口照常回答，详情接口却查不到这篇笔记", reason)
+        self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
+
+    def test_old_post_with_no_comments(self):
+        self.check(tikhub_old_post_no_comments, 2460, 0)
+
+    def test_old_post_with_three_comments(self):
+        self.check(tikhub_old_post_three_comments, 2412, 3)
+
+
 class TestPlanAndMoney(unittest.TestCase):
     def setUp(self):
         self.settings = Settings()
