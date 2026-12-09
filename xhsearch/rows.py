@@ -588,6 +588,36 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
             max(0.0, shell + detail - planned_yuan))
 
 
+def hidden_check_needed(row: Row, settings: Settings) -> bool:
+    """评论页「报有 N 条、一条都不给」时，这一行要不要多花一次小红书 detail
+    看它对外还在不在（runner._check_hidden_note；开关见 Settings.hidden_comments_detail）。
+
+    **不看行上的标签**：已经挂着「风控中」的照样查。同一篇登记在几行时只有一行去取、
+    其余行照抄（FetchShare），按「取的那一行」的标签决定查不查，会让同篇里没标的
+    那几行也跟着漏掉（Codex 审查 2026-12-09）。这种行本来就少，多花的钱可以忽略；
+    帖子恢复可见时诊断里还会说一句「对外可见」，运营知道可以摘标签了。
+    """
+    return settings.hidden_comments_detail and row.parsed.platform == "xhs"
+
+
+def hidden_check_reserve(calls: list[ToolCall], settings: Settings,
+                         keys: Optional[dict[str, str]], disabled: set[str], *,
+                         channels: int) -> tuple[int, float]:
+    """预算闸门为「有数没条」补查那一次 detail **额外**预留多少：(调用数, 元)。
+
+    这条路上计划里的调用照常都发（评论页成功了），detail 是叠在上面的，所以整次
+    detail 都要留（悲观口径，同 gone_check_reserve）。计划里已经有 detail 的不用加。
+    和空壳确认那一次不会在同一行同时发生（评论页要么是空壳、要么不是），
+    两样都可能时调用方取大的那个。
+    """
+    if any(c.platform == "xhs" and c.purpose == "detail" for c in calls):
+        return 0, 0.0
+    check = gone_check_call(calls)
+    if check is None:
+        return 0, 0.0
+    return max(1, channels), _call_price(check, settings, keys, disabled, True)
+
+
 def share_key(calls: list[ToolCall]) -> tuple:
     """这一组调用的「指纹」：指纹相同 = 上游会回同一份东西 = 一轮之内只付一次钱。
 

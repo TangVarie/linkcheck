@@ -888,7 +888,8 @@ class Settings:
     #    发帖人自己看得到、别人点开是「笔记不存在」，评论接口照常返回（笔记
     #    没删，评论都在），只有 detail 回一个 `model_type: "error"` /
     #    `Note is not available` 的占位——providers 把它译成审核标记，
-    #    analyze.decide 据此打「风控中」。关掉 detail 这种风控完全看不见。
+    #    analyze.decide 据此打「风控中」。关掉 detail 这种风控基本看不见（例外：
+    #    评论接口「有数没条」的行会补查一次，见下面 hidden_comments_detail）。
     #    （in_censor 本身的语义仍没验过，只见过 false。）
     # 2. 「确定性」的死讯。detail 返回空 data 是 definitive=True，一轮定罪；
     #    只有评论接口时退回 definitive=False 的空壳启发式，走两击定罪，
@@ -897,6 +898,23 @@ class Settings:
     # 判定链路一点没变：打标签、评论状态、负面词、置顶全都只看评论接口。
     # 想要回来就把这个值调回 7（或 2 —— 风控和删帖最可能发生在头两天）。
     detail_within_days: int = 0
+
+    # 小红书评论接口说「有 N 条评论」、却一条都不给（analyze.comments_hidden）时，
+    # 当场多发一次 detail，看这篇对外还看不看得到（runner._check_hidden_note）。
+    # **默认开。** 环境变量 HIDDEN_COMMENTS_DETAIL=0 关。
+    #
+    # 为什么（2026-12-09）：百健士一条帖子电脑、手机都打不开，TikHub 评论接口却回
+    # 「评论数 1、作者和排序策略都在、评论列表是空的」——不是空壳，巡查写「正常」。
+    # 「对外不可见」评论接口看不出来，只有 detail 看得出（2026-09-14 实测：回
+    # 「Note is not available」占位），而 detail 平时关着（上面 detail_within_days）。
+    # 「有数没条」正是这种帖子在评论接口上露出来的样子，又很少见（12-08 那 14 个
+    # 小时 179 行里 3 行），只给它们补这一次：一行 ¥0.072，一天几毛钱。
+    #
+    # detail 说占位 / 查不到 → 打「风控中」（机器写诊断，请人工确认），巡查状态照旧；
+    # detail 查得到笔记本体 → 诊断里说一句「对外可见，看不到的只是评论」。
+    # 行上已经挂着「风控中」的照样查（同篇几行共用一次取数，按标签挑会漏；恢复可见时
+    # 诊断会说一句）；计划里本来就有 detail 的（表开了 detail_within_days）用那一次，不多发。
+    hidden_comments_detail: bool = True
 
     # SocialDataX 官方 skill 明文要求最多 3 并发，不要突发请求。留一档余量。
     max_concurrency: int = 2

@@ -982,10 +982,13 @@ class TestCommentsNobodyCanSee(FailoverTest):
             "code": 200, "request_id": "th-1", "data": {"code": 0, "success": True, "data": {
                 "comments": [], "comment_count": 1, "comment_count_l1": 1,
                 "all_sort_strategies": [{"type": "default"}], "user_id": "u9"}}}), "th-1")
-        report = self.run_with(on_get=lambda i: hidden,
+        # 「有数没条」会补查一次 detail（runner._check_hidden_note）：这里笔记对外可见。
+        report = self.run_with(on_get=self.by_path(comments=lambda: hidden,
+                                                   detail=tikhub_ok_detail),
                                on_post=lambda i: self.fail("评论接口好好的，不该降级"),
                                rows=[row])
         [outcome] = report.outcomes
+        self.assertIn("笔记对外可见", outcome.fields[f.failure_reason])
         self.assertEqual(outcome.fields[f.negative_status],
                          self.settings.negative_status.clean)
         self.assertEqual(outcome.fields[f.negative_digest], "（未命中）")

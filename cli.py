@@ -490,6 +490,9 @@ def build_settings() -> Settings:
         "MAX_CONCURRENCY", int, settings.max_concurrency, minimum=1, maximum=3)
     settings.detail_within_days = _numeric_env(
         "DETAIL_WITHIN_DAYS", int, settings.detail_within_days, minimum=0, maximum=3650)
+    # 小红书「评论接口报有评论、却一条都不给」时补查一次 detail（见 config.Settings）。
+    settings.hidden_comments_detail = _bool_env(
+        "HIDDEN_COMMENTS_DETAIL", settings.hidden_comments_detail)
     # 「发布时间」空着时，按链接 ID 推发布时刻的保守量（天）。默认 14，照顾定时发布；
     # 改之前先跑 tools/check_id_time.py 看你们的表里 ID 时间和发布时间最多差几天。
     settings.refresh.inferred_publish_margin_days = _numeric_env(
