@@ -1045,6 +1045,64 @@ class TestTikHub400(unittest.TestCase):
         self.assertGreater(day.mark()["hold"], 0)
         self.assertIn("TikHub 搜索这会儿不通（没拿到的 2 页都回 400）", first.line)
 
+    def test_one_word_that_keeps_getting_400_after_others_were_fetched_is_not_an_outage(self):
+        """搜索好好的，只有一个词一直回 400（TikHub 不认这个词）：第二遍只补它，又是 400——照旧算
+        一遍、今天查完，这个词一天 2 次。不当成 TikHub 搜索不通（每小时再来、用满 6 次、晚几个小时查完）。"""
+        day = Day()
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+
+        def b_is_bad(request):
+            return plain_400(request) if query(request)["keyword"] == WORD_B else by_page(request)
+        day.sender = Sender(default=b_is_bad)
+        first = day.run(tables)
+        self.assertEqual((first.requests, day.state().data["passes"]), (4, 1))
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 1, "第二遍只补乙的第 1 页")
+        self.assertEqual(day.state().data["passes"], 2)
+        self.assertEqual((day.mark()["done"], day.mark()["hold"]), (True, 0))
+        self.assertTrue(second.line.endswith("；今天的查完了"), second.line)
+        self.assertNotIn("TikHub 搜索这会儿不通", second.line)
+        self.assertEqual(sum(query(r)["keyword"] == WORD_B for r in day.sender.requests), 2)
+
+    def test_one_word_whose_later_page_keeps_getting_400_is_not_an_outage_either(self):
+        day = Day()
+        tables = one_table(words=f"{WORD_A}，{WORD_B}")
+
+        def a_page_2_is_bad(request):
+            q = query(request)
+            return (plain_400(request) if (q["keyword"], q["page"]) == (WORD_A, "2")
+                    else by_page(request))
+        day.sender = Sender(default=a_page_2_is_bad)
+        day.run(tables)
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 1)
+        self.assertEqual((day.mark()["done"], day.mark()["hold"]), (True, 0))
+
+    def test_search_going_down_after_the_first_word_is_still_an_outage_on_the_second_pass(self):
+        """第一遍拿到了 K01，之后整段 400：第二遍补 K02、K03 又全是 400（两个词）——还是搜索不通，等一小时。"""
+        day = Day()
+        tables = one_table(words=many_words(3))
+        day.sender = Sender([ok(page_of(100)), ok(page_of(200)), ok(page_of(300))],
+                            default=outage_400)
+        first = day.run(tables)
+        self.assertEqual((first.requests, day.state().data["passes"]), (5, 1))
+        day.clock.at += 300
+        second = day.run(tables)
+        self.assertEqual(second.requests, 2)
+        self.assertEqual(day.state().data["passes"], 1, "不算第二遍")
+        self.assertEqual(day.mark()["done"], False)
+        self.assertGreater(day.mark()["hold"], 0)
+
+    def test_the_only_word_getting_400_before_anything_was_fetched_today_is_an_outage(self):
+        """今天一页都还没拿到过：只有一个词也当成搜索不通（表里就一个词的时候分不出来，按不通等）。"""
+        day = Day()
+        day.sender = Sender(default=plain_400)
+        day.run(one_table())
+        self.assertGreater(day.mark()["hold"], 0)
+        self.assertEqual(day.state().data["passes"], 0)
+
 
 class TestTimeAndOverlap(unittest.TestCase):
     def test_the_five_minute_cap_stops_cleanly_and_the_next_run_pays_only_missing_pages(self):

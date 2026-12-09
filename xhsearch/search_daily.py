@@ -30,7 +30,8 @@
   一遍，在「今天查完没有」那一格记上「一小时以后再来」（`OUTAGE_WAIT_SECONDS`）；那之前的巡查
   只读那一格就走。这一次 5 分钟用完了、发满了的也一样等（词多、一次跑不完的时候，不等的话前面几个词
   每 5 分钟又来一遍）。不然两次 400 就把一整天记成查完了，10 分钟花光一天。每个词一天 6 次照样管着：
-  用满了就是「今天的请求次数用满了」，今天查完。
+  用满了就是「今天的请求次数用满了」，今天查完。只有一个词回 400、今天又已经拿到过页的不算不通
+  （多半是 TikHub 不认这个词），照旧算一遍。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
   每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个负责人
   开了日检就要删掉的功能，在花钱的路上多加一处竞争，不值。试跑只有人亲手点才花钱。
@@ -886,6 +887,7 @@ class _DayRun:
         # 比 run_round 自己的发请求间隔长。
         state.mark_round(self.round_.name, self.now(), selection)
         result = visibility.RunResult(self.round_.name)
+        words_400 = 0                              # 这一次有页回 400 的词
         for word, digest in chosen:
             if state.word_calls(digest) >= CALLS_PER_WORD_PER_DAY:
                 continue                           # 今天的次数用满了：没拿到的页今天不再补
@@ -896,6 +898,7 @@ class _DayRun:
                 guard=guard)
             for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
+            words_400 += bool(part.failed_400)
             if part.stopped and not word_full[0]:
                 result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
                 break
@@ -917,8 +920,11 @@ class _DayRun:
         # 10 分钟花光一天、一页都没拿到）：发了请求、一页新的都没拿到、没拿到的页全是 400。
         # 不算一遍，一小时以后再试（`run_day` 看那一格）。每个词一天 6 次照样管着：用满了上面的
         # `note` 就是「今天的请求次数用满了」，今天查完，不会一直来。
+        # 只有一个词回 400、今天又已经拿到过页的不算：多半是 TikHub 不认这一个词（别的词好好的），
+        # 照旧算一遍。不然第二遍只补它的时候，它每小时再来一次、用满 6 次，今天晚几个小时才查完。
+        fetched_today = any(k.startswith(self.round_.name + "|") for k in state.data["pages"])
         outage = (result.requests > 0 and result.fetched == 0 and result.failed > 0
-                  and result.failed_400 == result.failed)
+                  and result.failed_400 == result.failed and (words_400 > 1 or not fetched_today))
         held = False
         done = False
         if note:
