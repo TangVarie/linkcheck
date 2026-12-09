@@ -10,6 +10,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from unittest import mock
@@ -243,6 +244,133 @@ class TestSearchParse(unittest.TestCase):
     def test_rate_limit_is_classified(self):
         text = json.dumps({"detail": {"code": 429, "message": "Too many requests"}})
         self.assertIs(self.parse(text, status=429).kind, protocol.Failure.RATE_LIMIT)
+
+
+def envelope(core: dict, *, inner_extra=None, outer_extra=None) -> str:
+    """成功信封，里层 data 是 `core`（自己带 items）；两层信封上可以再加几样。"""
+    inner = {"code": 0, "success": True, **(inner_extra or {}), "data": core}
+    return json.dumps({"code": 200, "request_id": "rid-1", **(outer_extra or {}), "data": inner},
+                      ensure_ascii=False)
+
+
+SESSION = {"search_id": "deep-sid-1", "search_session_id": "deep-ssid-1"}
+
+
+class TestSearchSessionDeeper(unittest.TestCase):
+    """2026-12-09：两个新词的第 1 页三次都有笔记、却在原来那两层没给翻页用的两个值；另一个仓库
+    12-07 也是 33 个第 1 页里 32 个这样。原来那两层没有，就在整个回答里往深里找；哪儿都没有，
+    留一份只有键名的样子。"""
+
+    def parse(self, text):
+        result = providers.get_provider("tikhub").parse(
+            "xhs", providers.SEARCH, 200, "application/json", text, "", KEY)
+        self.assertIsInstance(result, protocol.Ok)
+        return result.data
+
+    def test_the_usual_two_spots_say_where_they_were(self):
+        data = self.parse(body([item(1)]))
+        self.assertEqual((data["search_id"], data["session_at"]), ("sid-1", "data.data"))
+        self.assertNotIn("shape", data)
+        data = self.parse(envelope({"items": [item(1)]}, inner_extra={"search_id": "outer"}))
+        self.assertEqual((data["search_id"], data["session_at"]), ("outer", "data"))
+        self.assertNotIn("search_session_id", data)
+
+    def test_a_session_deeper_down_is_found_with_where_it_was(self):
+        cases = [
+            (envelope({"items": [item(1)], "meta": {"paging": dict(SESSION)}}),
+             "data.data.meta.paging"),
+            (envelope({"items": [{**item(1), **SESSION}, item(2)]}), "data.data.items[0]"),
+            (envelope({"items": [item(1)]}, outer_extra={"extra": dict(SESSION)}), "extra"),
+            (envelope({"items": [item(1)]}, outer_extra=dict(SESSION)), ""),
+            (envelope({"items": [item(1)], "list": [[], {"x": dict(SESSION)}]}),
+             "data.data.list[1].x"),
+        ]
+        for text, where in cases:
+            data = self.parse(text)
+            self.assertEqual({k: data.get(k) for k in ("search_id", "search_session_id", "session_at")},
+                             {**SESSION, "session_at": where}, where)
+            self.assertNotIn("shape", data)
+
+    def test_deeper_down_an_object_needs_both_values_to_count(self):
+        """深处单独一个 search_id（多半是结果里别的卡片自己带的）不算：拿它翻页，对方不认就白花钱，
+        第 1 页又留着、这个值不会换，每次再跑都为第 2 页再付一次。两个都有的那个对象才算。"""
+        core = {"items": [item(1)], "a": {"search_id": "only-sid"}, "b": {"c": dict(SESSION)}}
+        data = self.parse(envelope(core))
+        self.assertEqual({k: data.get(k) for k in ("search_id", "search_session_id", "session_at")},
+                         {**SESSION, "session_at": "data.data.b.c"})
+        card = {"model_type": "hint", "hint": {"search_id": "card-sid"}}
+        data = self.parse(envelope({"items": [card, item(1)],
+                                    "x": {"search_session_id": "only-ssid"}}))
+        self.assertNotIn("search_id", data)
+        self.assertNotIn("search_session_id", data)
+        self.assertNotIn("session_at", data)
+        self.assertIn("shape", data)
+
+    def test_true_false_empty_and_zero_are_not_values(self):
+        core = {"items": [item(1)],
+                "a": {"search_id": True, "search_session_id": "ssid-a"},
+                "b": {"search_id": 0, "search_session_id": None},
+                "c": {"d": {"search_id": 12345, "search_session_id": 678}}}
+        data = self.parse(envelope(core))
+        self.assertEqual((data["search_id"], data["search_session_id"], data["session_at"]),
+                         ("12345", "678", "data.data.c.d"))
+
+    def test_key_names_that_look_like_ids_or_are_not_names_are_masked_in_the_path(self):
+        for key in ("a" * 24, "5f3a9c2b", "x1234", "笔记", "has space", "z" * 42):
+            data = self.parse(envelope({"items": [item(1)], key: {"w": dict(SESSION)}}))
+            self.assertEqual(data["session_at"], "data.data.<键>.w", key)
+        self.assertEqual([providers._key_name(k) for k in ("search_id", "v2", "_x", "data")],
+                         ["search_id", "v2", "_x", "data"])
+
+    def test_too_deep_or_too_far_down_a_list_is_not_looked_at(self):
+        nested = dict(SESSION)
+        for name in ("f", "e", "d", "c"):
+            nested = {name: nested}
+        # 最外层算第 0 层：data(1).data(2).c(3).d(4).e(5).f(6) —— 比 5 层深。
+        data = self.parse(envelope({"items": [item(1)], **nested}))
+        self.assertNotIn("search_id", data)
+        self.assertIn("shape", data)
+        far = [item(n) for n in range(1, 6)] + [{**item(6), **SESSION}]
+        data = self.parse(envelope({"items": far}))
+        self.assertNotIn("search_id", data)
+
+    def test_no_session_anywhere_leaves_a_key_name_skeleton_without_a_single_value(self):
+        hexkey = "ab" * 12
+        note = {"id": nid(7), "title": "标题甲", "desc": "词甲 的正文", "liked_count": 98765}
+        core = {"items": [{"model_type": "note", "note": note}],
+                "keyword": "词甲", hexkey: {"count": 98765, "flag": False, "none": None},
+                "词甲": {"x": 1.5}, "notes": []}
+        data = self.parse(envelope(core, outer_extra={"time_cost": 0.25}))
+        self.assertNotIn("session_at", data)
+        shape = data["shape"]
+        dumped = json.dumps(shape, ensure_ascii=False)
+        for value in ("词甲", "标题甲", hexkey, nid(7), "98765", "0.25", "rid-1", "false", "null"):
+            self.assertNotIn(value, dumped)
+        inner = shape["data"]["data"]
+        self.assertEqual(inner["items"], {"list": 1, "first": {
+            "model_type": "str(4)",
+            "note": {"id": "str(24)", "title": "str(3)", "desc": "str(6)", "liked_count": "int"}}})
+        self.assertEqual(inner["keyword"], "str(2)")
+        self.assertEqual(inner["<键>×2"], {"count": "int", "flag": "bool", "none": "NoneType"})
+        self.assertEqual(inner["notes"], {"list": 0})
+        self.assertEqual((shape["code"], shape["time_cost"], shape["data"]["success"]),
+                         ("int", "float", "bool"))
+
+    def test_the_skeleton_stays_small_on_a_huge_answer(self):
+        def tree(depth):
+            if depth == 0:
+                return "v" * 50
+            return {f"field_name_{i:02d}_" + "q" * 20: tree(depth - 1) for i in range(30)}
+        core = {"items": [item(1)], "huge": tree(3), "rows": [tree(1)] * 50}
+        data = self.parse(envelope(core))
+        dumped = json.dumps(data["shape"], ensure_ascii=False)
+        self.assertLessEqual(len(dumped), providers.SEARCH_SHAPE_MAX_CHARS)
+        self.assertIn("huge", dumped)
+        self.assertNotIn("vvv", dumped)
+
+    def test_no_skeleton_for_an_empty_page_or_a_page_that_has_the_values(self):
+        self.assertNotIn("shape", self.parse(body([], session=False)))
+        self.assertNotIn("shape", self.parse(body([item(1)])))
 
 
 class TestSearchProviderRules(unittest.TestCase):
@@ -995,20 +1123,36 @@ class TestRunRound(unittest.TestCase):
         self.assertIn("Key", result.stopped)
         self.assertNotIn(KEY, " ".join(logs) + result.stopped)
 
-    def test_no_session_on_page_one_is_a_failure_and_is_fetched_again(self):
+    def test_no_session_on_page_one_keeps_the_page_and_never_pays_for_it_again(self):
+        """2026-12-09：第 1 页有笔记、没给翻页的值。这一页留下（记 nosid），不算失败；
+        后面的页翻不了，这个词这一轮只看第 1 页；再跑一个请求都不发。"""
+        digest = self.words[0][1]
         sender = Sender([ok(page_of(100), session=False)], default=by_page)
         result, logs = run("first", self.words[:1], self.state, sender)
-        self.assertEqual((result.fetched, result.failed, result.requests, result.todo),
-                         (0, 1, 1, 3))
-        self.assertFalse(result.clean)
-        self.assertTrue(any("会话值" in line for line in logs))
-        self.assertEqual(self.state.data["pages"], {})                 # 这一页不留
-        self.assertEqual(self.state.data["failures"][0]["kind"], visibility.NO_SESSION)
-        # 再跑：第 1 页重新拿（再付一次），这回给了会话值，三页都拿到。
-        again, _logs = run("first", self.words[:1], fresh_state(self.dir.name), sender)
-        self.assertEqual((again.fetched, again.reused, again.todo), (3, 0, 0))
-        self.assertTrue(again.clean)
-        self.assertEqual(len(sender.requests), 4)
+        self.assertEqual((result.fetched, result.failed, result.requests, result.todo,
+                          result.no_session), (1, 0, 1, 0, 1))
+        self.assertTrue(result.clean)
+        self.assertIn("  K01 第 1 页没给翻页用的会话值：这一页留下了，后面的页翻不了，"
+                      "这个词这一轮只看第 1 页", logs)
+        self.assertEqual(self.state.data["failures"], [])
+        record = self.state.page("first", digest, 1)
+        self.assertTrue(record["nosid"])
+        self.assertEqual((record["ids"][0], record["sid"]), (nid(100), {}))
+        probe = self.state.data["session_probe"]
+        self.assertEqual({k: probe[k] for k in ("round", "kw", "at", "items")},
+                         {"round": "first", "kw": digest, "at": 1_800_000_000, "items": 20})
+        self.assertIsInstance(probe["shape"], dict)
+        self.assertEqual(visibility.plan(visibility.ROUNDS["first"], [digest], self.state), (0, 1))
+        self.assertEqual(visibility.stuck(visibility.ROUNDS["first"], [digest], self.state), 2)
+        found = visibility.listing(visibility.ROUNDS["first"], digest, self.state)
+        self.assertEqual((found.pages, found.complete, found.first_only, found.rank(nid(100))),
+                         (1, False, True, 1))
+        # 再跑同一轮（进度文件读回来）：一个请求都不发，第 1 页沿用。
+        again, logs = run("first", self.words[:1], fresh_state(self.dir.name), Sender())
+        self.assertEqual((again.requests, again.fetched, again.reused, again.todo, again.failed),
+                         (0, 0, 1, 0, 0))
+        self.assertIn("  K01 第 1 页上次就没给翻页用的会话值，后面的页翻不了，不再发请求", logs)
+        self.assertEqual(fresh_state(self.dir.name).calls, 1)
 
     def test_session_less_first_page_already_in_the_state_file_is_not_trusted(self):
         digest = self.words[0][1]
@@ -1021,6 +1165,137 @@ class TestRunRound(unittest.TestCase):
         sender = Sender(default=by_page)
         result, _logs = run("first", self.words[:1], self.state, sender)
         self.assertEqual((result.fetched, result.reused), (3, 0))
+
+    def test_a_session_found_deeper_is_what_later_pages_send_back(self):
+        digest = self.words[0][1]
+        deep = transport.Response(200, "application/json", envelope(
+            {"items": page_of(100), "meta": {"paging": dict(SESSION)}}))
+        sender = Sender([deep], default=by_page)
+        result, _logs = run("first", self.words[:1], self.state, sender)
+        self.assertEqual((result.fetched, result.no_session, result.requests), (3, 0, 3))
+        for request in sender.requests[1:]:
+            self.assertIn("search_id=deep-sid-1", request.url)
+            self.assertIn("search_session_id=deep-ssid-1", request.url)
+        record = self.state.page("first", digest, 1)
+        self.assertEqual((record["sid"], record["sat"]), (SESSION, "data.data.meta.paging"))
+        self.assertNotIn("sat", self.state.page("first", digest, 2), "原来那两层找到的不记")
+        report = visibility.build_report(self.state, [], tz=BJ, now=AT)
+        self.assertEqual(report["各轮"]["first"]["翻页的值在哪一层找到的"], ["data.data.meta.paging"])
+        self.assertIn("（给技术看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
+                      visibility.render_report(report))
+
+    def test_a_session_under_a_key_named_after_the_word_is_reported_without_the_word(self):
+        """对方拿搜的词当键、翻页的值又放在那下面：报告里「翻页的值在哪一层」不带原词（同 `_scrub_shape`；
+        codex review on linkcheck#122）。大小写不同也算同一个词。"""
+        word = "SampleWord"
+        state = visibility.State.load(pathlib.Path(self.dir.name) / "latin.json")
+        state.register([word])
+        deep = transport.Response(200, "application/json", envelope(
+            {"items": page_of(100), "samplEWORD": {"paging": dict(SESSION)}}))
+        sender = Sender([deep], default=by_page)
+        result, _logs = run("first", [(word, visibility.keyword_hash(word))], state, sender)
+        self.assertEqual(result.fetched, 3)
+        self.assertIn("search_id=deep-sid-1", sender.requests[1].url, "翻页照样用找到的值")
+        record = state.page("first", visibility.keyword_hash(word), 1)
+        self.assertEqual(record["sat"], "data.data.<键>.paging")
+        text = visibility.render_report(visibility.build_report(state, [], tz=BJ, now=AT))
+        self.assertIn("data.data.<键>.paging", text)
+        self.assertNotIn(word.casefold(), text.casefold())
+
+    def test_a_lone_value_in_a_result_card_is_never_paged_with_nor_paid_for_again(self):
+        """结果里第一条是别的卡片、自己带一个 search_id，原来那两层什么都没给：这个值不拿来翻页
+        （拿错了的值翻页，对方不认就白花钱，第 1 页留着、值不会换，每次再跑都再付一次第 2 页）。
+        这一页当「没给翻页的值」留下，再跑一个请求都不发。"""
+        digest = self.words[0][1]
+        card = {"model_type": "hint", "hint": {"search_id": "card-sid"}}
+        first = transport.Response(200, "application/json",
+                                   envelope({"items": [card] + page_of(100, 19)}))
+        sender = Sender([first])
+        result, _logs = run("first", self.words[:1], self.state, sender)
+        self.assertEqual((result.requests, result.fetched, result.no_session, result.failed),
+                         (1, 1, 1, 0))
+        record = self.state.page("first", digest, 1)
+        self.assertEqual((record["sid"], record.get("nosid")), ({}, True))
+        self.assertNotIn("sat", record)
+        for _ in range(3):
+            again, _logs = run("first", self.words[:1], fresh_state(self.dir.name), Sender())
+            self.assertEqual(again.requests, 0)
+        self.assertEqual(fresh_state(self.dir.name).calls, 1)
+
+    def test_the_request_echo_on_later_pages_is_not_where_the_values_were_found(self):
+        """外层信封把我们发的请求原样回显在 `params` 里。第 2 页起发了那两个值，回显里就有；
+        回答别处没再给的话，往深里找会找到这份回显。报告里「翻页用的值在哪一层」只看第 1 页。"""
+        def echo(request):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(request.url).query))
+            return transport.Response(200, "application/json", envelope(
+                {"items": page_of(int(query["page"]) * 100)}, outer_extra={"params": query}))
+
+        deep = transport.Response(200, "application/json", envelope(
+            {"items": page_of(100), "meta": {"paging": dict(SESSION)}},
+            outer_extra={"params": {"keyword": "x", "page": "1"}}))
+        for first, spots in ((ok(page_of(100)), None), (deep, ["data.data.meta.paging"])):
+            with self.subTest(spots=spots):
+                state = visibility.State.load(pathlib.Path(self.dir.name) / f"{spots}.json")
+                state.register([w for w, _d in self.words[:1]])
+                sender = Sender([first], default=echo)
+                result, _logs = run("first", self.words[:1], state, sender)
+                self.assertEqual((result.requests, result.fetched), (3, 3))
+                self.assertIn("search_id=", sender.requests[2].url)
+                for page in (2, 3):
+                    self.assertNotIn("sat", state.page("first", self.words[0][1], page))
+                report = visibility.build_report(state, [], tz=BJ, now=AT)
+                self.assertEqual(report["各轮"]["first"].get("翻页的值在哪一层找到的"), spots)
+                self.assertNotIn("params", visibility.render_report(report))
+
+    def test_nothing_from_a_sessionless_answer_reaches_the_probe_report_or_log(self):
+        """第 1 页没给翻页的值时留下的「只有键名的样子」：词、标题、笔记 ID、拿 ID 当键的键名、数字，
+        一个都不在里面，也不在报告和日志里。"""
+        word = "SecretWord"
+        digest = visibility.keyword_hash(word)
+        self.state.register([word])
+        hexkey = "ab" * 12
+        items = [{"model_type": "note", "note": {"id": nid(n), "title": "标题甲 SecretWord",
+                                                 "liked_count": 98765}} for n in range(100, 120)]
+        answer = transport.Response(200, "application/json", envelope(
+            {"items": items, "keyword": word, "SecretWord": {"n": 98765},
+             hexkey: {"total": 98765}}))
+        result, logs = run("first", [(word, digest)], self.state, Sender([answer]))
+        self.assertEqual((result.requests, result.no_session), (1, 1))
+        probe = self.state.data["session_probe"]
+        shape = json.dumps(probe["shape"], ensure_ascii=False)
+        report = visibility.render_report(visibility.build_report(
+            self.state, [visibility.Post(nid(105), (word,), days_before(1))], tz=BJ, now=AT,
+            current_words={digest}))
+        self.assertIn("<键>", shape)
+        self.assertIn(shape, report)
+        for text in (shape, report, "\n".join(logs)):
+            for secret in (word, "标题甲", hexkey, nid(100), nid(105), "98765"):
+                self.assertNotIn(secret, text)
+
+    def test_an_old_ledger_with_no_session_failures_still_reports_and_pays_page_one_once_more(self):
+        """2026-12-09 以前：这种第 1 页不留、记一条 no_session 失败。那样的账本照样读得出来、出报告；
+        下一次跑把那个词的第 1 页再拿一次（再付这一次）并留下，之后不再为它付钱。"""
+        digest = self.words[0][1]
+        self.state.mark_round("first", AT, [digest])
+        for _ in range(3):
+            self.state.charge(0.072)
+            self.state.note_failure("first", digest, 1, visibility.NO_SESSION, None, AT)
+        self.state.save()
+        old = fresh_state(self.dir.name)
+        report = visibility.build_report(old, [visibility.Post(nid(105), (self.words[0][0],),
+                                                               days_before(1))], tz=BJ, now=AT)
+        self.assertEqual(report["失败的页"], {"first：no_session": 3})
+        self.assertEqual(report["各轮"]["first"]["页"],
+                         {"计划": 3, "拿到": 0, "还差": 3, "失败过": 3})
+        self.assertIn("- K01：还没查，一页都没拿到", visibility.render_report(report))
+        sender = Sender([ok(page_of(100), session=False)])
+        result, _logs = run("first", self.words[:1], old, sender)
+        self.assertEqual((result.requests, result.fetched, result.no_session, result.failed),
+                         (1, 1, 1, 0))
+        self.assertEqual(len(old.data["failures"]), 3, "旧的失败记录照留，不再添新的")
+        again, _logs = run("first", self.words[:1], fresh_state(self.dir.name), Sender())
+        self.assertEqual((again.requests, again.reused), (0, 1))
+        self.assertEqual(fresh_state(self.dir.name).calls, 4)
 
     def test_refused_search_with_an_empty_list_is_not_kept_as_the_end(self):
         sender = Sender([ok([], success=False)], default=by_page)
@@ -1823,6 +2098,271 @@ class TestReportSelection(unittest.TestCase):
         self.assertEqual(json.dumps(self.state.data, sort_keys=True), before)
 
 
+class TestFirstPageOnly(unittest.TestCase):
+    """第 1 页有笔记、没给翻页的值，留下了（`nosid`）：第 1 页上的照常排档，不在第 1 页上的是「没查全」；
+    后面的页是「翻不了」，不是「还差」（再跑也拿不到）。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+        self.words = words(2)
+        self.state.register([w for w, _d in self.words])
+        self.state.mark_round("first", AT, [d for _w, d in self.words])
+
+    def keep(self, digest, ids, *, ads=(), nosid=False, page=1):
+        data = {"notes": [{"note_id": nid(i), "ad": i in ads} for i in ids], "items": len(ids),
+                "model_types": {"note": len(ids)}, "item_keys": ["model_type", "note"]}
+        if not nosid:
+            data.update(search_id="s", session_at="data.data")
+        return self.state.keep_page("first", digest, page, data, AT, nosid=nosid)
+
+    def post(self, n):
+        return visibility.Post(nid(n), tuple(w for w, _d in self.words), days_before(2))
+
+    def test_page_one_posts_get_their_band_and_the_others_are_not_fully_checked(self):
+        first, second = (d for _w, d in self.words)
+        self.keep(first, range(100, 120), ads=(103,), nosid=True)
+        for page in (1, 2, 3):
+            self.keep(second, range(500 + page * 100, 520 + page * 100), page=page)
+        found = visibility.listing(visibility.ROUNDS["first"], first, self.state)
+        self.assertEqual((found.pages, found.complete, found.ended, found.first_only,
+                          len(found.organic)), (1, False, False, True, 19))
+        report = visibility.build_report(self.state, [self.post(105), self.post(999),
+                                                      self.post(103)], tz=BJ, now=AT)
+        block = report["各轮"]["first"]
+        day3 = block["按帖龄"]["3天内"]
+        # 第 1 页第 5 位的那一篇照常排档；只在广告位上的那一篇还是「没查全」（页没翻全，
+        # 付费位要翻全了才说）；哪儿都没有的那一篇也是「没查全」。
+        self.assertEqual((day3["篇数"], day3["前20"], day3["付费位"], day3["没搜到"], day3["没查全"]),
+                         (3, 1, 0, 0, 2))
+        rows = {row["词"]: row for row in block["按词"]}
+        self.assertEqual((rows["K01"]["拿到几页"], rows["K01"]["查全了"], rows["K01"]["只看了第 1 页"]),
+                         (1, False, True))
+        self.assertEqual(rows["K01"]["帖子"]["前20"], 1)
+        self.assertNotIn("只看了第 1 页", rows["K02"])
+        self.assertEqual(block["页"], {"计划": 6, "拿到": 4, "还差": 0, "失败过": 0, "翻不了": 2})
+        self.assertEqual(block["只看了第 1 页的词"], 1)
+        text = visibility.render_report(report)
+        self.assertIn("页：2 个词，每个词翻 3 页，一共计划 6 页；拿到 4，差 2 页（其中 2 页翻不了："
+                      "第 1 页没给翻页用的值），失败过 0 次。", text)
+        self.assertIn("\n1 个词的第 1 页没给翻页用的会话值：只看了前 20 位，后面的页翻不了。\n", text)
+        self.assertIn("- K01：这个词翻了 1 页，里面一共 19 篇笔记（广告不算；第 1 页没给翻页用的值，"
+                      "后面的页翻不了）", text)
+        self.assertIn("- K02：这个词翻了 3 页，里面一共 60 篇笔记（广告不算；查全了）", text)
+        self.assertNotIn("翻页用的值是在", text, "原来那两层找到的不说")
+
+    def test_missing_pages_and_unfetchable_pages_are_told_apart(self):
+        first, second = (d for _w, d in self.words)
+        self.keep(first, range(100, 120), nosid=True)
+        self.keep(second, range(200, 220))                 # 第 2、3 页还没拿到：再跑会补
+        block = visibility.build_report(self.state, [], tz=BJ, now=AT)["各轮"]["first"]
+        self.assertEqual(block["页"], {"计划": 6, "拿到": 2, "还差": 2, "失败过": 0, "翻不了": 2})
+        self.assertEqual(visibility.plan(visibility.ROUNDS["first"], [first, second], self.state),
+                         (2, 2))
+        text = visibility.render_report(visibility.build_report(self.state, [], tz=BJ, now=AT))
+        self.assertIn("拿到 2，差 4 页（其中 2 页翻不了：第 1 页没给翻页用的值），失败过 0 次。", text)
+        self.assertIn("- K02：这个词翻了 1 页，里面一共 20 篇笔记（广告不算；没查全，有页没拿到）", text)
+
+    def test_a_round_without_such_pages_reads_exactly_as_before(self):
+        first, second = (d for _w, d in self.words)
+        self.keep(first, range(100, 120))
+        report = visibility.build_report(self.state, [self.post(105)], tz=BJ, now=AT)
+        block = report["各轮"]["first"]
+        self.assertEqual(block["页"], {"计划": 6, "拿到": 1, "还差": 5, "失败过": 0})
+        for key in ("只看了第 1 页的词", "翻页的值在哪一层找到的", "第 1 页没给翻页的值时的样子",
+                    "表里已经删掉的词"):
+            self.assertNotIn(key, block)
+        text = visibility.render_report(report)
+        self.assertIn("拿到 1，还差 5，失败过 0 次。", text)
+        self.assertNotIn("翻不了", text)
+
+
+def keyword_of(request) -> str:
+    return urllib.parse.parse_qs(urllib.parse.urlparse(request.url).query)["keyword"][0]
+
+
+class TestCurrentWords(unittest.TestCase):
+    """2026-12-09：负责人从表里删了 K01–K04、加了 K05–K07。一轮的词定下来就不换（只往空位里补），
+    删掉的词还在这一轮里；报告只列表里现在有的词（`current_words`），删掉的只说一句。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+        self.words = words(7)
+        self.state.register([w for w, _d in self.words])
+        bad = transport.Response(400, "application/json",
+                                 json.dumps({"detail": {"code": 400, "message": "x"}}))
+
+        def k02_fails(request):
+            return bad if keyword_of(request) == self.words[1][0] else by_page(request)
+        run("first", self.words[:4], self.state, Sender(default=k02_fails))
+        run("first", self.words[4:], self.state, Sender(default=by_page))
+        self.now = tuple(w for w, _d in self.words[4:])
+        self.posts = [visibility.Post(nid(105), self.now, days_before(2)),
+                      visibility.Post(nid(999), self.now, days_before(2))]
+        self.current = {d for _w, d in self.words[4:]}
+
+    def test_words_deleted_from_the_table_are_left_out_and_said_in_one_line(self):
+        self.assertEqual(len(self.state.selection("first")[0]), 7)
+        report = visibility.build_report(self.state, self.posts, tz=BJ, now=AT,
+                                         current_words=self.current)
+        block = report["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]], ["K05", "K06", "K07"])
+        self.assertEqual(block["表里已经删掉的词"], ["K01", "K02", "K03", "K04"])
+        self.assertEqual(block["词数"], 3)
+        self.assertEqual(block["页"], {"计划": 9, "拿到": 9, "还差": 0, "失败过": 0})
+        self.assertEqual((report["词"], report["表里已经删掉的词"]), (3, 4))
+        # 钱和请求还是账本的总数（删掉的词那几页的钱也在里面）。
+        self.assertEqual(report["花费"]["已发请求"], 19)
+        self.assertEqual(report["失败的页"], {"first：unknown（HTTP 400）": 1})
+        text = visibility.render_report(report)
+        self.assertIn("这一轮还记着 4 个表里已经删掉的词（K01、K02、K03、K04）：查过的页还在账本里、"
+                      "请求和钱照常算在总数里，不进这份报告。", text)
+        self.assertIn("词 3 个（账本里另有 4 个编过号、表里已经删掉的词），帖子 2 篇。", text)
+        self.assertIn("花费：发了 19 次请求", text)
+        self.assertIn("页：3 个词，每个词翻 3 页，一共计划 9 页；拿到 9，还差 0，失败过 0 次。", text)
+        for gone in ("- K01：", "- K02：", "- K03：", "- K04：", "这一轮没有要对的帖子"):
+            self.assertNotIn(gone, text)
+
+    def test_without_current_words_the_report_is_what_it_always_was(self):
+        plain = visibility.build_report(self.state, self.posts, tz=BJ, now=AT)
+        self.assertEqual(plain, visibility.build_report(self.state, self.posts, tz=BJ, now=AT,
+                                                        current_words=None))
+        block = plain["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]],
+                         ["K01", "K02", "K03", "K04", "K05", "K06", "K07"])
+        self.assertEqual(block["页"], {"计划": 21, "拿到": 18, "还差": 3, "失败过": 1})
+        self.assertEqual(plain["词"], 7)
+        for key in ("表里已经删掉的词", "标题对得上的笔记", "第 1 页对了几篇"):
+            self.assertNotIn(key, plain)
+        self.assertNotIn("表里已经删掉的词", block)
+        text = visibility.render_report(plain)
+        self.assertIn("- K01：这个词翻了 3 页", text)
+        self.assertIn("  这一轮没有要对的帖子", text)
+        self.assertIn("词 7 个，帖子 2 篇。", text)
+        self.assertNotIn("标题对得上", text)
+
+    def test_a_word_deleted_and_typed_in_again_is_current_again(self):
+        current = self.current | {self.words[0][1]}
+        posts = [visibility.Post(nid(105), (*self.now, self.words[0][0]), days_before(2))]
+        block = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                        current_words=current)["各轮"]["first"]
+        self.assertEqual([row["词"] for row in block["按词"]], ["K01", "K05", "K06", "K07"])
+        self.assertEqual(block["表里已经删掉的词"], ["K02", "K03", "K04"])
+
+
+class TestTitleMatch(unittest.TestCase):
+    """2026-12-09：K05 是照着表里一篇帖子的标题抄的，3 页 58 篇里一篇表里的帖子都没对上。不花钱的自查：
+    这个词自己第 1 页留下的那几篇里，有没有一篇标题和它对得上，有的话是不是表里的那一篇。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+        self.texts = ["标题甲乙丙丁", "Title Alpha Beta", "词丙", "词丁", "词戊", "词己"]
+        self.state.register(self.texts)
+        self.digests = [visibility.keyword_hash(w) for w in self.texts]
+
+    def top(self, index, titles):
+        """第 index 个词第 1 页：每一篇一个标题（None = 没拿到标题），ID 是 index*100 + 名次。"""
+        notes = [{"note_id": nid(index * 100 + rank), "ad": False,
+                  **({"detail": {"title": title}} if title is not None else {})}
+                 for rank, title in enumerate(titles, start=1)]
+        self.state.keep_page("first", self.digests[index], 1,
+                             {"notes": notes, "items": len(notes), "search_id": "s"}, AT)
+
+    def test_normalising_ignores_punctuation_symbols_emoji_spaces_width_and_case(self):
+        self.assertEqual(visibility.plain_text("【ＡＢＣ　标题，甲！】😀❤️ #1️⃣\t"), "abc标题甲1")
+        match = visibility.title_matches
+        self.assertTrue(match("标题甲乙丙丁", "～标题甲乙丙丁～✨"))
+        self.assertTrue(match("Title Alpha Beta", "ＴＩＴＬＥ·alpha—beta!!"))
+        self.assertTrue(match("标题甲乙丙丁", "我的标题甲乙丙丁分享"), "6 个字：包含就算")
+        self.assertTrue(match("我的标题甲乙丙丁分享", "标题甲乙丙丁"), "反过来包含也算")
+        self.assertFalse(match("标题甲乙丙", "我的标题甲乙丙分享"), "5 个字：只认一模一样")
+        self.assertTrue(match("词甲", "「词甲」"))
+        self.assertFalse(match("词甲", "词甲真好用"))
+        self.assertFalse(match("！！", "！！"), "去掉以后什么都不剩的不算")
+
+    def test_each_current_word_gets_one_verdict_without_titles_words_or_ids(self):
+        self.top(0, ["填充甲", "标题甲乙丙丁！", "填充乙", "填充丙", "【标题甲乙丙丁】"])
+        self.top(1, ["填充甲", "填充乙", "TITLE alpha beta 😀"])
+        self.top(2, ["词丙丁戊", "完全不一样"])
+        self.top(3, [None, None])
+        self.top(5, ["词己"])                                  # 表里已经删掉：不出现
+        # 「词戊」（第 4 个）没有留第 1 页：不出现。
+        group = tuple(self.texts[:5])
+        posts = [visibility.Post(nid(2), group, days_before(2)),       # K01 第 2 位就是它
+                 visibility.Post(nid(999), group, days_before(2)),
+                 visibility.Post(nid(103), ("另一张表的词",), days_before(2))]  # 在帖子里，但不带 K02
+        current = set(self.digests[:5]) | {visibility.keyword_hash("另一张表的词")}
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT, current_words=current)
+        self.assertEqual(report["标题对得上的笔记"], {
+            "K01": {"名次": 2, "在表里": True},
+            "K02": {"名次": 3, "在表里": False},
+            "K03": "没有",
+            "K04": "没拿到标题"})
+        self.assertEqual(report["第 1 页对了几篇"], {"K01": 5, "K02": 3, "K03": 2, "K04": 0})
+        text = visibility.render_report(report)
+        self.assertIn("- K01：第 1 页第 2 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n", text)
+        self.assertIn("- K02：第 1 页第 3 位有一篇标题和这个词对得上的笔记，它不在表里的帖子中"
+                      "（表里没有这篇，或者那一行的链接指向的是别的笔记）\n", text)
+        self.assertIn("- K03：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）\n", text)
+        self.assertIn("- K04：第 1 页没拿到标题，对不了\n", text)
+        self.assertNotIn("- K05：第 1 页", text)
+        self.assertNotIn("- K06：第 1 页", text)
+        dumped = json.dumps(report, ensure_ascii=False)
+        for secret in (*self.texts, "填充", "Alpha", "alpha", nid(2), nid(103), nid(999), "另一张表的词"):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, dumped)
+
+    def test_the_tables_own_post_wins_over_a_better_ranked_match(self):
+        """同标题的别人的笔记排第 1、表里的那篇排第 5：说表里的那篇（不然报告一边说「不在表里」，
+        一边「按词」里又搜到了它）。一个泛泛的 6 个字的标题被词包含、排在前面，也一样。"""
+        self.top(0, ["标题甲乙丙丁！", "填充甲", "填充乙", "填充丙", "【标题甲乙丙丁】"])
+        self.top(1, ["Alpha Beta Gamma", "填充甲", "Title Alpha Beta", "填充乙"])
+        texts = ("标题甲乙丙丁", "Title Alpha Beta")
+        posts = [visibility.Post(nid(5), texts, days_before(2)),
+                 visibility.Post(nid(103), texts, days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"], {"K01": {"名次": 5, "在表里": True},
+                                                       "K02": {"名次": 3, "在表里": True}})
+        self.assertIn("- K01：第 1 页第 5 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n",
+                      visibility.render_report(report))
+        # 表里的那篇不在对得上的里面：还是挑名次最好的那篇。
+        report = visibility.build_report(self.state, posts[1:], tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"]["K01"], {"名次": 1, "在表里": False})
+
+    def test_no_match_says_only_page_one_was_compared_and_counts_titled_notes(self):
+        """没对上只说第 1 页留下的、有标题的那几篇里没有：帖子可能在第 2 页（「按词」里搜到了），
+        不能说 TikHub 的结果里没有它；没标题的几篇没对过，不算进篇数。"""
+        self.top(0, [None, "完全不一样", None, "也不一样"])
+        posts = [visibility.Post(nid(999), (self.texts[0],), days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words={self.digests[0]})
+        self.assertEqual((report["标题对得上的笔记"], report["第 1 页对了几篇"]),
+                         ({"K01": "没有"}, {"K01": 2}))
+        text = visibility.render_report(report)
+        self.assertIn("- K01：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）\n", text)
+        self.assertNotIn("TikHub 给的结果里没有它", text)
+
+    def test_a_post_in_two_tables_gives_both_tables_words_a_verdict(self):
+        """同一篇在两张表里，第二张表没有别的帖子：它的词照样对标题（以前只从每篇留下的第一份里拿词）。"""
+        self.top(0, ["填充甲", "标题甲乙丙丁"])
+        self.top(1, ["TITLE alpha beta", "填充甲"])
+        posts = [visibility.Post(nid(2), (self.texts[0],), days_before(2)),
+                 visibility.Post(nid(2), (self.texts[1],), days_before(2))]
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT,
+                                         current_words=set(self.digests[:2]))
+        self.assertEqual(report["标题对得上的笔记"], {"K01": {"名次": 2, "在表里": True},
+                                                       "K02": {"名次": 1, "在表里": False}})
+
+
 # ---------- 命令行 ----------
 
 
@@ -1930,20 +2470,29 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("没拿到 1 页", out)
 
-    def test_first_page_without_a_session_exits_non_zero(self):
+    def test_first_page_without_a_session_is_kept_and_not_paid_for_again(self):
         sender = Sender([ok(page_of(100), session=False)], default=by_page)
         with mock.patch.object(visibility, "_send_once", sender):
             code, out = self.invoke()
-        self.assertEqual(code, 1)
-        self.assertIn("没拿到 1 页", out)
-        self.assertIn("还差 3 页", out)
-        # 词是表的：第一个词没查到，但另一个词下面搜到的那一篇照样算搜到；
-        # 两个词下面都没有的那一篇，因为有一个词没查全，说不准。
+        self.assertEqual(code, 0, "再跑也补不上，不算没拿到")
+        self.assertEqual(len(sender.requests), 4)
+        self.assertIn("新拿到 4 页，沿用 0 页，没拿到 0 页", out)
+        self.assertIn("；1 个词的第 1 页没给翻页用的会话值，只看了第 1 页", out)
+        self.assertIn("  K01 第 1 页没给翻页用的会话值：这一页留下了，后面的页翻不了，"
+                      "这个词这一轮只看第 1 页", out)
+        # 第 1 页上的那一篇照常排档；只在那个词下面、又不在第 1 页上的那一篇说不准。
         self.assertIn("至少在一个词下面搜到 1 篇（查全的 1 篇里占 100%），哪个词下面都没搜到 0 篇，没查全（说不准）1 篇", out)
-        with mock.patch.object(visibility, "_send_once", sender):       # 再跑补得上
+        self.assertIn("拿到 4，差 2 页（其中 2 页翻不了：第 1 页没给翻页用的值），失败过 0 次。", out)
+        self.assertIn("1 个词的第 1 页没给翻页用的会话值：只看了前 20 位，后面的页翻不了。", out)
+        self.assertIn("- K01：这个词翻了 1 页，里面一共 20 篇笔记（广告不算；第 1 页没给翻页用的值，"
+                      "后面的页翻不了）", out)
+        self.assertIn("（给技术看）第 1 页没给翻页用的值时，返回长这样（只有键名）：", out)
+        for forbidden in ("某某品牌", "第二个词", nid(100), "sid-1"):
+            self.assertNotIn(forbidden, out)
+        with mock.patch.object(visibility, "_send_once", Sender()):      # 再发就炸
             code, out = self.invoke()
         self.assertEqual(code, 0)
-        self.assertIn("新拿到 3 页，沿用 3 页", out)
+        self.assertIn("新拿到 0 页，沿用 4 页", out)
 
     def test_report_only_leaves_out_a_post_added_after_the_search(self):
         with mock.patch.object(visibility, "_send_once", Sender(default=by_page)):
@@ -1954,6 +2503,27 @@ class TestCommand(unittest.TestCase):
         self.assertIn("发布 3 天内的帖子 2 篇，综合排序前 3 页里至少在一个词下面搜到 1 篇（50%），"
                       "哪个词下面都没搜到 1 篇。", out)
         self.assertIn("有 1 篇帖子是这一轮查完之后才发的", out)
+
+    def test_report_lists_only_the_words_in_the_table_now(self):
+        with mock.patch.object(visibility, "_send_once", Sender(default=by_page)):
+            self.invoke()
+        for record in self.table._records:
+            if record["fields"]:
+                record["fields"][Settings().fields.search_keywords] = "第二个词"
+        code, out = self.invoke("--report-only")
+        self.assertEqual(code, 0)
+        self.assertIn("这一轮还记着 1 个表里已经删掉的词（K01）：查过的页还在账本里、请求和钱照常算在"
+                      "总数里，不进这份报告。", out)
+        self.assertNotIn("- K01：", out)
+        self.assertIn("- K02：这个词翻了 3 页", out)
+        self.assertIn("- K02：第 1 页留下的 20 篇有标题的笔记里，没有标题和这个词对得上的", out)
+        # 用 --table 只点了几张表：别的表的词这一次没读，不能当成删掉了，照以前的样子出。
+        out_io = io.StringIO()
+        with redirect_stdout(out_io):
+            code = cli.cmd_search_trial(["--report-only", "--state-dir", self.dir.name], ["甲表"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("表里已经删掉的词", out_io.getvalue())
+        self.assertIn("- K01：这个词翻了 3 页", out_io.getvalue())
 
     def test_unreadable_first_page_exits_non_zero_after_one_call(self):
         odd = [{"model_type": "note", "note": {"noteId": nid(n)}} for n in range(100, 120)]

@@ -807,6 +807,30 @@ class TestPanelLists(unittest.TestCase):
                          (1, "某某品牌的标题"))
         self.assertNotIn("digest", top[0])
 
+    def test_a_word_deleted_from_the_table_leaves_the_top_lists_and_the_report(self):
+        """2026-12-09：负责人从表里删了词。账本里它那一轮的页、它的「排在前面的笔记」还在，
+        面板那一栏和报告只列表里现在有的词，删掉的在报告里说一句。"""
+        made = make_trial(self.table, [("甲表", two_word_table())], Sender(default=by_page))
+        made.start("first", 6)
+        only_b = TrialTable([trial_record(100, WORD_B), trial_record(999, ""),
+                             trial_record(300, WORD_B, age_days=5)])
+        later = make_trial(self.table, [("甲表", only_b)], Sender())     # 发了就炸
+        status = later.status()
+        self.assertEqual([(e["k"], e["word"]) for e in status["top"]], [("K02", WORD_B)])
+        self.assertEqual(status["keywords"]["gone"], 1)
+        job = later.report_only()
+        self.assertEqual((job["error"], job["refused"]), ("", ""))
+        text = later.status()["result"]["text"]
+        self.assertIn("这一轮还记着 1 个表里已经删掉的词（K01）：查过的页还在账本里、请求和钱照常算在"
+                      "总数里，不进这份报告。", text)
+        self.assertIn("页：1 个词，每个词翻 3 页，一共计划 3 页；拿到 3，还差 0，失败过 0 次。", text)
+        self.assertIn("花费：发了 6 次请求", text)
+        self.assertNotIn("- K01：", text)
+        self.assertIn("- K02：第 1 页留下的 20 篇有标题的笔记里，没有标题和这个词对得上的"
+                      "（只对了第 1 页，更靠后的没对过）", text)
+        for secret in (WORD_A, WORD_B, "某某品牌的标题", nid(100)):
+            self.assertNotIn(secret, text)
+
     def test_an_oversized_found_list_is_cut_before_the_report_is(self):
         store = trial_store(self.table)
         found = [{"note_id": nid(i), "record_url": "https://feishu.cn/" + "x" * 900}
@@ -966,11 +990,23 @@ class TestPaidRun(unittest.TestCase):
         self.assertEqual(len(sender.requests), 1)
         self.assertIn("金额上限到了", job["run"]["stopped"])
 
-    def test_a_first_page_without_a_session_is_not_kept(self):
+    def test_a_first_page_without_a_session_is_kept_and_its_word_stops_there(self):
         sender = Sender([ok(page_of(100), session=False)], default=by_page)
         job = make_trial(self.table, self.tables, sender).start("first", 6)
-        self.assertEqual((job["run"]["failed"], job["run"]["todo"]), (1, 3))
-        self.assertIn("没查全（说不准）1 篇", json.loads(self.table.value(trial.KEY_RESULT))["text"])
+        self.assertEqual(len(sender.requests), 4)
+        self.assertEqual((job["run"]["failed"], job["run"]["todo"], job["run"]["no_session"]),
+                         (0, 0, 1))
+        self.assertIn("；1 个词的第 1 页没给翻页用的会话值，只看了第 1 页", "\n".join(job["lines"]))
+        text = json.loads(self.table.value(trial.KEY_RESULT))["text"]
+        self.assertIn("没查全（说不准）1 篇", text)
+        self.assertIn("差 2 页（其中 2 页翻不了：第 1 页没给翻页用的值）", text)
+        stored = trial_store(self.table).load_state()
+        self.assertEqual(stored.data["failures"], [])
+        self.assertEqual(stored.data["session_probe"]["round"], "first")
+        # 再点一次：那个词一个请求都不发（确认的数是 0）。
+        again = make_trial(self.table, self.tables, Sender()).start("first", 0)
+        self.assertEqual((again["refused"], again["run"]["requests"], again["run"]["reused"]),
+                         ("", 0, 4))
 
     def test_an_unreadable_first_page_stops_the_round_after_one_call(self):
         weird = transport.Response(200, "application/json", json.dumps(

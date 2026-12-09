@@ -1057,7 +1057,8 @@ class Trial:
                                       guard=lease.check, budget=need)
         job.run = {"fetched": result.fetched, "reused": result.reused, "failed": result.failed,
                    "requests": result.requests, "yuan": round(result.yuan, 2),
-                   "free": result.free, "todo": result.todo, "stopped": result.stopped}
+                   "free": result.free, "todo": result.todo, "stopped": result.stopped,
+                   "no_session": result.no_session}
         if lease.lost or state.superseded:
             # 租约丢了 / 账本被别处存过：手里这份账本是旧的（没有接手那一方拿到的页）。
             # 不再写账本，也不出报告——出了会把接手那一方的报告盖掉。
@@ -1080,7 +1081,9 @@ class Trial:
         job.say(f"■ 这一轮：新拿到 {result.fetched} 页，沿用 {result.reused} 页，"
                 f"没拿到 {result.failed} 页；发了 {result.requests} 次请求，"
                 f"按多了算 ¥{result.yuan:.2f}"
-                + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else ""))
+                + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else "")
+                + (f"；{result.no_session} 个词的第 1 页没给翻页用的会话值，只看了第 1 页"
+                   if result.no_session else ""))
         if result.stopped:
             job.say(f"⏹ 中途停了：{result.stopped}。还差 {result.todo} 页；拿到的页都留着，"
                     "再点一次同一个按钮只补没拿到的")
@@ -1104,10 +1107,12 @@ class Trial:
         「复制报告」不会带上它。"""
         info = survey.info
         tz = self.settings.display.tz()
+        # 只报表里现在有的词（交给 `select` 的那些）：删掉的词还记在这一轮里，报告只说一句有几个。
         report = visibility.build_report(
             state, info.posts, tz=tz,
             comment_floor=self.settings.thresholds.tier_evaluating,
-            intake_info=info, now=self._clock())
+            intake_info=info, now=self._clock(),
+            current_words={visibility.keyword_hash(w) for w in info.keywords})
         try:
             self.store.save_result({"at": int(self._clock()), "kind": job.kind,
                                     "round": job.round, "run": job.run,
@@ -1133,12 +1138,15 @@ class Trial:
         return out
 
     def _top_lists(self, state: visibility.State, survey: _Survey) -> list[dict]:
-        """每个词排在前面的笔记，词的原文跟着（只给登录了的页面）。"""
+        """每个词排在前面的笔记，词的原文跟着（只给登录了的页面）。只列表里现在有的词：
+        已经从表里删掉的词，账本里还留着它的那一份，这里不列（2026-12-09）。"""
         words = {digest: word for word, digest in survey.ordered}
         out = []
         for entry in visibility.top_lists(state):
             digest = entry.pop("digest")
-            entry["word"] = words.get(digest, "")
+            if digest not in words:
+                continue
+            entry["word"] = words[digest]
             out.append(entry)
         return out
 

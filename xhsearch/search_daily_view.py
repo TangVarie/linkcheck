@@ -102,7 +102,9 @@ def _sd_table(t: dict, view: dict) -> str:
     chips = []
     for word in _items(t.get("words")):
         text = f"{word.get('k') or ''} {word.get('word') or ''}".strip()
-        state = f"{_int(word.get('pages'))} 页" + ("" if word.get("complete") else "，没查全")
+        state = f"{_int(word.get('pages'))} 页" + (
+            "" if word.get("complete")
+            else "，第 1 页没给翻页用的值，后面的页翻不了" if word.get("first_only") else "，没查全")
         chips.append(f"<span class=chip>{_e(text)} · {_e(state)} · 搜到我们 {_int(word.get('ours'))} 篇</span>")
     if chips:
         parts.append(f"<p class=strat-dy>{''.join(chips)}</p>")
@@ -268,7 +270,8 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
                      "（有人打开这一页、离上次读超过 5 分钟时，后台重读一次）。</p>")
     parts.append(
         "<ul class=foot-note>"
-        "<li>「没查全」：这张表的词里有没拿到的页（失败了、没轮到），说不准它在不在里面，不算没搜到。</li>"
+        "<li>「没查全」：这张表的词里有没拿到的页（失败了、没轮到，或者第 1 页没给翻页用的值、后面的页翻不了），"
+        "说不准它在不在里面，不算没搜到。</li>"
         "<li>「只在付费位」：只出现在广告位上，名次不算；页都拿全了才这么说。</li>"
         "<li>名次是供应商那一刻看到的综合排序，不是某个读者看到的；一张表的帖子在它自己的每个词下面都找，"
         "取最好的那个名次。</li>"

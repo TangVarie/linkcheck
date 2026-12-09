@@ -342,7 +342,8 @@ def post_result(listings: dict, digests: list[str], note_id: str) -> tuple[str, 
     """一篇帖子今天的结论 →（标签, 最好的名次或 None）。**纯函数。**
 
     名次只在自然结果里数。哪个词下面搜到都算，取名次最好的那个；都没搜到时，有词没查全
-    （缺页、一页都没拿到）就是「没查全」，否则只在付费位出现过是「付费位」，再否则「没搜到」。
+    （缺页、一页都没拿到，或者第 1 页没给翻页的值、后面的页翻不了）就是「没查全」，否则只在
+    付费位出现过是「付费位」，再否则「没搜到」。
     和试跑的报告（`visibility.build_report`）一个先后。帖子都发了 3 天以上，没有「查之后才发」。
     """
     ranks = [found.rank(note_id) for found in (listings.get(d) for d in digests)
@@ -391,7 +392,9 @@ def summarize(state: visibility.State, round_: visibility.Round,
             "counts": counts,
             "words": [{"k": _k(state, d), "word": w, "pages": listings[d].pages,
                        "complete": listings[d].complete, "ended": listings[d].ended,
-                       "ours": ours[d]} for w, d in t.words],
+                       "ours": ours[d],
+                       **({"first_only": True} if listings[d].first_only else {})}
+                      for w, d in t.words],
             "found": found[:FOUND_PER_TABLE],
             "skipped": dict(sorted(t.skipped.items())),
             "sentence_cells": t.sentence_cells, "too_long": t.too_long}
@@ -896,7 +899,8 @@ class _DayRun:
                 self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
                 guard=guard)
-            for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400"):
+            for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400",
+                         "no_session"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
             words_400 += bool(part.failed_400)
             if part.stopped and not word_full[0]:
@@ -922,6 +926,8 @@ class _DayRun:
         # `note` 就是「今天的请求次数用满了」，今天查完，不会一直来。
         # 只有一个词回 400、今天又已经拿到过页的不算：多半是 TikHub 不认这一个词（别的词好好的），
         # 照旧算一遍。不然第二遍只补它的时候，它每小时再来一次、用满 6 次，今天晚几个小时才查完。
+        # 第 1 页有笔记、没给翻页的值的词（2026-12-09 起这一页留下、记 `nosid`）算拿到了一页：它在
+        # `fetched` 里，不算搜索不通；第二遍也不再为它发请求（后面的页翻不了，`plan` 不算它还差）。
         fetched_today = any(k.startswith(self.round_.name + "|") for k in state.data["pages"])
         outage = (result.requests > 0 and result.fetched == 0 and result.failed > 0
                   and result.failed_400 == result.failed and (words_400 > 1 or not fetched_today))
