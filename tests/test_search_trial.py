@@ -2131,8 +2131,10 @@ class TestNothingScheduled(unittest.TestCase):
             self.assertNotIn("search-trial", path.read_text(encoding="utf-8"), path.name)
 
     def test_only_the_trial_imports_the_search_module(self):
-        """搜索那一层只有两个入口摸得到：命令行，和面板「搜索可见试跑」那一栏背后的
-        trial.py。面板自己（panel.py）不直接引它，巡查那几层更不引。"""
+        """搜索那一层只有三个入口摸得到：命令行、面板「搜索可见试跑」那一栏背后的 trial.py、
+        sweep 收尾的日检 search_daily.py（2026-12 加，见 tests/test_search_daily.py）。
+        面板自己（panel.py）不直接引 visibility，巡查那几层更不引；面板引 search_daily 只为
+        读结果（Feed），从不调 run_day（下面那条测试）。"""
         import ast
 
         repo = pathlib.Path(cli.__file__).resolve().parent
@@ -2152,8 +2154,39 @@ class TestNothingScheduled(unittest.TestCase):
         def importers(module: str) -> list:
             return sorted(p.name for p in (repo / "xhsearch").glob("*.py")
                           if p.name != f"{module}.py" and module in imported(p))
-        self.assertEqual(importers("visibility"), ["trial.py"])
-        self.assertEqual(importers("trial"), ["panel.py"])
+        self.assertEqual(importers("visibility"), ["search_daily.py", "trial.py"])
+        self.assertEqual(importers("trial"), ["panel.py", "search_daily.py"])
+        self.assertEqual(importers("search_daily"), ["panel.py", "search_daily_view.py"])
+
+    def test_the_panel_never_runs_the_daily_check(self):
+        """面板那一侧（panel.py、search_daily_view.py）一处 run_day 都不调：日检只在 cron 里跑。"""
+        import ast
+
+        repo = pathlib.Path(cli.__file__).resolve().parent
+        for name in ("panel.py", "search_daily_view.py"):
+            tree = ast.parse((repo / "xhsearch" / name).read_text(encoding="utf-8"))
+            called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                      for n in ast.walk(tree) if isinstance(n, ast.Call)}
+            self.assertNotIn("run_day", called, name)
+            self.assertNotIn("_DayRun", called, name)
+
+    def test_the_cli_reaches_the_daily_check_only_from_the_sweep_tail(self):
+        """cli.py 只在 `_search_daily_body`（sweep 收尾）里引 search_daily，顶层不引。"""
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(cli))
+        users = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for child in ast.walk(node):
+                    if isinstance(child, ast.ImportFrom) and child.module == "xhsearch" \
+                            and "search_daily" in {a.name for a in child.names}:
+                        users.add(node.name)
+        self.assertEqual(users, {"_search_daily_body"})
+        top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        for node in top:
+            self.assertNotIn("search_daily", {a.name for a in node.names})
 
     def test_the_cli_reaches_the_trial_only_from_the_trial_command(self):
         """cli.py 里引 trial / visibility 的地方都在 search-trial 那几个函数里——

@@ -2785,8 +2785,9 @@ _SCRIPT = r"""
       "<button type=button data-thr=save disabled>保存</button></div>" +
       "<div class='out thrOut'></div>" + excludesForm(e) + searchCheckForm(e) + "</div>";
   }
-  // 搜索检查：这张表参不参加「搜索可见试跑」。和数字参数分开存——开了也不花钱
-  // （搜索只有人在下面「搜索可见试跑」那一栏点了确认才发），用不着先算。
+  // 搜索检查：这张表参不参加「搜索可见试跑」和每天的日检。和数字参数分开存，用不着先算。
+  // 勾上本身不发请求，但负责人设了每月上限的话，日检每天会按这张表的词花钱（2026-12 起），
+  // 所以这里不再写「不花钱」。
   function searchCheckForm(e){
     return "<div class=schk style='margin-top:16px;padding-top:12px;border-top:1px solid var(--hl)'>" +
       "<div style='margin:0 0 4px'><b>搜索可见试跑</b></div>" +
@@ -2794,7 +2795,9 @@ _SCRIPT = r"""
       "> 搜索检查（搜索可见试跑）</label>" +
       "<div class=muted style='font-size:12px;max-width:560px;margin:4px 0 8px'>" +
       "勾上 = 这张表参加搜索可见试跑：试跑会读这张表「搜索关键词」那一列里写的词。" +
-      "勾上本身不花钱，巡查也不受影响；花钱的只有下面「搜索可见试跑」那一栏里你点了确认的按钮。" +
+      "负责人设了每月上限的话，每天北京时间 11:00 以后巡查收尾时还会按这张表的前 15 个词查一遍" +
+      "（每个词一天约 3 次请求、每次约 <span class=num>¥0.07</span>，算在每月上限里；结果在策略面板）。" +
+      "没设上限就只有下面「搜索可见试跑」那一栏里你点了确认才花钱。巡查本身不受影响。" +
       "</div><div><button type=button data-search-save>保存搜索检查</button></div>" +
       "<div class='out schkOut'></div></div>";
   }
@@ -6087,9 +6090,11 @@ def _stale_banner(board: "strategy_mod.Board", offset_hours: float,
 
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
-                  settings: Optional[Settings] = None, offset_hours: float = 8.0) -> str:
+                  settings: Optional[Settings] = None, offset_hours: float = 8.0,
+                  search_daily_html: str = "") -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
-    不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。"""
+    不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
+    `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -6126,7 +6131,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                    "下面是上一份还能用的快照，看清上面那个时刻。</span></div>")
     if board is None:
         body = (f"{problem}<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
-                "<div class=two>读表不花钱。</div></div>")
+                f"<div class=two>读表不花钱。</div></div>{search_daily_html}")
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
@@ -6188,7 +6193,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{_new_section(board, settings, now_ms, offset_hours)}"
         f"{_comment_section(board, settings, now_ms, offset_hours)}"
         f"{_drop_section(board, settings, now_ms, offset_hours)}"
-        f"{others}{quiet}")
+        f"{search_daily_html}{others}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
     return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
