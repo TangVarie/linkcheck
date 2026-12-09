@@ -207,6 +207,20 @@ class TestSecondStrike(VisibilityTest):
         from datetime import timedelta
         self.assertFalse(written.is_due(self.settings, NOW + timedelta(hours=1.1)))
 
+    def test_a_hand_queued_archived_suspect_is_still_held(self):
+        """已归档、自动复查已经停了（计数清零）的疑似受限，运营手动排队刷新，detail 又 400：
+        仍然疑似受限，不放回正常。"""
+        row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
+        report = self.run_vis(tikhub_no_comments_yet, lambda: tikhub_err(400, "请求失败，请重试"),
+                              row=row)
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertTrue(self.reason(outcome).startswith(
+            "⚠ 之前查不到这篇（疑似受限），这一轮详情接口还是没查成，结论先不变"),
+            self.reason(outcome))
+
     def test_a_convicted_post_whose_recheck_did_not_go_through_stays_dead(self):
         """已失效的帖、这一轮 detail 400：评论页照常不算它还在，已失效和「待确认」都留着。"""
         row = replace(xhs_row(age_days=20), refresh_status=runner.STATUS_GONE,
@@ -290,6 +304,37 @@ class TestSecondStrike(VisibilityTest):
                               rows_=batch)
         self.assertFalse(report.breaker_tripped)
         self.assertEqual({o.status for o in report.outcomes}, {runner.STATUS_SUSPECT})
+
+
+class TestRecheckWithTheSwitchOff(VisibilityTest):
+    """VISIBILITY_CHECK 关着、「有数没条」补查开着（默认）：那条窄路判过的疑似受限，复查时
+    评论页回得像正常帖，也要再查一次 detail，不能只凭评论页放回正常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.visibility_check = False
+        self.settings.hidden_comments_detail = True
+
+    def test_a_suspect_is_rechecked_with_detail_even_when_comments_look_normal(self):
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              row=suspect(xhs_row(age_days=20)))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertEqual(outcome.status, runner.STATUS_GONE)
+        self.assertIn("待确认", self.tags(outcome))
+
+    def test_a_suspect_that_opens_again_goes_back_to_normal(self):
+        report = self.run_vis(tikhub_ok_comments, tikhub_ok_detail,
+                              row=suspect(xhs_row(age_days=20)))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+
+    def test_a_normal_row_is_not_charged_for_a_detail(self):
+        report = self.run_vis(tikhub_ok_comments, lambda: self.fail("正常的行不该多查"),
+                              row=xhs_row(age_days=20))
+        self.assertEqual(self.paths(), ["comments"])
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
 
 
 class TestOtherAnswers(VisibilityTest):

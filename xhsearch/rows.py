@@ -335,6 +335,18 @@ class Row:
         """
         return self.refresh_status == STATUS_SUSPECT and (self.consecutive_failures or 0) >= 1
 
+    @property
+    def verdict_unresolved(self) -> bool:
+        """行上挂着一个还没被推翻的「查不到」结论：疑似受限、已失效，或者中间夹了一轮
+        刷新失败、计数还在（刷新失败不动计数和失效标签）。
+
+        这种行复查时评论页照常不算它还在的证据（查不到的帖评论接口也照常回答），要等
+        detail 答上来：计划里没有 detail 时 runner 当场补查一次（_check_visibility 的
+        recheck），detail 没查成时保留原结论。
+        """
+        return (self.refresh_status in (STATUS_SUSPECT, STATUS_GONE)
+                or (self.refresh_status == STATUS_FAILED and (self.consecutive_failures or 0) >= 1))
+
     # 已归档的疑似受限行只在第一次嫌疑之后这么多小时内给一次复查：运营手动勾「排队刷新」
     # 查一篇老帖、第一次查不到，1 小时后机器自己补上第二次；更早以前的嫌疑不翻旧账。
     # 那次复查详情接口没查成时 runner 把计数清零（不再 suspect_recheck_pending），
