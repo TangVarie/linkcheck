@@ -1923,7 +1923,8 @@ def refresh(
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
-                    hidden_check=hidden_check, recheck_visibility=row.verdict_unresolved,
+                    hidden_check=hidden_check,
+                    recheck_visibility=row.verdict_unresolved or key in unresolved_keys,
                 )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。
@@ -2214,19 +2215,25 @@ def refresh(
     # 前一行（又付一次预算），搭车的行还可能抢在到期行前面看见空的。
     # 搭车的行不认领：它们只吃现成的。
     owners: dict[int, tuple] = {}
+    # 同篇里有哪一行挂着还没推翻的「查不到」结论（Row.verdict_unresolved）：去取的那一行
+    # 也要补查 detail，不然照抄的那一行拿到一份只有评论页的结果，就被放回正常了。
+    unresolved_keys: set[tuple] = set()
     for row in pending:
         try:
-            if row.ride_along or not row.parsed.usable:
+            if not row.parsed.usable:
                 continue
             planned = plan_calls(row, settings, now)
         except Exception:  # noqa: BLE001
             # 行级异常隔离（ROB-003）同样管到这里：这一行不认领，让它进了
             # 线程池之后照常在 guarded 里被记成「刷新失败」，别的行不受影响。
             continue
-        if planned:
-            claimed = share_key(planned)
-            if share.claim(claimed):
-                owners[id(row)] = claimed
+        if not planned:
+            continue
+        claimed = share_key(planned)
+        if row.verdict_unresolved:
+            unresolved_keys.add(claimed)
+        if not row.ride_along and share.claim(claimed):
+            owners[id(row)] = claimed
 
     def dispatch(row: Row) -> Outcome:
         try:

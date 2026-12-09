@@ -330,6 +330,18 @@ class TestRecheckWithTheSwitchOff(VisibilityTest):
         self.assertEqual(self.paths(), ["comments", "detail"])
         self.assertEqual(outcome.status, runner.STATUS_OK)
 
+    def test_a_normal_owner_rechecks_for_its_suspect_sibling(self):
+        """同一篇登记在两行，去取的那一行是正常的、照抄的那一行是疑似受限：取的时候也补查
+        detail，照抄的那一行不会只凭评论页被放回正常。"""
+        owner = xhs_row("a", age_days=20)
+        sibling = suspect(replace(owner, record_id="b"))
+        report = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              rows_=[owner, sibling])
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        by_id = {o.record_id: o for o in report.outcomes}
+        self.assertEqual(by_id["a"].status, runner.STATUS_SUSPECT)
+        self.assertEqual(by_id["b"].status, runner.STATUS_GONE)
+
     def test_a_normal_row_is_not_charged_for_a_detail(self):
         report = self.run_vis(tikhub_ok_comments, lambda: self.fail("正常的行不该多查"),
                               row=xhs_row(age_days=20))
