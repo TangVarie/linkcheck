@@ -733,6 +733,49 @@ class TestFillUsesTheOrder(unittest.TestCase):
             "「数据整理」拖到「相关截图」后面",
             "「曝光量」「阅读量」「互动数」「下次检查时间」按默认顺序就排在最后，不用拖"])
 
+    def test_a_tail_column_before_existing_ones_is_dragged(self):
+        # Codex 审查 2026-12-09：表里已经有「阅读量」「互动数」「下次检查时间」，只补「曝光量」——
+        # 补出来的在表尾，排在它们后面，不能说「不用拖」。
+        meta = full_meta(self.settings, drop=("曝光量",))
+        _table, result = self.build(meta)
+        self.assertEqual(result.created, ["曝光量"])
+        self.assertEqual(result.placement, ["「曝光量」拖到「限流前评论数」后面"])
+        self.assertFalse(any("不用拖" in line for line in result.placement))
+
+    def test_tail_columns_between_existing_ones_each_get_an_anchor(self):
+        meta = full_meta(self.settings, drop=("曝光量", "互动数"))
+        _table, result = self.build(meta)
+        self.assertEqual(result.placement, ["「曝光量」拖到「限流前评论数」后面",
+                                            "「互动数」拖到「阅读量」后面"])
+        self.assertEqual(sorted(subjects(result.placement)), sorted(result.created))
+
+    def test_only_the_last_tail_column_missing_needs_no_drag(self):
+        meta = full_meta(self.settings, drop=(provision.NEXT_CHECK_COLUMN,))
+        _table, result = self.build(meta)
+        self.assertEqual(result.placement, ["「下次检查时间」按默认顺序就排在最后，不用拖"])
+
+    def test_a_later_tail_column_under_its_other_name_counts(self):
+        meta = full_meta(self.settings, drop=("互动数", provision.NEXT_CHECK_COLUMN))
+        meta["下次巡查时间"] = meta["阅读量"]
+        _table, result = self.build(meta)
+        self.assertEqual(result.created, ["互动数"])
+        self.assertEqual(result.placement, ["「互动数」拖到「阅读量」后面"])
+
+    def test_tail_columns_added_by_an_earlier_fill_sit_before_this_ones(self):
+        order = provision.effective_order(self.settings)
+        tail = ("曝光量", "阅读量", "互动数", provision.NEXT_CHECK_COLUMN)
+        meta = full_meta(self.settings, drop=tail)
+        meta["阅读量"] = meta["限流前评论数"]          # 上一次补列补上的，已经在表尾
+        lines = provision.placement_hints(
+            order, meta, ["阅读量", "曝光量", "互动数", provision.NEXT_CHECK_COLUMN])
+        self.assertEqual(lines, [
+            "「曝光量」拖到「限流前评论数」后面",
+            "「阅读量」「互动数」「下次检查时间」按默认顺序就排在最后，不用拖"])
+        meta = full_meta(self.settings, drop=tail)
+        meta["曝光量"] = meta["限流前评论数"]
+        lines = provision.placement_hints(order, meta, ["曝光量", "阅读量", "互动数"])
+        self.assertEqual(lines, ["「曝光量」「阅读量」「互动数」按默认顺序就排在最后，不用拖"])
+
     def test_every_created_column_is_named_once(self):
         self.settings.search_check = True
         drop = ("素人编号", "文案", "投流预算", "投流人群", "做数据方式", "封面文案",

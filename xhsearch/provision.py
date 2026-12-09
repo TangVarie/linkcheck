@@ -945,8 +945,11 @@ def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
     叫法（表里是「笔记内容」就说「笔记内容」，不说「文案」）。缺的列表里有叫法相近的
     （`similar`，即 `diff.similar`：缺「文案」、表里有「正文」），还在等人选、选了先不动
     或者改名没成的，「正文」还在原地，X 就用「正文」。按先后给：前一句拖完，
-    后一句的 X 就在了。建完再补的那几列合成一句「按默认顺序就排在最后」；不在默认顺序里的列
-    （比如「搜索关键词」）说放哪儿都行。每一列只出现在一句里。
+    后一句的 X 就在了。建完再补的那几列（`order.tail`）补完排在表尾，只有表里在它后面的
+    那几列（默认顺序里排在它后面、又比它先在表里的）一列都没有时，才合成一句「按默认顺序
+    就排在最后，不用拖」；有的（比如表里已经有「阅读量」，这次补的是排在它前面的「曝光量」），
+    和前面那些列一样说「拖到「X」后面」。不在默认顺序里的列（比如「搜索关键词」）说放哪儿
+    都行。每一列只出现在一句里。
     """
     created = list(created or [])
     if not created:
@@ -956,6 +959,23 @@ def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
     meta = meta or {}
     similar = similar or {}
     aliases = _order_aliases()
+    def present(name: str) -> str:
+        """这一列在表里叫什么（补之前就在的、改名改过来的；这次建的不算）。不在 = 空串。"""
+        if name in renamed or (name in meta and name not in made):
+            return name
+        for alias in aliases.get(name, ()):
+            if alias in meta:
+                return alias
+        existing = similar.get(name)
+        return existing if existing and existing in meta else ""
+
+    def rank(name: str) -> int:
+        """在表里的先后：0 本来就在，1 以前补过（`created` 里、又在补之前的元数据里），
+        2 这次补的。补列都加在表尾，所以数大的排在数小的后面。表里没有 = -1。"""
+        if name in made:
+            return 1 if name in meta else 2
+        return 0 if present(name) else -1
+
     lines: list = []
     anchor = ""
     for name in order.names:
@@ -964,18 +984,20 @@ def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
                          else HINT_FIRST.format(c=name))
             anchor = name
             continue
-        if name in renamed or name in meta:
+        anchor = present(name) or anchor
+    tail_made: list = []
+    for index, name in enumerate(order.tail):
+        if name in made:
+            # 补完在表尾。默认顺序里排在它后面的列，只要有一列比它先在表里，它就不在该在的位置。
+            mine = rank(name)
+            if any(0 <= rank(later) < mine for later in order.tail[index + 1:]):
+                lines.append(HINT_AFTER.format(c=name, anchor=anchor) if anchor
+                             else HINT_FIRST.format(c=name))
+            else:
+                tail_made.append(name)
             anchor = name
             continue
-        for alias in aliases.get(name, ()):
-            if alias in meta:
-                anchor = alias
-                break
-        else:
-            existing = similar.get(name)
-            if existing and existing in meta:
-                anchor = existing
-    tail_made = [name for name in order.tail if name in made]
+        anchor = present(name) or anchor
     if tail_made:
         lines.append(HINT_TAIL.format(names=_quoted(tail_made, limit=len(tail_made))))
     known = set(order.full())
