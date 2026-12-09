@@ -2109,9 +2109,19 @@ def refresh(
             # 疑似受限的行这一轮没取到：网络失败对「还在不在」没有证据力，不拿「刷新失败」
             # 盖掉那一次嫌疑（已归档的行计数清零后，巡查状态就是它仅剩的记号）。
             keep_suspect = row.refresh_status == STATUS_SUSPECT
+            # 已归档的疑似受限行：1 小时后的复查只给一次（同上面详情没查成的那条）。
+            # 这一轮没取到也推进「最近检查时间」，计数不清零的话 24 小时窗口跟着往后挪，
+            # 老帖每小时花一次钱停不下来；计数清零，疑似受限留在表上等人看。
+            stop_archived = (keep_suspect and bool(row.consecutive_failures)
+                             and row.refresh_interval_hours(settings, now) is None)
             status = STATUS_SUSPECT if keep_suspect else STATUS_FAILED
-            notes = ([f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变，下一轮再查"]
-                     if keep_suspect else [reason])
+            if stop_archived:
+                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变；"
+                         "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"]
+            elif keep_suspect:
+                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变，下一轮再查"]
+            else:
+                notes = [reason]
             outcome = Outcome(
                 row.record_id,
                 status,
@@ -2124,7 +2134,9 @@ def refresh(
             )
             if keep_suspect:
                 outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
-            # ⚠️ 刻意不动「连续失败次数」：超时、5xx、限流这类失败对
+            if stop_archived:
+                outcome.fields[f.consecutive_failures] = 0
+            # ⚠️ 刻意不涨「连续失败次数」（上面已归档的那条只清零）：超时、5xx、限流这类失败对
             # 「内容还在不在」没有任何证据力。把它们也计进去，等于让一次
             # 网络抖动为下一次非权威 GONE 嫌疑「预热」定罪计数——
             # 单次嫌疑就能把活帖标成已失效，正是两击定罪要防的误伤。

@@ -243,6 +243,33 @@ class TestSecondStrike(VisibilityTest):
         self.assertTrue(self.reason(outcome).startswith("⚠ 这一轮没取到（"), self.reason(outcome))
         self.assertFalse(report.breaker_tripped)
 
+    def test_an_archived_suspect_stops_after_a_failed_fetch(self):
+        """已归档、刚记了一次嫌疑的疑似受限，1 小时后的复查评论页没取到：同样只给这一次，
+        计数清零、疑似受限留着。不然每次没取到都推进「最近检查时间」，24 小时窗口跟着挪，
+        老帖每小时花一次钱停不下来。"""
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"),
+                              row=suspect(xhs_row(age_days=37)))
+        [outcome] = report.outcomes
+        f = self.settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertIn("帖子已归档，不再自动复查", self.reason(outcome))
+        written = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0,
+                          last_updated_ms=int(NOW.timestamp() * 1000))
+        from datetime import timedelta
+        self.assertFalse(written.is_due(self.settings, NOW + timedelta(hours=1.1)))
+
+    def test_a_live_suspect_keeps_its_count_after_a_failed_fetch(self):
+        """没归档的疑似受限这一轮没取到：计数不动，1 小时后照常再查。"""
+        report = self.run_vis(lambda: tikhub_err(500, "服务器开小差"),
+                              lambda: self.fail("评论页没取到，不该查 detail"),
+                              row=suspect(xhs_row(age_days=3)))
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertNotIn(self.settings.fields.consecutive_failures, outcome.fields)
+        self.assertIn("下一轮再查", self.reason(outcome))
+
     def test_an_empty_shell_after_a_cleared_count_convicts(self):
         """计数清零的疑似受限，这一次评论接口回空壳：也是连续第 2 次，判已失效。"""
         row = replace(suspect(xhs_row(age_days=37)), consecutive_failures=0)
