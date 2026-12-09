@@ -42,6 +42,11 @@ def stored_with(*first, settings=None):
     return list(first) + rest
 
 
+def fresh_base_tables():
+    """刚建好的 base 里只有飞书自带的那张默认表（id 和 fake_workspace 的 default_table_id 一样）。"""
+    return [{"table_id": "t0", "name": "数据表"}]
+
+
 def subjects(lines):
     """每一句拖列提示说的是哪几列（不算「拖到「X」后面」里的 X）。"""
     out = []
@@ -456,7 +461,7 @@ class TestCreateUsesTheOrder(unittest.TestCase):
             with self.subTest(code=code):
                 workspace = fake_workspace()
                 workspace.create_table.side_effect = [feishu.FeishuError(code, "甲"), "tblNEW"]
-                workspace.list_tables.return_value = []
+                workspace.list_tables.return_value = fresh_base_tables()
                 with self.assertRaises(feishu.FeishuError) as caught:
                     self.make(order, workspace=workspace)
                 self.assertEqual(caught.exception.code, code)
@@ -481,6 +486,62 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         self.assertIn("可能", text)
         self.assertIn("参数不对", text)
 
+    def test_any_table_besides_the_default_one_is_not_built_again(self):
+        """base 是刚建的：除了飞书自带的那张默认表，别的表不管叫什么都可能是第一次建上的
+        （名字飞书可能改过）。不重发，报错里说出那张表的名字。"""
+        workspace = fake_workspace()
+        workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"), "tblNEW"]
+        workspace.list_tables.return_value = fresh_base_tables() + [
+            {"table_id": "tblOLD", "name": "甲 (1)"}]
+        with self.assertRaises(feishu.FeishuError) as caught:
+            self.make(provision.effective_order(self.settings, stored_with("发布时间")),
+                      workspace=workspace)
+        self.assertEqual(workspace.create_table.call_count, 1)
+        workspace.create_field.assert_not_called()
+        text = str(caught.exception)
+        self.assertIn("scnNEW", text)
+        self.assertIn("「甲 (1)」", text)
+        self.assertIn("可能", text)
+
+    def test_a_listing_without_the_default_table_is_not_trusted(self):
+        """读到的列表里连飞书自带的那张默认表都没有，这份列表就说明不了「表没建上」：
+        回包没带错误码也没带数据时 `_check` 当成功、`list_tables` 读出空列表。不重发。"""
+        order = provision.effective_order(self.settings, stored_with("发布时间"))
+        cases = {
+            "empty listing": ("t0", []),
+            "default table missing": ("t0", [{"table_id": "t9", "name": "数据表"}]),
+            "base came back without a default table id": ("", fresh_base_tables()),
+        }
+        for label, (default_id, listing) in cases.items():
+            with self.subTest(label):
+                workspace = fake_workspace()
+                workspace.create_base.return_value = {
+                    "app_token": "bascnNEW", "url": "https://x", "default_table_id": default_id}
+                workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"),
+                                                      "tblNEW"]
+                workspace.list_tables.return_value = listing
+                with self.assertRaises(feishu.FeishuError) as caught:
+                    self.make(order, workspace=workspace)
+                self.assertEqual(workspace.create_table.call_count, 1)
+                workspace.create_field.assert_not_called()
+                text = str(caught.exception)
+                self.assertIn("scnNEW", text)
+                self.assertIn("默认表", text)
+                self.assertIn("可能", text)
+
+    def test_a_project_named_like_the_default_table_is_still_retried(self):
+        """项目名碰巧和飞书默认表同名：base 里只有那张默认表，照样重发，不说「可能建上了」。"""
+        workspace = fake_workspace()
+        workspace.create_table.side_effect = [feishu.FeishuError(1254001, "参数不对"), "tblNEW"]
+        workspace.list_tables.return_value = fresh_base_tables()
+        made = provision.create_monitored_table(
+            workspace, self.settings, "数据表",
+            order=provision.effective_order(self.settings, stored_with("发布时间")),
+            log=quiet)
+        self.assertEqual(workspace.create_table.call_count, 2)
+        self.assertEqual(made["table_id"], "tblNEW")
+        self.assertEqual(made["order_source"], "standard")
+
     def test_an_unreadable_new_base_is_not_built_again(self):
         """明确拒了，但查不了新 base 里有没有这张表：拿不准就不重发，报错点名 base。"""
         order = provision.effective_order(self.settings, stored_with("发布时间"))
@@ -504,7 +565,7 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         workspace = fake_workspace()
         workspace.create_table.side_effect = [feishu.FeishuError(1254001, "甲"),
                                               feishu.FeishuError(1254002, "乙")]
-        workspace.list_tables.return_value = []
+        workspace.list_tables.return_value = fresh_base_tables()
         with self.assertRaises(feishu.FeishuError) as caught:
             self.make(workspace=workspace)
         self.assertEqual(caught.exception.code, 1254002)

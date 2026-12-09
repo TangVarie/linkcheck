@@ -734,8 +734,9 @@ RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办
               "默认视图没改名。这条截图发给工程")
 RETRY_HELD = ("飞书没收第一次的建表请求（{msg}），{why}：第一次的表可能其实建上了。"
               "没再建，免得多出一张；去这个 base 里看一眼。这条截图发给工程")
-HELD_SAME_NAME = "可新建的 base「{base}」（…{tag}）里已经有一张叫「{name}」的表"
+HELD_FOUND = "可新建的 base「{base}」（…{tag}）里除了飞书自带的默认表，还有表{found}"
 HELD_UNREAD = "想再建一次之前查不了新建的 base「{base}」（…{tag}）里有没有这张表（{exc}）"
+HELD_NO_DEFAULT = "读到的表里没有这个 base 自带的那张默认表，这份列表信不过"
 HINT_AFTER = "「{c}」拖到「{anchor}」后面"
 HINT_FIRST = "「{c}」拖到最前面（第一列是索引列挪不动，就放它后面）"
 HINT_TAIL = "{names}按默认顺序就排在最后，不用拖"
@@ -1173,9 +1174,11 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
     * 网络断了、回包不是 JSON（-1），或者飞书回的是 `feishu.INCONCLUSIVE_CODES` 里的码
       （忙、它自己出错、超时：说明不了请求本身不对，表还可能其实建上了）——不重发，
       照旧报错；
-    * 别的错误码，先读一遍新 base 里的表（`list_tables`；base 是刚建的，里面只有飞书
-      自己的默认表）：没有同名的才重发；有同名的、或者读不出来，不重发，报错点名这个
-      base，说第一次的表可能已经在里面了。
+    * 别的错误码，先读一遍新 base 里的表（`list_tables`）。base 是刚建的，里面只该有
+      飞书自带的那张默认表（`create_base` 返回它的 id）：读到的正好只有它，才重发。
+      还有别的表（不管叫什么，都可能是第一次建上的）、读不出来、或者读到的里面连那张
+      默认表都没有（这份列表信不过），不重发，报错点名这个 base，说第一次的表可能已经
+      在里面了。
 
     结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
     `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、
@@ -1203,9 +1206,9 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
         differs = bool(view_name) or sent_names != standard_names
         if not differs or exc.code == -1 or exc.code in feishu.INCONCLUSIVE_CODES:
             raise
-        _hold_retry_if_unsure(workspace, base["app_token"], base_name, name, exc, log=log)
+        _hold_retry_if_unsure(workspace, base, base_name, exc, log=log)
         log(f"🧱 [{base['app_token'][-6:]}] 建数据表第一次没收（[{exc.code}] {exc.msg}），"
-            "新 base 里也没有这张表，按标准顺序、不给视图起名再建一次")
+            "新 base 里只有飞书自带的默认表，按标准顺序、不给视图起名再建一次")
         table_id = workspace.create_table(base["app_token"], name, standard)
         fields, sent_names, view_name = standard, standard_names, ""
         retry_note = RETRY_NOTE.format(msg=f"[{exc.code}] {exc.msg}")
@@ -1277,19 +1280,29 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
             "order_source": source, "order_notes": notes, "view_name": view_name or ""}
 
 
-def _hold_retry_if_unsure(workspace, app_token: str, base_name: str, name: str,
+def _hold_retry_if_unsure(workspace, base: dict, base_name: str,
                           exc: feishu.FeishuError, *, log=print) -> None:
-    """第一次建表被拒之后、照以前的请求重发之前：新 base 里确实没有叫 `name` 的表才放行。
-    有同名的、或者读不出来，抛 FeishuError（还是第一次的错误码），不重发。"""
+    """第一次建表被拒之后、照以前的请求重发之前：新 base 里读到的正好只有飞书自带的那张
+    默认表才放行。还有别的表、读不出来、或者读到的里面连默认表都没有（回包没带错误码
+    也没带数据时 `_check` 当成功，`list_tables` 读出空列表——那不等于 base 是空的），
+    抛 FeishuError（还是第一次的错误码），不重发。"""
+    app_token = base["app_token"]
+    default_id = str(base.get("default_table_id") or "")
     tag = app_token[-6:]
     try:
         tables = workspace.list_tables(app_token)
     except Exception as read_exc:                               # noqa: BLE001
         why = HELD_UNREAD.format(base=base_name, tag=tag, exc=str(read_exc)[:200])
     else:
-        if not any(str(t.get("name") or "").strip() == name.strip() for t in tables):
+        ids = [str(t.get("table_id") or "") for t in tables]
+        others = [str(t.get("name") or t.get("table_id") or "") for t in tables
+                  if str(t.get("table_id") or "") != default_id]
+        if not default_id or default_id not in ids:
+            why = HELD_UNREAD.format(base=base_name, tag=tag, exc=HELD_NO_DEFAULT)
+        elif others:
+            why = HELD_FOUND.format(base=base_name, tag=tag, found=_quoted(others, limit=3))
+        else:
             return
-        why = HELD_SAME_NAME.format(base=base_name, tag=tag, name=name)
     # FeishuError 自己会在前面加「[错误码]」，这里只放原文。
     message = RETRY_HELD.format(msg=exc.msg, why=why)
     log(f"🧱 [{tag}] [{exc.code}] {message}")
