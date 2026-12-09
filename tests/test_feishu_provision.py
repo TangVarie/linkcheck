@@ -357,6 +357,28 @@ class TestWorkspace(unittest.TestCase):
         self.assertEqual(got, "tblNEW")
         self.assertEqual(cap.calls[0]["body"]["table"]["fields"], fields)
 
+    def test_create_table_sends_the_default_view_name(self):
+        """默认视图在建表的同一个请求里起名（「新增数据表」自带的参数），不多发请求。"""
+        cap = Captured(ok({"table_id": "tblNEW"}))
+        fields = [{"field_name": "素人编号", "type": 1}]
+        with mock.patch.object(feishu.Bitable, "token", return_value="t"), \
+             mock.patch.object(transport, "post_with_retry", cap):
+            feishu.Workspace("cli_x", "s").create_table("bascnNEW", "监控", fields,
+                                                        default_view_name="全部")
+        self.assertEqual(len(cap.calls), 1)
+        self.assertEqual(cap.calls[0]["body"], {"table": {
+            "name": "监控", "fields": fields, "default_view_name": "全部"}})
+
+    def test_create_table_without_a_view_name_sends_the_old_body(self):
+        fields = [{"field_name": "素人编号", "type": 1}]
+        for kwargs in ({}, {"default_view_name": ""}):
+            cap = Captured(ok({"table_id": "tblNEW"}))
+            with self.subTest(kwargs), \
+                 mock.patch.object(feishu.Bitable, "token", return_value="t"), \
+                 mock.patch.object(transport, "post_with_retry", cap):
+                feishu.Workspace("cli_x", "s").create_table("bascnNEW", "监控", fields, **kwargs)
+            self.assertEqual(set(cap.calls[0]["body"]["table"]), {"name", "fields"})
+
     def test_create_field_posts_to_the_new_table(self):
         cap = Captured(ok({"field": {"field_id": "fldNEW"}}))
         body = {"field_name": "父记录", "type": 18,

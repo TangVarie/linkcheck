@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from . import feishu, readout, runner, schema, summary
 from .config import Settings
@@ -145,6 +145,10 @@ class BuildResult:
     left_alone: list = field(default_factory=list)
     # 要引用的列还没定下来（在等人选、或人选了先不动），这次没建的。
     waiting: list = field(default_factory=list)
+    # 建出来的列在飞书里该拖到哪儿（补列只能加在表尾，见 placement_hints）。
+    placement: list = field(default_factory=list)
+    # 这次按什么顺序建的、存的顺序有没有读到（面板填，见 panel.Projects.build）。
+    order_notes: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -181,8 +185,15 @@ class BuildResult:
 def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
                   meta: Optional[dict] = None, decisions: Optional[dict] = None,
                   allow_option_patch: bool = False, protected=(),
+                  order: Optional["ColumnOrder"] = None, placed=(),
                   log=print) -> BuildResult:
     """把缺的列建出来。**只追加，绝不改已有列的类型。**
+
+    按 `diff.missing_columns` 的先后一列一列建（plan 已经按默认列顺序排好）。
+    飞书补列只能加在表尾：给了 `order` 和 `meta` 的话，建完在 `placement` 里逐列说
+    在飞书里拖到哪一列后面（见 placement_hints）；不给就不说。`placed` 是同一轮前几次
+    建的列（页面上选完相近的列再点一次时带回来）：表里还在的，和这次建的一起重新算
+    拖到哪儿——中间改了名的列，提示里用的是新名字。
 
     每一次结构写入都单独打一条日志（表 + 动了哪一列），在 Railway 日志里
     可检索——这是「面板能改别人表结构」这件事唯一的审计线索。
@@ -297,6 +308,14 @@ def build_missing(table: feishu.Bitable, diff: schema.SchemaDiff, *,
             result.options_added[gap.column] = added
             log(f"🧱 [{tag}] 补选项 {gap.column} +{'、'.join(added)}")
 
+    if order is not None and meta is not None:
+        made = set(result.created)
+        earlier = [name for name in dict.fromkeys(placed or ())
+                   if isinstance(name, str) and name in meta and name not in made]
+        result.placement = placement_hints(
+            order, meta, earlier + result.created,
+            renamed=[new for _old, new in result.renamed], similar=diff.similar)
+
     # 类型建错的列一个字都不碰：改类型会转换/丢已有数据。
     return result
 
@@ -391,20 +410,29 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
     return out
 
 
-def plan(settings: Settings, meta: Optional[dict]) -> schema.SchemaDiff:
+def plan(settings: Settings, meta: Optional[dict], *,
+         order: Optional["ColumnOrder"] = None) -> schema.SchemaDiff:
     """「补齐缺的列」要做的全部事：`schema.diff` 加上「下次检查时间」，
-    缺的列按XIWU表的先后排好。**纯函数，不发请求。** 体检和补齐都用它。
+    缺的列按默认列顺序排好（`order`；不给就是标准顺序，见「列的先后」）。
+    **纯函数，不发请求。** 体检和补齐都用它。
 
     「下次检查时间」不在 `schema.diff` 里，是因为它的公式要按这张表的刷新频率
     拼（next_check_formula），那在 provision 这一层。表里有它或者老叫法
     「下次巡查时间」就不算缺。它引用四列巡查列，排在最后建，那四列这次也缺的话
     先建它们。
+
+    建完再补的那 5 列（三个拆数公式、下次检查时间……）不管存的顺序怎么写都排在
+    最后：它们要引用的列（数据整理、四列巡查列）一定排在它们前面先建。没存过也一样：
+    2026-12-08 之前三个拆数公式紧跟在「数据整理」后面，现在和新建的表一样排在最后，
+    体检列出来的「缺 N 列」也是这个先后（列还是那几列）。默认顺序里
+    没有的列（「搜索关键词」）排在它们前面。认「叫法相近的列」用的还是标准顺序
+    （先算 similar 再按 `order` 排），存的顺序改不了「表里哪一列像哪一列」。
     """
     meta = meta or {}
     result = schema.diff(settings, meta)
-    order = {name: index for index, name in enumerate(_layout_names(settings))}
-    tail = len(order)
-    result.missing_columns.sort(key=lambda c: order.get(c.name, tail))
+    layout = {name: index for index, name in enumerate(_layout_names(settings))}
+    tail = len(layout)
+    result.missing_columns.sort(key=lambda c: layout.get(c.name, tail))
     if not any(name in meta for name in NEXT_CHECK_ALIASES):
         f = settings.fields
         result.missing_columns.append(schema.MissingColumn(
@@ -415,6 +443,18 @@ def plan(settings: Settings, meta: Optional[dict]) -> schema.SchemaDiff:
             note="飞书按公式算，表里看得到下一次什么时候查"))
     result.similar = schema.similar_columns(
         result.missing_columns, meta, schema.standard_names(settings))
+    order = order or effective_order(settings)
+    position = {name: index for index, name in enumerate(order.names)}
+    last = {name: index for index, name in enumerate(order.tail)}
+
+    def follow(column) -> tuple:
+        if column.name in last:
+            return (2, last[column.name])
+        if column.name in position:
+            return (0, position[column.name])
+        return (1, 0)
+    # sort 是稳定的：默认顺序里没有的那几列之间，还是上面按标准顺序排好的先后。
+    result.missing_columns.sort(key=follow)
     return result
 
 
@@ -523,6 +563,8 @@ def next_check_formula(settings: Settings) -> str:
 # 定义、公式、AI 指令都在 readout.py——体检和建表从同一份取。
 
 # 字符串 = 巡查列的角色名（settings.fields 上的属性），BusinessColumn = 业务列。
+# 这是**标准顺序**。面板上存了默认顺序的话，「直接新建一张」发的是存的那一份，
+# 「补齐缺的列」也按它的先后建（见下面「列的先后」）；没存过就是这一份。
 FULL_LAYOUT: tuple = (
     _BIZ["素人编号"],
     "publish_time",
@@ -651,6 +693,316 @@ def template_fields(settings: Settings, template: str = "full"
         if name not in placed:
             fields.append(schema.create_field_body(name, allowed[0], options or None))
     return fields, deferred, list(NOT_BUILT)
+
+
+# ---------- 列的先后：面板上存一份默认顺序，建表和补列都照它 ----------
+#
+# 2026-12-08 在真飞书上验过：建表时一次带上的列，表里就是发出去的先后（61 列逐列对上）；
+# 建完再补的 5 列全在最后；在一个视图里拖列不影响别的视图，**新建的视图按建表时的先后**。
+# 所以「建表时就排好」最值钱：之后每个新视图都是这个顺序。
+#
+# 存的是一串**列名**（建表时一次带上的那些），存在「面板设置」provision.column_order 那一格
+# （见 panel_settings）。读的时候先过一遍 ordered_fields：
+#   * 认不出的名字跳过（模板后来删了、改了名的列；部署时用配置改了机器列名字的也算），
+#     重复的跳过；
+#   * 模板后来加的、存的里面没有的，按标准顺序接在后面——老的存档照样能用；
+#   * 建完再补的那 5 列（三个拆数公式、父记录、下次检查时间）不管存的怎么写都在最后，
+#     顺序固定：飞书只能等表建好再补，补列只会加在表尾；
+#   * 第一列是飞书的索引列，只能是文本、数字或日期。存的第一列不是这几种，
+#     这次就把标准的第一列（素人编号）放回第一列，结果里说一句。
+# 存的时候（save_order）第一列不对直接拒，不替人改。
+#
+# 补列（补齐缺的列）也按这个先后一列一列建，但飞书补列只能加在表尾，插不到中间：
+# 补完逐列说「拖到「X」后面」（placement_hints）。在哪个视图里拖，只改那个视图。
+
+DEFAULT_VIEW_NAME = "全部"
+PRIMARY_TYPES = (TEXT, NUMBER, DATE)
+MAX_ORDER_NAMES, MAX_ORDER_NAME_CHARS = 200, 64
+
+ORDER_CONFLICT = "列顺序刚有人改过，刷新再改"
+READ_FAIL = "读不到存的列顺序（{exc}），这次按标准顺序"
+ORDER_BAD_JSON = "存的列顺序坏了（不是合法的 JSON），这次按标准顺序；在面板上重新存一份就好"
+ORDER_BAD_SHAPE = "存的列顺序格式不对，这次按标准顺序；在面板上重新存一份就好"
+ORDER_UNKNOWN = "存的顺序里有 {n} 列现在的模板里没有，跳过了：{names}"
+ORDER_ADDED = "模板后来加的 {n} 列存的顺序里没有，排在了最后（建完再补的那几列前面）：{names}"
+ORDER_FIRST_FALLBACK = ("存的顺序第一列是「{x}」（{kind}），飞书的第一列只能是文本、数字或日期，"
+                        "这次把「{std}」放在了第一列")
+SRC_STORED = "列的先后按面板上存的默认顺序建，第一列「{x}」"
+SRC_STANDARD = "列的先后是标准顺序"
+TAIL_LINE = "{names}飞书只能等表建好再补，排在最后"
+RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办法又建了一次：标准顺序，"
+              "默认视图没改名。这条截图发给工程")
+RETRY_HELD = ("表没建成：飞书没收第一次的建表请求（{msg}），{why}，第一次的表可能其实建上了，"
+              "所以没再建，免得多出一张。这个 base 在应用自己的云空间里，表建好才给人开权限，"
+              "人在飞书里找不到它；这条截图发给工程，工程用应用自己的权限按 base 名和尾 6 位查")
+HELD_FOUND = "可新建的 base「{base}」（…{tag}）里除了飞书自带的默认表，还有表{found}"
+HELD_UNREAD = "想再建一次之前查不了新建的 base「{base}」（…{tag}）里有没有这张表（{exc}）"
+HELD_NO_DEFAULT = "读到的表里没有这个 base 自带的那张默认表，这份列表信不过"
+HINT_AFTER = "「{c}」拖到「{anchor}」后面"
+HINT_FIRST = "「{c}」拖到最前面（第一列是索引列挪不动，就放它后面）"
+HINT_TAIL = "{names}按默认顺序就排在最后，不用拖"
+HINT_ANY = "「{c}」不在默认顺序里，放哪儿都行"
+SAVE_BAD_BODY = '请求体要是 JSON 对象：{"base": …, "action": "save", "order": [列名…]}'
+SAVE_BAD_ACTION = "action 只认 save / standard / previous"
+SAVE_BAD_ORDER = (f"order 要是一串列名（最多 {MAX_ORDER_NAMES} 个，"
+                  f"每个不超过 {MAX_ORDER_NAME_CHARS} 字）")
+SAVE_BAD_FIRST = "第一列只能放文本、数字或日期类型的列（飞书的索引列），「{x}」是{kind}"
+SAVE_NO_PREVIOUS = "没有上一份可以恢复"
+SAVE_WRITE_FAIL = "写「面板设置」失败（{type}: {exc}），列顺序没改，稍后再试"
+SAVE_ACTIONS = ("save", "standard", "previous")
+
+
+class OrderConflict(Exception):
+    """存列顺序时那一格已经被别人改过了（base 对不上）。文字是 ORDER_CONFLICT。"""
+
+
+@dataclass(frozen=True)
+class ColumnOrder:
+    """这一次建表 / 补列用的列顺序。"""
+
+    names: tuple          # 建表时一次带上的列，按发出去的先后；names[0] 是索引列
+    tail: tuple           # 建完再补的那 5 列，顺序固定
+    types: dict           # 列名 → 类型码（全部 66 列）
+    source: str = "standard"   # "stored"：和标准顺序不一样（面板上存过、而且用上了）
+    notes: tuple = ()     # 读存的顺序时跳过 / 补上 / 换掉了什么，给人看
+
+    def full(self) -> tuple:
+        return self.names + self.tail
+
+
+def _quoted(names, limit: int = 8) -> str:
+    names = list(names)
+    shown = "".join(f"「{n}」" for n in names[:limit])
+    return shown + ("等" if len(names) > limit else "")
+
+
+def ordered_fields(fields: list, stored: Any, *, tail=()) -> tuple[list, list]:
+    """按存的顺序排建表请求里的列 →（排好的列, 给人看的话）。**纯函数。**
+
+    `fields` 是 `template_fields()` 的第一项（标准顺序）；返回的是同一批 dict，只换先后。
+    `stored` 是存的一串列名；None 或空 = 没存过，原样返回（和以前发的一模一样）。
+    `tail` 是建完再补的那几列的名字：存的里面有也不管，它们永远在最后。
+    """
+    if stored is None or (isinstance(stored, list) and not stored):
+        return list(fields), []
+    if not isinstance(stored, list) or not all(isinstance(n, str) for n in stored):
+        return list(fields), [ORDER_BAD_SHAPE]
+    by_name = {body["field_name"]: body for body in fields}
+    skip = set(tail)
+    picked: list = []
+    unknown: list = []
+    seen: set = set()
+    for raw in stored:
+        name = raw.strip()
+        if not name or name in skip or name in seen:
+            continue
+        seen.add(name)
+        (picked if name in by_name else unknown).append(name)
+    notes: list = []
+    if unknown:
+        notes.append(ORDER_UNKNOWN.format(n=len(unknown), names=_quoted(unknown)))
+    if not picked:
+        return list(fields), notes
+    chosen = set(picked)
+    added = [body["field_name"] for body in fields if body["field_name"] not in chosen]
+    if added:
+        notes.append(ORDER_ADDED.format(n=len(added), names=_quoted(added)))
+    names = picked + added
+    first_type = by_name[names[0]].get("type")
+    if first_type not in PRIMARY_TYPES:
+        standard_first = fields[0]["field_name"]
+        notes.append(ORDER_FIRST_FALLBACK.format(
+            x=names[0], kind=schema.type_name(first_type), std=standard_first))
+        names = [standard_first] + [n for n in names if n != standard_first]
+    return [by_name[n] for n in names], notes
+
+
+def effective_order(settings: Settings, stored: Any = None) -> ColumnOrder:
+    """这一次真正用的列顺序：标准模板 + 存的那一串（见 ordered_fields）。不抛。"""
+    fields, deferred, _skipped = template_fields(settings)
+    tail = tuple(c.name for c in deferred)
+    types = {body["field_name"]: body.get("type") for body in fields}
+    types.update({c.name: c.type_code for c in deferred})
+    ordered, notes = ordered_fields(fields, stored, tail=tail)
+    names = tuple(body["field_name"] for body in ordered)
+    standard = tuple(body["field_name"] for body in fields)
+    return ColumnOrder(names=names, tail=tail, types=types,
+                       source="stored" if names != standard else "standard",
+                       notes=tuple(notes))
+
+
+def stored_order(raw: Any) -> tuple[Optional[list], str]:
+    """「面板设置」那一格解开之后 →（存的一串列名或 None, 有问题时给人看的一句）。
+
+    没存过、`{}`、`"order": null` 都是标准顺序，不算问题。"""
+    if raw is None or raw == {}:
+        return None, ""
+    if not isinstance(raw, dict):
+        return None, ORDER_BAD_SHAPE
+    order = raw.get("order")
+    if order is None:
+        return None, ""
+    if isinstance(order, list) and all(isinstance(n, str) for n in order):
+        return list(order), ""
+    return None, ORDER_BAD_SHAPE
+
+
+def order_at(raw: Any) -> Optional[int]:
+    """存的那一份是哪一刻写的（毫秒）。保存时拿它当 base 判「别人刚改过」。没存过 = None。"""
+    at = raw.get("at") if isinstance(raw, dict) else None
+    return at if isinstance(at, int) and not isinstance(at, bool) else None
+
+
+def check_save_request(payload: Any, settings: Settings) -> str:
+    """存列顺序的请求，不用读「面板设置」就判得了的那几样 → action。**纯函数。**
+
+    请求体不是对象、action 不认识、order 不是一串列名、第一列放不了索引列，都抛
+    ValueError（中文，原样给人看）。面板在进「面板设置」的锁之前先查一遍
+    （见 panel.Projects.save_column_order）：请求不对就不去读、更不会去建「面板设置」表。
+    save_order 在锁里再查一遍。base 对不对、有没有上一份要读了当前值才知道，留在 save_order。
+    """
+    if not isinstance(payload, dict):
+        raise ValueError(SAVE_BAD_BODY)
+    action = payload.get("action", "save")
+    if action not in SAVE_ACTIONS:
+        raise ValueError(SAVE_BAD_ACTION)
+    if action == "save":
+        wanted = payload.get("order")
+        if (not isinstance(wanted, list) or len(wanted) > MAX_ORDER_NAMES
+                or not all(isinstance(n, str) and len(n) <= MAX_ORDER_NAME_CHARS
+                           for n in wanted)):
+            raise ValueError(SAVE_BAD_ORDER)
+        standard = effective_order(settings)
+        first = next((n.strip() for n in wanted if n.strip() in standard.names), None)
+        if first is not None and standard.types.get(first) not in PRIMARY_TYPES:
+            raise ValueError(SAVE_BAD_FIRST.format(
+                x=first, kind=schema.type_name(standard.types.get(first))))
+    return action
+
+
+def save_order(current: Any, payload: Any, settings: Settings,
+               now_ms: int) -> tuple[Any, list]:
+    """「面板设置」update_json 里那一步（锁里、刚重读过）→（要写的值, 给人看的话）。
+
+    payload = {"base": 毫秒|null, "action": "save"|"standard"|"previous", "order": [列名…]}。
+    base 对不上抛 OrderConflict；请求不对抛 ValueError（中文，原样给人看，见 check_save_request）。
+
+    * save：存这一串（先按 ordered_fields 整理好；整理完和标准顺序一样就存 null）。
+      第一列不是文本、数字、日期直接拒，不替人改；
+    * standard：恢复标准顺序（存 null，上一份留着）；
+    * previous：恢复上一份。是对调：再点一次又回来。
+    """
+    action = check_save_request(payload, settings)
+    base = payload.get("base")
+    at = order_at(current)
+    if isinstance(base, bool) or base != at:
+        raise OrderConflict(ORDER_CONFLICT)
+    current_order, problem = stored_order(current)
+    notes: list = []
+    if action == "save":
+        wanted = payload["order"]
+        standard = effective_order(settings)
+        normalized = effective_order(settings, wanted)
+        notes = list(normalized.notes)
+        new = None if normalized.names == standard.names else list(normalized.names)
+    elif action == "standard":
+        new = None
+    else:
+        previous = current.get("previous") if isinstance(current, dict) else None
+        if not isinstance(previous, dict):
+            raise ValueError(SAVE_NO_PREVIOUS)
+        new = stored_order(previous)[0]
+    if new == current_order and not problem:
+        return current, notes
+    return {"at": max(now_ms, (at or 0) + 1), "order": new,
+            "previous": {"at": at, "order": current_order}}, notes
+
+
+def order_json(order: ColumnOrder) -> list:
+    """给页面的样子：每列一项，建完再补的那 5 列标 tail，能不能放第一列也标上。"""
+    tail = set(order.tail)
+    return [{"name": name, "type": schema.type_name(order.types.get(name)),
+             "tail": name in tail,
+             "can_be_first": order.types.get(name) in PRIMARY_TYPES and name not in tail}
+            for name in order.full()]
+
+
+def _order_aliases() -> dict:
+    """标准列名 → 线上另一套表里的叫法（表里有其中一个就算有这一列）。"""
+    out = {c.name: tuple(c.aliases)
+           for c in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS,
+                     *schema.BOOST_COLUMNS) if c.aliases}
+    out[NEXT_CHECK_COLUMN] = tuple(n for n in NEXT_CHECK_ALIASES if n != NEXT_CHECK_COLUMN)
+    return out
+
+
+def placement_hints(order: ColumnOrder, meta: Optional[dict], created: list, *,
+                    renamed=(), similar: Optional[dict] = None) -> list:
+    """补完的列在飞书里该拖到哪儿。**纯函数。**
+
+    飞书补列只能加在表尾。照默认顺序往前找最近的、表里已经有的那一列（`meta` 是补之前
+    读的字段元数据；这次建的、改名改过来的也算有），说「拖到「X」后面」。X 用表里自己的
+    叫法（表里是「笔记内容」就说「笔记内容」，不说「文案」）。缺的列表里有叫法相近的
+    （`similar`，即 `diff.similar`：缺「文案」、表里有「正文」），还在等人选、选了先不动
+    或者改名没成的，「正文」还在原地，X 就用「正文」。按先后给：前一句拖完，
+    后一句的 X 就在了。建完再补的那几列（`order.tail`）补完排在表尾，只有表里在它后面的
+    那几列（默认顺序里排在它后面、又比它先在表里的）一列都没有时，才合成一句「按默认顺序
+    就排在最后，不用拖」；有的（比如表里已经有「阅读量」，这次补的是排在它前面的「曝光量」），
+    和前面那些列一样说「拖到「X」后面」。不在默认顺序里的列（比如「搜索关键词」）说放哪儿
+    都行。每一列只出现在一句里。
+    """
+    created = list(created or [])
+    if not created:
+        return []
+    made = set(created)
+    renamed = set(renamed or ())
+    meta = meta or {}
+    similar = similar or {}
+    aliases = _order_aliases()
+    def present(name: str) -> str:
+        """这一列在表里叫什么（补之前就在的、改名改过来的；这次建的不算）。不在 = 空串。"""
+        if name in renamed or (name in meta and name not in made):
+            return name
+        for alias in aliases.get(name, ()):
+            if alias in meta:
+                return alias
+        existing = similar.get(name)
+        return existing if existing and existing in meta else ""
+
+    def rank(name: str) -> int:
+        """在表里的先后：0 本来就在，1 以前补过（`created` 里、又在补之前的元数据里），
+        2 这次补的。补列都加在表尾，所以数大的排在数小的后面。表里没有 = -1。"""
+        if name in made:
+            return 1 if name in meta else 2
+        return 0 if present(name) else -1
+
+    lines: list = []
+    anchor = ""
+    for name in order.names:
+        if name in made:
+            lines.append(HINT_AFTER.format(c=name, anchor=anchor) if anchor
+                         else HINT_FIRST.format(c=name))
+            anchor = name
+            continue
+        anchor = present(name) or anchor
+    tail_made: list = []
+    for index, name in enumerate(order.tail):
+        if name in made:
+            # 补完在表尾。默认顺序里排在它后面的列，只要有一列比它先在表里，它就不在该在的位置。
+            mine = rank(name)
+            if any(0 <= rank(later) < mine for later in order.tail[index + 1:]):
+                lines.append(HINT_AFTER.format(c=name, anchor=anchor) if anchor
+                             else HINT_FIRST.format(c=name))
+            else:
+                tail_made.append(name)
+            anchor = name
+            continue
+        anchor = present(name) or anchor
+    if tail_made:
+        lines.append(HINT_TAIL.format(names=_quoted(tail_made, limit=len(tail_made))))
+    known = set(order.full())
+    lines += [HINT_ANY.format(c=name) for name in created if name not in known]
+    return lines
 
 
 # ---------- 建好之后：把人和群加成协作者 ----------
@@ -824,18 +1176,66 @@ def share_table(workspace: feishu.Workspace, app_token: str, plan: SharePlan,
 def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
                            name: str, *, template: str = "full",
                            share: Optional[SharePlan] = None,
+                           order: Optional[ColumnOrder] = None, order_notes=(),
+                           view_name: str = DEFAULT_VIEW_NAME,
                            log=print) -> dict:
     """从零建一张监控表：建 base → 建数据表（连列带选项一次建齐）→ 补自关联列
     和公式列（要等表和被引用的列先存在）→ 按 SharePlan 加协作者。
 
     这条路**一次飞书都不用点**：应用自己建的 base，应用天然有完全权限，
     不需要「添加文档应用」。（这一点还没在真机上验过，见待验证清单。）
+
+    列的先后：给了 `order`（面板上存的默认顺序，见「列的先后」）就按它发，不给就是
+    标准顺序。飞书按发出去的先后建列（2026-12-08 真表验过），之后新建的视图也是这个
+    先后。建完再补的 5 列永远在最后，顺序固定。默认视图在同一个请求里起名
+    （`view_name`，默认「全部」；空串 = 飞书自己的名字）。
+
+    第一次的建表请求被拒、而这次发的又和以前不一样（换了顺序或给视图起了名）时，照以前
+    的请求（标准顺序、不起名）再建一次，结果里说一句——存的顺序出问题，不该让「直接
+    新建一张」建不出表。建表不幂等，重发前要拿得准第一次没建上：
+
+    * 网络断了、回包不是 JSON（-1），或者飞书回的是 `feishu.INCONCLUSIVE_CODES` 里的码
+      （忙、它自己出错、超时：说明不了请求本身不对，表还可能其实建上了）——不重发，
+      照旧报错；
+    * 别的错误码，先读一遍新 base 里的表（`list_tables`）。base 是刚建的，里面只该有
+      飞书自带的那张默认表（`create_base` 返回它的 id）：读到的正好只有它，才重发。
+      还有别的表（不管叫什么，都可能是第一次建上的）、读不出来、或者读到的里面连那张
+      默认表都没有（这份列表信不过），不重发，报错（「表没建成」打头、带第一次的错误码）
+      点名这个 base，说第一次的表可能已经在里面了。这时 base 还没给人开权限（`share_table`
+      在表建好之后），人找不到它，报错里叫人截图给工程。
+
+    结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
+    `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、
+    `view_name`（默认视图实际起的名字，重发过就是空串）。
     """
-    fields, deferred, skipped = template_fields(settings, template)
-    base = workspace.create_base(f"linkcheck · {name}")
+    standard, deferred, skipped = template_fields(settings, template)
+    fields = standard
+    if order is not None:
+        by_name = {body["field_name"]: body for body in standard}
+        fields = [by_name[n] for n in order.names if n in by_name]
+        picked = {body["field_name"] for body in fields}
+        # 兜底：order 和模板对不上的列（不该有）照标准顺序接在后面，一列都不少建。
+        fields += [body for body in standard if body["field_name"] not in picked]
+    sent_names = [body["field_name"] for body in fields]
+    standard_names = [body["field_name"] for body in standard]
+    base_name = f"linkcheck · {name}"
+    base = workspace.create_base(base_name)
     if not base["app_token"]:
         raise feishu.FeishuError(-1, "建 base 失败：飞书没返回 app_token")
-    table_id = workspace.create_table(base["app_token"], name, fields)
+    retry_note = ""
+    try:
+        table_id = workspace.create_table(base["app_token"], name, fields,
+                                          default_view_name=view_name)
+    except feishu.FeishuError as exc:
+        differs = bool(view_name) or sent_names != standard_names
+        if not differs or exc.code == -1 or exc.code in feishu.INCONCLUSIVE_CODES:
+            raise
+        _hold_retry_if_unsure(workspace, base, base_name, exc, log=log)
+        log(f"🧱 [{base['app_token'][-6:]}] 建数据表第一次没收（[{exc.code}] {exc.msg}），"
+            "新 base 里只有飞书自带的默认表，按标准顺序、不给视图起名再建一次")
+        table_id = workspace.create_table(base["app_token"], name, standard)
+        fields, sent_names, view_name = standard, standard_names, ""
+        retry_note = RETRY_NOTE.format(msg=f"[{exc.code}] {exc.msg}")
     if not table_id:
         raise feishu.FeishuError(-1, "建数据表失败：飞书没返回 table_id")
     built = [f["field_name"] for f in fields]
@@ -871,6 +1271,16 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
             log(f"🧱 [{base['app_token'][-6:]}/{table_id}] 补列失败 {column.name}：{exc}")
         else:
             built.append(column.name)
+    source = "stored" if sent_names != standard_names else "standard"
+    notes = [SRC_STORED.format(x=sent_names[0]) if source == "stored" else SRC_STANDARD]
+    notes += list(order_notes)
+    if order is not None and not retry_note:
+        notes += list(order.notes)
+    if retry_note:
+        notes.append(retry_note)
+    tail_built = [column.name for column in deferred if column.name in built]
+    if tail_built:
+        notes.append(TAIL_LINE.format(names=_quoted(tail_built, limit=len(tail_built))))
     shared = share_table(workspace, base["app_token"], share, log=log) if share else ShareResult()
     steps = manual_steps(built) + format_steps
     for step in steps:
@@ -890,7 +1300,40 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
             "columns": len(built), "built": built,
             "skipped_columns": skipped, "column_failures": column_failures,
             "manual_steps": steps,
-            "shared": shared.granted, "share_failures": shared.failures}
+            "shared": shared.granted, "share_failures": shared.failures,
+            "order_source": source, "order_notes": notes, "view_name": view_name or ""}
+
+
+def _hold_retry_if_unsure(workspace, base: dict, base_name: str,
+                          exc: feishu.FeishuError, *, log=print) -> None:
+    """第一次建表被拒之后、照以前的请求重发之前：新 base 里读到的正好只有飞书自带的那张
+    默认表才放行。还有别的表、读不出来、或者读到的里面连默认表都没有（回包没带错误码
+    也没带数据时 `_check` 当成功，`list_tables` 读出空列表——那不等于 base 是空的），
+    抛 FeishuError（还是第一次的错误码），不重发。"""
+    app_token = base["app_token"]
+    default_id = str(base.get("default_table_id") or "")
+    tag = app_token[-6:]
+    try:
+        tables = workspace.list_tables(app_token)
+    except Exception as read_exc:                               # noqa: BLE001
+        # 只放一行「[码] 原文」：str(FeishuError) 带「飞书接口报错」前缀和换行的提示。
+        detail = (f"[{read_exc.code}] {read_exc.msg}" if isinstance(read_exc, feishu.FeishuError)
+                  else f"{type(read_exc).__name__}: {read_exc}")
+        why = HELD_UNREAD.format(base=base_name, tag=tag, exc=" ".join(detail.split())[:200])
+    else:
+        ids = [str(t.get("table_id") or "") for t in tables]
+        others = [str(t.get("name") or t.get("table_id") or "") for t in tables
+                  if str(t.get("table_id") or "") != default_id]
+        if not default_id or default_id not in ids:
+            why = HELD_UNREAD.format(base=base_name, tag=tag, exc=HELD_NO_DEFAULT)
+        elif others:
+            why = HELD_FOUND.format(base=base_name, tag=tag, found=_quoted(others, limit=3))
+        else:
+            return
+    # 面板只显示 msg（不带错误码），错误码要放进 msg 里，和 RETRY_NOTE 一样。
+    message = RETRY_HELD.format(msg=f"[{exc.code}] {exc.msg}", why=why)
+    log(f"🧱 [{tag}] {message}")
+    raise feishu.FeishuError(exc.code, message, exc.hint) from exc
 
 
 def manual_steps(built: list) -> list:

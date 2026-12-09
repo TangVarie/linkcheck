@@ -123,6 +123,12 @@ RATE_LIMIT_CODE = 1254290
 INTERNAL_ERROR_CODE = 1255001
 _TRANSIENT_READ_CODES = frozenset({1254002, 1254607, RATE_LIMIT_CODE, WRITE_CONFLICT_CODE,
                                    INTERNAL_ERROR_CODE})
+TIMEOUT_CODE = 1255040
+# 回了这些码，**说明不了请求本身有什么不对**：上面那几个「过一会儿再试」，加上超时。
+# 对不幂等的写（建表）来说，1254002 / 1255001 / 超时还可能其实已经写进去了。
+# 所以不能拿它们当「飞书不收这个请求、换一个再发」的依据（见 provision.create_monitored_table）。
+# 网络断了、回包不是 JSON（-1）是同一类，调用方自己判。
+INCONCLUSIVE_CODES = _TRANSIENT_READ_CODES | {TIMEOUT_CODE}
 # 总共试几次、退避基准（full jitter：第 1 次重试前等 0~2 秒、第 2 次 0~4 秒）。
 # 一张表最多多等几秒，换掉的是「这张表这一轮整张不巡查」。
 _READ_ATTEMPTS = 3
@@ -284,18 +290,26 @@ class Workspace:
         }
 
     def create_table(self, app_token: str, name: str,
-                     fields: list[dict[str, Any]]) -> str:
+                     fields: list[dict[str, Any]], *,
+                     default_view_name: str = "") -> str:
         """在一个 base 里建数据表，连列一起建，返回 table_id。
 
         一次把列都带上，比「先建空表再逐列 POST」少 20 次请求，也少一个
-        「建到一半失败、留下一张残表」的中间状态。
+        「建到一半失败、留下一张残表」的中间状态。列在表里的先后就是 `fields`
+        的先后（2026-12-08 真表验过）。
+
+        `default_view_name`：顺带给默认视图起名（「新增数据表」接口自带的参数，
+        同一个请求，不多发）。名字里不能有 [ ]；不给就不带这个参数，用飞书默认的名字，
+        请求体和以前一字不差。
         """
+        table: dict[str, Any] = {"name": name, "fields": fields}
+        if default_view_name:
+            table["default_view_name"] = default_view_name
         resp = transport.post_with_retry(
             f"{BASE}/bitable/v1/apps/"
             f"{urllib.parse.quote(app_token, safe='')}/tables",
             self._headers(),
-            json.dumps({"table": {"name": name, "fields": fields}},
-                       ensure_ascii=False),
+            json.dumps({"table": table}, ensure_ascii=False),
             timeout=self.timeout,
             should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
         )

@@ -133,6 +133,20 @@ class TestSettingsStore(unittest.TestCase):
         store, *_ = self._store([{"table_id": "tblOLD", "name": panel_settings.TABLE_NAME}], bitable)
         self.assertEqual(store.get_json("some.key", []), [])
 
+    def test_get_text_returns_the_raw_cell_or_none(self):
+        """存的列顺序要分得清「没存过」（None）和「存坏了」（原文给回去，调用方自己解）。"""
+        bitable = FakeBitable([row("rec1", panel_settings.KEY_COLUMN_ORDER, "{bad")])
+        calls = []
+        real_search = bitable.search
+        bitable.search = lambda *a, **k: (calls.append(1), real_search(*a, **k))[1]
+        store, *_ = self._store([{"table_id": "tblOLD", "name": panel_settings.TABLE_NAME}],
+                                bitable)
+        self.assertEqual(store.get_text(panel_settings.KEY_COLUMN_ORDER), "{bad")
+        self.assertIsNone(store.get_text("no.such.key"))
+        bitable.rows[0]["fields"][panel_settings.COL_VALUE] = "{}"
+        self.assertEqual(store.get_text(panel_settings.KEY_COLUMN_ORDER), "{bad", "走缓存")
+        self.assertEqual(len(calls), 1)
+
     def test_two_concurrent_first_saves_leave_exactly_one_row(self):
         """两个运营同时第一次保存：找行 → 建行不是原子的，没有锁就会同一个键
         两行，之后读到哪一行看飞书心情。"""
@@ -221,6 +235,51 @@ class TestUpdateJson(unittest.TestCase):
             t.join()
         self.assertEqual(json.loads(bitable.rows[0]["fields"][panel_settings.COL_VALUE]),
                          {"k0": 1, "k1": 1}, "后一个人的改动把前一个盖掉了")
+
+    def test_two_saves_from_one_base_the_second_conflicts(self):
+        """默认列顺序：两个人看的是同一份（base 一样）、同时点存，后存的那个被拦下，
+        先存的那一份原样留着。"""
+        import threading
+        import time as time_mod
+
+        from xhsearch import provision
+        from xhsearch.config import Settings
+
+        settings = Settings()
+        fields, _deferred, _skipped = provision.template_fields(settings)
+        names = [b["field_name"] for b in fields]
+        orders = [["发布时间", *names], ["投流预算", *names]]
+        bitable = FakeBitable()
+        real_search = bitable.search
+        def slow_search(*a, **k):
+            time_mod.sleep(0.02)          # 放大「读到」和「写回」之间的窗口
+            return real_search(*a, **k)
+        bitable.search = slow_search
+        store = self._store(bitable)
+        outcomes = []
+
+        def save(order, now):
+            try:
+                store.update_json(panel_settings.KEY_COLUMN_ORDER,
+                                  lambda cur: provision.save_order(
+                                      cur, {"base": None, "order": order}, settings, now)[0],
+                                  {})
+                outcomes.append(("ok", order[0]))
+            except provision.OrderConflict as exc:
+                outcomes.append(("conflict", str(exc)))
+        threads = [threading.Thread(target=save, args=(order, 1_000 + i))
+                   for i, order in enumerate(orders)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(kind for kind, _ in outcomes), ["conflict", "ok"])
+        winner = next(first for kind, first in outcomes if kind == "ok")
+        self.assertIn(("conflict", provision.ORDER_CONFLICT), outcomes)
+        self.assertEqual(len(bitable.rows), 1)
+        stored = json.loads(bitable.rows[0]["fields"][panel_settings.COL_VALUE])
+        self.assertEqual(stored["order"][0], winner)
+        self.assertEqual(stored["previous"], {"at": None, "order": None})
 
     def test_the_log_does_not_dump_the_whole_value(self):
         lines = []
