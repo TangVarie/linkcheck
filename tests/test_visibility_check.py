@@ -22,7 +22,7 @@ from dataclasses import replace
 from unittest import mock
 
 import cli
-from xhsearch import rows, runner, transport
+from xhsearch import analyze, rows, runner, transport
 from xhsearch.config import Settings
 
 from tests.test_failover import (
@@ -341,6 +341,40 @@ class TestRecheckWithTheSwitchOff(VisibilityTest):
         by_id = {o.record_id: o for o in report.outcomes}
         self.assertEqual(by_id["a"].status, runner.STATUS_SUSPECT)
         self.assertEqual(by_id["b"].status, runner.STATUS_GONE)
+
+    def test_a_result_shared_from_an_earlier_table_is_not_taken_as_proof(self):
+        """整次运行共用一个 FetchShare：前一张表的正常行只取了评论页，后一张表同一篇的疑似受限
+        不吃那一份，自己取一次、带补查。"""
+        share = runner.FetchShare()
+        first = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                             rows_=[xhs_row("a", age_days=20)], share=share)
+        self.assertEqual(first.outcomes[0].status, runner.STATUS_OK)
+        self.assertEqual(self.paths(), ["comments"])
+        second = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                              rows_=[suspect(replace(xhs_row("a", age_days=20), record_id="b"))],
+                              share=share)
+        self.assertEqual(self.paths(), ["comments", "comments", "detail"])
+        self.assertEqual(second.outcomes[0].status, runner.STATUS_GONE)
+
+    def test_a_recheck_without_tikhub_keeps_the_verdict(self):
+        """补查用不了（这一轮 TikHub 倒了，没有 afford）：按没查成算，不凭评论页放回正常。"""
+        calls = rows.plan_calls(xhs_row(age_days=20), self.settings, NOW)
+        snapshot = analyze.Snapshot(platform="xhs", comment_count=1)
+        runner._check_visibility(snapshot, calls, lambda c: self.fail("不该发请求"), None, None,
+                                 recheck=True)
+        self.assertTrue(snapshot.visibility_inconclusive)
+        self.assertFalse(snapshot.visibility_answered)
+        fresh = analyze.Snapshot(platform="xhs", comment_count=1)
+        runner._check_visibility(fresh, calls, lambda c: self.fail("不该发请求"), None, None)
+        self.assertFalse(fresh.visibility_inconclusive)
+
+    def test_with_both_switches_off_comments_still_decide(self):
+        """两个开关都关着就是没有这套检查：疑似受限照旧凭评论页回到正常，不多查。"""
+        self.settings.hidden_comments_detail = False
+        report = self.run_vis(tikhub_ok_comments, lambda: self.fail("开关都关着不该查"),
+                              row=suspect(xhs_row(age_days=20)))
+        self.assertEqual(self.paths(), ["comments"])
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
 
     def test_a_normal_row_is_not_charged_for_a_detail(self):
         report = self.run_vis(tikhub_ok_comments, lambda: self.fail("正常的行不该多查"),

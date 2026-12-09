@@ -1191,7 +1191,14 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
             return
         answer = planned
     else:
-        if not (hidden or recheck) or afford is None:
+        if not (hidden or recheck):
+            return
+        if afford is None:
+            if recheck:
+                # 行上挂着「查不到」结论、这一轮又补查不了（TikHub 这一轮用不了）：
+                # 评论页证明不了别人打得开，按没查成算，保留原结论。
+                snapshot.hidden_note_check = "TikHub 这一轮用不了，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+                snapshot.visibility_inconclusive = True
             return
         if deadline is not None and time.monotonic() >= deadline:
             snapshot.hidden_note_check = "到了软截止，这一轮没用详情接口确认这篇对外还看不看得到"
@@ -1206,6 +1213,7 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
         # 笔记：不拿它打风控中，按「没查成」说一句。
         if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
+            snapshot.visibility_answered = True
             if hidden:
                 snapshot.unreachable = (
                     f"评论接口报 {snapshot.hidden_comment_count} 条评论却一条都不给，"
@@ -1222,10 +1230,29 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         return
     if not merged:
         analyze.merge_detail(snapshot, answer.data)
+    snapshot.visibility_answered = True
     if snapshot.censored:
         return
     if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
+
+
+def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings) -> bool:
+    """同篇另一行取来的结果（_Fetched.shared）这一行不能直接吃：这一行挂着还没推翻的
+    「查不到」结论（Row.verdict_unresolved），而那份结果里 detail 没对可见性给过回答。
+
+    同一轮里同篇的行在派发前已经汇总过（refresh 的 unresolved_keys），去取的那一行会补查；
+    这里兜的是跨表共用一个 FetchShare（前一张表已经取过、只有评论页）和短链展开后
+    才对上的指纹。「有数没条」补查关着时不管（没有这套检查，照旧凭评论页）。
+    """
+    if fetched is None or not getattr(fetched, "shared", False):
+        return False
+    snap = fetched.snapshot
+    if snap is None or snap.platform != "xhs" or not row.verdict_unresolved:
+        return False
+    if not hidden_check_needed(row, settings):
+        return False
+    return not (snap.visibility_answered or snap.visibility_inconclusive)
 
 
 # 「评论页是真的、detail 查不到这篇」那一类巡查结论的失败签名（Outcome.failure_code）。
@@ -1863,6 +1890,10 @@ def refresh(
         try:
             if key is not None and not owned:
                 fetched = share.wait(key)
+                if fetched is not None and _needs_own_look(row, fetched, settings):
+                    # 同篇另一行取的结果里没有 detail 的回答，这一行挂着「查不到」结论：
+                    # 评论页证明不了它还在，自己去取（搭车的行就原样不动）。
+                    fetched = None
             if fetched is None and not row.ride_along:
                 # —— 预算：在发请求**之前**预留（SUP-001）——
                 # 预留必须是**悲观**的：预留时主通道是健康的，可跑到一半它倒了、
@@ -1918,14 +1949,27 @@ def refresh(
                     return Outcome(row.record_id, STATUS_DEFERRED, {},
                                    budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
                 reserved = True
+                # 行上（或同篇另一行上）挂着还没推翻的「查不到」结论：评论页正常也补查 detail。
+                # 「有数没条」补查关着时不补，照旧凭评论页（两个开关都关着就是没有这套检查）。
+                recheck_visibility = (platform == "xhs" and hidden_check_needed(row, settings)
+                                      and (row.verdict_unresolved or key in unresolved_keys))
                 fetched = _fetch_one(
                     row, keys, settings, now=now, deadline=deadline, timeout=timeout,
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
                     share=share, watch=watch, owned_key=key if owned else None,
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
-                    hidden_check=hidden_check,
-                    recheck_visibility=row.verdict_unresolved or key in unresolved_keys,
+                    hidden_check=hidden_check, recheck_visibility=recheck_visibility,
                 )
+                if _needs_own_look(row, fetched, settings):
+                    # 拿到的是同篇另一行（可能是前一张表）取的、没有 detail 回答的结果：
+                    # 不吃，自己取一份、带补查。预留的预算还在（抄来的那份不花钱）。
+                    fetched = _fetch_one(
+                        row, keys, settings, now=now, deadline=deadline, timeout=timeout,
+                        disabled=disabled, tally=tally, lock=lock, resolver=resolver,
+                        share=None, watch=watch, owned_key=None,
+                        retry_rate_limit=not single_attempt, gone_check=gone_check,
+                        hidden_check=hidden_check, recheck_visibility=recheck_visibility,
+                    )
         except _Abort as exc:
             # 中止的行也可能已经花过钱：按实际花销校正账面再走。
             # 请求数按预留值保守留着——中止路径拿不到真实计数，宁可多算。

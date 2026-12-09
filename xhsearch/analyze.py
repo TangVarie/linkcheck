@@ -184,6 +184,9 @@ class Snapshot:
     # 上一轮已经「疑似受限」的行这一轮就不能凭评论页回到「正常」：评论页本来就是好的，
     # 它证明不了别人打得开（runner 保留疑似受限，1 小时后再查）。
     visibility_inconclusive: bool = False
+    # 这一轮 detail 对「这篇对外还在不在」给了回答（查得到，或查不到笔记）。同篇另一行
+    # 取来的结果里没有这个回答时，挂着「查不到」结论的行不吃它（runner._needs_own_look）。
+    visibility_answered: bool = False
     # 小红书「最新」排序那一页（Settings.latest_comments_over）。只拿来查负面：
     # 置顶、评论状态、评论区快照说的都是默认排序那一屏，不看它。
     # None = 这一轮没取（没开、评论数没超门槛，或者没取到——没取到时
