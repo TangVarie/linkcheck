@@ -100,6 +100,13 @@ class TestStartTime(unittest.TestCase):
         (record,) = log.records
         self.assertEqual((record.platform, record.result), ("聚光", "没投上"))
 
+    def test_the_split_juguang_choices_ride_on_the_record_as_written(self):
+        """12-10 加的「聚光-信息流」「聚光-搜索」：读到什么带什么，不归并成「聚光」。"""
+        for platform in ("聚光-信息流", "聚光-搜索", "聚光"):
+            with self.subTest(platform=platform):
+                log = log_of(row("recB01", **{boosts.START: at(2026, 12, 3), boosts.PLATFORM: platform}))
+                self.assertEqual(log.records[0].platform, platform)
+
     def test_platform_and_result_go_only_on_start_time_records(self):
         log = log_of(row("recB01", published=(2026, 11, 20), **{boosts.OPS_MARK: "11/25🍟", boosts.PLATFORM: "聚光",
                                                                 boosts.RESULT: "跑完了"}))

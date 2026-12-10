@@ -71,6 +71,17 @@ class TestCheckup(unittest.TestCase):
         self.assertEqual(plan.missing_columns, [])
         self.assertTrue(plan.clean)
 
+    def test_an_old_platform_column_without_the_split_choices_is_left_alone(self):
+        """12-10 以前建的表：「投流平台」只有聚光 / App 薯条 / PC 薯条。不提醒、也不替人补那两个选项
+        （补选项是整列覆盖；执行投流的同事在格子里直接打，飞书自己加）。"""
+        meta = full_meta(self.settings)
+        meta["投流平台"] = {"type": 3, "ui_type": "", "options": ["聚光", "App 薯条", "PC 薯条"]}
+        self.assertEqual(schema.schema_problems(self.settings, meta), [])
+        plan = provision.plan(self.settings, meta)
+        self.assertEqual(plan.missing_columns, [])
+        self.assertEqual(plan.missing_options, [])
+        self.assertTrue(plan.clean)
+
     def test_a_few_missing_are_named_and_only_those(self):
         meta = full_meta(self.settings, drop=("投流消耗", "封面文案"))
         problems = schema.schema_problems(self.settings, meta)
@@ -84,7 +95,7 @@ class TestCheckup(unittest.TestCase):
         meta = full_meta(self.settings, drop=NAMES)
         shown = panel._checkup_json(provision.check(FakeTable(meta), self.settings))
         self.assertEqual(len(shown["buildable"]), len(NAMES))
-        self.assertIn("投流平台 · 单选（选项：聚光、App 薯条、PC 薯条）", shown["buildable"])
+        self.assertIn("投流平台 · 单选（选项：聚光-信息流、聚光-搜索、聚光、App 薯条、PC 薯条）", shown["buildable"])
         self.assertEqual(shown["similar"], [])
 
 
@@ -116,7 +127,8 @@ class TestBodies(unittest.TestCase):
 
     def test_choices_come_with_their_options(self):
         self.assertEqual(self.bodies["投流平台"]["type"], 3)
-        self.assertEqual(self.options("投流平台"), ["聚光", "App 薯条", "PC 薯条"])
+        self.assertEqual(self.options("投流平台"),
+                         ["聚光-信息流", "聚光-搜索", "聚光", "App 薯条", "PC 薯条"])
         self.assertEqual(self.bodies["投流结果"]["type"], 3)
         self.assertEqual(self.options("投流结果"), ["跑完了", "没花完就停了", "没投上"])
 
