@@ -912,9 +912,16 @@ tr.resolvedNote button.link{margin-left:8px}
 .strat-dy b{color:var(--t1)}
 ul.foot-note{padding-left:20px}
 ul.foot-note li{margin:4px 0}
-/* h1 下面那一句：要交给执行的有几篇，跳到名单（项目一多，名单会被项目条挤到第二屏）。 */
-.strat-answer{margin:12px 0 0;max-width:44em;font-size:var(--body);font-weight:600;line-height:1.6;
+/* h1 下面第一句：今天要策略定的事（12-10 改版）。第二句：要交给执行的有几篇，跳到最下面收起来的名单。 */
+.strat-decide{margin:12px 0 0;max-width:44em;font-size:var(--body);font-weight:700;line-height:1.6;
   color:var(--t1)}
+.strat-decide a{white-space:nowrap}
+.strat-decide .muted{font-weight:400}
+.strat-answer{margin:8px 0 0;max-width:44em;font-size:var(--sm);font-weight:400;line-height:1.6;
+  color:var(--t2)}
+.strat-hand{margin-top:32px}
+.strat-hand>summary{font-size:var(--body)}
+.strat-hand>.lede{margin:0 0 16px}
 .strat-answer b{color:var(--danger-deep)}
 .strat-answer a{white-space:nowrap}
 /* 改过参数的表：一行灰字，写不下就省略号，全文在 title 里。默认参数的表不写，行矮一点。 */
@@ -5804,6 +5811,20 @@ _STRATEGY_SCRIPT = r"""
     rootEl.dataset.theme = next;
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
   });
+  // 页头的跳转链接指着收起来的那一块里的标题：先把外面的 <details> 打开再跳（有的浏览器不会自己打开）。
+  function reveal(id){
+    var el = id ? document.getElementById(id) : null;
+    for (var d = el; d; d = d.parentElement) { if (d.tagName === "DETAILS") d.open = true; }
+    return el;
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("a[href^='#']"), function(a){
+    a.addEventListener("click", function(){ reveal(a.getAttribute("href").slice(1)); });
+  });
+  window.addEventListener("hashchange", function(){ reveal(location.hash.slice(1)); });
+  if (location.hash) {
+    var target = reveal(location.hash.slice(1));
+    if (target) target.scrollIntoView();
+  }
   // 「复制这几条」：把页面上已经拼好的那段字（素人编号 + 链接）放进剪贴板。不发请求、不写表。
   // 浏览器不让自动复制时，把那段字摊开、选中，自己复制。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
@@ -6298,7 +6319,15 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
              "<span class=num>¥0.07</span> 起。</p>")
     return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-new'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
-            f"{fixed}{_new_notes(settings)}")
+            f"{fixed}{_strat_how(_new_notes(settings))}")
+
+
+def _strat_how(notes: str) -> str:
+    """一块的「怎么算的」小字，收起来（12-10 改版：口径一字不删，只是不占第一屏）。
+    class 多一个 strat-how，和清单①那块「已归档」的折叠分得开。"""
+    return (f"<details class='fold strat-how'><summary>{_icon('list-todo')}<span class=fold-t>怎么算的</span>"
+            "<span class=fold-hint><span class=fold-open>点开看</span><span class=fold-close>收起</span>"
+            f"</span></summary>{notes}</details>")
 
 
 # ---------- 清单③「评论区要动的」、清单④「掉了的帖」 ----------
@@ -6386,7 +6415,7 @@ def _comment_tally(board: "strategy_mod.Board", column: str, what: str, n: int) 
 
 def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
                      offset_hours: float) -> str:
-    """清单③「评论区要动的」。本周方向还没有地方登记（策略版本表是第 2 步），这里只写一句，不放输入框。"""
+    """清单③「评论区要动的」。本周方向等策略版本页做出来再显示，这里不写占位的话（12-10 改版删掉了那一句）。"""
     rows = board.comments
     f = settings.fields
     dead = sum(r.dead for r in rows)
@@ -6401,8 +6430,7 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
             f"（{tally}，一篇可以两样都有）。小红书和抖音都在"
             "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；已失效的排最后。"
-            "不设行数上限。</p>"
-            "<p class=strat-dy>本周方向还没有地方登记，策略版本表建好后这里显示。</p>")
+            "不设行数上限。</p>")
     gaps = "；".join(x for x in (_failed_note(board, "帖子"), _gaps_note(board.comment_gaps)) if x)
     if not rows:
         body = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到有负面或评论没显示的帖子，"
@@ -6567,6 +6595,40 @@ def _incomplete_text(board: "strategy_mod.Board") -> str:
     return f"{len(board.incomplete)} 个项目的数不全：{items}"
 
 
+def _strat_decide(board: "strategy_mod.Board", settings: Settings) -> str:
+    """h1 下面第一句：今天要策略定的事（12-10 策略面板改版第 1 步：第一屏先放策略自己的决定，
+    派给执行的在下一句和最下面折起来的那一块）。
+
+    现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
+    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。
+    判不全（表缺「起量时间」「评论状态」）、没读全、数是旧的，都不说「没有」，写待核实。"""
+    hours = strategy_mod.NEW_POST_HOURS
+    rows = board.new_posts
+    surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in rows)
+    near = sum(strategy_mod.REASON_NEAR in r.reasons and strategy_mod.REASON_SURGE not in r.reasons
+               for r in rows)
+    lines = (*board.projects, *board.others)
+    lacking = sum(1 for r in rows if _new_lacking(r, settings))
+    failed = sum(1 for p in lines if p.error)
+    stale = sum(1 for p in lines if p.overdue_rows)
+    caveats = "、".join(x for x in (
+        f"{lacking} 篇新帖的表缺列、判不全" if lacking else "",
+        f"{failed} 个项目这一趟没读全" if failed else "",
+        f"{stale} 个项目的数是旧的" if stale else "") if x)
+    if surge or near:
+        what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
+                                     f"<b class=num>{near}</b> 篇{strategy_mod.REASON_NEAR}" if near else "")
+                         if x)
+        tail = f"<span class=muted>（{caveats}，可能不止这些）</span>" if caveats else ""
+        return (f"<p class=strat-decide>今天要你定的：近 {hours} 小时的新帖里 {what}，"
+                f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
+    if caveats:
+        return (f"<p class=strat-decide>今天要你定的：近 {hours} 小时的新帖里暂时没查到在起量或"
+                f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
+    return (f"<p class=strat-decide>今天要你定的：没有。近 {hours} 小时 {len(rows)} 篇新帖，"
+            f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
+
+
 def _strat_answer(board: "strategy_mod.Board") -> str:
     """h1 下面那一句：要交给执行的是哪些，跳到名单。项目一多，名单会被项目条挤出第一屏。
     有项目数据不全（表没读全、缺标签列或置顶列）时不下「没有」的结论：那些项目的行进不了名单。"""
@@ -6650,6 +6712,20 @@ def _stale_banner(board: "strategy_mod.Board", offset_hours: float,
             "过了半天这里还红着，告诉工程，多半是机器没按时跑。</span></div>")
 
 
+def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
+    """最下面那一块「交给执行的」：清单①③④和「其他项目」，默认收起，条上写各几篇（12-10 改版）。
+    一篇帖子可以同时在评论区和掉了的帖里，所以不加总。"""
+    parts = [f"爆了没置顶、置顶掉了 <b>{len(board.live)}</b> 篇",
+             f"评论区要动的 <b>{len(board.comments)}</b> 篇",
+             f"掉了的帖 <b>{len(board.dropped)}</b> 篇"]
+    if board.others:
+        parts.append(f"其他项目 <b>{len(board.others)}</b> 个")
+    return (f"<details class='fold strat-hand' id=s-hand><summary>{_icon('list-todo')}"
+            f"<span class=fold-t>交给执行的：{' · '.join(parts)}</span>"
+            "<span class=fold-hint><span class=fold-open>点开看</span><span class=fold-close>收起</span>"
+            f"</span></summary><p class=lede>{lede}</p>{inner}</details>")
+
+
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "") -> str:
@@ -6671,9 +6747,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
-    answer = _strat_answer(board) if board is not None else ""
-    # 第一屏的那句话：名单空着时不指着不存在的行和链接说话。「表里这一行」在手机卡片上不放，
-    # 所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
+    answer = (_strat_decide(board, settings) + _strat_answer(board)) if board is not None else ""
+    # 「交给执行的」那一块开头的话（12-10 改版前在第一屏）：名单空着时不指着不存在的行和链接说话。
+    # 「表里这一行」在手机卡片上不放，所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
     if board is None:
         lede = "这一页只看不改、不花钱。"
     else:
@@ -6684,8 +6760,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
             lede += (f"想马上看某一篇的新状态：用电脑点{whose}的「表里这一行」，在飞书里勾上"
                      f"「{_e(settings.fields.queued)}」，每行约 <span class=num>¥0.07</span> 起"
                      "（手机上没有这个链接，办法见名单下面的小字）。")
+    # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
     header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>{answer}"
-              f"<p class=lede>{lede}</p></header>")
+              + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""
     if error:
         problem = (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
@@ -6733,6 +6810,15 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   "<ul class=strat-others>"
                   + "".join(_other_line(p, now_ms, offset_hours) for p in board.others)
                   + "</ul>")
+    # 清单①③④和「其他项目」都是交给执行、评论、监控的活（12-10 改版）：整块收进最下面一个折叠，
+    # 一字不删，「复制这几条」照常能用；页头那句的跳转链接会先把它打开（_STRATEGY_SCRIPT）。
+    hand = (f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
+            f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
+            "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
+            f"{douyin}{live}{archived}{_strat_notes(settings)}"
+            f"{_comment_section(board, settings, now_ms, offset_hours)}"
+            f"{_drop_section(board, settings, now_ms, offset_hours)}"
+            f"{others}")
     quiet = ""
     if board.quiet:
         quiet = (f"<p class=foot-note>近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行："
@@ -6747,14 +6833,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         "这一行的数先别用。</p>"
         f"{_new_note(board, offset_hours)}"
         f"{strip}"
-        f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
-        f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
-        "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
-        f"{douyin}{live}{archived}{_strat_notes(settings)}"
         f"{_new_section(board, settings, now_ms, offset_hours)}"
-        f"{_comment_section(board, settings, now_ms, offset_hours)}"
-        f"{_drop_section(board, settings, now_ms, offset_hours)}"
-        f"{search_daily_html}{others}{quiet}")
+        f"{search_daily_html}"
+        f"{_hand_fold(board, lede, hand)}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
     return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
