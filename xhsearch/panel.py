@@ -1075,11 +1075,17 @@ class Projects:
         # 会被刷两遍，等于付两次钱。这里只要求「解析出了 table_id」。
         known = [(e.label, e.app_token, e.table_id)
                  for e in self.list() if e.table_id]
-        return provision.check(
+        # 「缺 N 列」按存的默认列顺序列，和「补齐缺的列」建的先后一样（见 build）。
+        # 读不到、存坏了不挡体检：按标准顺序列，结果里说一句。
+        order, notes = self.column_order()
+        result = provision.check(
             self._bitable(parsed.app_token, parsed.table_id), self.settings,
             label=label or parsed.label, target=target, known_tables=known,
             allow_select_rename=self.config.allow_option_patch,
-            protected=(self.config.label_column,))
+            protected=(self.config.label_column,), order=order)
+        if result.buildable:
+            result.order_notes = notes + list(order.notes)
+        return result
 
     def build(self, app_token: str, table_id: str, decisions: Optional[dict] = None,
               placed=()):
@@ -4491,6 +4497,7 @@ def _checkup_json(c) -> dict:
         "buildable": [col.describe() for col in c.buildable],
         "similar": [_conflict_json(x) for x in getattr(c, "conflicts", [])],
         "manual": c.manual,
+        "order_notes": list(getattr(c, "order_notes", [])),
     }
 
 

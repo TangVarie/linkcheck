@@ -62,6 +62,9 @@ class Checkup:
     duplicate: str = ""
     # 缺的列里，表里有叫法相近的（见 Conflict）。补齐时要人先选怎么处理。
     conflicts: list = field(default_factory=list)
+    # 「缺 N 列」按什么顺序列的、存的列顺序有没有读到（面板填，见 panel.Projects.check）。
+    # 体检和「补齐缺的列」读同一份存的顺序，所以体检列出来的先后就是补齐时建的先后。
+    order_notes: list = field(default_factory=list)
 
     @property
     def ready(self) -> bool:
@@ -90,8 +93,12 @@ class Checkup:
 def check(table: feishu.Bitable, settings: Settings, *,
           label: str = "", target: str = "",
           known_tables: Optional[list] = None,
-          allow_select_rename: bool = False, protected=()) -> Checkup:
-    """给一张候选表做体检。只读，不花钱。"""
+          allow_select_rename: bool = False, protected=(),
+          order: Optional["ColumnOrder"] = None) -> Checkup:
+    """给一张候选表做体检。只读，不花钱。
+
+    `order` 是面板上存的默认列顺序（见「列的先后」）：给了的话「缺 N 列」就按
+    「补齐缺的列」会建的先后列（同一个 `plan`）；不给就是标准顺序。"""
     result = Checkup(label=label, target=target,
                      app_token=table.app_token, table_id=table.table_id)
 
@@ -114,7 +121,7 @@ def check(table: feishu.Bitable, settings: Settings, *,
         return result
 
     result.reachable = True
-    result.diff = plan(settings, meta)
+    result.diff = plan(settings, meta, order=order)
     result.conflicts = conflicts(result.diff, meta,
                                  allow_select_rename=allow_select_rename,
                                  protected=protected)
