@@ -160,6 +160,8 @@ def run(tables, settings: Settings, apply: bool, out=print) -> int:
                 out(f"  ✓ {line}")
             for line in problems:
                 out(f"  ⚠ {line}")
+            if problems:
+                counts["brand_hide_failed"] += 1
         lines, formula_ok = verify(table, per_table, format_sent, plan.column)
         for line in lines:
             out(line)
@@ -176,10 +178,13 @@ def run(tables, settings: Settings, apply: bool, out=print) -> int:
     if apply:
         out(f"这次换了 {counts['applied']} 张，建了 {counts['created']} 张"
             + (f"，没成 {counts['apply_failed']} 张" if counts["apply_failed"] else "")
-            + (f"，读回来对不上 {counts['verify_failed']} 张" if counts["verify_failed"] else ""))
+            + (f"，读回来对不上 {counts['verify_failed']} 张" if counts["verify_failed"] else "")
+            + (f"，对外视图没藏好新列 {counts['brand_hide_failed']} 张（看上面 ⚠ 那几行）"
+               if counts["brand_hide_failed"] else ""))
     elif counts["update"] or counts["missing"]:
         out("上面看着没问题，加 --apply 再跑一次才真动")
-    return 1 if counts["unreadable"] or counts["apply_failed"] or counts["verify_failed"] else 0
+    failed = ("unreadable", "apply_failed", "verify_failed", "brand_hide_failed")
+    return 1 if any(counts[k] for k in failed) else 0
 
 
 def main(argv: list[str]) -> int:
