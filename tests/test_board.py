@@ -7,12 +7,14 @@
 * 疑似受限 / 已失效 / 刷新失败一篇只算一次，带「风控中」的不算进去（另说一句几篇）；
 * 爆贴、大爆只认精确的选项名，一篇只算一档；
 * 没勾巡查的行也算，标成状态停在最后一次检查；同一篇有在管的行就只看在管的；
-* 看板就是一个筛选（2026-12-08 运营定）：时间范围按发布时间，默认最近 30 天（含今天），可以选最近
-  几天、不限（days=all）、或者从哪天到哪天（北京时间日期含头含尾，填了日期就不看最近几天）；
-  限了时间又算不出发布时间的不算，单说几篇；
+* 看板是一个筛选（2026-12-08 运营定）：时间范围按发布时间，可以选最近几天、不限（days=all）、
+  或者从哪天到哪天（北京时间日期含头含尾，填了日期就不看最近几天）；限了时间又算不出发布时间的不算，
+  单说几篇。查询串里什么时间都没写 = 按各项目执行期（2026-12-10 起，见 test_board_periods.py），
+  没存执行期的项目看最近 30 天（含今天）；
 * 一列一个项目；没勾项目时这段时间一篇都没有的不摆，页面下面点名；勾了的照摆；
 * 看板上一格的数字点过去，数据大库筛出来的正好是那几篇（时间、项目、分类同一套查询串）；
-* 什么都不存（以前存执行期的「面板设置」那一格和 POST 都撤了）；路由都要登录；不写业务表、不多读。
+* 唯一存的是各项目执行期（「面板设置」board.periods，见 test_board_periods.py）；路由都要登录；
+  不写业务表、不多读。
 """
 
 import json
@@ -200,8 +202,9 @@ class TestTimeRange(unittest.TestCase):
                      row("b", 2, publish=bj(11, 8, 23, 59)),    # 前一天：不算
                      row("c", 3, publish=bj(12, 8, 23, 59))])   # 今天最后一分钟：算
         self.assertEqual(sorted(x.record_id for x in build(p).columns[0].posts), ["a", "c"])
+        # 查询串里什么时间都没写 = 按各项目执行期；没存执行期的项目就是这最近 30 天
         query, problems = board.parse_board_query({})
-        self.assertEqual((query, problems), (board.BoardQuery(), []))
+        self.assertEqual((query, problems), (board.BoardQuery(per_project=True), []))
         self.assertEqual((query.days, query.limited), (board.DEFAULT_DAYS, True))
         self.assertEqual(board.DEFAULT_DAYS, 30)
         self.assertEqual(query.range_text(NOW_MS), "最近 30 天（11.9-12.8）")
@@ -524,9 +527,10 @@ class TestPages(unittest.TestCase):
         self.assertIn("<option value='all'>不限</option>", html)
         self.assertIn("name=t value='tblB' checked>", html)
         self.assertIn("href='/board.csv?t=tblB&amp;days=7'", html)
-        self.assertIn("清空（回到最近 30 天）", html)
-        self.assertIn("<body data-csrf=\"\">", html)  # 只读：不带 CSRF 令牌，也没有保存按钮
-        self.assertNotIn("bdSave", html)
+        self.assertIn("清空（回到各项目执行期）", html)
+        self.assertIn("<a class=act href='/board?t=tblB'>按各项目执行期</a>", html)  # 回到默认，项目照留
+        self.assertIn("<body data-csrf=\"\">", html)  # 没接上执行期：不带 CSRF 令牌，也没有保存按钮
+        self.assertNotIn("<form id=bdPeriods", html)
         html = page(build(*p, query=board.BoardQuery(days=None, start="2026-11-13")))
         self.assertIn("name=from value='2026-11-13'", html)
         self.assertIn("<option value='' selected>按右边的日期</option>", html)
@@ -557,8 +561,11 @@ class TestPages(unittest.TestCase):
     def test_script(self):
         script = panel_view._BOARD_SCRIPT
         self.assertEqual(_raw_newline_in_js_string(script), [])
-        # 只剩换主题和「复制数字」：不发请求，不存东西
-        for word in ("fetch(", "XMLHttpRequest", "/api/board/columns", "X-Panel-Token"):
+        # 换主题、「复制数字」，和唯一一个写请求：存各项目执行期（带 CSRF 头）
+        self.assertEqual(script.count("fetch("), 1)
+        self.assertIn('fetch("/api/board/periods"', script)
+        self.assertIn('"X-Panel-Token"', script)
+        for word in ("XMLHttpRequest", "/api/board/columns"):
             self.assertNotIn(word, script)
 
 
@@ -643,7 +650,7 @@ class TestRoutes(unittest.TestCase):
             status, body, _ = self._call(path)
             self.assertEqual(status, 401, path)
             self.assertNotIn("S-1001", body)
-        status, _body, _ = self._call("/api/board/columns", data=b"{}")
+        status, _body, _ = self._call("/api/board/periods", data=b"{}")
         self.assertEqual(status, 401)
 
     def test_login_comes_back(self):
@@ -655,11 +662,12 @@ class TestRoutes(unittest.TestCase):
         _s, _l, auth, _token = self._login()
         status, body, headers = self._call("/board", headers=auth)
         self.assertEqual((status, headers.get("Cache-Control")), (200, "no-store"))
-        self.assertIn("<body data-csrf=\"\">", body)  # 看板只读，什么都不存
+        self.assertIn("<body data-csrf=\"\">", body)  # 没接执行期：什么都存不了，不带令牌
         self.assertIn("最近 30 天", visible_text(body))
         payload = json.loads(self._call("/api/board", headers=auth)[1])
-        self.assertEqual((payload["range"], payload["query"], payload["problems"]),
-                         ("最近 30 天（11.9-12.8）", [["days", "30"]], []))
+        # 默认按各项目执行期（查询串什么时间都不带）；一个都没设 = 都看最近 30 天
+        self.assertEqual((payload["range"], payload["query"], payload["problems"], payload["per_project"]),
+                         ("最近 30 天（11.9-12.8）", [], [], True))
         cells = payload["columns"][0]["cells"]
         self.assertEqual(cells["all"], {"count": 3, "frozen": 1})
         self.assertEqual(cells["dead"], {"count": 2, "frozen": 1})
@@ -730,15 +738,16 @@ class TestRoutes(unittest.TestCase):
         self.assertEqual(self.table.method_calls, before, "看板和数据大库不该另读或写业务表")
 
 
-class TestNothingStored(unittest.TestCase):
-    def test_the_period_store_is_gone_and_the_old_key_is_documented_as_unused(self):
+class TestOldStore(unittest.TestCase):
+    def test_the_old_column_store_stays_gone(self):
+        """12-08 那一版（一个项目好几段、手动分组）撤掉了；12-10 回来的是一个项目一段（board.periods）。"""
         from xhsearch import panel_settings
         self.assertFalse(hasattr(panel, "BoardColumns"))
         self.assertFalse(hasattr(panel_settings, "KEY_BOARD_COLUMNS"))
-        for name in ("KEY", "Column", "stored_columns", "save_value", "Conflict"):
+        for name in ("Column", "stored_columns", "known_tables"):
             self.assertFalse(hasattr(board, name), name)
+        self.assertEqual(board.KEY, "board.periods")
         doc = panel_settings.__doc__
-        self.assertIn("board.columns", doc)
         self.assertIn("不再用", doc[doc.index("board.columns"):][:80])
 
 
