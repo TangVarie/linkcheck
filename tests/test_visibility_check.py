@@ -665,8 +665,8 @@ def tikhub_old_post_no_comments() -> transport.Response:
 
 
 def tikhub_old_post_three_comments() -> transport.Response:
-    """线上老帖（发布 2412 小时、3 条评论）的评论页原文：三条照常返回，带蓝词。"""
-    text = "尽量送小巧一些的礼物 不要挑太占地方的大件儿 不喜欢的话真成负担了[捂脸R]"
+    """线上老帖（发布 2412 小时、3 条评论）的评论页：结构照原样，评论文字换成合成的，三条照常返回，带蓝词。"""
+    text = "合成的示例评论甲：送礼挑小件，别太占地方[捂脸R]"
     return _real("th-1", {"code": 0, "success": True, "msg": "", "version": "v1", "data": {
         "comments": [
             _old_comment("6a950e500000000015000105", "评论人A", text, 1788153425),
@@ -674,10 +674,10 @@ def tikhub_old_post_three_comments() -> transport.Response:
                          show_tags_v2=[{"text": "First comment", "style_id": "gray",
                                         "pos": "cmt_bottom", "type": "note_first"}]),
             _old_comment("6a963816000000001402d98e", "评论人B",
-                         "如果是送领导或者长辈，颜色最好保守一点。我买 #西屋[搜索高亮]# 也是选了"
-                         "最普通的深咖色，虽然没那么抢眼，但放在客厅里看着很稳重，也比较耐脏。",
+                         "合成的示例评论乙：颜色保守一点好。我买 #XIWU[搜索高亮]# 也是选了"
+                         "最普通的那个颜色，耐脏。",
                          1788229654, score=-1000, status=-2,
-                         hash_tags=[{"name": "西屋", "type": "搜索高亮", "disable_jump": False,
+                         hash_tags=[{"name": "XIWU", "type": "搜索高亮", "disable_jump": False,
                                      "link": "xhsdiscover://search/result?keyword=..."}]),
         ],
         "cursor": "{\"index\":2}", "user_id": "author-id",

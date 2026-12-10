@@ -19,7 +19,7 @@ from xhsearch.summary import TodoRow
 from tests.test_panel_keep import run_node, script_function
 
 
-def todo(record_id="rec1", *, reasons=("有负面",), tags=("爆贴",), project="途鸽"):
+def todo(record_id="rec1", *, reasons=("有负面",), tags=("爆贴",), project="TUGE"):
     return TodoRow(record_id=record_id, project=project,
                    record_url=f"https://feishu.cn/base/app?table=tblA&record={record_id}",
                    link_cell="", label="标题", app_token="app", table_id="tblA",

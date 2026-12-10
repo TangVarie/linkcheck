@@ -60,7 +60,10 @@ class TestExecList(unittest.TestCase):
                      "   诊断：合成的诊断：内容取不到", f"   飞书这一行：{ROW_URL}r"):
             self.assertIn(line, lines)
         text = "\n".join(lines)
-        self.assertIn("「是否巡查」勾掉", text, "补发的要勾掉旧行，只点已处理会回来")
+        self.assertIn("不补发的：在飞书把这一行的「是否巡查」勾掉", text, "不补发的要勾掉，只点已处理会回来")
+        self.assertIn("补发了的：在飞书原行换上新链接、改成新的发布时间，「是否巡查」照旧勾着", text,
+                      "补发占原行（2026-12-09 定），不叫人勾掉")
+        self.assertNotIn("旧行", text, "补发不新开行，就没有「旧行」可勾")
         self.assertIn("单独勾这一行「排队刷新」", text)
         self.assertNotIn("风控中：", text, "没有风控行就不写风控那条")
 

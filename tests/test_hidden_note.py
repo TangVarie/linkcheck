@@ -2,7 +2,7 @@
 （runner._check_visibility，Settings.hidden_comments_detail）。查不到笔记走两击定罪
 （runner._unreachable_outcome），detail 回占位（上游审核标记）才打风控中。
 
-2026-12-08 百健士那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
+2026-12-08 BJS 那一条：电脑、手机都打不开，TikHub 评论接口回「评论数 1、作者和
 排序策略都在、列表是空的」——不是空壳，巡查写「正常」。对外不可见只有 detail 看得出。
 """
 
