@@ -92,6 +92,14 @@ def section(result: Optional["after_burst.Result"]) -> str:
         return failed(type(exc).__name__)
 
 
+def summary_lines(result: Optional["after_burst.Result"]) -> list:
+    """页头「复制小结」里这一块的几行（PR-5b）：[(项目名, pc-say 那一句)]，和 section 摆的是同一批、同一句。
+    块②没有搜索指数（整块只有那一句说明）= []。"""
+    if result is None or result.no_index:
+        return []
+    return [(project.label, project.sentence) for project in result.projects]
+
+
 def _section(result: Optional["after_burst.Result"]) -> str:
     parts = [BLOCK_HEAD, f"<p class=sub>{_e(BLOCK_SUB)}</p>"]
     if result is None or result.no_index:

@@ -517,6 +517,14 @@ def _section(result: Optional["period_check.Result"], offset_hours: float,
     return "".join(parts)
 
 
+def summary_lines(result: Optional["period_check.Result"]) -> list:
+    """页头「复制小结」里这一块的几行（PR-5b）：[(项目名, pc-say 那一句)]，和 section 摆的是同一批、同一句。
+    这一块只有一句说明、没有项目那一句时（没接登记表、表的状态那几句）= []。"""
+    if result is None or result.notice:
+        return []
+    return [(line.label, line.sentence) for line in result.lines]
+
+
 # ---------- 页头「数到哪天」 ----------
 
 

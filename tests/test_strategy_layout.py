@@ -156,7 +156,9 @@ class TestLayout(unittest.TestCase):
         self.assertNotIn("搜索指数填到", html)
         html = page(self.board(), period_head=" · 搜索指数填到 <span class=bad>12-06</span>")
         eyebrow = re.search(r"<p class=eb>(.*?)</p>", html).group(1)
-        self.assertTrue(eyebrow.endswith("评论数里有我们自己铺的评论 · 搜索指数填到 <span class=bad>12-06</span>"),
+        # 这一行末尾是「复制小结」那个按钮（PR-5b），「搜索指数填到 …」紧挨在它前面。
+        self.assertTrue(eyebrow.endswith("评论数里有我们自己铺的评论 · 搜索指数填到 <span class=bad>12-06</span> "
+                                         "<button type=button class=sm data-copy=copySummary>复制小结</button>"),
                         eyebrow)
         self.assertNotIn("搜索指数", re.search(r"<p class=eb>(.*?)</p>", page(self.board(), period="")).group(1))
 

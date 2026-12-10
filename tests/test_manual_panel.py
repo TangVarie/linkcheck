@@ -235,7 +235,8 @@ class TestManualTableOverHttp(unittest.TestCase):
         self._run_jobs()                                   # 后台那一趟：表还没建
         html = self._call("/strategy", headers=cookie)[1]
         self.assertIn("搜索指数表还没建：监控投流在监控面板「搜索指数（每周一贴）」点「建表」。", html)
-        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数表还没建</p>", html)
+        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数表还没建 "
+                      "<button type=button class=sm data-copy=copySummary>复制小结</button></p>", html)
         self.assertNotIn(BUTTON, html, "策略面板不建表")
         this = json.loads(self._call("/api/strategy", headers=cookie)[1])["this_period"]
         self.assertEqual((this["table"], this["projects"]), ("missing", []))

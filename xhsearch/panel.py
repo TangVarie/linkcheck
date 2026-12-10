@@ -3615,6 +3615,18 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.log_message("「近 %d 天有没有冒头的帖」算不出来：%s", rising.window_days(), name)
             return None, name
 
+    def _summary_block(self, question: str, failed: str, lines, result) -> tuple:
+        """页头「复制小结」里的一块（PR-5b）：(这一块的问题, [(项目名, 那一句)])，用这一块自己的 summary_lines、
+        和页面上那一块同一份结果，句子不另拼。页面上这一块是「没算出来」那一句（failed 有类名）= (问题, None)；
+        summary_lines 自己出错也当没算出来，日志只打类名。"""
+        if failed:
+            return question, None
+        try:
+            return question, lines(result)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("「复制小结」里「%s」那几行拼不出来：%s", question, type(exc).__name__)
+            return question, None
+
     def _strategy_page(self) -> str:
         # 不带 CSRF 令牌：这一页只看不改，脚本不发请求；「退出」是普通表单，不要这个头。
         board, error, fetched_at, overview = self._strategy_board()
@@ -3626,7 +3638,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 块④产品方向那张卡上「发在爆帖起量后 2 天内」那一行是块③的数，所以块③先算、块④后拼。块②图上的小三角
         # 是块③分好的组（4c），所以块②的页面也等块③算完再拼；块③没算出来，块②图上只画投流记录的竖线。
         period_html, period_head, ended, periods, direction_html = "", "", (), None, ""
-        rising_html, after_html = "", ""
+        rising_html, after_html, summary_blocks = "", "", []
         if board is not None:
             result, period_failed = self._this_period(board, overview)
             if not period_failed:
@@ -3638,22 +3650,31 @@ class PanelHandler(BaseHTTPRequestHandler):
                                                         board.as_of_ms, tables=overview.projects)
                 except Exception as exc:                        # noqa: BLE001
                     self.log_message("执行期刚结束的项目算不出来：%s", type(exc).__name__)
-            by_direction, failed = self._by_direction(board, overview, periods)
+            by_direction, direction_failed = self._by_direction(board, overview, periods)
             after, after_failed = self._after_burst(board, overview, result, by_direction)
             after_html = (after_burst_view.failed(after_failed) if after_failed
                           else after_burst_view.section(after))
             period_html = (period_view.failed(period_failed) if period_failed
                            else period_view.section(result, surges=after_burst.surges_by_table(after)))
-            direction_html = (directions_view.failed(failed) if failed
+            direction_html = (directions_view.failed(direction_failed) if direction_failed
                               else directions_view.section(by_direction, after_burst.products_by_table(after)))
-            found, failed = self._rising(board, by_direction, periods)
-            rising_html = rising_view.failed(failed) if failed else rising_view.section(found)
+            found, rising_failed = self._rising(board, by_direction, periods)
+            rising_html = rising_view.failed(rising_failed) if rising_failed else rising_view.section(found)
+            # 页头「复制小结」：照页面顺序 ① ② ③ ④，每块用自己的 summary_lines、和上面同一份结果。
+            summary_blocks = [
+                self._summary_block(rising_view.title(), rising_failed, rising_view.summary_lines, found),
+                self._summary_block(period_view.BLOCK_TITLE, period_failed, period_view.summary_lines, result),
+                self._summary_block(after_burst_view.BLOCK_TITLE, after_failed, after_burst_view.summary_lines,
+                                    after),
+                self._summary_block(directions_view.BLOCK_TITLE, direction_failed, directions_view.summary_lines,
+                                    by_direction)]
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
             period_html=period_html, period_head=period_head, ended=ended, periods=periods,
-            direction_html=direction_html, rising_html=rising_html, after_html=after_html)
+            direction_html=direction_html, rising_html=rising_html, after_html=after_html,
+            summary_blocks=summary_blocks)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
