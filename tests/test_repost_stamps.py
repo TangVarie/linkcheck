@@ -155,7 +155,7 @@ class TestReadingARow(unittest.TestCase):
         self.assertEqual((only_count.eval_baseline_count, only_count.eval_baseline_ms), (30, None))
 
     def test_the_other_cells_are_left_for_the_next_step(self):
-        """上次评论数、档位、置顶状态、失效退避是下一步（R2）的事，这一步原样读。"""
+        """光凭起量时间早，不动别的格子：上次评论数、档位、置顶状态、失效退避要看评论数是不是重发前量的（这一行没有观测时间、最近检查时间，认不出），见 test_repost_reset.py。"""
         row = read({F.publish_time: ms(PUBLISHED), F.surge_time: ms(OLD_SURGE),
                     F.comment_count: 120, F.traffic_status: ["爆贴"], F.pinned_status: "置顶掉了",
                     F.consecutive_failures: 3})

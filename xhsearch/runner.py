@@ -80,6 +80,11 @@ class TagPlan:
     # 标签那一列没写成（重读失败、类型不对），这些列也不写，下一轮整组重来——
     # 否则标签还挂着、恢复的依据却清零了，之后再也摘不掉。
     coupled: list[str] = field(default_factory=list)
+    # 在原行重发以后第一次查到新帖：读表时从流量状态里拿掉的旧帖标签（Row.old_post_tags，
+    # 旧档位、疑似限流、失效类）。表里其实还挂着，所以 snapshot_tags 是带着它们的原值；
+    # 写回前重读到的现值里也先拿掉它们再 merge——不然 merge 会把 sticky 的「疑似限流」留住、
+    # 新档位的选项没建时把旧档位当「同类」保回来。空 = 平常的行，照旧。
+    retract: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1637,14 +1642,19 @@ def refresh(
             )
             # 记下重算所需的材料：写回前会拿**那一刻**的现值再 merge 一次，
             # 这样运行期间运营新加的人工标签不会被旧快照算出的整列值覆盖。
+            # 在原行重发以后第一次查到新帖的行，row.current_tags 已经拿掉了旧帖的标签
+            # （rows.drop_old_post_stamps），表里其实还挂着：「表里原来的值」要把它们加回来，
+            # 重读那一步才判得对「这中间有没有人动过」。
+            table_tags = [*(row.current_tags or []), *row.old_post_tags]
             tag_plan = TagPlan(
                 field_name=f.traffic_status,
                 computed=sorted(verdict.tags),
                 namespace=list(settings.tags.namespace()),
                 known_options=None if known_options is None else list(known_options),
                 exclusive=(tuple(settings.tags.heat_tiers()), settings.tags.dead_group()),
-                snapshot_tags=list(row.current_tags or []),
+                snapshot_tags=table_tags,
                 sticky=sticky,
+                retract=list(row.old_post_tags),
             )
             if merged.dropped_unknown:
                 fields[f.failure_reason] = (
@@ -1654,7 +1664,10 @@ def refresh(
                 )[:500]
             # 无变化就根本不进 payload：省一次写、避开选项冲突、
             # 也避免让人看到这一行被反复改动。
-            if merged.changed:
+            # 「有没有变化」比的是表里原来的值：重发行拿掉的旧标签也是变化——哪怕这一轮
+            # 算出来的标签一个都没加上（选项没建、发布时间空着判不了档位），旧档位也得撤掉，
+            # 不然下一轮这一行认不出了（评论数观测时间推进了），旧档位又被当成棘轮的起点。
+            if _tags_changed(merged, table_tags, tag_plan.retract):
                 fields[f.traffic_status] = merged.final
             landed_tier = settings.tags.top_tier(merged.final)
 
@@ -1705,6 +1718,12 @@ def refresh(
                 # 先把旧值搬到「上次评论数」，公式列才能算出增量。
                 if row.previous_comment_count is not None:
                     fields[f.previous_comment_count] = row.previous_comment_count
+                elif row.old_post_measured:
+                    # 在原行重发以后第一次量到新帖：表里那个评论数是旧帖的，不搬。写 0——新帖从
+                    # 0 起，增量 = 这一轮的评论数。这一格没有安全的清空办法（写回不放 None，
+                    # 日期 / 数字写 0 以外的哨兵会显示错），0 是真的「发出来那一刻」。
+                    # 平常的行第一次量到（表里没有评论数）照旧不写。
+                    fields[f.previous_comment_count] = 0
                 fields[f.comment_count] = snapshot.comment_count
                 # 这个数是哪一刻量到的。和上面那一格同写同不写——取不到内容、
                 # 评论数没量到的轮次（它们照样推进「最近检查时间」）不碰它，
@@ -1730,6 +1749,23 @@ def refresh(
                 if (tag_plan is not None and f.traffic_status in fields
                         and (verdict.retract or verdict.throttle_baseline > 0)):
                     tag_plan.coupled = [f.throttle_baseline]
+            if row.old_post_measured and snapshot.comment_count is not None:
+                if touch_tags and throttle_ready and (row.old_post_throttle or 0) > 0:
+                    # 旧帖那次掉量不跟了：写回现有的哨兵 0。旧帖的「疑似限流」这一轮从流量状态里
+                    # 撤掉（Row.old_post_tags），两列一起写、一起不写（TagPlan.coupled）：标签那一列
+                    # 没写成，这一格也别清，不然标签还挂着、依据没了。标签那一列本来就不用写
+                    # （表里已经没有「疑似限流」），清这一格不会和它对不上。
+                    fields[f.throttle_baseline] = 0
+                    if tag_plan is not None and f.traffic_status in fields:
+                        tag_plan.coupled = [f.throttle_baseline]
+                # ⚠️ 和「这是它第一次起量」同一条规矩：不说「已记进 / 已清空某某列」——能不能
+                # 落表要到 write_back 才知道。只说这一行是怎么认出来的、这一轮按什么算。
+                measured = _ms_to_utc(row.count_measured_ms())
+                if measured is not None:
+                    dropped = "评论数、档位、置顶状态" + ("、失效记录" if row.old_post_strikes else "")
+                    _append_note(fields, f.failure_reason,
+                                 f"这一行在原行重发过：评论数是 {settings.display.minute(measured)} 量的，"
+                                 f"早于这篇发出来，这一轮按新帖算（旧帖的{dropped}不算）")
             if verdict.surged and row.surge_time_ms is None:
                 fields[f.surge_time] = int(checked_at.timestamp() * 1000)
                 # 补一句「这是第一次」，把这一轮和后面几波区分开。
@@ -2716,7 +2752,9 @@ def row_from_record(record: dict[str, Any], settings: Settings, *,
 
     读完再过一道 rows.drop_old_post_stamps：在原行重发（TV D-207）以后，早于这篇
     帖子最早可能存在的时刻的「起量时间」「评估基线时间」是旧帖留下的，读成空着
-    （表里不动）。now 是「此刻」（发布时间在不在未来、链接 ID 时间可不可信拿它比），
+    （表里不动）；评论数也是那之前量的（「评论数观测时间」，没有就看「最近检查时间」），
+    这一行就按新帖读：上次评论数、旧档位、置顶状态、失效记录都不算（Row.old_post_measured）。
+    now 是「此刻」（发布时间在不在未来、链接 ID 时间可不可信拿它比），
     不传就是现在；巡查和面板传它们自己的那个时刻。
     """
     f = settings.fields
@@ -2730,6 +2768,7 @@ def row_from_record(record: dict[str, Any], settings: Settings, *,
         current_tags=feishu.read_multi_select(cells.get(f.traffic_status)),
         previous_comment_count=feishu.read_int(cells.get(f.comment_count)),
         last_updated_ms=feishu.read_timestamp_ms(cells.get(f.last_updated)),
+        count_observed_ms=feishu.read_timestamp_ms(cells.get(f.count_observed_at)),
         consecutive_failures=feishu.read_int(cells.get(f.consecutive_failures)) or 0,
         pin_status=feishu.read_text(cells.get(f.pinned_status)),
         comment_status=feishu.read_text(cells.get(f.comment_status)),
@@ -2824,6 +2863,11 @@ def load_rows(
     wanted_fields = f.must_read()
     if known_fields is not None:
         wanted_fields = [c for c in wanted_fields if c in known_fields]
+        if f.count_observed_at in known_fields:
+            # 不在 must_read 里（没有这一列照样能跑），有就顺带读：认「评论数是重发前量的」
+            # 要它，取不到内容的轮次推进「最近检查时间」但不推进它（Row.count_measured_ms）。
+            # 不知道表里有哪些列时不请求（请求不存在的列整个 search 会报错）。
+            wanted_fields.append(f.count_observed_at)
 
     if only_record_ids:
         # 定点读（SUP-003）：原来是「把表里所有 monitoring 行都读回来再本地筛
@@ -2937,8 +2981,11 @@ def _reconcile_tags(
         current = feishu.read_multi_select(cells.get(plan.field_name))
         if sorted(current) == sorted(plan.snapshot_tags):
             continue   # 没人动过，开跑时算出来的值仍然成立
+        # 重发行（plan.retract 非空）：旧帖的那几个标签在新鲜现值里也先拿掉，和开跑时读表那一步
+        # 一个口径。直接拿现值 merge 的话，sticky 的「疑似限流」会被留住，新档位的选项没建时
+        # 旧档位还会被当成「同类」保回来（tags.merge 的 preserved）。人工标签、风控中不在 retract 里。
         merged = tags.merge(
-            current,
+            _without(current, plan.retract),
             plan.computed,
             plan.namespace,
             known_options=plan.known_options,
@@ -2946,7 +2993,7 @@ def _reconcile_tags(
             sticky=plan.sticky,
         )
         changed_rows += 1
-        if merged.changed:
+        if _tags_changed(merged, current, plan.retract):
             outcome.fields[plan.field_name] = merged.final
         else:
             # 拿新鲜现值重算后无需改动：那就一列都别写。
@@ -2954,6 +3001,27 @@ def _reconcile_tags(
     if changed_rows:
         say(f"ℹ 写回前发现 {changed_rows} 行的「流量状态」在本轮运行期间被改过，"
             "已按最新现值重算标签（人工标签原样保留）")
+
+
+def _without(labels: list[str], retract: list[str]) -> list[str]:
+    """labels 里拿掉 retract 里有的（按去掉首尾空白比，和 tags.merge 一个口径）。"""
+    if not retract:
+        return labels
+    drop = {t.strip() for t in retract if t}
+    return [t for t in labels if (t or "").strip() not in drop]
+
+
+def _tags_changed(merged: tags.TagMerge, table: list[str], retract: list[str]) -> bool:
+    """这一轮的「流量状态」要不要写。
+
+    平常的行（retract 空）就是 merged.changed：merge 的输入就是表里的值。
+    重发行的 merge 输入拿掉了旧帖的标签（retract），merged.changed 只说明「和拿掉之后比」变没变；
+    要比的是表里真有的值——撤掉旧档位本身就是变化。按集合比，只换了顺序不算变。
+    """
+    if not retract:
+        return merged.changed
+    return ({t.strip() for t in merged.final if t and t.strip()}
+            != {t.strip() for t in table if t and t.strip()})
 
 
 def _append_note(fields: dict[str, Any], column: str, note: str) -> None:
