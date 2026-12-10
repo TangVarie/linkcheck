@@ -60,6 +60,7 @@ from urllib.parse import parse_qs, urlparse
 from . import balance as balance_mod
 from . import board as board_mod
 from . import brand_views
+from . import manual_numbers, period_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -2792,6 +2793,10 @@ class _Deps:
     # 品牌对外视图每天查一遍的结果（见 brand_views.Watch），只并进监控面板的卡片。
     # None = 没接登记表 / 只测渲染的用例。
     brand_views: Optional["brand_views.Watch"] = None
+    # 监控面板「搜索指数（每周一贴）」那一块读的那张人工填的表（manual_numbers.Feed）：后台读
+    # （带筛选条件读「面板设置」两格、再读那张表），有人看、离上次读超过 1 分钟才读，打开页面不等它。
+    # 表只有人在那一块点了「建表」才建（POST /api/projects/manual_table）。None = 没接登记表。
+    manual: Optional["manual_numbers.Feed"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -3106,6 +3111,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self.deps.logs.get(force=True)
             if self.deps.balances is not None:
                 self.deps.balances.get(force=True)
+            if self.deps.manual is not None:
+                self.deps.manual.prime(force=True)     # 后台重读「搜索指数」表，不等它
             return self._send_json(200, self._overview_payload())
         return self._send_json(404, {"error": "not found"})
 
@@ -3479,7 +3486,29 @@ class PanelHandler(BaseHTTPRequestHandler):
             resolvable=bool(resolutions and resolutions.enabled),
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,
-            csrf=csrf_token(self.deps.config, self._session_token()))
+            csrf=csrf_token(self.deps.config, self._session_token()),
+            **self._manual_section(overview))
+
+    def _manual_section(self, overview) -> dict:
+        """「搜索指数（每周一贴）」那一块：只拿 Feed 内存里那一份（不等飞书）。没接登记表也摆出来，
+        说一句没开。概览还没读出来（骨架页）就不摆。"""
+        if overview is None:
+            return {}
+        # getattr：只测渲染的用例拿一个只带几样东西的 deps 来调 _page。
+        feed = getattr(self.deps, "manual", None)
+        projects = getattr(self.deps, "projects", None)
+        if feed is None and (projects is None or projects.enabled):
+            # 没有 Feed 只有一种正经情况：登记表没配（serve() 只在接上登记表时建 Feed）。
+            # 配了却没给 Feed 的是只测别的东西的用例，不摆这一块。
+            return {}
+        # 停用了的表（整个项目结案）也交过去：只属于它们的代号，表里那些行是对的历史，不算要改。
+        html, count = period_view.monitor_section(
+            feed.view() if feed is not None else None, None,
+            [p.label for p in overview.projects],
+            feishu_base=getattr(self.deps.config, "feishu_base", ""),
+            now_ms=int(time.time() * 1000),
+            closed=list(getattr(overview, "disabled_tables", None) or []))
+        return {"manual_html": html, "manual_count": count}
 
     def _strategy_board(self):
         """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
@@ -4191,6 +4220,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not isinstance(on, bool):
                 raise ValueError("on 要是 true / false")
             return {"ok": True, **projects.set_search_check(text("record_id"), on)}
+        if action == "manual_table":
+            # 「搜索指数（每周一贴）」那张人工填的表：已经有了就什么都不做（manual_numbers.create）。
+            result = manual_numbers.create(projects._workspace(), projects._store(),
+                                           projects.share_plan, log=projects.log)
+            if self.deps.manual is not None:
+                self.deps.manual.created(result)
+            return {key: value for key, value in result.items() if key != "location"}
         if action == "enable":
             projects.set_enabled(text("record_id"), bool(payload.get("enabled")))
             self.deps.cache.refresh()
@@ -4370,6 +4406,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  board_periods: Optional[BoardPeriods] = None,
                  search_daily: Optional["search_daily_mod.Feed"] = None,
                  brand_views: Optional["brand_views.Watch"] = None,
+                 manual: Optional["manual_numbers.Feed"] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -4378,7 +4415,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
-        search_daily=search_daily, brand_views=brand_views,
+        search_daily=search_daily, brand_views=brand_views, manual=manual,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
@@ -4453,6 +4490,9 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     # 品牌对外视图每天看一眼（只读视图，不花钱；结果只进监控面板的卡片）。
     watch = (brand_views.Watch(projects.list, projects._bitable, resolved)
              if projects.enabled else None)
+    # 监控面板「搜索指数（每周一贴）」：后台读人工填的那张表（不建表，建表要人点按钮）。
+    manual = (manual_numbers.Feed(projects._store, projects._workspace, log=projects.log)
+              if projects.enabled else None)
     server = build_server(config, cache, logs=logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
@@ -4461,10 +4501,12 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           standby=Standby(projects, resolved, config.api_keys),
                           keeping=keeping, search_daily=search_daily,
                           board_periods=BoardPeriods(projects),
-                          brand_views=watch)
+                          brand_views=watch, manual=manual)
     cache.start()
     if search_daily is not None:
         search_daily.prime()
+    if manual is not None:
+        manual.prime()
     # 日志和余额也先在后台取一趟：第一个打开面板的人不用等 Railway 和两家余额接口。
     if logs.enabled:
         logs.prime()
@@ -4500,6 +4542,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
           if projects.enabled else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("搜索可见日检：" + ("策略面板只读 cron 写的结果，这个进程不发搜索请求"
           if search_daily is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
+    print("搜索指数（每周一贴）：" + ("监控面板后台读「linkcheck · 人工填的数」那张表；表要人在那一块点「建表」才建"
+          if manual is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"

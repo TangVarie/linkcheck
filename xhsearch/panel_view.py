@@ -308,6 +308,8 @@ tr.fresh .todo-title::after{content:"新";margin-left:8px;font-size:var(--mi);fo
 .problem,.note{display:block;margin:12px 0;padding:12px 16px;font-size:var(--sm);line-height:1.6}
 .problem{background:var(--tint-danger);color:var(--danger-deep)}
 .note{background:var(--tint-warning);color:var(--warning-deep)}
+/* 晚了的提醒（搜索指数「该贴到…」）：和别的 .note 同样排版，红底红字，别跟读不到表、行数快满那几条黄的混在一起。 */
+.note.bad{background:var(--tint-danger);color:var(--danger-deep)}
 .problem>.icon,.note>.icon{float:left;margin:3px 8px 0 0}
 .problem>.icon+span,.note>.icon+span{display:block;overflow:hidden}
 .problem ul{margin:4px 0 0;padding-left:20px}
@@ -555,6 +557,15 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .addbox-t{margin:0 0 12px;font-size:var(--body);font-weight:700;color:var(--t1)}
 .out{margin-top:12px;font-size:var(--sm);white-space:pre-wrap;color:var(--t2)}
 .out:empty{margin-top:0}
+/* 搜索指数（每周一贴，period_view.monitor_section）。标题里「指数每周一贴」几个字不在 BW Display 子集里，
+ * 整句换系统黑体（和策略页标题一样），免得一句标题两种字；重出子集（tools/build_panel_fonts.py）后删掉这一条。 */
+.content>h2#s-index{font-family:var(--f-sans)}
+/* 这两处逐字显示表里的代号、指标原文：一长串不带断点的字（贴错列的链接）在这里折行，不把整页撑宽。 */
+.mn-line{margin:8px 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2);
+  overflow-wrap:anywhere}
+.mn-list{margin:8px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;
+  overflow-wrap:anywhere}
+.mn-list li{margin:4px 0}
 /* 新建表给谁开权限：在建表那个框里、发丝线隔开。改这里不用重新部署。 */
 .share{margin-top:24px;padding-top:16px;border-top:1px solid var(--hl);font-size:var(--sm)}
 .share .srow{margin-top:8px;line-height:2}
@@ -3260,6 +3271,28 @@ _SCRIPT = r"""
       btnCreate.disabled = false;
     }).catch(function(err){ say(esc(errText(err)), ""); btnCreate.disabled = false; });
   });
+  // ---- 搜索指数（每周一贴）：建表 / 重新建一张 / 开权限 ----
+  // 三个都走 POST /api/projects/manual_table（manual_numbers.create）：表和权限都在了就什么都不做。
+  // 按钮上 data-manual-create 的值挑确认框里的话（period_view.MODE_*）：空 = 第一次建；again = 在原来的
+  // base 里重建、权限沿用、不发通知；again-share = 重建、权限还没开过这次开；share = 表在、只补开权限。
+  // 成功就刷新页面，那一块的回执（建好了、权限开给了谁、没开成的）由服务端在这一块里说；出错留在按钮下面。
+  var manualAsk = {
+    "": "建「搜索指数」表？\n\n会在应用自己的空间里建一个多维表格「linkcheck · 人工填的数」，按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知）。已经建过就什么都不做。",
+    "again": "在原来的 base 里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限沿用原来的，不再发通知。",
+    "again-share": "在原来的 base 里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限按「新建的表给谁开权限」开（群里会收到一条飞书通知）。",
+    "share": "给「搜索指数」表开权限？\n\n按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），只开这一次。"
+  };
+  document.querySelectorAll("button[data-manual-create]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var mode = b.getAttribute("data-manual-create") || "";
+      if (!confirm(manualAsk[mode] || manualAsk[""])) return;
+      var out = document.getElementById("manualOut");
+      b.disabled = true;
+      if (out) out.textContent = mode === "share" ? "开权限中…" : "建表中…";
+      post("manual_table", {}).then(function(){ location.reload(); })
+        .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+    });
+  });
   // ---- 新建表 / 补列的默认列顺序 ----
   // 读写 GET / POST /api/column-order（见 panel.Projects.column_order_state / save_column_order）。
   // 只写「面板设置」provision.column_order 一格，不碰业务表、不花钱。
@@ -5501,9 +5534,12 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   outages=None, offset_hours: float = 8.0,
                   resolvable: bool = False, reports=None,
                   standby=None, streak=None, keep_enabled: bool = False,
-                  risk_tag: str = Tags.risk) -> str:
+                  risk_tag: str = Tags.risk, manual_html: str = "",
+                  manual_count: str = "") -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
     # risk_tag = 配置里的风控标签名（Settings.tags.risk），「转交执行」按它数行。
+    # manual_html / manual_count = 「搜索指数（每周一贴）」那一块和它要改的处数（period_view.monitor_section）；
+    # 空串 = 不摆这一块（只测渲染的用例），侧栏也不出那一项。
     if overview is None:
         # 四态里的「骨架加载」。给骨架而不是一句「正在取数」，是因为这一屏
         # 要读完整张表，第一次可能要好几秒——一个空盒子看着像坏了。
@@ -5630,7 +5666,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
         # 错误区块——侧栏这边也得有入口，否则「余额出事了」这个信息恰好在
         # 它最该出现的时候从导航里消失。
         balances=(bool(balances) or bool(balance_error)
-                  or bool(standby is not None and standby.relevant)))
+                  or bool(standby is not None and standby.relevant)),
+        manual=manual_count if manual_html else None)
     when = _stamp(int(fetched_at * 1000) if fetched_at else None, offset_hours)
 
     inner = f"""<div class=app>
@@ -5683,6 +5720,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
 
     {_projects_section(config)}
 
+    {manual_html}
+
     {_trial_section()}
 
     {_balance_section(balances or [], balance_error, runway, config, outages or [],
@@ -5696,7 +5735,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
 
 
 def _sidebar_nav(*, todos, projects: int, runs: int,
-                 balances: bool, keep: str = "") -> str:
+                 balances: bool, keep: str = "", manual: Optional[str] = None) -> str:
     """侧栏导航。导航项高 40、图标 16 + 文字 14，激活 = 主浅调底 + 主色字 + 左缘 2px 主色条。
 
     带上每一项的条数：侧栏在这个面板里不只是跳转，它是**第二处**告诉你
@@ -5708,8 +5747,11 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
         ("s-keep", "history", "老帖继续查", keep),              # `N/20`
         ("s-proj", "layout-grid", "各项目", str(projects)),
     ]
-    system = [("s-manage", "folder", "加表 / 改配置", ""),
-              ("s-trial", "search", "搜索可见试跑", "")]
+    system = [("s-manage", "folder", "加表 / 改配置", "")]
+    if manual is not None:
+        # 「搜索指数（每周一贴）」那一块；数字是要改的处数（没有就不写）。
+        system.append(("s-index", "table", "搜索指数", manual))
+    system.append(("s-trial", "search", "搜索可见试跑", ""))
     if balances:
         system.append(("s-balance", "wallet", "余额", ""))
     system.append(("s-runs", "history", "运行历史", str(runs) if runs else ""))
