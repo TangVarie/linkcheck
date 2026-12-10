@@ -941,6 +941,9 @@ ul.foot-note li{margin:4px 0}
   line-height:1.3}
 @media (max-width:900px){.strat-hand>h2{margin-top:40px}}
 .strat-hand>.lede+h2{margin-top:0}
+/* 清单②收在块①下面那个折叠里（PR-5a）：标题照上面那样，紧跟折叠条，不空 48px。 */
+.strat-detail>h2{margin:0 0 16px;font-family:var(--f-sans);font-size:var(--d3);font-weight:900;
+  line-height:1.3}
 .strat-answer b{color:var(--danger-deep)}
 .strat-answer a{white-space:nowrap}
 /* 改过参数的表：一行灰字，写不下就省略号，全文在 title 里。默认参数的表不写，行矮一点。 */
@@ -1017,8 +1020,9 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
 /* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
 @media (max-width:700px){
   .tablewrap.strat-wrap{overflow-x:visible}
-  /* 手机上 .fold 是白底（待办那边用的）；「交给执行的」里全是白卡片，留在灰底上才分得开。 */
+  /* 手机上 .fold 是白底（待办那边用的）；「交给执行的」、清单②那个折叠里全是白卡片，留在灰底上才分得开。 */
   .fold.strat-hand{background:transparent}
+  .fold.strat-detail{background:transparent}
   .tablewrap table.strat{display:block;min-width:0;border:0;background:transparent}
   .strat thead{display:none}
   .strat tbody{display:grid;gap:8px}
@@ -6580,9 +6584,11 @@ def _drop_table(rows, now_ms: int, offset_hours: float) -> str:
             f"<tbody>{body}</tbody></table></div>")
 
 
-def _strat_fold(title: str, inner: str) -> str:
-    """收起来的一块（普通 <details>，不用脚本、不发请求）。title 已经转义过。"""
-    return (f"<details class=fold><summary>{_icon('inbox')}<span class=fold-t>{title}</span>"
+def _strat_fold(title: str, inner: str, cls: str = "") -> str:
+    """收起来的一块（普通 <details>，不用脚本、不发请求）。title 已经转义过。
+    cls：再挂一个类（清单②那个折叠挂 strat-detail，样式见 CSS）；不给时和以前一字不差。"""
+    klass = f"'fold {cls}'" if cls else "fold"
+    return (f"<details class={klass}><summary>{_icon('inbox')}<span class=fold-t>{title}</span>"
             "<span class=fold-hint><span class=fold-open>点开看</span><span class=fold-close>收起</span>"
             f"</span></summary>{inner}</details>")
 
@@ -6769,7 +6775,7 @@ def _strat_answer(board: "strategy_mod.Board") -> str:
     archived = (f"；已归档的另有 {len(board.archived)} 条，在名单下面收着"
                 if board.archived else "")
     gaps = _incomplete_text(board)
-    # 清单②③④在页面靠下（手机上排在项目卡、名单、小字后面）：各给一个普通链接跳过去，不是按钮。
+    # 清单②③④都收在折叠里（②在块①下面，③④在最下面）：各给一个普通链接跳过去，不是按钮。
     drop_old = len(board.dropped_archived)
     new = (f" <a href='#s-new'>近 {strategy_mod.NEW_POST_HOURS} 小时新帖 "
            f"{len(board.new_posts)} 篇 ↓</a>"
@@ -6902,9 +6908,11 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     三样都只在读到流量看板（board 不是 None）以后放。`periods`：流量看板存着的各项目执行期
     （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。
     `direction_html`：块④「各方向这一期怎么样？」，directions_view.section 拼好的（只看），放在「这一期做出来
-    没有」后面、「自己查」前面，也只在读到流量看板以后放。
+    没有」后面、「搜索可见」前面，也只在读到流量看板以后放。
     `rising_html`：块①「近 3 天有没有冒头的帖？」，rising_view.section 拼好的（只看），放在所有块的最前面：
-    该查没查的浅红块、读飞书失败那句之后，项目条、清单②、「这一期做出来没有」之前；空着时整页和加它以前一字不差。
+    该查没查的浅红块、读飞书失败那句之后，清单②那个折叠、「这一期做出来没有」之前；空着时整页和加它以前一字不差。
+    整页顺序（PR-5a）：页头 → 该查没查的浅红块 → 读飞书失败那句 → 块① → 清单②（折叠）→ 块② → 块③ → 块④ →
+    搜索可见 → 自己查 → 项目条 → 交给执行的（折叠）→ 什么都没挂着的项目那一行。
     `after_html`：块③「爆帖之后搜索动没动？」，after_burst_view.section 拼好的（只看），放在「这一期做出来没有」后面、
     块④前面，也只在读到流量看板以后放；空着时整页和加它以前一字不差。"""
     settings = settings or Settings()
@@ -7000,9 +7008,23 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if board.quiet:
         quiet = (f"<p class=foot-note>近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行："
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
+    # 清单②是块①的明细（PR-5a）：整块原样收进块①下面一个默认收起的折叠，条上写几篇；块①没放时也在这个位置。
+    # 页头那两句的「↓」链接指着里面的标题，_STRATEGY_SCRIPT 的 reveal() 先把它打开再跳。
+    # 有项目这一趟没读全时，收起来的条上也说一句（展开后里面那句「这不是结论」照旧），免得只看条上的「0 篇」当成没有。
+    unread = sum(1 for p in (*board.projects, *board.others) if p.error)
+    partial = f"<span class=bad>（{unread} 个项目没读全，可能不全）</span>" if unread else ""
+    new = _strat_fold(f"明细：近 {strategy_mod.NEW_POST_HOURS} 小时的新帖 <b>{len(board.new_posts)}</b> 篇"
+                      f"（投流、加评论用）{partial}",
+                      _new_section(board, settings, now_ms, offset_hours), "strat-detail")
     content = (
         f"{header}{_stale_banner(board, offset_hours, settings)}{problem}"
         f"{rising_html}"
+        f"{new}"
+        f"{period_html}"
+        f"{after_html}"
+        f"{direction_html}"
+        f"{search_daily_html}"
+        f"{_self_section(board, periods, settings)}"
         f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"
         "<p class=sub>近 30 天有发帖的项目。爆了、置顶、置顶掉了只算归档线以内（每张表自己的天数）的"
         "小红书爆贴，和下面名单一个范围；失效、风控是全表的数，同日报。"
@@ -7011,12 +7033,6 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         "这一行的数先别用。</p>"
         f"{_new_note(board, offset_hours)}"
         f"{strip}"
-        f"{_new_section(board, settings, now_ms, offset_hours)}"
-        f"{period_html}"
-        f"{after_html}"
-        f"{direction_html}"
-        f"{_self_section(board, periods, settings)}"
-        f"{search_daily_html}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
     return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
