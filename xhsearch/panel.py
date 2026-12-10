@@ -1284,7 +1284,7 @@ class Projects:
                 "default_view_name": provision.DEFAULT_VIEW_NAME}
 
     def column_order_state(self) -> dict:
-        """GET /api/column-order：现在用的列顺序（66 列，最后 5 列标 tail）和存的时候要带的 base。只读。"""
+        """GET /api/column-order：现在用的列顺序（65 列，最后 5 列标 tail）和存的时候要带的 base。只读。"""
         raw, notes, readable = self._read_column_order()
         return self._column_order_payload(raw, notes, readable)
 

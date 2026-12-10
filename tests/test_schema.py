@@ -29,7 +29,7 @@ def healthy_meta(settings=None, drop=(), retype=None, drop_options=None):
     for column in schema.BUSINESS_COLUMNS:
         meta[column.name] = {"type": column.type_code, "ui_type": "",
                              "options": list(column.options) if column.type_code in (3, 4) else None}
-    # 投流和封面文案那十列同理（2026-12-07 定，G-26）。
+    # 投流和封面文案那九列同理（2026-12-07 定，G-26）。
     for column in schema.BOOST_COLUMNS:
         meta[column.name] = {"type": column.type_code, "ui_type": "",
                              "options": list(column.options) if column.type_code in (3, 4) else None}
