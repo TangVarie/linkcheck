@@ -3177,7 +3177,8 @@ _SCRIPT = r"""
       if (c.duplicate) { say(esc(c.duplicate), ""); return; }
       if (!c.reachable) { say(esc(c.error), ""); return; }
       lines.push("读到了这张表" + (c.sample_rows === 0 ? "，但一行记录都没读到——多半也是没加协作者" : ""));
-      if (c.buildable.length) lines.push("缺 " + c.buildable.length + " 列，面板能建：\n· " + c.buildable.map(esc).join("\n· "));
+      if (c.buildable.length) lines.push("缺 " + c.buildable.length + " 列，面板能建（入册后点「补齐缺的列」就按这个先后建）：\n· " + c.buildable.map(esc).join("\n· "));
+      if (c.buildable.length && c.order_notes && c.order_notes.length) lines.push(c.order_notes.map(esc).join("\n"));
       if (c.similar && c.similar.length) lines.push("这几列表里有叫法相近的，入册后点「补齐缺的列」时会先问你改名还是另建：\n· " +
         c.similar.map(function(x){ return esc(x.describe); }).join("\n· "));
       if (c.manual.length) lines.push("这几条要人去飞书改（改类型会丢数据、补选项会整体覆盖，都不代劳）：\n· " + c.manual.map(esc).join("\n· "));

@@ -668,8 +668,9 @@ class TestCheckSeesDisabledEntries(unittest.TestCase):
         captured = {}
 
         def fake_check(_table, _settings, *, label, target, known_tables, **_kw):
+            from xhsearch import provision
             captured["known"] = list(known_tables)
-            return None
+            return provision.Checkup()
 
         with mock.patch.object(panel.Projects, "_bitable", lambda *a, **k: None), \
              mock.patch("xhsearch.provision.check", fake_check):

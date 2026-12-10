@@ -969,6 +969,60 @@ class TestProjectsColumnOrder(unittest.TestCase):
         self.assertEqual(result.created, ["方向", "投流预算"])
         self.assertEqual(result.order_notes, [provision.ORDER_BAD_JSON])
 
+    def check(self, projects, meta):
+        table = RenamingTable(meta)
+        projects._bitable = lambda *a: table
+        projects.list = lambda: []
+        return panel.Projects.check(projects, "甲", "bascnA:tblB")
+
+    def test_check_lists_missing_columns_in_the_order_build_uses(self):
+        """体检的「缺 N 列」就是补齐时建的先后（同一份存的顺序、同一个 plan）。"""
+        wanted = ["投流预算", "方向", "文案", "素人编号"]
+        meta = full_meta(Settings(), drop=wanted)
+        stored = stored_with(*wanted)
+        checkup = self.check(self.projects(FakeStore(stored_text(stored))), meta)
+        self.assertEqual([c.name for c in checkup.buildable], wanted)
+        self.assertEqual(checkup.order_notes, [])
+        table, result = self.build(self.projects(FakeStore(stored_text(stored))), meta)
+        self.assertEqual([b["field_name"] for b in table.created],
+                         [c.name for c in checkup.buildable])
+        self.assertEqual(panel._checkup_json(checkup)["order_notes"], [])
+
+    def test_check_without_a_stored_order_keeps_the_standard_list(self):
+        wanted = ["投流预算", "方向", "文案", "素人编号"]
+        meta = full_meta(Settings(), drop=wanted)
+        checkup = self.check(self.projects(FakeStore()), meta)
+        standard = provision.plan(Settings(), meta)
+        self.assertEqual([c.name for c in checkup.buildable],
+                         [c.name for c in standard.missing_columns])
+        self.assertEqual(checkup.order_notes, [])
+
+    def test_an_unreadable_or_broken_store_does_not_block_check(self):
+        wanted = ["投流预算", "方向"]
+        meta = full_meta(Settings(), drop=wanted)
+        down = self.check(self.projects(FakeStore(error=RuntimeError("飞书挂了"))), meta)
+        self.assertTrue(down.reachable)
+        self.assertEqual(sorted(c.name for c in down.buildable), sorted(wanted))
+        self.assertEqual(len(down.order_notes), 1)
+        self.assertTrue(down.order_notes[0].startswith("读不到存的列顺序"))
+        broken = self.check(self.projects(FakeStore("{坏了")), meta)
+        self.assertEqual(broken.order_notes, [provision.ORDER_BAD_JSON])
+        self.assertEqual(panel._checkup_json(broken)["order_notes"], [provision.ORDER_BAD_JSON])
+
+    def test_nothing_missing_no_order_notes_in_check(self):
+        checkup = self.check(self.projects(FakeStore("{坏了")), full_meta(Settings()))
+        self.assertEqual(checkup.buildable, [])
+        self.assertEqual(checkup.order_notes, [])
+
+    def test_check_order_defaults_to_standard_outside_the_panel(self):
+        """provision.check 不给 order（命令行体检）= 标准顺序，和以前一样。"""
+        wanted = ["投流预算", "方向", "文案", "素人编号"]
+        meta = full_meta(Settings(), drop=wanted)
+        got = provision.check(RenamingTable(meta), Settings())
+        self.assertEqual([c.name for c in got.buildable],
+                         [c.name for c in provision.plan(Settings(), meta).missing_columns])
+        self.assertEqual(got.order_notes, [])
+
     def test_nothing_built_no_order_notes(self):
         projects = self.projects(FakeStore("{坏了"))
         _table, result = self.build(projects, full_meta(Settings()))
