@@ -480,7 +480,9 @@ COVER_COPY_COLUMN = "封面文案"
 BOOST_COLUMNS: tuple = (
     BusinessColumn("投流预算", NUMBER, formatter="0.00", hint="项目负责人填"),
     BusinessColumn("投流人群", TEXT, hint="项目负责人填"),
-    BusinessColumn("投流平台", SINGLE, ("聚光", "App 薯条", "PC 薯条"),
+    # 聚光分开记信息流、搜索（2026-12-10，材料 25 排的小修）：策略要分得清搜索是不是投出来的。
+    # 「聚光」留着：一起投、分不开的，和以前填的。体检照旧不看选项，老表不提醒、不替人补（补选项是整列覆盖）。
+    BusinessColumn("投流平台", SINGLE, ("聚光-信息流", "聚光-搜索", "聚光", "App 薯条", "PC 薯条"),
                    hint="执行投流的同事填"),
     BusinessColumn("开投时间", DATE, hint="执行投流的同事填"),
     BusinessColumn("开投时评论", NUMBER, hint="执行投流的同事填：开投那一刻的评论数"),
