@@ -132,6 +132,9 @@ STATUS_ORDER = (rows_mod.STATUS_OK, rows_mod.STATUS_SUSPECT, rows_mod.STATUS_GON
 PLATFORMS = {"xhs": "小红书", "douyin": "抖音"}
 MAX_DAYS = 366
 MAX_TEXT = 60
+# 方向筛选的一个值最长留多少字：方向是拿整格原值去对的（一个字不差才算命中），按 MAX_TEXT 截了，
+# 长于 60 字的方向勾上也一篇都筛不出来。这里只防有人塞一条超长的网址。
+MAX_DIRECTION = 500
 
 _FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
 
@@ -713,12 +716,12 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
         values = params.get(key) or [""]
         return (values[-1] or "").strip()
 
-    def many(key: str) -> tuple:
+    def many(key: str, limit: int = MAX_TEXT) -> tuple:
         out = []
         for value in params.get(key) or []:
-            value = (value or "").strip()
+            value = (value or "").strip()[:limit]
             if value and value not in out:
-                out.append(value[:MAX_TEXT])
+                out.append(value)
         return tuple(out[:200])
 
     problems = []
@@ -759,7 +762,7 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
     if sort not in SORTS:
         sort = SORT_COMMENTS
     return Query(tables=many("t"), start=start, end=end, days=days, statuses=many("st"),
-                 tags=many("tag"), dirs=many("dir"), cat="" if cat == CAT_ALL else cat,
+                 tags=many("tag"), dirs=many("dir", MAX_DIRECTION), cat="" if cat == CAT_ALL else cat,
                  cmin=counts[0],
                  cmax=counts[1], platform=platform, watched=watched,
                  text=one("q")[:MAX_TEXT], sort=sort), problems

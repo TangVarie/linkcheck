@@ -2328,8 +2328,11 @@ class TestStrategyRoute(unittest.TestCase):
         self.addCleanup(quiet.stop)
         self.table = ranked_day().table
         self.pending = []
+        # 墙上的钟钉在日检那一天（NOON + 10 分钟）：不钉的话过了北京时间 12-10 那一天，那一份就「旧」过
+        # WORDS_SHOWN_DAYS，页面把词藏掉，这条测试跟着真实日期变红（2026-12-11 0 点起就是这样）。
         self.feed = search_daily.Feed(lambda: settings_store(self.table), feishu_base=BASE,
-                                      environ={search_daily.ENV: "100"}, spawn=self.pending.append)
+                                      environ={search_daily.ENV: "100"}, spawn=self.pending.append,
+                                      wall=lambda: NOON + 600)
         config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0,
                                    cache_seconds=999)
         cache = panel.Cache(lambda: summary.Overview(projects=[]), ttl=999)

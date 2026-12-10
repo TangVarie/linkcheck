@@ -162,6 +162,18 @@ class TestQueryString(unittest.TestCase):
         again, problems = board.parse_query(parse_qs(urlparse("/data?" + urlencode(params)).query))
         self.assertEqual((again, problems), (query, []))
 
+    def test_a_long_direction_is_kept_whole(self):
+        long_dir = "流量-" + "话题甲" * 21                    # 63 个字，长过别的筛选框的 60 字
+        demo = project([drow("d1", 1, dirs=(long_dir,), comments=40)], label="DEMO",
+                       table_id="tblDEMO")
+        demo.columns = frozenset({"反馈链接", "方向"})
+        ids, found, problems = search(overview(demo), dir=long_dir)
+        self.assertEqual((ids, problems), (["d1"], []))
+        self.assertEqual(found.directions[0], long_dir)
+        query, _ = board.parse_query({"dir": [long_dir]})
+        self.assertEqual(query.dirs, (long_dir,))
+        self.assertIn(("dir", long_dir), board.query_params(query))
+
     def test_no_dir_means_every_post(self):
         self.assertEqual(len(search()[0]), 6)
         self.assertEqual(board.query_params(board.parse_query({})[0]), [])
