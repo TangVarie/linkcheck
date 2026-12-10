@@ -1,20 +1,29 @@
-"""监控面板「搜索指数（每周一贴）」那一块的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check.sheet）。
+"""「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
-单独一个模块，和 search_daily_view 一个做法：`panel_view.overview_page` 只多两个参数、一处拼接。
-表里来的每个字（项目名、代号、指标、原值、日期原文）都过 `panel_view._e`，链接只放行 http(s)
-（`_safe_href`）。按钮只有一个，看情况换字：「建「搜索指数」表」、表被删了时「重新建一张」、
+* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。
+* 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
+  一个项目一句判断或「数摆在这」、灰字注、建议、最多三张卡、一张逐日的图（`chart_svg`，服务端画的 SVG），
+  折起来的「再比一段」（普通链接）、「逐日明细」，整块最后一个「怎么算的」。句子、卡片上的字全是
+  period_check 拼好的纯文本，这里只排版、转义。
+
+单独一个模块，和 search_daily_view 一个做法：`panel_view` 的两个页面函数只多几个参数、一处拼接。
+表里来的每个字（项目名、代号、指标、原值、日期原文）都过 `panel_view._e`，外链只放行 http(s)
+（`_safe_href`）；策略面板上「再比一段」那几个链接是本页的相对地址，只放行 `/strategy?` 开头的
+（`_local_href`）。监控面板的按钮只有一个，看情况换字：「建「搜索指数」表」、表被删了时「重新建一张」、
 表建好了权限还没开时「开权限」；点了都走 POST /api/projects/manual_table（manual_numbers.create，
 脚本在 panel_view._SCRIPT，认 `data-manual-create`，它的值决定确认框里说什么），成功就刷新页面。
-**不链到策略面板**：两个面板互不跳（owner 12-08）。
-出任何错都只这一块说一句（只有类名），不让整个监控面板出错。
+策略面板那一块只看：没有按钮、表单、脚本，不发请求。
+**两个面板互不链接**（owner 12-08）：监控那一块不链策略面板，策略那一块说到监控面板上的按钮只写字。
+出任何错都只这一块说一句（只有类名），不让整个页面出错。
 """
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any, Optional
 
 from . import manual_numbers, period_check, summary
-from .panel_view import _clock, _e, _icon, _safe_href
+from .panel_view import _clock, _e, _icon, _safe_href, _strat_fold, _strat_how
 
 TITLE = "搜索指数（每周一贴）"
 HEAD = f"<h2 id=s-index>{TITLE}</h2>"
@@ -293,3 +302,409 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
                         offset_hours=offset_hours)
     count = sheet.problem_count if (state == "ready" and sheet is not None) else 0
     return "".join(parts), (str(count) if count else "")
+
+
+# ---------- 策略面板「这一期做出来没有」（2026-12 第二步加）----------
+#
+# 数据全在 period_check.build 那一份 Result 里（页面这一刻不读飞书：执行期、表里的行都是 Feed 后台读的）。
+# 一个项目一小段（`.pc`）：哪张表、执行期 → 一句 → 灰字注 → 建议 → 卡片 → 图 → 「再比一段」「逐日明细」。
+
+BLOCK_TITLE = "这一期做出来没有"
+BLOCK_HEAD = f"<h2 id=s-period>{BLOCK_TITLE}</h2>"
+BLOCK_SUB = ("搜索指数由监控投流每周一贴上周 7 天（聚光的数是前一天的，中午 12 点后才出）；"
+             "贴完 1 分钟内这里跟上{at}。只比搜索这一头，不说是哪篇帖或哪次投流带的。")
+BLOCK_AT = " · {at} 读的表"
+BLOCK_STALE = "这一趟没读到表（{name}），下面是 {at} 读的那份；1 分钟后再读。"
+BLOCK_PROBLEMS = "搜索指数表里有 {n} 处没算：监控投流在监控面板「搜索指数（每周一贴）」那一块照着改。"
+BLOCK_NOTHING = "项目条上没有项目，也没有贴了搜索指数、又设了执行期的表。"
+# 「怎么算的」三条（最后一条带规则版本：口径一改 period_check.RULES 就加一）。
+HOW = (
+    "日均只算有数的天；「-」「<100」是聚光低到不显示，不当 0、不算进日均，只拿来核一下："
+    "这几天按 0 算、按 99 算结论都一样才下判断。",
+    f"第 N 期 ÷ 开始前 {period_check.PRE_DAYS} 天：不到 {float(period_check.UP):g} 没拉起来，"
+    f"{float(period_check.UP):g}～{float(period_check.STRONG):g} 略有起色，"
+    f"{float(period_check.STRONG):g} 及以上拉起来了；高多少往下取整，低多少四舍五入。"
+    f"两段都要满 {period_check.MIN_DAYS} 天有数。",
+    "本期 = 流量看板这张表的执行期；同一个项目代号前一张表的执行期自动再比一段，网址里还能加，加了不存。"
+    f"规则版本 {period_check.RULES}。",
+)
+MORE_TITLE = "再比一段"
+MORE_WHY = "只比数、不下判词。加的段只在这个网址里，不存，流量看板那一格不改。"
+MORE_HINT = ("别的段：把网址改成 /strategy?vs={table_id}:2026-09-01:2026-10-31:第一期"
+             "（日期写成这样，名字最多 {chars} 个字、可以不写，最多 {most} 段；不存）")
+MORE_FULL = "网址里已经加了 {n} 段，最多 {most} 段。"
+MORE_CLEAR = "不比了："
+MORE_CLEAR_LINK = "回到没加对照段的样子"
+DAYS_TITLE = "逐日明细（{n} 天）"
+DAYS_COLUMNS = ("日期", "原值", "来源", "算在")
+DAYS_SHOT = "截图读数"
+DAYS_PLAIN = "后台原数"
+# 页头「数到哪天」那一小段（接在「…评论数里有我们自己铺的评论」后面）。
+HEAD_FILLED = " · 搜索指数填到 {days}"
+HEAD_FILLED_SEVERAL = " · 搜索指数填到：{days}"
+HEAD_SHOTS = "（有 {n} 天是截图读数）"
+HEAD_PROBLEMS = "（{n} 处没算，监控面板上改）"
+HEAD_STATES = {
+    "missing": " · 搜索指数表还没建",
+    "deleted": " · 搜索指数表找不到了",
+    "loading": " · 搜索指数在读",
+    "error": " · 搜索指数这一趟没读到",
+    "broken": " · 搜索指数这一趟没读到",
+}
+HEAD_COLUMN = " · 搜索指数表缺列，没算"
+HEAD_NOT_PASTED = " · 搜索指数还没贴"
+# 「再比一段」只给本页的链接：period_check.vs_links 拼的就是这个开头。
+LOCAL_PREFIX = "/strategy?"
+ANCHOR = "#s-period"
+
+# 图（`chart_svg`）：viewBox 560 × 180，左边留出纵轴的两个数，顶上两行放段名，底下一行放日期。
+CHART_W, CHART_H = 560, 180
+PLOT_LEFT, PLOT_RIGHT = 40, 552
+PLOT_TOP, PLOT_BOTTOM = 32, 152
+NAME_ROWS = (12, 26)
+DATE_Y = 170
+TICK = 6
+LABEL_GAP = 40
+# 纵轴最大值取「好看」的整数：1、1.2、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里，不小于最大那天的第一个。
+_NICE = (10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100)
+
+
+def _local_href(href: str) -> str:
+    """本页的相对链接（「再比一段」）：只放行 `/strategy?` 开头、不带空白和引号的；别的一律当没有。
+    `_safe_href` 只认 http(s) 外链，这几个是本页地址，单独查。"""
+    href = href or ""
+    if not href.startswith(LOCAL_PREFIX) or any(ch.isspace() or ch in "'\"<>\\" for ch in href):
+        return ""
+    return href
+
+
+def _when(line: "period_check.Line", today: date) -> str:
+    """项目名后面那一小段：执行期哪天到哪天、进行到第几天。"""
+    start, end = line.start, line.end
+    mmdd = period_check.mmdd
+    if line.period is None:
+        return "执行期没设"
+    if start is None:
+        return f"执行期到 {mmdd(end)}，没设开始日期" if end else "执行期没设"
+    text = f"执行期 {mmdd(start)}～{mmdd(end)}" if end else f"执行期 {mmdd(start)} 起"
+    if line.ended:
+        return text + " · 已结束"
+    if line.running_day is not None:
+        return text + f" · 今天第 {line.running_day} 天"
+    return text + " · 还没开始" if start > today else text
+
+
+def _cards(line: "period_check.Line") -> str:
+    out = []
+    for card in period_check.cards(line):
+        items = "".join(
+            f"<li><span class=pc-m>{_e(cl.main)}</span>"
+            + (f"<span class=pc-s>{_e(cl.small)}</span>" if cl.small else "") + "</li>"
+            for cl in card.lines)
+        out.append(f"<div class=pc-card><p class=pc-ct>{_e(card.title)}</p><ul>{items}</ul></div>")
+    return f"<div class=pc-cards>{''.join(out)}</div>" if out else ""
+
+
+def _links(result: "period_check.Result", line: "period_check.Line") -> str:
+    """「再比一段」：普通 GET 链接（不存、不是表单），网址里原来加的段照带；外加一句怎么自己改网址。"""
+    if line.stretch is None:
+        return ""
+    items = []
+    for text, href in period_check.vs_links(result, line):
+        href = _local_href(href)
+        if href:
+            items.append(f"<li><a href='{_e(href + ANCHOR)}'>{_e(text)}</a></li>")
+    parts = [f"<p class=fold-why>{_e(MORE_WHY)}</p>"]
+    if items:
+        parts.append(f"<ul class=pc-links>{''.join(items)}</ul>")
+    elif len(result.vs) >= period_check.MAX_VS:
+        parts.append(f"<p class=foot-note>{_e(MORE_FULL.format(n=len(result.vs), most=period_check.MAX_VS))}</p>")
+    parts.append("<p class=foot-note>" + _e(MORE_HINT.format(
+        table_id=line.table_id, chars=period_check.VS_NAME_CHARS, most=period_check.MAX_VS)) + "</p>")
+    if result.vs:
+        parts.append(f"<p class=foot-note>{_e(MORE_CLEAR)}<a href='/strategy{ANCHOR}'>"
+                     f"{_e(MORE_CLEAR_LINK)}</a></p>")
+    return _strat_fold(_e(MORE_TITLE), "".join(parts))
+
+
+def _details(line: "period_check.Line") -> str:
+    """「逐日明细」：图上那几天里有数的每一天，新的在上面；原值照表里原样（转义），写明算在哪一段。"""
+    rows = period_check.day_rows(line)
+    if not rows:
+        return ""
+    head = "".join(f"<th>{name}</th>" for name in DAYS_COLUMNS)
+    body = "".join(
+        f"<tr><td class=num>{_e(d.day.isoformat())}</td><td>{_e(d.raw)}</td>"
+        f"<td>{_e(DAYS_SHOT if d.screenshot else DAYS_PLAIN)}</td><td>{_e(d.where_name or '—')}</td></tr>"
+        for d in reversed(rows))
+    table = (f"<div class=tablewrap><table class=pc-days><thead><tr>{head}</tr></thead>"
+             f"<tbody>{body}</tbody></table></div>")
+    return _strat_fold(_e(DAYS_TITLE.format(n=len(rows))), table)
+
+
+def _project(result: "period_check.Result", line: "period_check.Line") -> str:
+    parts = [f"<p class=pc-h><b>{_e(line.label)}</b> · {_e(_when(line, result.today))}</p>",
+             f"<p class=pc-say>{_e(line.sentence)}</p>"]
+    parts += [f"<p class=pc-note>{_e(note)}</p>" for note in line.notes]
+    if line.suggestion:
+        parts.append(f"<p class=pc-do>{_e(line.suggestion)}</p>")
+    parts += [_cards(line), chart_svg(line), _links(result, line), _details(line)]
+    return f"<div class=pc>{''.join(parts)}</div>"
+
+
+def _block_sub(result: Optional["period_check.Result"], offset_hours: float) -> str:
+    at = ""
+    if result is not None and result.read_at_ms:
+        at = BLOCK_AT.format(at=_clock(result.read_at_ms, result.now_ms, offset_hours))
+    return f"<p class=sub>{_e(BLOCK_SUB.format(at=at))}</p>"
+
+
+def failed(name: str) -> str:
+    """这一块出错了：标题 + 一句（只有类名），别的都不显示。"""
+    return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
+
+
+def section(result: Optional["period_check.Result"], offset_hours: float = 8.0) -> str:
+    """策略面板「这一期做出来没有」整块。`result` 是 period_check.build 的结果；None = 没接登记表。
+    出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
+    try:
+        return _section(result, offset_hours)
+    except Exception as exc:                                    # noqa: BLE001
+        return failed(type(exc).__name__)
+
+
+def _section(result: Optional["period_check.Result"], offset_hours: float) -> str:
+    head = BLOCK_HEAD + _block_sub(result, offset_hours)
+    if result is None:
+        return head + _empty(_e(period_check.NOTICES["none"]))
+    if result.notice:
+        icon = "inbox" if result.state in ("missing", "loading") else "alert-triangle"
+        return head + _empty(_e(result.notice), icon)
+    parts = [head]
+    if result.read_error and result.read_at_ms:
+        at = _clock(result.read_at_ms, result.now_ms, offset_hours)
+        parts.append(f"<p class=strat-flag>{_e(BLOCK_STALE.format(name=result.read_error, at=at))}</p>")
+    parts += [f"<p class=strat-flag>{_e(text)}</p>" for text in result.vs_problems]
+    if result.problems:
+        parts.append(f"<p class=strat-dy>{_e(BLOCK_PROBLEMS.format(n=result.problems))}</p>")
+    if result.lines:
+        parts += [_project(result, line) for line in result.lines]
+    else:
+        parts.append(_empty(_e(BLOCK_NOTHING)))
+    parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))
+    return "".join(parts)
+
+
+# ---------- 页头「数到哪天」 ----------
+
+
+def head_bit(result: Optional["period_check.Result"]) -> str:
+    """接在策略面板页头那一行后面的一小段：搜索指数填到哪天（晚了的那天红字，和监控面板「该贴到」同一个判法：
+    Sheet.behind）、几天是截图读数、表里几处没算。没接登记表 = 空串；出错也是空串（这一块自己会说）。"""
+    try:
+        return _head_bit(result)
+    except Exception:                                           # noqa: BLE001
+        return ""
+
+
+def _head_bit(result: Optional["period_check.Result"]) -> str:
+    if result is None:
+        return ""
+    if result.state != "ready":
+        return _e(HEAD_STATES.get(result.state, HEAD_STATES["error"]))
+    if result.notice:
+        return _e(HEAD_COLUMN)
+    problems = _e(HEAD_PROBLEMS.format(n=result.problems)) if result.problems else ""
+    if not result.heads:
+        return _e(HEAD_NOT_PASTED) + problems
+
+    def one(head: "period_check.Head") -> str:
+        day = _e(period_check.mmdd(head.filled_to))
+        text = f"<span class=bad>{day}</span>" if head.late else day
+        return text + (_e(HEAD_SHOTS.format(n=head.screenshot)) if head.screenshot else "")
+
+    if len(result.heads) == 1:
+        return HEAD_FILLED.format(days=one(result.heads[0])) + problems
+    days = "、".join(f"{_e(head.code)} {one(head)}" for head in result.heads)
+    return HEAD_FILLED_SEVERAL.format(days=days) + problems
+
+
+# ---------- 图 ----------
+
+
+def _width(text: str) -> float:
+    """12px 字大约占多宽（汉字 12、别的 7）：只用来躲开别的字，不求准。"""
+    return sum(12 if ord(ch) > 0x2E7F else 7 for ch in text)
+
+
+def _num(value: float) -> str:
+    text = f"{value:.1f}"
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _nice(top: float) -> int:
+    """纵轴最大值：不小于 top 的「好看」整数。没有一个数（全是「-」「<N」）按 100 画：那几天在 0～99。"""
+    if top <= 0:
+        return period_check.DASH_HI + 1
+    scale = 1
+    while scale * 10 < top:
+        scale *= 10
+    for step in _NICE:
+        value = step * scale
+        if value % 10 == 0 and value // 10 >= top:
+            return value // 10
+    return scale * 10
+
+
+def _clip(start: date, end: date, first: date, last: date) -> Optional[tuple]:
+    start, end = max(start, first), min(end, last)
+    return (start, end) if start <= end else None
+
+
+def chart_svg(line: "period_check.Line") -> str:
+    """逐日搜索指数（品牌词合计）一张图，服务端画的 SVG：对照段、本期各一块底色（顶上写段名），
+    逐日一条线（没数的、「-」「<N」的那天断开，前后都断开的单独一天画一个点），「-」「<N」那几天在横轴上
+    画一小竖，每段的日均一条虚线（写「日均 n」）。纵轴 0 到一个好看的整数，横轴写每段开头和最后一天。
+
+    颜色、字号全在 CSS（.pc-*，只用 token）；这里没有 style、没有颜色值、没有脚本。没贴的 = 空串。"""
+    span = period_check.chart_span(line)
+    if span is None:
+        return ""
+    first, last = span
+    n = (last - first).days + 1
+    slot = (PLOT_RIGHT - PLOT_LEFT) / n
+    series = line.series
+
+    def x_of(day: date) -> float:
+        return PLOT_LEFT + ((day - first).days + 0.5) * slot
+
+    def band_x(start: date, end: date) -> tuple:
+        return PLOT_LEFT + (start - first).days * slot, PLOT_LEFT + ((end - first).days + 1) * slot
+
+    values = {d: item.value for d, item in series.days.items() if first <= d <= last}
+    numbers = [v.value for v in values.values() if not v.censored]
+    pieces = [part for _kind, part in period_check.bands(line)]
+    means = [part.shown for part in pieces if part.shown is not None]
+    top = _nice(max(numbers + means + [0]))
+
+    def y_of(value: float) -> float:
+        return PLOT_BOTTOM - value / top * (PLOT_BOTTOM - PLOT_TOP)
+
+    out: list = []
+    names: list = []                 # (行, x0, x1)：顶上段名已经占了的地方
+    marks: list = []                 # (x0, x1, y0, y1)：日均那几个字已经占了的地方
+
+    def put_name(text: str, x: float) -> None:
+        width = _width(text)
+        x = max(PLOT_LEFT, min(x, CHART_W - 2 - width))
+        for row in NAME_ROWS:
+            if all(r != row or x + width + 4 <= a or b + 4 <= x for r, a, b in names):
+                names.append((row, x, x + width))
+                out.append(f"<text class=pc-t x='{_num(x)}' y='{row}'>{_e(text)}</text>")
+                return
+
+    # 底色：本期是执行期整段（还没填到的日子也算），对照段是它自己那几天。段名先排本期、再开始前 7 天、
+    # 再别的对照段；挤不下的（两行都占了）不写，底色照画。
+    period_band = None
+    if line.stretch is not None and line.start is not None:
+        period_end = line.end if line.end is not None else max(line.stretch.end, line.start)
+        period_band = _clip(line.start, period_end, first, last)
+    labels: list = []
+    for kind, part in period_check.bands(line):
+        if kind == "per":
+            if period_band is None:
+                continue
+            start, end = period_band
+            name, rank = line.name, 0
+        else:
+            clipped = _clip(part.start, part.end, first, last)
+            if clipped is None:
+                continue
+            start, end = clipped
+            name, rank = part.name, 1 if part.source == "baseline" else 2
+        x0, x1 = band_x(start, end)
+        out.append(f"<rect class=pc-{kind} x='{_num(x0)}' y='{PLOT_TOP}' width='{_num(x1 - x0)}' "
+                   f"height='{PLOT_BOTTOM - PLOT_TOP}'/>")
+        labels.append((rank, x0 + 2, name))
+    for _rank, x, name in sorted(labels, key=lambda item: item[0]):
+        put_name(name, x)
+
+    # 每段的日均：只画这一段自己有数的那几天（本期到填到那天为止）。「日均 n」本期的写在线的右头，
+    # 别的段写在左头（本期和开始前 7 天挨着，这样两个字分得开）；先排本期、再开始前 7 天，
+    # 和别的字挤在一起的（线上、线下都放不下）不写，虚线照画。
+    rank = {"period": 0, "baseline": 1}
+    for part in sorted(pieces, key=lambda p: rank.get(p.source, 2)):
+        if part.shown is None:
+            continue
+        clipped = _clip(part.start, part.end, first, last)
+        if clipped is None:
+            continue
+        x0, x1 = band_x(*clipped)
+        y = y_of(part.shown)
+        out.append(f"<line class=pc-mean x1='{_num(x0)}' y1='{_num(y)}' x2='{_num(x1)}' y2='{_num(y)}'/>")
+        text = f"日均 {part.shown}"
+        width = _width(text)
+        x = max(x0 + 2, x1 - 2 - width) if part.source == "period" else x0 + 2
+        x = max(PLOT_LEFT, min(x, CHART_W - 2 - width))
+        for base in (y - 4, y + 14):
+            if base - 12 < PLOT_TOP - 2 or base > PLOT_BOTTOM:
+                continue
+            box = (x, x + width, base - 12, base)
+            if all(box[1] + 2 <= a or b + 2 <= box[0] or box[3] <= c or d <= box[2]
+                   for a, b, c, d in marks):
+                marks.append(box)
+                out.append(f"<text class=pc-t x='{_num(x)}' y='{_num(base)}'>{_e(text)}</text>")
+                break
+
+    # 逐日的线：没数的、「-」「<N」的那天断开（新起一个 M）；前后都断开的单独一天画一个点。
+    runs: list = []
+    current: list = []
+    day = first
+    while day <= last:
+        value = values.get(day)
+        if value is not None and not value.censored:
+            current.append((x_of(day), y_of(value.value)))
+        else:
+            if current:
+                runs.append(current)
+            current = []
+            if value is not None:
+                x = x_of(day)
+                out.append(f"<line class=pc-low x1='{_num(x)}' y1='{PLOT_BOTTOM}' x2='{_num(x)}' "
+                           f"y2='{PLOT_BOTTOM - TICK}'/>")
+        day += timedelta(days=1)
+    if current:
+        runs.append(current)
+    path = " ".join("M" + " L".join(f"{_num(x)} {_num(y)}" for x, y in run) for run in runs if len(run) > 1)
+    if path:
+        out.append(f"<path class=pc-line d='{path}'/>")
+    for run in runs:
+        if len(run) == 1:
+            x, y = run[0]
+            out.append(f"<circle class=pc-dot cx='{_num(x)}' cy='{_num(y)}' r='2.5'/>")
+
+    # 纵轴两个数、横轴日期（每段开头和最后一天；离别的不到 40 的不写）。
+    out.append(f"<text class=pc-t x='{PLOT_LEFT - 6}' y='{PLOT_BOTTOM + 4}' text-anchor=end>0</text>")
+    out.append(f"<text class=pc-t x='{PLOT_LEFT - 6}' y='{PLOT_TOP + 4}' text-anchor=end>{top}</text>")
+    starts = [line.start] if period_band is not None else []
+    starts += [part.start for kind, part in period_check.bands(line) if kind == "ctl"]
+    kept: list = []
+    for day in [last, first] + starts:
+        if day is None or not first <= day <= last:
+            continue
+        # 字居中在那天上；贴边的往里挪，整个字留在图里。
+        half = _width(period_check.mmdd(day)) / 2
+        x = min(max(x_of(day), half + 2), CHART_W - half - 2)
+        if all(abs(x - k) >= LABEL_GAP for k in kept):
+            kept.append(x)
+            out.append(f"<text class=pc-t x='{_num(x)}' y='{DATE_Y}' text-anchor=middle>"
+                       f"{_e(period_check.mmdd(day))}</text>")
+
+    if line.stretch is not None and line.start is not None:
+        what = (f"{line.name} {period_check.mmdd(line.start)}～{period_check.mmdd(line.end)}" if line.end
+                else f"{line.name} {period_check.mmdd(line.start)} 起")
+    else:
+        what = f"{period_check.mmdd(first)}～{period_check.mmdd(last)}"
+    title = _e(f"{line.label}：逐日搜索指数，{what}")
+    return (f"<svg class=pc-svg viewBox='0 0 {CHART_W} {CHART_H}' role=img aria-label='{title}'>"
+            f"<title>{title}</title>{''.join(out)}</svg>")

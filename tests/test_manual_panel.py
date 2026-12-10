@@ -1,4 +1,5 @@
-"""「搜索指数（每周一贴）」接进面板服务：建表那条路（POST /api/projects/manual_table）和监控面板那一块。
+"""「搜索指数（每周一贴）」接进面板服务：建表那条路（POST /api/projects/manual_table）、监控面板那一块，
+和策略面板「这一期做出来没有」（/strategy 那一块、/api/strategy 的 this_period，网址里的 vs）。
 
 真起一个本机 HTTP 服务，Projects 用真的那个类，只把飞书那两样换成假的（tests/test_manual_numbers.py
 里的 FakeWorkspace / MemoryStore）。不连任何网络：transport._perform 换成一调就报错的，哪一步漏了假的
@@ -14,6 +15,7 @@ from unittest import mock
 
 from xhsearch import feishu, manual_numbers, panel, panel_view, period_view, summary, transport
 from tests.test_manual_numbers import CHAT, FakeWorkspace, MemoryStore
+from tests.test_strategy import FrozenDatetime
 
 GOOD_PASSWORD = "correct horse battery staple"
 BUTTON = "<button type=button class=sm data-manual-create>"
@@ -214,6 +216,69 @@ class TestManualTableOverHttp(unittest.TestCase):
         status, html = self._call("/", headers={"Cookie": self._login()["Cookie"]})
         # 查按钮本身，不查选择器那几个字（页面脚本里一直有 button[data-manual-create]）。
         self.assertIn(f"{BUTTON}建「搜索指数」表</button>", html, "还没建：给按钮")
+
+    THIS_PERIOD = {"rules", "table", "read_at", "read_error", "rows", "problems", "filled_to",
+                   "vs_problems", "projects"}
+
+    def test_the_strategy_page_and_api_carry_this_period_without_waiting(self):
+        cookie = {"Cookie": self._login()["Cookie"]}
+        status, html = self._call("/strategy", headers=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("<h2 id=s-period>这一期做出来没有</h2>", html)
+        self.assertEqual(self.store.reads, [], "页面这一刻不读飞书")
+        status, body = self._call("/api/strategy", headers=cookie)
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(set(payload["this_period"]), self.THIS_PERIOD)
+        self.assertEqual(payload["this_period"]["table"], "loading")
+        self.assertEqual(self.store.reads, [])
+        self._run_jobs()                                   # 后台那一趟：表还没建
+        html = self._call("/strategy", headers=cookie)[1]
+        self.assertIn("搜索指数表还没建：监控投流在监控面板「搜索指数（每周一贴）」点「建表」。", html)
+        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数表还没建</p>", html)
+        self.assertNotIn(BUTTON, html, "策略面板不建表")
+        this = json.loads(self._call("/api/strategy", headers=cookie)[1])["this_period"]
+        self.assertEqual((this["table"], this["projects"]), ("missing", []))
+
+    def ready(self):
+        """表里贴了 DEMO 的品牌词（编的数），执行期 11-10～11-30，开始前 7 天 11-03～11-09。"""
+        rows = tuple({"record_id": f"rec{m}{d}", "日期": f"2026-{m:02d}-{d:02d}", "原值": str(v),
+                      "项目代号": "DEMO", "指标": "品牌词合计", "来源": ""}
+                     for m, d, v in ([(10, d, 90) for d in range(1, 31)] + [(11, d, 100) for d in range(3, 10)]
+                                     + [(11, d, 140) for d in range(10, 31)]))
+        return StubFeed(manual_numbers.Snapshot(
+            state="ready", location={"app_token": "bascnDEMO1", "table_id": "tblIDX1", "url": "",
+                                     "shared": True, "at": 1},
+            rows=rows, read_at=1.0, row_count=len(rows),
+            periods_raw={"at": 1, "periods": {"tbl1": {"from": "2026-11-10", "to": "2026-11-30"}}}))
+
+    def test_vs_in_the_url_is_read_and_not_stored(self):
+        self.server.deps.manual = self.ready()
+        cookie = {"Cookie": self._login()["Cookie"]}
+        with mock.patch.object(panel, "datetime", FrozenDatetime):          # 北京时间 12-08 14:00
+            status, html = self._call("/strategy", headers=cookie)
+            self.assertEqual(status, 200)
+            self.assertIn("拉起来了：第一期日均 140，比开始前 7 天（100）高 40%。", html)
+            status, html = self._call("/strategy?vs=tbl1:2026-10-01:2026-10-30:%E5%8D%81%E6%9C%88"
+                                      "&vs=tbl1:2026-10-01", headers=cookie)
+            self.assertEqual(status, 200)
+            self.assertIn("拉起来了：第一期日均 140，比开始前 7 天（100）高 40%，比十月（90）高 55%。", html)
+            self.assertIn("网址里的对照段用不了（第 2 段：要写成 表ID:开始:结束[:名字]），没算", html)
+            self.assertIn("&amp;vs=", html)
+            status, body = self._call("/api/strategy?vs=tbl1:2026-10-01:2026-10-30", headers=cookie)
+            self.assertEqual(status, 200)
+            project = json.loads(body)["this_period"]["projects"][0]
+            self.assertEqual([(c["source"], c["from"], c["to"]) for c in project["comparisons"]],
+                             [("url", "2026-10-01", "2026-10-30")])
+            # 看不懂的段：一行说明（转义过），页面照常 200。
+            for bad in ("%3Cscript%3Ealert(1)%3C/script%3E", "", "tbl1:2026-10-01:2026-10-30:" + "%E5%8D%81" * 20):
+                with self.subTest(vs=bad):
+                    status, html = self._call(f"/strategy?vs={bad}", headers=cookie)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("<script>alert", html)
+                    self.assertIn("拉起来了：第一期日均 140，比开始前 7 天（100）高 40%。", html)
+        self.assertEqual((self.store.reads, self.store.writes), ([], []), "加了不存")
+        self.assertEqual(self.workspace.bases, [], "看策略面板不建表")
 
     def test_refresh_primes_the_feed(self):
         headers = self._login()

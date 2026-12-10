@@ -7,8 +7,9 @@
   判法和清单②「为什么在这」同一个；一篇又起量又快到线只算一次（算在起量里，第二个数写「另 N 篇」）；
 * 读不全、判不全（表缺「起量时间」、还没有评论数）、数是旧的，不说「没有」；只缺「评论状态」不算判不全；
 * 第二句「要交给执行的」照旧，跳转链接照旧；
-* 页面顺序：两句 → 项目 → 清单②新帖 → 搜索可见 → 最下面收起来的「交给执行的」（清单①③④、其他项目、
-  原来第一屏那句「只看不改、不花钱」都在里面），默认收起，条上写各几篇；
+* 页面顺序：两句 → 项目 → 清单②新帖 → 这一期做出来没有 → 搜索可见 → 最下面收起来的「交给执行的」
+  （清单①③④、其他项目、原来第一屏那句「只看不改、不花钱」都在里面），默认收起，条上写各几篇；
+* 「这一期做出来没有」那一块、页头「搜索指数填到 …」只在读到流量看板以后放（第一次读表时不放）；
 * 清单②的口径小字收进「怎么算的」，一字不删；
 * 跳转链接指着收起来的标题时，页面脚本先把外面那层打开（不发请求）；
 * 折叠套折叠时，「点开看 / 收起」只看自己那一层开没开；折叠里的标题照章节标题的样子。
@@ -24,15 +25,16 @@ from xhsearch.config import Settings
 from tests.test_strategy import F, NOW, build, rec, snap, visible_text, xhs
 
 SEARCH = "<h2 id=s-search>搜索可见</h2>"
+PERIOD = "<h2 id=s-period>这一期做出来没有</h2>"
 
 
 def ago(hours: float) -> int:
     return int((NOW - timedelta(hours=hours)).timestamp() * 1000)
 
 
-def page(board, search: str = SEARCH) -> str:
+def page(board, search: str = SEARCH, period: str = PERIOD, **kw) -> str:
     return panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp(),
-                                    search_daily_html=search)
+                                    search_daily_html=search, period_html=period, **kw)
 
 
 def all_columns_but(*drop: str) -> frozenset:
@@ -124,7 +126,7 @@ class TestLayout(unittest.TestCase):
     def test_order_and_the_folded_handoff(self):
         html = page(self.board())
         order = ["<p class=strat-decide>", "<p class=strat-answer>", "id=s-proj", "<h2 id=s-new>",
-                 SEARCH, "id=s-hand", "<h2 id=s-pin>", "<h2 id=s-cmt>", "<h2 id=s-drop>"]
+                 "<h2 id=s-period>", SEARCH, "id=s-hand", "<h2 id=s-pin>", "<h2 id=s-cmt>", "<h2 id=s-drop>"]
         at = [html.index(x) for x in order]
         self.assertEqual(at, sorted(at), order)
         fold = html[html.index("<details class='fold strat-hand' id=s-hand>"):]
@@ -141,10 +143,21 @@ class TestLayout(unittest.TestCase):
         self.assertIn("<p class=lede>这一页只看不改、不花钱。</p></header>", html)
         self.assertNotIn("<p class=strat-decide>", html)
 
+    def test_the_period_block_and_head_wait_for_the_board(self):
+        html = panel_view.strategy_page(board=None, error="", fetched_at=0, period_html=PERIOD,
+                                        period_head=" · 搜索指数填到 12-13")
+        self.assertNotIn("s-period", html)
+        self.assertNotIn("搜索指数填到", html)
+        html = page(self.board(), period_head=" · 搜索指数填到 <span class=bad>12-06</span>")
+        eyebrow = re.search(r"<p class=eb>(.*?)</p>", html).group(1)
+        self.assertTrue(eyebrow.endswith("评论数里有我们自己铺的评论 · 搜索指数填到 <span class=bad>12-06</span>"),
+                        eyebrow)
+        self.assertNotIn("搜索指数", re.search(r"<p class=eb>(.*?)</p>", page(self.board(), period="")).group(1))
+
     def test_new_post_notes_are_folded_not_dropped(self):
         html = page(self.board())
         start = html.index("<h2 id=s-new>")
-        new = html[start:html.index(SEARCH)]
+        new = html[start:html.index(PERIOD)]
         how = new[new.index("<details class='fold strat-how'>"):]
         self.assertIn("怎么算的", how)
         self.assertIn("新帖怎么算：表里填了发布时间的按它。", how)

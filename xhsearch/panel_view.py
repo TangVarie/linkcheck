@@ -972,6 +972,38 @@ p.strat-group{margin-top:24px}
 .strat-fixed{margin:12px 0 0;max-width:60em;font-size:var(--sm);color:var(--t3)}
 .strat-fixed+.strat-fixed{margin-top:4px}
 .strat-fixed b{color:var(--t1)}
+/* 「这一期做出来没有」（period_view）：一个项目一小段——一句（粗）、灰字注、建议、至多 3 张卡、一张图、两个折叠。
+ * 卡是浅底容器（12 圆角）；长名字、长网址在窄屏折行，不撑宽页面。 */
+.pc{margin:0 0 32px}
+.pc-h{margin:0;font-size:var(--sm);line-height:1.6;color:var(--t3);overflow-wrap:anywhere}
+.pc-h b{color:var(--t1)}
+.pc-say{margin:4px 0 0;max-width:44em;font-size:var(--body);font-weight:700;line-height:1.6;
+  color:var(--t1);overflow-wrap:anywhere}
+.pc-note{margin:4px 0 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t3);
+  overflow-wrap:anywhere}
+.pc-do{margin:8px 0 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2);
+  overflow-wrap:anywhere}
+.pc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;
+  max-width:880px;margin:16px 0 0}
+.pc-card{min-width:0;padding:16px 20px;background:var(--fill);border-radius:var(--radius-container)}
+.pc-card ul{margin:0;padding:0;list-style:none}
+.pc-card li{margin:8px 0 0}
+.pc-ct{margin:0;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.pc-m{display:block;font-size:var(--sm);font-weight:700;line-height:1.5;color:var(--t1);
+  overflow-wrap:anywhere}
+.pc-s{display:block;font-size:var(--mi);line-height:1.5;color:var(--t3);overflow-wrap:anywhere}
+.pc-svg{display:block;width:100%;max-width:560px;height:auto;margin:16px 0 0}
+.pc-ctl{fill:var(--fill)}
+.pc-per{fill:var(--tint-primary)}
+.pc-line{fill:none;stroke:var(--primary);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.pc-dot{fill:var(--primary)}
+.pc-low{stroke:var(--t4);stroke-width:2}
+.pc-mean{stroke:var(--t3);stroke-width:1;stroke-dasharray:4 3}
+.pc-t{font-family:var(--f-num);font-size:var(--mi);fill:var(--t3)}
+.pc .fold{margin-top:12px}
+.pc .foot-note{overflow-wrap:anywhere}
+ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7}
+.tablewrap table.pc-days{min-width:0;max-width:560px}
 /* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
 @media (max-width:700px){
   .tablewrap.strat-wrap{overflow-x:visible}
@@ -6648,9 +6680,19 @@ def _incomplete_text(board: "strategy_mod.Board") -> str:
     return f"{len(board.incomplete)} 个项目的数不全：{items}"
 
 
-def _strat_decide(board: "strategy_mod.Board", settings: Settings) -> str:
+def _ended_text(ended) -> str:
+    """「DEMO_phase2 执行期 12-09 结束了 → 定下一期拿什么接搜索 看这一期 ↓」（几个项目用顿号连）。"""
+    items = "、".join(f"{_e(label)} 执行期 {end.month:02d}-{end.day:02d} 结束了" for label, end in ended)
+    return f"{items} → 定下一期拿什么接搜索 <a href='#s-period'>看这一期 ↓</a>"
+
+
+def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> str:
     """h1 下面第一句：今天要策略定的事（12-10 策略面板改版第 1 步：第一屏先放策略自己的决定，
     派给执行的在下一句和最下面折起来的那一块）。
+
+    `ended`：项目条上执行期在今天前 14 天到昨天之间结束的项目 [(项目名, 结束那天)]
+    （period_check.ended_recently，2026-12 第二步加）：句首先说「… 执行期 12-09 结束了 → 定下一期拿什么接搜索」，
+    跳到「这一期做出来没有」那一块；后面照旧说新帖。空着时这一句和加它以前一字不差。
 
     现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
     （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在起量里，
@@ -6672,17 +6714,21 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings) -> str:
         f"{nocount} 篇新帖还没有评论数" if nocount else "",
         f"{failed} 个项目这一趟没读全" if failed else "",
         f"{stale} 个项目的数是旧的" if stale else "") if x)
+    lead = f"今天要你定的：{_ended_text(ended)}；" if ended else "今天要你定的："
     if surge or near:
         what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
                                      f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
                                      f"{strategy_mod.REASON_NEAR}" if near else "")
                          if x)
         tail = f"<span class=muted>（{caveats}，可能不止这些）</span>" if caveats else ""
-        return (f"<p class=strat-decide>今天要你定的：近 {hours} 小时的新帖里 {what}，"
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里 {what}，"
                 f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
     if caveats:
-        return (f"<p class=strat-decide>今天要你定的：近 {hours} 小时的新帖里暂时没查到在起量或"
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在起量或"
                 f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
+    if ended:
+        return (f"<p class=strat-decide>今天要你定的：{_ended_text(ended)}。近 {hours} 小时 {len(rows)} 篇新帖，"
+                f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
     return (f"<p class=strat-decide>今天要你定的：没有。近 {hours} 小时 {len(rows)} 篇新帖，"
             f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
 
@@ -6786,16 +6832,22 @@ def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
-                  search_daily_html: str = "") -> str:
+                  search_daily_html: str = "", period_html: str = "", period_head: str = "",
+                  ended=()) -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
-    `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。"""
+    `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
+    `period_html` / `period_head`：「这一期做出来没有」那一块和页头「搜索指数填到 …」那一小段，
+    period_view.section / head_bit 拼好的；`ended`：执行期刚结束的项目，给第一句（_strat_decide）。
+    三样都只在读到流量看板（board 不是 None）以后放。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
     read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     eyebrow = (f"内部，勿外发 · 面板 {_e(read_at)} 读的飞书 · 每个数旁边写的是那一行几点查的 · "
                "评论数里有我们自己铺的评论")
+    if board is not None:
+        eyebrow += period_head
     # 监控和策略分开（2026-12-08 运营定）：策略顶栏只链流量看板、数据大库这两页——数的是爆贴、大爆、
     # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
     # 两个面板不互相跳（owner 12-08）：这里不挂「回监控面板」，监控侧栏也不挂策略面板。正文里说到
@@ -6805,7 +6857,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
-    answer = (_strat_decide(board, settings) + _strat_answer(board)) if board is not None else ""
+    answer = (_strat_decide(board, settings, ended) + _strat_answer(board)) if board is not None else ""
     # 「交给执行的」那一块开头的话（12-10 改版前在第一屏）：名单空着时不指着不存在的行和链接说话。
     # 「表里这一行」在手机卡片上不放，所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
     if board is None:
@@ -6892,6 +6944,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{_new_note(board, offset_hours)}"
         f"{strip}"
         f"{_new_section(board, settings, now_ms, offset_hours)}"
+        f"{period_html}"
         f"{search_daily_html}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"

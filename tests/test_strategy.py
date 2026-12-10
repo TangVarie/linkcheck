@@ -12,7 +12,9 @@
 * 「该查没查」= 比这一行自己的间隔多出 12 小时，红字开关；
 * 项目条「置顶掉了」和清单①一个范围（线内小红书爆贴），日报那个全表的数另写；
 * 没填发布时间的行写「约第 x～y 天」，小的那头和归档线同一个发布时刻；
-* 两个路由都要登录；飞书来的字一律转义；整页不写飞书、不多读一趟。
+* 两个路由都要登录；飞书来的字一律转义；整页不写飞书、不多读一趟；
+* 「这一期做出来没有」只拿 manual_numbers.Feed 内存里那一份：开页面、拉 JSON 不碰飞书，只在后台排一趟读；
+* 第一句（_strat_decide）没有刚结束的执行期时和加这一段以前一字不差，有的话句首先说它。
 """
 
 import json
@@ -24,7 +26,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from xhsearch import feishu, keep, links, panel, panel_view, strategy, summary
+from xhsearch import feishu, keep, links, manual_numbers, panel, panel_view, strategy, summary
 from xhsearch.config import Settings
 
 from tests.test_design import _raw_newline_in_js_string
@@ -1423,6 +1425,129 @@ class TestRoutes(unittest.TestCase):
             getattr(self.table, name).assert_not_called()
         self.assertEqual(self.queueing.method_calls, [])
         self.assertEqual(self.keeping.method_calls, [])
+
+
+
+# ---------------------------------------------------------------- 第一句里的「执行期结束了」
+
+class TestDecideWithEndedPeriods(unittest.TestCase):
+    """_strat_decide(board, settings, ended)：ended 空着时和加它以前一字不差；有的话句首先说它。"""
+
+    LEAD = ("今天要你定的：DEMO_phase2 执行期 12-09 结束了 → 定下一期拿什么接搜索 "
+            "<a href='#s-period'>看这一期 ↓</a>")
+    ENDED = [("DEMO_phase2", datetime(2026, 12, 9).date())]
+
+    def boards(self):
+        surge = build(snap([rec("a", xhs(1), days=1, comments=5, **{F.surge_time: NOW_MS - 3_600_000}),
+                            rec("b", xhs(2), days=1, comments=35)]))
+        caveat = build(snap([rec("a", xhs(1), days=1, comments=None)]))
+        quiet = build(snap([rec("a", xhs(1), days=1, comments=5)]))
+        return surge, caveat, quiet
+
+    def test_empty_is_byte_identical(self):
+        surge, caveat, quiet = self.boards()
+        settings = Settings()
+        expected = [
+            "<p class=strat-decide>今天要你定的：近 72 小时的新帖里 <b class=num>1</b> 篇在起量、"
+            "另 <b class=num>1</b> 篇离线不到 20 条，投流 / 加评论 / 不动 <a href='#s-new'>看是哪几篇 ↓</a></p>",
+            "<p class=strat-decide>今天要你定的：近 72 小时的新帖里暂时没查到在起量或离线不到 20 条的，"
+            "<span class=bad>但这不是结论：1 篇新帖还没有评论数。</span></p>",
+            "<p class=strat-decide>今天要你定的：没有。近 72 小时 1 篇新帖，没有在起量或离线不到 20 条的。</p>",
+        ]
+        for board, text in zip((surge, caveat, quiet), expected):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(panel_view._strat_decide(board, settings), text)
+                self.assertEqual(panel_view._strat_decide(board, settings, ()), text)
+                self.assertEqual(panel_view._strat_decide(board, settings, []), text)
+
+    def test_nothing_else_to_decide(self):
+        _surge, _caveat, quiet = self.boards()
+        self.assertEqual(panel_view._strat_decide(quiet, Settings(), self.ENDED),
+                         f"<p class=strat-decide>{self.LEAD}。近 72 小时 1 篇新帖，"
+                         "没有在起量或离线不到 20 条的。</p>")
+
+    def test_with_new_posts_to_decide(self):
+        surge, caveat, _quiet = self.boards()
+        self.assertEqual(panel_view._strat_decide(surge, Settings(), self.ENDED),
+                         f"<p class=strat-decide>{self.LEAD}；近 72 小时的新帖里 <b class=num>1</b> 篇在起量、"
+                         "另 <b class=num>1</b> 篇离线不到 20 条，投流 / 加评论 / 不动 "
+                         "<a href='#s-new'>看是哪几篇 ↓</a></p>")
+        self.assertTrue(panel_view._strat_decide(caveat, Settings(), self.ENDED).startswith(
+            f"<p class=strat-decide>{self.LEAD}；近 72 小时的新帖里暂时没查到"))
+
+    def test_several_projects_and_escaping(self):
+        _surge, _caveat, quiet = self.boards()
+        ended = [("DEMO_phase2", datetime(2026, 12, 9).date()), ("<b>ZETA</b>", datetime(2026, 11, 30).date())]
+        text = panel_view._strat_decide(quiet, Settings(), ended)
+        self.assertIn("DEMO_phase2 执行期 12-09 结束了、&lt;b&gt;ZETA&lt;/b&gt; 执行期 11-30 结束了 → "
+                      "定下一期拿什么接搜索", text)
+        self.assertNotIn("<b>ZETA", text)
+
+    def test_the_page_passes_it_through(self):
+        _surge, _caveat, quiet = self.boards()
+        html = panel_view.strategy_page(board=quiet, error="", fetched_at=NOW.timestamp(), ended=self.ENDED)
+        self.assertIn(f"<p class=strat-decide>{self.LEAD}。", html)
+        plain = panel_view.strategy_page(board=quiet, error="", fetched_at=NOW.timestamp())
+        self.assertNotIn("s-period", plain)
+
+
+# ---------------------------------------------------------------- 「这一期做出来没有」接进路由
+
+class TestRoutesWithTheSearchIndexFeed(TestRoutes):
+    """同一套路由，面板接了「搜索指数」那个 Feed（后台读，spawn 换成只记下、不跑）：开页面、拉 JSON
+    只拿 Feed 内存里那一份，一趟飞书都不碰（Feed 取飞书客户端的那两个口子一下都没调），只排了一趟后台读。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.jobs = []
+        cls.touched = []
+
+        def nope(name):
+            def getter():
+                cls.touched.append(name)
+                raise AssertionError("页面这一刻不读飞书")
+            return getter
+
+        cls.server.deps.manual = manual_numbers.Feed(nope("store"), nope("workspace"),
+                                                     spawn=cls.jobs.append, log=lambda *_: None)
+
+    def test_the_block_and_this_period_never_wait_for_feishu(self):
+        _status, _location, auth = self._login()
+        status, body, _ = self._call("/strategy", headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn("<h2 id=s-period>这一期做出来没有</h2>", body)
+        self.assertIn("搜索指数在读，几秒后刷新。", body)
+        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数在读</p>", body)
+        status, body, _ = self._call("/api/strategy?vs=tblA:2026-10-01:2026-10-30", headers=auth)
+        self.assertEqual(status, 200)
+        this = json.loads(body)["this_period"]
+        self.assertEqual((this["table"], this["projects"], this["rules"]), ("loading", [], "1"))
+        self.assertEqual(self.touched, [])
+        self.assertGreaterEqual(len(self.jobs), 1, "到点了就在后台排一趟读")
+
+    def test_no_feed_is_null_and_says_not_on(self):
+        _status, _location, auth = self._login()
+        feed, self.server.deps.manual = self.server.deps.manual, None
+        self.addCleanup(setattr, self.server.deps, "manual", feed)
+        payload = json.loads(self._call("/api/strategy", headers=auth)[1])
+        self.assertIsNone(payload["this_period"])
+        body = self._call("/strategy", headers=auth)[1]
+        self.assertIn("没开：要先配 FEISHU_REGISTRY。", body)
+        self.assertNotIn("搜索指数填到", body)
+
+    def test_a_crash_is_one_line_with_the_class_name(self):
+        _status, _location, auth = self._login()
+        with mock.patch.object(panel.period_check, "build", side_effect=KeyError("secret 3,420")):
+            body = self._call("/strategy", headers=auth)[1]
+            payload = json.loads(self._call("/api/strategy", headers=auth)[1])
+        self.assertIn("<h2 id=s-period>这一期做出来没有</h2><p class=strat-flag>"
+                      "这一块出错了，先不显示（KeyError）</p>", body)
+        self.assertNotIn("3,420", body)
+        self.assertIn("S-1001", body, "别的块照常")
+        self.assertEqual((payload["this_period"]["table"], payload["this_period"]["read_error"]),
+                         ("failed", "KeyError"))
+        self.assertEqual([r["record_id"] for r in payload["live"]], ["r1"])
 
 
 if __name__ == "__main__":

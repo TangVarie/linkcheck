@@ -1,7 +1,14 @@
-"""监控面板「搜索指数（每周一贴）」那一块（period_view.monitor_section）。全部离线、纯渲染。
+"""period_view 的两块，全部离线、纯渲染。
 
-钉的是：每个状态逐字说什么、按钮只在「没建」「被删了」时出现、表里来的字一律转义、
-链接只放行 http(s)、不链到策略面板、出错只这一块说一句、侧栏带要改的处数。
+监控面板「搜索指数（每周一贴）」（monitor_section）钉的是：每个状态逐字说什么、按钮只在「没建」
+「被删了」时出现、表里来的字一律转义、链接只放行 http(s)、不链到策略面板、出错只这一块说一句、
+侧栏带要改的处数。
+
+策略面板「这一期做出来没有」（section / chart_svg / head_bit）钉的是：金样例整块的顺序和字、没接
+登记表说「没开」、各个状态一句、表里和网址里来的字（项目名、段名、原值）在正文、aria-label、<title>、
+明细里一律转义、图的断线（一段一个 M）和点、纵轴好看的最大值、横轴日期不挤、「再比一段」只是本页
+GET 链接（&amp;）、出错只这一块说一句类名、页头「搜索指数填到 …」每个状态。数全是编的（金样例见
+tests/test_period_check.py）。
 """
 
 import ast
@@ -9,10 +16,12 @@ import pathlib
 import re
 import unicodedata
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 from xhsearch import manual_numbers, panel, panel_view, period_check, period_view as pv, summary
+
+from tests import test_period_check as pcs
 
 BEIJING = period_check.BEIJING
 LABELS = ["DEMO_phase1", "DEMO_phase2", "ZETA"]
@@ -424,6 +433,353 @@ class TestImports(unittest.TestCase):
             with self.subTest(module=name):
                 self.assertFalse(imported & {"search_daily", "trial", "visibility", "strategy_view"},
                                  imported)
+
+
+
+# ---------------------------------------------------------------- 策略面板「这一期做出来没有」
+
+PERIODS = {"tblP2": ("2026-11-10", "2026-12-09")}
+
+
+def gappy(start, values, **kw):
+    """从 start 起一天一个原值；None 那天不贴。"""
+    return [pcs.row((start + timedelta(days=i)).isoformat(), v, **kw)
+            for i, v in enumerate(values) if v is not None]
+
+
+def path_runs(svg):
+    """pc-line 那条线里有几段（几个 M）。"""
+    found = re.findall(r"<path class=pc-line d='([^']*)'", svg)
+    return found[0].count("M") if found else 0
+
+
+def svg_of(html):
+    return re.search(r"<svg class=pc-svg.*?</svg>", html, re.S).group(0)
+
+
+def date_labels(svg):
+    return [(float(x), text) for x, text in
+            re.findall(r"<text class=pc-t x='([\d.]+)' y='170' text-anchor=middle>([^<]*)</text>", svg)]
+
+
+class TestBlock(unittest.TestCase):
+    def test_the_golden_block_in_order(self):
+        html = pv.section(pcs.golden())
+        self.assertTrue(html.startswith("<h2 id=s-period>这一期做出来没有</h2><p class=sub>"))
+        self.assertIn(e("搜索指数由监控投流每周一贴上周 7 天（聚光的数是前一天的，中午 12 点后才出）；"
+                        "贴完 1 分钟内这里跟上 · "), html)
+        self.assertIn(e(" 读的表。只比搜索这一头，不说是哪篇帖或哪次投流带的。"), html)
+        self.assertIn("<p class=pc-h><b>DEMO_phase2</b> · 执行期 11-10～12-09 · 已结束</p>", html)
+        self.assertIn(f"<p class=pc-say>{e(pcs.GOLDEN)}</p>", html)
+        for text in ("第二期 111", "11-10～12-09 · 30 天有数", "开始前 7 天 127", "11-03～11-09 · 第二期低 13%",
+                     "第一期 151", "09-01～10-31 · 第二期低 27%", "第二期每 10 天：115、111、106"):
+            self.assertIn(e(text), html)
+        order = ["<p class=pc-say>", "<div class=pc-cards>", "<svg class=pc-svg",
+                 "<span class=fold-t>再比一段</span>", "<span class=fold-t>逐日明细",
+                 "<span class=fold-t>怎么算的</span>"]
+        spots = [html.index(x) for x in order]
+        self.assertEqual(spots, sorted(spots))
+        self.assertLessEqual(html.count("<div class=pc-card>"), 3)
+
+    def test_the_how_to_has_three_bullets_and_the_rules_version(self):
+        html = pv.section(pcs.golden())
+        how = re.search(r"<details class='fold strat-how'>.*?</details>", html, re.S).group(0)
+        self.assertEqual(how.count("<li>"), 3)
+        self.assertIn(e("日均只算有数的天；「-」「<100」是聚光低到不显示，不当 0、不算进日均"), how)
+        self.assertIn(e("第 N 期 ÷ 开始前 7 天：不到 1.1 没拉起来，1.1～1.3 略有起色，1.3 及以上拉起来了；"), how)
+        self.assertIn(e("两段都要满 7 天有数。"), how)
+        self.assertIn(e("规则版本 1。"), how)
+
+    def test_no_registry_says_not_on(self):
+        html = pv.section(None)
+        self.assertTrue(html.startswith(pv.BLOCK_HEAD))
+        self.assertIn(e("没开：要先配 FEISHU_REGISTRY。"), html)
+        self.assertNotIn("<div class=pc>", html)
+        self.assertEqual(pv.head_bit(None), "")
+
+    def test_each_state_is_one_sentence_and_nothing_else(self):
+        for state in ("missing", "loading", "error", "deleted", "broken"):
+            with self.subTest(state=state):
+                result = pcs.scene([], PERIODS, state=state, error="FeishuError")
+                html = pv.section(result)
+                self.assertTrue(html.startswith(pv.BLOCK_HEAD))
+                self.assertIn(e(result.notice), html)
+                self.assertNotIn("<div class=pc>", html)
+                self.assertNotIn("怎么算的", html)
+        html = pv.section(pcs.scene([], {}, missing=("原值",)))
+        self.assertIn(e("搜索指数表里找不到「原值」这一列"), html)
+
+    def test_a_failed_reread_keeps_the_last_copy_and_says_so(self):
+        html = pv.section(pcs.golden(error="FeishuError"))
+        self.assertIn("<p class=strat-flag>这一趟没读到表（FeishuError），下面是 ", html)
+        self.assertIn(e(pcs.GOLDEN), html)
+
+    def test_problem_rows_and_url_problems_are_one_line_each(self):
+        rows = pcs.golden_rows() + [pcs.row("2026-12-02", "很多")]
+        result = pcs.scene(rows, {"tblP1": ("2026-09-01", "2026-10-31"), "tblP2": PERIODS["tblP2"]},
+                           tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")), shown=["tblP2"],
+                           vs={"vs": ["tblP2:2026-10-01"]})
+        html = pv.section(result)
+        self.assertIn(e("搜索指数表里有 1 处没算：监控投流在监控面板「搜索指数（每周一贴）」那一块照着改。"), html)
+        self.assertIn(f"<p class=strat-flag>{e(result.vs_problems[0])}</p>", html)
+
+    def test_nothing_to_show(self):
+        html = pv.section(pcs.scene([], {}, tables=()))
+        self.assertIn(e(pv.BLOCK_NOTHING), html)
+        self.assertIn("怎么算的", html)
+
+    def test_only_get_links_no_form_no_button(self):
+        html = pv.section(pcs.golden())
+        for bad in ("<form", "<button", "method=post", "data-manual-create"):
+            self.assertNotIn(bad, html)
+
+    def test_a_crash_only_costs_this_block_and_names_the_class(self):
+        result = pcs.golden()
+        with mock.patch.object(pv.period_check, "cards", side_effect=KeyError("secret 3,420")):
+            html = pv.section(result)
+        self.assertEqual(html, "<h2 id=s-period>这一期做出来没有</h2>"
+                               "<p class=strat-flag>这一块出错了，先不显示（KeyError）</p>")
+        with mock.patch.object(pv.period_check, "mmdd", side_effect=ValueError("secret")):
+            self.assertEqual(pv.head_bit(result), "")
+
+
+class TestBlockEscaping(unittest.TestCase):
+    EVIL = "<img src=x onerror=alert(1)>'\""
+
+    def test_label_name_and_raw_values_are_escaped_everywhere(self):
+        label = f"DEMO_phase2{self.EVIL}"
+        rows = (pcs.series_rows(date(2026, 10, 1), [150] * 30)
+                + pcs.series_rows(date(2026, 11, 3), pcs.BASE7)
+                + gappy(date(2026, 11, 10), ["115"] * 5 + ["<100"] + ["110"] * 24))
+        result = pcs.scene(rows, PERIODS, tables=((label, "tblP2"),),
+                           vs={"vs": ["tblP2:2026-10-01:2026-10-30:<b>十</b>"]})
+        html = pv.section(result)
+        for bad in ("<img", "<b>十", "onerror=alert(1)>", "<100<"):
+            self.assertNotIn(bad, html, bad)
+        self.assertEqual(re.findall(r"<svg(?! class=\"icon\"| class=pc-svg)", html), [])
+        svg = svg_of(html)
+        aria = re.search(r"aria-label='([^']*)'", svg).group(1)
+        title = re.search(r"<title>(.*?)</title>", svg).group(1)
+        self.assertEqual(aria, title)
+        self.assertIn(e(f"{label}：逐日搜索指数，"), aria)
+        self.assertNotIn("<", aria)
+        # 段名进了句子、卡、图上的段名、明细「算在」那一格；原值照表里的样子
+        name = e("<b>十</b>")
+        self.assertIn(f"比{name}（150）", re.search(r"<p class=pc-say>(.*?)</p>", html).group(1))
+        self.assertIn(f">{name}</text>", svg)
+        details = re.search(r"<table class=pc-days>.*?</table>", html, re.S).group(0)
+        self.assertIn("<td>&lt;100</td>", details)
+        self.assertIn(f"<td>{name}</td>", details)
+
+    def test_the_head_bit_escapes_the_code(self):
+        rows = pcs.series_rows(date(2026, 12, 1), [40] * 13, code="ZE<TA")
+        result = pcs.scene(rows, {"tblZ": ("2026-12-01", "")}, tables=(("ZE<TA_phase1", "tblZ"),))
+        bit = pv.head_bit(result)
+        self.assertNotIn("<TA", bit)
+
+
+class TestChart(unittest.TestCase):
+    def test_the_golden_chart(self):
+        svg = pv.chart_svg(pcs.only(pcs.golden()))
+        self.assertTrue(svg.startswith("<svg class=pc-svg viewBox='0 0 560 180' role=img "
+                                       "aria-label='DEMO_phase2：逐日搜索指数，第二期 11-10～12-09'>"
+                                       "<title>DEMO_phase2：逐日搜索指数，第二期 11-10～12-09</title>"))
+        for cls in ("rect class=pc-ctl", "rect class=pc-per", "path class=pc-line", "line class=pc-mean",
+                    "text class=pc-t"):
+            self.assertIn(f"<{cls} ", svg)
+        # 09-01～10-31 一段，11-03～12-13 一段（11-01、11-02 没贴，断开）
+        self.assertEqual(path_runs(svg), 2)
+        self.assertIn("text-anchor=end>200</text>", svg)
+        self.assertIn("text-anchor=end>0</text>", svg)
+        for text in ("日均 111", "日均 127", "日均 151", "第一期", "第二期", "开始前 7 天"):
+            self.assertIn(f">{text}</text>", svg)
+        self.assertEqual([t for _x, t in date_labels(svg)], ["12-13", "09-01", "11-10"])
+
+    def test_no_style_no_colour_no_script(self):
+        svg = pv.chart_svg(pcs.only(pcs.golden()))
+        for bad in ("style=", "<script", "fill='", "stroke='", "#", "gradient", "shadow"):
+            self.assertNotIn(bad, svg, bad)
+
+    def test_a_break_at_every_missing_or_censored_day(self):
+        values = (["127"] * 7 + ["115"] * 5 + ["-"] + ["110"] * 5 + [None] + ["106"] * 3 + ["<100"]
+                  + ["120"] + [None] + ["112"] * 12)
+        line = pcs.only(pcs.scene(gappy(date(2026, 11, 3), values), PERIODS))
+        svg = pv.chart_svg(line)
+        # 11-03～11-14、11-16～11-20、11-22～11-24、11-28～12-09 四段；11-26 前后都断，画一个点
+        self.assertEqual(path_runs(svg), 4)
+        self.assertEqual(svg.count("<circle class=pc-dot"), 1)
+        self.assertEqual(svg.count("<line class=pc-low"), 2)
+
+    def test_zero_and_one_numeric_day(self):
+        only_dashes = pcs.only(pcs.scene(gappy(date(2026, 11, 3), ["-"] * 20), PERIODS))
+        svg = pv.chart_svg(only_dashes)
+        self.assertNotIn("<path", svg)
+        self.assertNotIn("<circle", svg)
+        self.assertEqual(svg.count("<line class=pc-low"), 20)
+        self.assertIn("text-anchor=end>100</text>", svg)
+        one = pcs.only(pcs.scene([pcs.row("2026-11-20", "100")], PERIODS))
+        svg = pv.chart_svg(one)
+        self.assertNotIn("<path", svg)
+        self.assertEqual(svg.count("<circle class=pc-dot"), 1)
+        nothing = pcs.only(pcs.scene([], PERIODS))
+        self.assertEqual(pv.chart_svg(nothing), "")
+        self.assertNotIn("<svg class=pc-svg", pv.section(pcs.scene([], PERIODS)))
+
+    def test_nice_maximum(self):
+        for top, nice in ((0, 100), (5, 5), (99, 100), (100, 100), (101, 120), (151, 200), (1234, 1500),
+                          (2600, 3000), (9001, 10000)):
+            with self.subTest(top=top):
+                self.assertEqual(pv._nice(top), nice)
+
+    def test_date_labels_are_apart_and_inside(self):
+        for result in (pcs.golden(), pcs.scene(pcs.golden_rows(), {"tblP2": ("2026-12-08", "2026-12-12")})):
+            svg = pv.chart_svg(pcs.only(result))
+            xs = [x for x, _t in date_labels(svg)]
+            self.assertTrue(xs)
+            for i, a in enumerate(xs):
+                self.assertTrue(17.5 <= a <= 560 - 17.5, a)
+                for b in xs[i + 1:]:
+                    self.assertGreaterEqual(abs(a - b), pv.LABEL_GAP)
+
+    def test_a_long_label_still_fits(self):
+        rows = pcs.series_rows(date(2026, 11, 3), pcs.BASE7 + pcs.PERIOD)
+        result = pcs.scene(rows, PERIODS, vs={"vs": ["tblP2:2026-11-01:2026-11-02:八个字的名字呀"]})
+        svg = pv.chart_svg(pcs.only(result))
+        for x in re.findall(r"<text class=pc-t x='([\d.]+)'", svg):
+            self.assertLessEqual(float(x), 560)
+
+
+class TestMoreLinks(unittest.TestCase):
+    def fold(self, html):
+        return re.search(r"<span class=fold-t>再比一段</span>.*?</details>", html, re.S).group(0)
+
+    def test_add_links_are_plain_page_links(self):
+        fold = self.fold(pv.section(pcs.golden()))
+        self.assertIn("<a href='/strategy?vs=tblP2%3A2026-10-11%3A2026-11-09%3A%E5%BC%80%E5%A7%8B%E5%89%8D+30"
+                      "+%E5%A4%A9#s-period'>加：开始前 30 天</a>", fold)
+        self.assertIn(e("别的段：把网址改成 /strategy?vs=tblP2:2026-09-01:2026-10-31:第一期"), fold)
+        self.assertNotIn("回到没加对照段的样子", fold)
+
+    def test_an_existing_entry_is_kept_with_amp(self):
+        rows = pcs.series_rows(date(2026, 11, 1), [100] * 9) + pcs.series_rows(
+            date(2026, 11, 10), [120] * 20)
+        result = pcs.scene(rows, {"tblP2": ("2026-11-10", "2026-11-29")},
+                           vs={"vs": ["tblP2:2026-10-01:2026-10-30:十月"]})
+        fold = self.fold(pv.section(result))
+        hrefs = re.findall(r"<a href='([^']*)'", fold)
+        self.assertTrue(any("&amp;vs=" in h for h in hrefs), hrefs)
+        for href in hrefs:
+            self.assertNotRegex(href, r"&(?!amp;)")
+            self.assertTrue(href.startswith("/strategy"), href)
+        self.assertIn("<a href='/strategy#s-period'>回到没加对照段的样子</a>", fold)
+
+    def test_three_entries_is_full(self):
+        rows = pcs.series_rows(date(2026, 9, 1), pcs.PHASE1) + pcs.base_rows() + pcs.series_rows(
+            date(2026, 11, 10), pcs.PERIOD)
+        result = pcs.scene(rows, PERIODS, vs={"vs": [f"tblP2:2026-10-0{d}:2026-10-2{d}" for d in (1, 2, 3)]})
+        fold = self.fold(pv.section(result))
+        self.assertNotIn("<ul class=pc-links>", fold)
+        self.assertIn(e("网址里已经加了 3 段，最多 3 段。"), fold)
+
+    def test_only_this_page_is_a_link(self):
+        for href in ("javascript:alert(1)", "//evil.example/strategy?vs=x", "https://evil.example/",
+                     "/strategy?vs=x' onmouseover='1", "/strategy?vs=x y", "/board?x=1", ""):
+            with self.subTest(href=href):
+                self.assertEqual(pv._local_href(href), "")
+        self.assertEqual(pv._local_href("/strategy?vs=a%3Ab&vs=c"), "/strategy?vs=a%3Ab&vs=c")
+        with mock.patch.object(pv.period_check, "vs_links", return_value=[("加", "javascript:alert(1)")]):
+            fold = self.fold(pv.section(pcs.golden()))
+        self.assertNotIn("javascript:", fold)
+        self.assertNotIn("<ul class=pc-links>", fold)
+
+
+class TestDayTable(unittest.TestCase):
+    def test_newest_first_with_where_it_counts(self):
+        html = pv.section(pcs.golden())
+        table = re.search(r"<table class=pc-days>.*?</table>", html, re.S).group(0)
+        self.assertIn("<th>日期</th><th>原值</th><th>来源</th><th>算在</th>", table)
+        dates = re.findall(r"<td class=num>(\d{4}-\d{2}-\d{2})</td>", table)
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        self.assertEqual(dates[0], "2026-12-13")
+        self.assertIn("<td class=num>2026-12-09</td><td>106</td><td>后台原数</td><td>第二期</td>", table)
+        self.assertIn("<td class=num>2026-11-09</td><td>125</td><td>后台原数</td><td>开始前 7 天</td>", table)
+        self.assertIn("<td class=num>2026-12-10</td><td>120</td><td>后台原数</td><td>—</td>", table)
+        self.assertIn("<span class=fold-t>逐日明细（102 天）</span>", html)
+        self.assertIn("<div class=tablewrap><table class=pc-days>", html)
+
+
+class TestHeadBit(unittest.TestCase):
+    def test_one_code(self):
+        self.assertEqual(pv.head_bit(pcs.golden()), " · 搜索指数填到 12-13")
+
+    def test_several_codes_late_and_screenshots(self):
+        rows = (pcs.series_rows(date(2026, 11, 3), [127] * 7, source="截图读数")
+                + pcs.series_rows(date(2026, 11, 10), [111] * 27)
+                + pcs.series_rows(date(2026, 12, 1), [40] * 13, code="ZETA"))
+        result = pcs.scene(rows, {"tblP2": ("2026-11-10", ""), "tblZ": ("2026-12-01", "")},
+                           tables=(("DEMO_phase2", "tblP2"), ("ZETA", "tblZ")))
+        self.assertEqual(pv.head_bit(result),
+                         " · 搜索指数填到：DEMO <span class=bad>12-06</span>（有 7 天是截图读数）、ZETA 12-13")
+
+    def test_problem_rows(self):
+        rows = pcs.golden_rows() + [pcs.row("2026-12-02", "很多")]
+        result = pcs.scene(rows, PERIODS)
+        self.assertEqual(pv.head_bit(result), " · 搜索指数填到 12-13（1 处没算，监控面板上改）")
+
+    def test_other_states(self):
+        expected = {"missing": " · 搜索指数表还没建", "loading": " · 搜索指数在读",
+                    "error": " · 搜索指数这一趟没读到", "broken": " · 搜索指数这一趟没读到",
+                    "deleted": " · 搜索指数表找不到了"}
+        for state, text in expected.items():
+            with self.subTest(state=state):
+                self.assertEqual(pv.head_bit(pcs.scene([], PERIODS, state=state, error="X")), text)
+        self.assertEqual(pv.head_bit(pcs.scene([], PERIODS)), " · 搜索指数还没贴")
+        self.assertEqual(pv.head_bit(pcs.scene([pcs.row("2026-12-02", "很多")], PERIODS)),
+                         " · 搜索指数还没贴（1 处没算，监控面板上改）")
+        self.assertEqual(pv.head_bit(pcs.scene([], {}, missing=("原值",))), " · 搜索指数表缺列，没算")
+        self.assertEqual(pv.head_bit(None), "")
+
+
+class TestBlockDesignRules(unittest.TestCase):
+    def pages(self):
+        rows = gappy(date(2026, 11, 3), ["127"] * 7 + ["115"] * 5 + ["-"] + ["110"] * 20)
+        return (pv.section(pcs.golden()) + pv.section(pcs.scene(rows, PERIODS))
+                + pv.section(None) + pv.section(pcs.scene([], PERIODS, state="missing")))
+
+    def test_no_inline_style_no_hex_no_emoji(self):
+        html = self.pages()
+        self.assertNotIn("style=", html)
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}\b", html), [])
+        bad = {ch for ch in html if ord(ch) > 0x2100 and unicodedata.category(ch) == "So"}
+        self.assertEqual(bad, set())
+
+    def test_a_space_between_a_number_and_a_chinese_unit(self):
+        text = re.sub(r"<[^>]+>", "", self.pages())
+        self.assertEqual(re.findall(r"\d(天|行|个|条|次|张|轮|篇|处|段)", text), [])
+
+    def test_the_chart_classes_only_use_tokens(self):
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        for selector, want in ((".pc-ctl", "fill:var(--fill)"), (".pc-per", "fill:var(--tint-primary)"),
+                               (".pc-line", "stroke:var(--primary)"), (".pc-low", "stroke:var(--t4)"),
+                               (".pc-t", "font-size:var(--mi)"), (".pc-t", "font-family:var(--f-num)"),
+                               (".pc-t", "fill:var(--t3)"), (".pc-svg", "width:100%"),
+                               (".pc-svg", "max-width:560px")):
+            with self.subTest(selector=selector, want=want):
+                rule = re.search(r"(?m)^" + re.escape(selector) + r"\{([^}]*)\}", css).group(1)
+                self.assertIn(want, rule)
+                self.assertNotRegex(rule, r"#[0-9a-fA-F]{3,8}")
+
+    def test_long_text_wraps(self):
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        for selector in (".pc-h", ".pc-say", ".pc-note", ".pc-m", ".pc-s"):
+            with self.subTest(selector=selector):
+                rule = re.search(r"(?m)^" + re.escape(selector) + r"\{([^}]*)\}", css).group(1)
+                self.assertIn("overflow-wrap:anywhere", rule)
+
+    def test_no_causal_words_in_the_block(self):
+        text = re.sub(r"<[^>]+>", "", self.pages())
+        for word in ("因为", "带来", "导致", "靠", "拉出", "会爆", "该投"):
+            self.assertNotIn(word, text.replace("带的", ""), word)
 
 
 if __name__ == "__main__":
