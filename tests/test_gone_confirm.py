@@ -163,7 +163,7 @@ class TestBreaker(ConfirmTest):
         return sorted(o.status for o in report.outcomes)
 
     def test_a_batch_of_confirmed_deaths_is_convicted_in_the_first_round(self):
-        """12-08 Hatherine 那一批的形态：66 行里 20 行没了，以前熔断、先写「刷新失败」。"""
+        """12-08 HATHERINE 那一批的形态：66 行里 20 行没了，以前熔断、先写「刷新失败」。"""
         report = self.run_batch(dead=4, alive=6)
         f = self.settings.fields
         self.assertFalse(report.breaker_tripped)

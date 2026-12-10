@@ -63,10 +63,10 @@ class TestEntries(unittest.TestCase):
         self.assertEqual(days, sorted(days, reverse=True))
 
     def test_code_matches_the_ops_sheet(self):
-        """「757西屋第1期gt33 260804」：素人编号 + 品牌 + 空格 + YYMMDD。"""
-        p = project([row("r1", 1, persona="757", publish=bj(8, 4, 23, 30))], label="西屋第1期gt33")
+        """「757XIWU第1期型号A 260804」：素人编号 + 品牌 + 空格 + YYMMDD。"""
+        p = project([row("r1", 1, persona="757", publish=bj(8, 4, 23, 30))], label="XIWU第1期型号A")
         entry = people.collect(overview(p), Settings()).entries[0]
-        self.assertEqual(entry.code, "757西屋第1期gt33 260804")
+        self.assertEqual(entry.code, "757XIWU第1期型号A 260804")
         self.assertEqual(people.slash(entry.day), "2026/08/04")
 
     def test_day_is_the_beijing_date(self):

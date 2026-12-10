@@ -112,30 +112,30 @@ class TestClassify(unittest.TestCase):
 
 class TestReport(unittest.TestCase):
     def test_sections_and_cutoff(self):
-        old = gone_history.classify("岸深", "rec1", STATUS_GONE, 4, LAST_MS,
+        old = gone_history.classify("ANSHEN", "rec1", STATUS_GONE, 4, LAST_MS,
                                     "（错误码 empty_shell）", "xhs", 72)   # 估计 11-29
-        new = gone_history.classify("岸深", "rec2", STATUS_GONE, 2, LAST_MS,
+        new = gone_history.classify("ANSHEN", "rec2", STATUS_GONE, 2, LAST_MS,
                                     "（错误码 empty_shell）", "xhs", 72)   # 12-08
-        pending = gone_history.classify("Hatherine", "rec3", STATUS_SUSPECT, 1, LAST_MS,
+        pending = gone_history.classify("HATHERINE", "rec3", STATUS_SUSPECT, 1, LAST_MS,
                                         "（错误码 empty_shell）", "xhs", 72)
         text = gone_history.report([old, new, pending])
-        self.assertIn("11-29  共   1 行：岸深 1", text)
-        self.assertIn("12-08  共   1 行：岸深 1", text)
+        self.assertIn("11-29  共   1 行：ANSHEN 1", text)
+        self.assertIn("12-08  共   1 行：ANSHEN 1", text)
         self.assertIn("xhs     empty_shell                 2 行", text)
-        self.assertIn("12-08 疑似受限：Hatherine 1", text)
+        self.assertIn("12-08 疑似受限：HATHERINE 1", text)
         detail = text.split("四、", 1)[1]
         self.assertIn("rec1", detail)
         self.assertNotIn("rec2", detail)
 
     def test_an_ambiguous_row_counts_for_the_earlier_cutoff(self):
         later = _ms(LAST + timedelta(hours=72))       # 12-11 10:00，可能 12-08 就判了
-        f = gone_history.classify("Hatherine", "rec9", STATUS_GONE, 2, later,
+        f = gone_history.classify("HATHERINE", "rec9", STATUS_GONE, 2, later,
                                   "（错误码 empty_shell）", "xhs", 72)
         text = gone_history.report([f], cutoff="12-10")
-        self.assertIn("12-11  共   1 行：Hatherine 1", text)
+        self.assertIn("12-11  共   1 行：HATHERINE 1", text)
         self.assertIn("其中 1 行可能早一档判的", text)
         detail = text.split("四、", 1)[1]
-        self.assertIn("估计 12-08 10:00～12-11 10:00  Hatherine  rec9", detail)
+        self.assertIn("估计 12-08 10:00～12-11 10:00  HATHERINE  rec9", detail)
 
     def test_empty(self):
         text = gone_history.report([])
@@ -178,15 +178,15 @@ class TestMainReadsOnly(unittest.TestCase):
         ])
         with mock.patch.object(cli, "load_env_or_exit"), \
                 mock.patch.object(cli, "build_settings", return_value=Settings()), \
-                mock.patch.object(cli, "_tables", return_value=[("岸深", table)]), \
+                mock.patch.object(cli, "_tables", return_value=[("ANSHEN", table)]), \
                 mock.patch.object(cli, "settings_for_table", side_effect=lambda s, t: s), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(gone_history.main([]), 0)
         text = out.getvalue()
         self.assertEqual(len(table.searched), 1)
-        self.assertIn("读完 岸深：3 行，其中失效 / 嫌疑 2 行", text)
-        self.assertIn("11-29  共   1 行：岸深 1", text)
-        self.assertIn("12-08 疑似受限：岸深 1", text)
+        self.assertIn("读完 ANSHEN：3 行，其中失效 / 嫌疑 2 行", text)
+        self.assertIn("11-29  共   1 行：ANSHEN 1", text)
+        self.assertIn("12-08 疑似受限：ANSHEN 1", text)
 
 
 if __name__ == "__main__":
