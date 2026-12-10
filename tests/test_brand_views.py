@@ -477,6 +477,14 @@ class TestFeishuViewRequests(unittest.TestCase):
             self.run_with(cap, lambda t: t.hide_fields_in_view("vewB", ["fldNew"]))
         self.assertIn("没藏上", ctx.exception.msg)
 
+    def test_read_back_that_dropped_an_already_hidden_column_raises(self):
+        """新列藏上了，但原来藏着的那一列被放出来了（接口整体覆盖时会这样）：也要报。"""
+        cap = Captured(self.view(["fldOld"]), ok({"view": {}}), self.view(["fldNew"]))
+        with self.assertRaises(feishu.FeishuError) as ctx:
+            self.run_with(cap, lambda t: t.hide_fields_in_view("vewB", ["fldNew"]))
+        self.assertIn("没藏上", ctx.exception.msg)
+        self.assertEqual(cap.calls[1]["body"]["property"]["hidden_fields"], ["fldOld", "fldNew"])
+
     def test_read_back_with_a_lost_filter_raises(self):
         cap = Captured(self.view([], self.FILTER), ok({"view": {}}), self.view(["fldNew"], None))
         with self.assertRaises(feishu.FeishuError) as ctx:

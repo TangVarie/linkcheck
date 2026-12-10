@@ -176,12 +176,14 @@ class FakeTable:
 
     shows_as：写完之后读回来的结果类型（5 = 日期，None = 接口不报，2 = 数字）。
     format_sent：set_formula / create_formula_field 的返回值（飞书收没收格式）。
+    hide_fail：给了就让 hide_fields_in_view 抛它（对外视图没藏成）。
     """
 
     def __init__(self, meta, records=(), table_id="tblA", fail=None,
-                 shows_as=5, format_sent=True, views=()):
+                 shows_as=5, format_sent=True, views=(), hide_fail=None):
         self.meta = meta
         self.views = list(views)
+        self.hide_fail = hide_fail
         self.hidden = []
         self.records = list(records)
         self.table_id = table_id
@@ -208,6 +210,8 @@ class FakeTable:
         return list(self.views)
 
     def hide_fields_in_view(self, view_id, field_ids):
+        if self.hide_fail:
+            raise self.hide_fail
         self.hidden.append((view_id, list(field_ids)))
         return list(field_ids)
 
@@ -752,6 +756,18 @@ class TestUpdaterRun(unittest.TestCase):
         self.assertEqual(missing.hidden, [("vewBrand", ["fldNext"])])
         self.assertEqual(old.hidden, [], "只换公式、没建列的表不碰视图")
         self.assertIn("对外视图「帖子清单」里藏好了新列", text)
+
+    def test_a_brand_view_that_was_not_hidden_fails_the_run(self):
+        """列建好了、对外视图没藏成：⚠ 那行之外，合计里也要说，退出码 1（不能当跑成了）。"""
+        missing = FakeTable(without_column(meta_with()), table_id="tblMissing", views=[
+            {"view_id": "vewBrand", "view_name": "帖子清单", "view_type": "grid"}],
+            hide_fail=feishu.FeishuError(-1, "写完再读，这个视图还有 1 列没藏上"))
+        code, text = self.run_it([("缺", missing)], apply=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(missing.created, [(NEXT_CHECK_COLUMN, self.wanted, feishu.DATE_RESULT)],
+                         "列照样建了")
+        self.assertIn("⚠ 对外视图「帖子清单」里新列没藏成", text)
+        self.assertIn("建了 1 张，对外视图没藏好新列 1 张", text)
 
     def test_the_older_column_name_is_updated_in_place_not_duplicated(self):
         """「下次巡查时间」那张表：换它的公式，不在表尾再建一列「下次检查时间」。"""
