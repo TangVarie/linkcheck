@@ -151,6 +151,9 @@ class Outcome:
     # 跟写的列 → 它跟着的那一列。写回时被跟的列被挡下（表里没有 / 类型写不进），
     # 跟着它的列也不写：「评论数观测时间」不能给一个没写进去的评论数盖上新时间。
     follows: dict[str, str] = field(default_factory=dict)
+    # 这一轮记了第 1 次「疑似受限」（或维持疑似受限）：2026-12-10 起巡查状态保持「正常」、
+    # 标签落到「流量状态=疑似受限」，熔断与复查判断认它（不再只看 status == STATUS_SUSPECT）。
+    suspect: bool = False
 
 
 @dataclass
@@ -1248,7 +1251,7 @@ def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings)
     if fetched is None or not getattr(fetched, "shared", False):
         return False
     snap = fetched.snapshot
-    if snap is None or snap.platform != "xhs" or not row.verdict_unresolved:
+    if snap is None or snap.platform != "xhs" or not row.has_unresolved_verdict(settings):
         return False
     if not hidden_check_needed(row, settings):
         return False
@@ -1260,33 +1263,42 @@ def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings)
 NOTE_UNREACHABLE = "note_unreachable"
 
 
-def _prior_strikes(row: Row) -> int:
+def _is_suspect(row: Row, settings: Optional[Settings] = None) -> bool:
+    """这一行现在是不是「疑似受限」：流量状态挂着疑似受限标签（现行），
+    或巡查状态还是旧版的「疑似受限」（过渡兼容）。"""
+    return row.is_suspect_row(settings)
+
+
+def _prior_strikes(row: Row, settings: Optional[Settings] = None) -> int:
     """这一行之前记过几次「取不到 / 查不到」。已经是「疑似受限」的至少算 1 次：已归档的行
     自动复查没查成时计数清零（只为停掉自动复查），那一次嫌疑仍然在。"""
     prior = row.consecutive_failures or 0
-    if row.refresh_status == STATUS_SUSPECT:
+    if _is_suspect(row, settings):
         prior = max(prior, 1)
     return prior
 
 
 def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.Snapshot,
-                         settings: Settings) -> tuple[str, int]:
+                         settings: Settings, *,
+                         suspect_option_ready: bool = True) -> tuple[str, int]:
     """评论页是真的、小红书 detail 却查不到这篇笔记（snapshot.unreachable）时的巡查结论。
 
-    2026-12-09 运营定，走两击定罪，和评论接口取不到时一个规矩：
-    * 第 1 次：巡查状态「疑似受限」，流量状态不加失效标签；1 小时后复查（rows.Row.is_due）；
-    * 连续第 2 次：巡查状态「已失效」，流量状态打失效标签（Tags.link_dead，「待确认」）。
+    走两击定罪，和评论接口取不到时一个规矩（2026-12-10 运营定：第 1 次写进流量状态）：
+    * 第 1 次：巡查状态保持「正常」，流量状态打「疑似受限」（Tags.suspect）；1 小时后复查；
+      （表里还没建「疑似受限」选项时暂退回巡查状态写「疑似受限」，免得失去持久记号）；
+    * 连续第 2 次：巡查状态「已失效」，流量状态打失效标签（Tags.link_dead，「待确认」），
+      同时自动摘掉「疑似受限」——不管一次两次，运营都能在「流量状态」同一列里筛出来。
     两次都**不打「风控中」**：风控中留给人工判的内容风控，运营要分得出那是人打的还是
     帖子没了。detail 自己分不清删了还是藏了（仅作者可见、平台限流），所以要人点开确认。
 
-    评论页这一轮是真的拿到了：评论数、热度档位、蓝词、负面照常按它写，只是巡查状态
-    和诊断换成这件事。这句话放在诊断最前面——它比「发布多少小时评论数多少」要紧。
+    评论页这一轮是真的拿到了：评论数、热度档位、蓝词、负面照常按它写，只是诊断第一句
+    换成这件事——它比「发布多少小时评论数多少」要紧。
     返回 (巡查状态, 写回的连续失败次数)。
 
     已经是「疑似受限」的行至少按记过 1 次算：已归档的行自动复查没查成时计数清零（只为
     停掉自动复查），那一次嫌疑仍然在，运营手动排队再查到一次就该定罪。
     """
-    strikes = _prior_strikes(row) + 1
+    strikes = _prior_strikes(row, settings) + 1
     hold = settings.safety.breaker_recheck_hours
     hold_text = f"{hold:g} 小时"
     if strikes >= settings.safety.strikes_before_gone:
@@ -1298,10 +1310,15 @@ def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.S
             f"⚠ {snapshot.unreachable}（连续第 {strikes} 次）→ {STATUS_GONE}{tail}，"
             "请点开确认是删了还是被藏了"))
         return STATUS_GONE, strikes
+    suspect = settings.tags.suspect
+    if suspect:
+        verdict.tags.add(suspect)
+    tag_note = (f"流量状态打「{suspect}」" if (suspect and suspect_option_ready)
+                else STATUS_SUSPECT)
     verdict.notes.insert(0, (
-        f"⚠ {snapshot.unreachable} → {STATUS_SUSPECT}（第 {strikes} 次，{hold_text}后复查，"
+        f"⚠ {snapshot.unreachable} → {tag_note}（第 {strikes} 次，{hold_text}后复查，"
         f"连续 {settings.safety.strikes_before_gone} 次查不到判{STATUS_GONE}）"))
-    return STATUS_SUSPECT, strikes
+    return (STATUS_OK if suspect_option_ready else STATUS_SUSPECT), strikes
 
 
 CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
@@ -1964,7 +1981,7 @@ def refresh(
                 # 行上（或同篇另一行上）挂着还没推翻的「查不到」结论：评论页正常也补查 detail。
                 # 「有数没条」补查关着时不补，照旧凭评论页（两个开关都关着就是没有这套检查）。
                 recheck_visibility = (platform == "xhs" and hidden_check_needed(row, settings)
-                                      and (row.verdict_unresolved or key in unresolved_keys))
+                                      and (row.has_unresolved_verdict(settings) or key in unresolved_keys))
                 fetched = _fetch_one(
                     row, keys, settings, now=now, deadline=deadline, timeout=timeout,
                     disabled=disabled, tally=tally, lock=lock, resolver=resolver,
@@ -2081,9 +2098,18 @@ def refresh(
             return remember(finish(row, verdict, None, status=STATUS_SKIPPED,
                                    credits=credits, cost_yuan=cost_yuan, touch_tags=False))
 
+        # 表里「流量状态」已经建了「疑似受限」选项（或测试未传 known_options）时，
+        # 第 1 次查不到把「疑似受限」落到流量状态、巡查状态保持「正常」；选项还没建的老表
+        # 暂退回巡查状态写「疑似受限」，防止归档行计数清零或复查没查成时丢掉持久嫌疑记号。
+        suspect_option_ready = (
+            bool(settings.tags.suspect)
+            and (known_options is None or settings.tags.suspect in known_options)
+        )
+        suspect_status = STATUS_OK if suspect_option_ready else STATUS_SUSPECT
+
         # —— 取不到内容：两击定罪 ——
         if snapshot is None and error is not None and error.kind is protocol.Failure.GONE:
-            strikes = _prior_strikes(row) + 1
+            strikes = _prior_strikes(row, settings) + 1
             # 上游给出权威结论时（错误码 1008「内容已删除」，规范明写「不要重试」）
             # 不必等第二次——它已经确定了，再等一轮只是让运营晚一天看到。
             if error.definitive or strikes >= settings.safety.strikes_before_gone:
@@ -2093,9 +2119,12 @@ def refresh(
                                  credits=credits, cost_yuan=cost_yuan)
                 outcome.fields[f.alive_confirmed] = False
             else:
-                verdict = analyze.suspect_verdict(settings, strikes, error.operator_text())
-                outcome = finish(row, verdict, None, status=STATUS_SUSPECT,
-                                 credits=credits, cost_yuan=cost_yuan, touch_tags=False)
+                verdict = analyze.suspect_verdict(settings, strikes, error.operator_text(),
+                                                  current_tags=row.current_tags)
+                outcome = finish(row, verdict, None, status=suspect_status,
+                                 credits=credits, cost_yuan=cost_yuan,
+                                 comments_read=False)
+                outcome.suspect = True
             outcome.fields[f.consecutive_failures] = strikes
             # 记下失败签名：小样本熔断靠「是不是全都栽在同一个码上」识别上游漂移。
             outcome.failure_code = f"{error.code}"
@@ -2106,20 +2135,28 @@ def refresh(
         if snapshot is None:
             reason = error.operator_text() if error else "没有拿到任何数据"
             checked_at = stamp()
-            # 疑似受限的行这一轮没取到：网络失败对「还在不在」没有证据力，不拿「刷新失败」
-            # 盖掉那一次嫌疑（已归档的行计数清零后，巡查状态就是它仅剩的记号）。
-            keep_suspect = row.refresh_status == STATUS_SUSPECT
+            # 疑似受限的行这一轮没取到：网络失败对「还在不在」没有证据力，不动流量状态
+            # （「疑似受限」标签原样留在流量状态里）。旧版行（疑似受限只在巡查状态、流量状态还没
+            # 打上）保住巡查状态=疑似受限，免得已归档计数清零后丢掉仅剩的记号；新版行流量状态
+            # 里已经有「疑似受限」，巡查状态写回刷新失败如实反映本轮没取到。
+            has_suspect_tag = settings.tags.has_suspect(row.current_tags)
+            was_suspect = (has_suspect_tag
+                           or row.refresh_status == STATUS_SUSPECT
+                           or (row.refresh_status == STATUS_OK
+                               and bool(row.consecutive_failures)))
+            keep_legacy_status = row.refresh_status == STATUS_SUSPECT and not has_suspect_tag
             # 已归档的疑似受限行：1 小时后的复查只给一次（同上面详情没查成的那条）。
             # 这一轮没取到也推进「最近检查时间」，计数不清零的话 24 小时窗口跟着往后挪，
             # 老帖每小时花一次钱停不下来；计数清零，疑似受限留在表上等人看。
-            stop_archived = (keep_suspect and bool(row.consecutive_failures)
+            stop_archived = (was_suspect and bool(row.consecutive_failures)
                              and row.refresh_interval_hours(settings, now) is None)
-            status = STATUS_SUSPECT if keep_suspect else STATUS_FAILED
+            status = STATUS_SUSPECT if keep_legacy_status else STATUS_FAILED
+            suspect_label = settings.tags.suspect or STATUS_SUSPECT
             if stop_archived:
-                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变；"
+                notes = [f"⚠ 这一轮没取到（{reason}），{suspect_label}不变；"
                          "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"]
-            elif keep_suspect:
-                notes = [f"⚠ 这一轮没取到（{reason}），{STATUS_SUSPECT}不变，下一轮再查"]
+            elif was_suspect:
+                notes = [f"⚠ 这一轮没取到（{reason}），{suspect_label}不变，下一轮再查"]
             else:
                 notes = [reason]
             outcome = Outcome(
@@ -2132,7 +2169,7 @@ def refresh(
                 cost_yuan,
                 checked_at=checked_at,
             )
-            if keep_suspect:
+            if was_suspect:
                 outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
             if stop_archived:
                 outcome.fields[f.consecutive_failures] = 0
@@ -2182,12 +2219,16 @@ def refresh(
 
         if snapshot.unreachable:
             # 评论页是真的、detail 却查不到这篇：两击定罪，不打风控中（见 _unreachable_outcome）。
-            status, strikes = _unreachable_outcome(row, verdict, snapshot, settings)
+            status, strikes = _unreachable_outcome(
+                row, verdict, snapshot, settings,
+                suspect_option_ready=suspect_option_ready)
             outcome = finish(row, verdict, snapshot, status=status,
                              credits=credits, cost_yuan=cost_yuan, comments_read=True)
             outcome.fields[f.consecutive_failures] = strikes
             if status == STATUS_GONE:
                 outcome.fields[f.alive_confirmed] = False
+            else:
+                outcome.suspect = True
             outcome.failure_code = NOTE_UNREACHABLE
             return remember(outcome)
 
@@ -2201,10 +2242,12 @@ def refresh(
             and (settings.tags.has_dead(row.current_tags)
                  or (strikes or 0) >= settings.safety.strikes_before_gone))
         # 疑似受限不看计数：已归档的行停止自动复查时计数清零，运营再手动排队刷新、
-        # detail 又没查成，也不能就此放回正常。
-        held_strike = row.refresh_status == STATUS_SUSPECT or (
-            row.refresh_status == STATUS_FAILED and (strikes or 0) >= 1)
+        # detail 又没查成，也不能就此放回正常（标签留在流量状态里）。
+        was_suspect = _is_suspect(row, settings)
+        held_strike = was_suspect or (
+            row.refresh_status in (STATUS_OK, STATUS_FAILED) and (strikes or 0) >= 1)
         if snapshot.visibility_inconclusive and (held_gone or held_strike):
+            suspect_label = settings.tags.suspect or STATUS_SUSPECT
             if held_gone:
                 # 失效标签也留着：不加回去的话 tags.merge 会把它当机器结论撤掉。
                 dead = settings.tags.link_dead
@@ -2214,33 +2257,40 @@ def refresh(
                     f"⚠ 这篇已判{STATUS_GONE}（连续 {strikes or 0} 次查不到），"
                     "这一轮详情接口没查成，结论不变，下一轮再查"))
                 status = STATUS_GONE
-            elif not strikes:
-                # 已归档、自动复查已经停了（计数清零）的疑似受限，运营手动排队刷新又没查成。
-                verdict.notes.insert(0, (
-                    f"⚠ 之前查不到这篇（{STATUS_SUSPECT}），这一轮详情接口还是没查成，"
-                    "结论先不变；请点开确认，或过一会儿再勾「排队刷新」"))
-                status = STATUS_SUSPECT
-            elif row.refresh_interval_hours(settings, now) is None:
-                # 已归档：1 小时后的复查只给一次（rows.Row.ARCHIVED_SUSPECT_WINDOW_HOURS）。
-                # 每次没查成都推进「最近检查时间」，窗口跟着往后挪，老帖会每小时花一次钱
-                # 停不下来。计数清零就不再自动复查；疑似受限留在表上（今日待办）等人看。
-                verdict.notes.insert(0, (
-                    f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成；"
-                    "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"))
-                strikes = 0
-                status = STATUS_SUSPECT
             else:
-                hold = settings.safety.breaker_recheck_hours
-                if row.refresh_status == STATUS_SUSPECT:
-                    note = (f"⚠ 上一轮查不到这篇（{STATUS_SUSPECT}），这一轮详情接口没查成，"
-                            f"{hold:g} 小时后再查")
+                # 疑似受限标签也留着（巡查状态保持正常，选项未建时退回巡查状态=疑似受限）：
+                # 不加回去的话 tags.merge 会撤掉它。
+                if settings.tags.suspect:
+                    verdict.tags.add(settings.tags.suspect)
+                if not strikes:
+                    # 已归档、自动复查已经停了（计数清零）的疑似受限，运营手动排队刷新又没查成。
+                    verdict.notes.insert(0, (
+                        f"⚠ 之前查不到这篇（{suspect_label}），这一轮详情接口还是没查成，"
+                        "结论先不变；请点开确认，或过一会儿再勾「排队刷新」"))
+                elif row.refresh_interval_hours(settings, now) is None:
+                    # 已归档：1 小时后的复查只给一次（rows.Row.ARCHIVED_SUSPECT_WINDOW_HOURS）。
+                    # 每次没查成都推进「最近检查时间」，窗口跟着往后挪，老帖会每小时花一次钱
+                    # 停不下来。计数清零就不再自动复查；疑似受限留在表上（今日待办）等人看。
+                    verdict.notes.insert(0, (
+                        f"⚠ 上一轮查不到这篇（{suspect_label}），这一轮详情接口没查成；"
+                        "帖子已归档，不再自动复查，请点开确认，或勾「排队刷新」再查一次"))
+                    strikes = 0
                 else:
-                    note = (f"⚠ 之前查不到过这篇（连续 {strikes} 次），这一轮详情接口没查成"
-                            f" → {STATUS_SUSPECT}，{hold:g} 小时后再查")
-                verdict.notes.insert(0, note)
-                status = STATUS_SUSPECT
+                    hold = settings.safety.breaker_recheck_hours
+                    if was_suspect:
+                        note = (f"⚠ 上一轮查不到这篇（{suspect_label}），这一轮详情接口没查成，"
+                                f"{hold:g} 小时后再查")
+                    else:
+                        tag_note = (f"流量状态打「{suspect_label}」" if suspect_option_ready
+                                    else STATUS_SUSPECT)
+                        note = (f"⚠ 之前查不到过这篇（连续 {strikes} 次），这一轮详情接口没查成"
+                                f" → {tag_note}，{hold:g} 小时后再查")
+                    verdict.notes.insert(0, note)
+                status = suspect_status
             outcome = finish(row, verdict, snapshot, status=status,
                              credits=credits, cost_yuan=cost_yuan, comments_read=True)
+            if not held_gone:
+                outcome.suspect = True
             if strikes is not None:
                 outcome.fields[f.consecutive_failures] = strikes
             outcome.failure_code = NOTE_UNREACHABLE   # 熔断不拦、不算嫌疑：这一轮没有新的死讯
@@ -2306,7 +2356,7 @@ def refresh(
         if not planned:
             continue
         claimed = share_key(planned)
-        if row.verdict_unresolved:
+        if row.has_unresolved_verdict(settings):
             unresolved_keys.add(claimed)
         if not row.ride_along and share.claim(claimed):
             owners[id(row)] = claimed
@@ -2454,7 +2504,7 @@ def _is_second_look(outcome: Outcome, settings: Settings) -> bool:
     权威死讯（1008、抖音 filter_list）第一次看到时计数也只是 1，
     同样会被熔断拦一次——熔断存在的理由之一就是「权威信号本身漂移了」。
     """
-    if outcome.status not in (STATUS_GONE, STATUS_SUSPECT):
+    if outcome.status not in (STATUS_GONE, STATUS_SUSPECT) and not outcome.suspect:
         return False
     strikes = outcome.fields.get(settings.fields.consecutive_failures) or 0
     return strikes >= settings.safety.strikes_before_gone
@@ -2481,7 +2531,7 @@ def _breaker_exempt(outcome: Outcome) -> bool:
         # 评论页是真的、detail 说没有这篇（_unreachable_outcome）：同样是两个接口各回了一个
         # 正常形态的答案。它本来就走两击定罪，熔断再拦一次只会把第一次的「疑似受限」
         # 改写成「刷新失败：疑似上游故障」——运营成批勾老帖复查时，一批里藏起来的多是常事。
-        return outcome.status in (STATUS_GONE, STATUS_SUSPECT)
+        return outcome.status in (STATUS_GONE, STATUS_SUSPECT) or outcome.suspect
     return outcome.status == STATUS_GONE and outcome.failure_code == providers.SHELL_NO_NOTE
 
 
@@ -2508,7 +2558,8 @@ def _apply_circuit_breaker(report: RunReport, settings: Settings) -> None:
     total = len(attempted)
     confirmed = [o for o in attempted if _breaker_exempt(o)]
     suspects = [o for o in attempted
-                if o.status in (STATUS_GONE, STATUS_SUSPECT) and not _breaker_exempt(o)]
+                if (o.status in (STATUS_GONE, STATUS_SUSPECT) or o.suspect)
+                and not _breaker_exempt(o)]
     gone = len(suspects)
     soft_codes: dict[str, int] = {}
     for outcome in suspects:
@@ -2616,8 +2667,9 @@ def _void_gone_writes(report: RunReport, settings: Settings, gone: int, total: i
         if outcome.blue_word_plan is not None:
             # 本轮流量状态被熔断作废，不按作废的档位写蓝词复扫/提醒账；下一正常轮会重扫。
             outcome.blue_word_plan = None
-        if outcome.status in (STATUS_GONE, STATUS_SUSPECT):
+        if outcome.status in (STATUS_GONE, STATUS_SUSPECT) or outcome.suspect:
             outcome.status = STATUS_FAILED
+            outcome.suspect = False
             # 「已确认存活=取消」作废：上游故障轮不能把一批活帖的勾全摘掉。
             outcome.fields.pop(f.alive_confirmed, None)
             # 排队勾保留：运营的请求还没得到答案，等待期过后自动再看一次。

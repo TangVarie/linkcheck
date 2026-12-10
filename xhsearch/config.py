@@ -202,14 +202,19 @@ class Tags:
     「待处理 / 正在处理 / 已处理」撞名）；旧名「链接失效」进 retired_dead，
     下一次写这一行时换成新名，统计里新旧两个名字都算失效（dead_tags）。
 
+    第一次查不到 / 疑似受限（两击定罪的第 1 击，2026-12-10 运营定）也打在
+    「流量状态」里（`suspect = "疑似受限"`），「巡查状态」保持「正常」，方便运营在
+    同一列里把第 1 击和第 2 击一起筛出来。同样可撤回（不在 sticky 里）：第 2 次仍
+    查不到时换成「待确认」，链接又打得开时机器自己摘掉。
+
     **机器只加不减（2026-09-15，owner 拍板）**：风控中 / 疑似限流 一旦在行上，
     机器永远不摘——运营人工判定的风控（比如搜索里搜不到这种机器看不出来的），
     不能被下一轮的「无水花」覆盖掉。摘标签是人的事。
     唯一的例外（2026-10-26 运营定）：机器自己因为评论数腰斩打的「疑似限流」，
     评论数回到限流前的水平之后机器自己摘（见 analyze.decide 和「限流前评论数」）。
-    可撤回的只剩热度档位（含退役的旧档位名）：「观察中」升成「无水花」、
-    「爆贴」升成「大爆」时低档让位，那是同一把尺子上的刻度往上走，不是撤回
-    一个结论。见 sticky() / retractable()。
+    可撤回的只剩热度档位（含退役的旧档位名）和机器判的失效/疑似标签：「观察中」升成
+    「无水花」、「爆贴」升成「大爆」时低档让位，帖子恢复可见时摘掉「疑似受限」「待确认」。
+    见 sticky() / retractable()。
     """
 
     observing: str = "观察中"
@@ -219,6 +224,7 @@ class Tags:
     super_hot: str = "大爆"
     risk: str = "风控中"
     throttled: str = "疑似限流"
+    suspect: str = "疑似受限"
     link_dead: str = "待确认"
 
     # 已退役的机器标签：不再产出，但仍算机器管辖——留在 namespace 里，
@@ -244,9 +250,10 @@ class Tags:
     def namespace(self) -> list[str]:
         """机器管辖的全部标签（含退役标签）——机器**会写**的范围。
 
-        可撤回的只是其中的热度档位（见 retractable / sticky）。
+        可撤回的是热度档位、疑似受限、失效标签及退役旧名（见 retractable / sticky）。
         """
         return [*self.heat_tiers(), self.risk, self.throttled,
+                *([self.suspect] if self.suspect else []),
                 *([self.link_dead] if self.link_dead else []), *self.retired,
                 *(t for t in self.retired_dead if t != self.link_dead)]
 
@@ -266,13 +273,17 @@ class Tags:
         dead = self.dead_tags()
         return any(t in dead for t in (labels or []))
 
+    def has_suspect(self, labels) -> bool:
+        """这一行的流量状态里有没有「疑似受限」标签（两击定罪的第 1 击）。"""
+        return bool(self.suspect) and self.suspect in (labels or [])
+
     def dead_group(self) -> tuple[str, ...]:
         """传给 tags.merge 的互斥组：「待确认」写不进去（选项没建）时留住行上的旧名字。"""
         return tuple(self.dead_tags())
 
     def retractable(self) -> list[str]:
-        """机器可以摘掉的标签：热度档位（升档时低档让位）和退役的旧名字
-        （比如改名 / 关掉「观察中」之后残留的旧值、早期的「已失效」）。"""
+        """机器可以摘掉的标签：热度档位（升档时低档让位）、疑似受限 / 失效标签（恢复可见
+        或升档时摘掉）和退役的旧名字（比如改名 / 关掉「观察中」之后残留的旧值）。"""
         return [t for t in self.namespace() if t not in self.sticky()]
 
     def sticky(self) -> list[str]:
@@ -286,6 +297,7 @@ class Tags:
     def machine_written(self) -> list[str]:
         """机器仍会写的标签。doctor 只要求表里建这些选项，退役的不用建。"""
         return [*self.heat_tiers(), self.risk, self.throttled,
+                *([self.suspect] if self.suspect else []),
                 *([self.link_dead] if self.link_dead else [])]
 
     def rank(self, tag: str) -> int:

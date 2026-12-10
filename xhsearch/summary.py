@@ -759,6 +759,19 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
     refresh_status = feishu.read_text(cells.get(f.refresh_status))
+    observed_ms = feishu.read_timestamp_ms(cells.get(f.count_observed_at))
+    # 2026-12-10 起第 1 次查不到也写 巡查状态=正常 + 流量状态=疑似受限：评论页真读到的轮次
+    # （detail 不可见）会同步推进 评论数观测时间 == 最近检查时间，算本轮扫到；评论页本身取失败
+    # （非权威 GONE）不会推进 评论数观测时间，不能算本轮成功巡查，免得旧负面快照误算进本期。
+    is_suspect = (settings.tags.has_suspect(row.current_tags)
+                  or refresh_status == runner.STATUS_SUSPECT
+                  or (refresh_status == runner.STATUS_OK
+                      and (row.consecutive_failures or 0) >= 1))
+    comments_observed = (
+        observed_ms is not None
+        and row.last_updated_ms is not None
+        and observed_ms == row.last_updated_ms
+    )
     id_ms = row.id_publish_ms(now)
     published = row.publish_time_ms if row.publish_time_ms is not None else id_ms
     return ReportRow(
@@ -772,7 +785,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         kept=row.keep_watching,
         interval_hours=row.refresh_interval_hours(settings, now),
         record_id=row.record_id, post_key=_post_key(row), last_checked_ms=row.last_updated_ms,
-        successfully_checked=refresh_status == runner.STATUS_OK,
+        successfully_checked=(refresh_status == runner.STATUS_OK
+                              and (not is_suspect or comments_observed)),
         negative_found=negative, negative_digest_count=count,
         negative_count_lower_bound=lower, reasons=list(reasons), adhoc=adhoc,
         post_alias=_post_alias(row), past_line=past_line,
@@ -781,7 +795,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                            in negative_digest_comments(digest, settings)],
         tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status,
         previous_count=feishu.read_int(cells.get(f.previous_comment_count)),
-        observed_ms=feishu.read_timestamp_ms(cells.get(f.count_observed_at)),
+        observed_ms=observed_ms,
         surge_ms=row.surge_time_ms, comment_status=row.comment_status.strip(),
         negative_status=feishu.read_text(cells.get(f.negative_status)).strip(),
         writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),
@@ -986,16 +1000,20 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
         reasons.append(settings.tags.risk)
     if settings.tags.throttled and settings.tags.throttled in tags:
         reasons.append(settings.tags.throttled)
-    # 「链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」：帖子没被确认活过来——
+    is_suspect = (settings.tags.has_suspect(tags)
+                  or refresh_status == runner.STATUS_SUSPECT)
+    # 「待确认/链接失效」标签还在、这一轮却是「刷新失败」或「疑似受限」：帖子没被确认活过来——
     # 只有一次成功取数机器才摘这个标签。原因里留着
     # 「已失效」，和标签说的一致；不留的话，点过「正在处理」「已处理」（含转交执行）的
     # 记录会被当成问题消掉了划掉，日报多记一次自动收起。
-    if (refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
+    if ((refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT) or is_suspect)
             and settings.tags.has_dead(tags)):
         reasons.append(runner.STATUS_GONE)
     if refresh_status in (runner.STATUS_GONE, runner.STATUS_FAILED,
                           runner.STATUS_SUSPECT):
         reasons.append(refresh_status)
+    if is_suspect:
+        reasons.append(settings.tags.suspect or runner.STATUS_SUSPECT)
     if negative_status == settings.negative_status.found:
         reasons.append(settings.negative_status.found)
     if row.pin_status == settings.pin_status.pinned_lost:
@@ -1445,10 +1463,12 @@ def report_flags(project: ProjectSnapshot, settings: Settings) -> dict:
     pin_blank = (sum(r.platform == "xhs" and not r.pin_status and not (r.past_line and not r.kept)
                      and (tests["hot"](r) or tests["super_hot"](r)) for r in watched)
                  if no_pin else None)
+    suspect_known = project.report_tags_available if tags.suspect else statuses
     return {"counts": {key: None if v is None else len(v) for key, v in ids.items()},
             "ids": ids, "dead_by_status": dead_by_status, "pin_blank": pin_blank,
-            "suspect": (sum(r.refresh_status == runner.STATUS_SUSPECT for r in watched)
-                        if statuses else None)}
+            "suspect": (sum(tags.has_suspect(r.tags) or r.refresh_status == runner.STATUS_SUSPECT
+                            for r in watched)
+                        if suspect_known else None)}
 
 
 def snapshot_report(overview: Overview, resolved: dict, settings: Settings,

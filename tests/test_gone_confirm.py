@@ -71,7 +71,9 @@ class TestFirstSighting(ConfirmTest):
         report = self.run_shell(tikhub_hidden_detail)
         outcome = report.outcomes[0]
         reason = outcome.fields[self.settings.fields.failure_reason]
-        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        self.assertIn(self.settings.tags.suspect, outcome.fields[self.settings.fields.traffic_status])
         self.assertIn("「笔记不可见」占位", reason)
         self.assertIn("第 1 次", reason)
         self.assertIn("错误码 empty_shell", reason)
@@ -80,7 +82,9 @@ class TestFirstSighting(ConfirmTest):
         report = self.run_shell(lambda: tikhub_err(429, "请求过于频繁"))
         outcome = report.outcomes[0]
         reason = outcome.fields[self.settings.fields.failure_reason]
-        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        self.assertIn(self.settings.tags.suspect, outcome.fields[self.settings.fields.traffic_status])
         self.assertIn("当场用详情接口确认没成（rate_limit/", reason)
         self.assertEqual(outcome.failure_code, "empty_shell")
 
@@ -124,7 +128,10 @@ class TestOnlyWhenItChangesTheVerdict(ConfirmTest):
             on_post=lambda i: sdx_err(200, 1003, "未找到对应内容"),
             keys={"socialdatax": "s-key"})
         self.assertEqual(len(self.post_calls), 1)
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
+        outcome = report.outcomes[0]
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        self.assertIn(self.settings.tags.suspect, outcome.fields[self.settings.fields.traffic_status])
 
 
 class TestBreaker(ConfirmTest):

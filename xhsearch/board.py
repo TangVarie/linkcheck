@@ -16,7 +16,7 @@
 * **时间范围按发布时间。** 表里「发布时间」填了用表里的，空着用链接 ID 里的时刻（`ReportRow.publish_ms`，
   和策略面板一个口径）。日期按北京时间，含头含尾；「最近 N 天」含今天（和数据大库一个算法）。
   限了时间、又算不出发布时间的帖子不算进来，页面上单说一句几篇。选「不限」= 全算。
-* **失效类** = 巡查状态是「已失效」「疑似受限」「刷新失败」，或流量状态挂着失效标签「待确认」（2026-12-09 前叫「链接失效」，两个名字都算已失效）。
+* **失效类** = 巡查状态是「已失效」「刷新失败」（含旧版「疑似受限」），或流量状态挂着「疑似受限」/ 失效标签「待确认」（2026-12-09 前叫「链接失效」，两个名字都算已失效）。
   一篇只算一次（三样都沾的也是一篇），细分按 已失效 > 疑似受限 > 刷新失败 取第一个；带「风控中」的
   不算进失效类（算在风控中那一行里），页面上单说一句几篇。
 * **风控中 / 爆贴 / 大爆** = 流量状态里有这个**精确的选项名**（`settings.tags`，和日报、策略面板一样；
@@ -322,7 +322,8 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
         hot = bool(tags.hot) and tags.hot in seen_tags and not super_hot
         dead = next((kind for kind in DEAD_KINDS
                      if kind in statuses
-                     or (kind == rows_mod.STATUS_GONE and tags.has_dead(seen_tags))), "")
+                     or (kind == rows_mod.STATUS_GONE and tags.has_dead(seen_tags))
+                     or (kind == rows_mod.STATUS_SUSPECT and tags.has_suspect(seen_tags))), "")
         publish_from = rep if rep.publish_ms is not None else next(
             (r for r in chosen if r.publish_ms is not None), rep)
         counts = [r.comment_count for r in chosen if r.comment_count is not None]
@@ -432,7 +433,9 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
             known = not project.error and (
                 cat == CAT_ALL
                 or (cat in TAG_CATS and tags_known)
-                or (cat not in (CAT_ALL, *TAG_CATS) and status_known))
+                or (cat == CAT_SUSPECT
+                    and (tags_known if settings.tags.suspect else status_known))
+                or (cat not in (CAT_ALL, CAT_SUSPECT, *TAG_CATS) and status_known))
             col.cells[cat] = _cell(posts, cat, known)
         shown.append(col)
     names = {p.table_id for p in overview.projects}

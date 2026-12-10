@@ -1546,13 +1546,20 @@ def gone_verdict(settings: Settings, reason: str = "",
     return verdict
 
 
-def suspect_verdict(settings: Settings, strikes: int, reason: str = "") -> Verdict:
-    """第一次取不到时的结论：只记，不定罪。
+def suspect_verdict(settings: Settings, strikes: int, reason: str = "",
+                    current_tags: Optional[list[str]] = None) -> Verdict:
+    """第一次取不到时的结论：流量状态打「疑似受限」、巡查状态保持「正常」，不定罪。
 
-    刻意**不打任何标签**——一次网络抖动或上游抽风就把好帖子标成风控，
-    运营会全线停投，而这种信任一旦丢了补不回来。
+    2026-12-10 运营定：第 1 次查不到写到「流量状态=疑似受限」而不是「巡查状态=疑似受限」，
+    让第 1 次（疑似受限）和第 2 次（待确认）都能在同一列里筛出来。保留已有热度档位，
+    不碰人工/sticky 标签；下一轮确认恢复时机器自己摘掉「疑似受限」。
     """
     verdict = Verdict()
+    if settings.tags.suspect:
+        verdict.tags.add(settings.tags.suspect)
+    best = held_tier(current_tags, settings)
+    if best:
+        verdict.tags.add(best)
     verdict.notes.append(
         (reason or "本轮未取到内容") + f"（第 {strikes} 次，达到 2 次才判定失效，稍后自动复检）"
     )
