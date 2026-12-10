@@ -9,7 +9,7 @@
 * 「自己查（数据大库）」：项目条上每个项目一行四个链接（本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 ·
   本期掉了的），「本期」= 流量看板存着的这张表的执行期，没设的按最近 30 天并小字说一句；执行期还没读到也说；
 * 链接点过去，数据大库读回来的条件就是那几样，没有看不懂的；
-* 放在「这一期做出来没有」后面、默认展开；只是普通链接：不多读飞书、不多按钮表单。
+* 放在「这一期做出来没有」后面（PR-5a 起在搜索可见下面、项目条上面）、默认展开；只是普通链接：不多读飞书、不多按钮表单。
 """
 
 import json
@@ -218,10 +218,12 @@ class TestSelfSection(unittest.TestCase):
     def test_place_and_no_fold(self):
         html = page(build(demo()), period_html="<h2 id=s-period>这一期做出来没有</h2>",
                     search_daily_html="<h2 id=s-search>搜索可见</h2>", periods={})
-        order = ["<h2 id=s-new>", "<h2 id=s-period>", "<h2 id=s-self>", "<h2 id=s-search>", "id=s-hand"]
+        # PR-5a 起搜索可见跟在块④后面，「自己查」在它下面、项目条上面。
+        order = ["<h2 id=s-new>", "<h2 id=s-period>", "<h2 id=s-search>", "<h2 id=s-self>", "<h2 id=s-proj>",
+                 "id=s-hand"]
         at = [html.index(x) for x in order]
         self.assertEqual(at, sorted(at))
-        block = html[html.index("<h2 id=s-self>"):html.index("<h2 id=s-search>")]
+        block = html[html.index("<h2 id=s-self>"):html.index("<h2 id=s-proj>")]
         self.assertNotIn("<details", block)
         self.assertNotIn("<form", block)
         self.assertNotIn("<button", block)

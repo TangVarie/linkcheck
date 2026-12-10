@@ -4,9 +4,9 @@
 北京时间 12-08 14:00（tests/test_strategy.py 的 NOW，路由里用 FrozenDatetime），不用真时钟。
 
 钉的几件事：
-* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）→
-  最后一行「明细：近 72 小时的新帖 ↓」跳到清单②（#s-new）；
-* 放在所有块的最前面：项目条、清单②、块②（s-period）之前；`rising_html` 空着时整页和以前一字不差；
+* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）；
+  明细（清单②，#s-new）是紧跟在这一块下面的折叠（PR-5a），这一块里不再放跳过去的链接；
+* 放在所有块的最前面：清单②那个折叠、块②（s-period）之前；`rising_html` 空着时整页和以前一字不差；
 * 表里来的字（项目名、方向、素人编号）一律转义；链接只放行 http(s)；没有按钮、表单、脚本；
 * 出错只这一块说一句类名；路由上算出错时整页照出、日志只记类名；
 * 块④的结果只算一次，块①、块④两处都用它；/api/strategy 多一个 rising。
@@ -32,7 +32,6 @@ from tests.test_strategy import F, NOW, FrozenDatetime, SpyTable, build, ms, rec
 from tests.test_strategy_directions import DIRECTION, TOPIC_A, TOPIC_B
 
 HEAD = "<h2 id=s-rising>近 3 天有没有冒头的帖？ <span class=n>随面板刷新</span></h2>"
-DETAIL = "<p class=foot-note>明细：<a href='#s-new'>近 72 小时的新帖 ↓</a></p>"
 
 
 def e(text: str) -> str:
@@ -58,17 +57,17 @@ class TestBlock(unittest.TestCase):
         project = golden()
         html = rv.section(result_of(project))
         self.assertTrue(html.startswith(HEAD + "<p class=sub>在冒头 = "), html[:200])
-        self.assertTrue(html.endswith(DETAIL), html[-200:])
+        self.assertTrue(html.endswith("</div></div></div>"), html[-200:])
         marks = [HEAD, "<div class=pc><p class=pc-h><b>DEMO_phase2</b></p>",
                  "<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
                  "这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。<span class=muted>（1 篇新帖还没有评论数）</span></p>",
                  f"<p class=pc-do>{e(rising.SUGGESTION)}</p>",
                  "<div class=pc-cards><div class=pc-card><p class=pc-ct>在冒头的帖（近 3 天 3 篇新帖里 1 篇）</p>",
                  "<p class=pc-ct>这个方向第二期</p>",
-                 "<p class=pc-ct>快到线的帖（近 3 天 3 篇新帖里 1 篇，离爆贴线不到 20 条）</p>", DETAIL]
+                 "<p class=pc-ct>快到线的帖（近 3 天 3 篇新帖里 1 篇，离爆贴线不到 20 条）</p>"]
         at = [html.index(mark) for mark in marks]
         self.assertEqual(at, sorted(at))
-        self.assertEqual(html.count("<a href='#s-new'>"), 1, "明细链接一块一个，不是一个项目一个")
+        self.assertNotIn("#s-new", html, "明细是紧跟在下面的那个折叠（PR-5a），这一块不再放跳过去的链接")
 
     def test_a_rising_line_with_both_links(self):
         project = golden()
@@ -120,7 +119,6 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(strategy, "NEW_POST_HOURS", 48):
             html = rv.section(result_of(rt.one(rt.surging())))
             self.assertTrue(html.startswith("<h2 id=s-rising>近 2 天有没有冒头的帖？ "), html[:80])
-            self.assertIn("<a href='#s-new'>近 48 小时的新帖 ↓</a>", html)
             self.assertIn("近 2 天 1 篇在冒头", html)
             self.assertIn("近 2 天有没有冒头的帖？", rv.failed("KeyError"))
 
@@ -131,12 +129,12 @@ class TestLinksAndEscaping(unittest.TestCase):
                      rt.surging(comments=60, record_url="", post_url=" javascript:alert(2)"),
                      rt.surging(comments=50, record_url="data:text/html,x", post_url="//example.invalid/x"))
         html = rv.section(result_of(bad))
-        self.assertEqual(hrefs(html), ["#s-new"])
+        self.assertEqual(hrefs(html), [])
         for text in ("javascript", "ftp:", "data:text", "表里这一行", "打开"):
             self.assertNotIn(text, html)
         good = rv.section(result_of(rt.one(rt.surging(record_url="HTTPS://example.invalid/r?a=1&b=2",
                                                       post_url="http://example.invalid/p"))))
-        self.assertEqual(hrefs(good), ["HTTPS://example.invalid/r?a=1&b=2", "http://example.invalid/p", "#s-new"])
+        self.assertEqual(hrefs(good), ["HTTPS://example.invalid/r?a=1&b=2", "http://example.invalid/p"])
         self.assertIn("a=1&amp;b=2", good)
 
     def test_everything_from_the_table_is_escaped(self):
@@ -182,7 +180,7 @@ class TestBoostCard(unittest.TestCase):
         bad = rt.one(rt.surging(record_url="", post_url=""),
                      the_line=rt.line(boosts=rt.LOG, table_url="javascript:alert(1)?table=tblP2"))
         html = rv.section(result_of(bad))
-        self.assertEqual(hrefs(html), ["#s-new"])
+        self.assertEqual(hrefs(html), [])
         self.assertNotIn("javascript", html)
 
     def test_platform_and_result_from_the_table_are_escaped(self):
@@ -251,12 +249,12 @@ class TestOnThePage(unittest.TestCase):
         html = page(self.board, period_html="<h2 id=s-period>这一期做出来没有</h2>",
                     direction_html="<h2 id=s-direction>各方向这一期怎么样？</h2>", periods={},
                     rising_html=rv.section(result_of(golden())))
-        at = [html.index(mark) for mark in ("<header class=ph>", "<h2 id=s-rising>", "<h2 id=s-proj>",
-                                            "<h2 id=s-new>", "<h2 id=s-period>", "<h2 id=s-direction>",
-                                            "<h2 id=s-self>")]
+        # PR-5a：清单②收进紧跟块①的折叠，项目条挪到「自己查」下面。
+        at = [html.index(mark) for mark in ("<header class=ph>", "<h2 id=s-rising>", "<h2 id=s-new>",
+                                            "<h2 id=s-period>", "<h2 id=s-direction>", "<h2 id=s-self>",
+                                            "<h2 id=s-proj>")]
         self.assertEqual(at, sorted(at))
-        self.assertIn("<a href='#s-new'>近 72 小时的新帖 ↓</a>", html)
-        self.assertEqual(html.count("<h2 id=s-new>"), 1, "跳过去的地方在")
+        self.assertEqual(html.count("<h2 id=s-new>"), 1, "页头链接跳过去的地方在")
 
     def test_after_the_stale_banner_and_the_read_error(self):
         board_ = build(snap([rec("a", xhs(1), days=1, checked_hours=200)], label="DEMO", table_id="tblDEMO"))
@@ -321,7 +319,7 @@ class TestRoute(unittest.TestCase):
 
     def block(self, html):
         start = html.index("<h2 id=s-rising>")
-        return html[start:html.index("<h2 id=s-proj>", start)]
+        return html[start:html.index("<details class='fold strat-detail'>", start)]
 
     def test_the_block_on_the_page(self):
         before = list(self.table.method_calls)

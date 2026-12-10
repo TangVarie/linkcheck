@@ -575,7 +575,7 @@ xhsearch/
                  （重新部署不丢、跨容器只放行一个），面板那一栏的按钮
   search_daily.py  搜索可见日检：sweep 收尾每天一次（负责人设了每月上限才开），
                  自己的账本和租约（借 trial.py 的），结果只给策略面板看
-  search_daily_view.py  策略面板最下面「搜索可见（每天一次）」那一块的 HTML（只看）
+  search_daily_view.py  策略面板「搜索可见（每天一次）」那一块的 HTML（只看）
 cli.py           命令行入口
 tools/
   estimate_cost.py     按配置算月度成本（两家分开报）

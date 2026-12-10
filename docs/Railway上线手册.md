@@ -483,7 +483,7 @@ python3 cli.py doctor
 > 步骤见 [`搜索可见试跑.md`](搜索可见试跑.md)。
 >
 > 每天的「搜索可见日检」（§5.4 最后）**不在面板上跑**：花钱的是 cron 那个服务的 `sweep` 收尾，面板只读
-> 它写好的结果、显示在策略面板最下面，没有按钮。面板服务也要看得到 `SEARCH_VISIBILITY_MONTHLY_CAP_YUAN`
+> 它写好的结果、显示在策略面板「搜索可见（每天一次）」那一块，没有按钮。面板服务也要看得到 `SEARCH_VISIBILITY_MONTHLY_CAP_YUAN`
 > （只用来说开没开）。
 
 ### 5.7 要花多少钱

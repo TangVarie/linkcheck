@@ -1,9 +1,10 @@
 """策略面板块①「近 3 天有没有冒头的帖？」的 HTML（2026-12 策略面板改版第 2 步 2c；数见 rising.py）。
 
 照 directions_view 的分法：单独一个模块，`panel` 算好、这里拼好，`panel_view.strategy_page` 只多一个参数
-（`rising_html`）、一处拼接——放在所有块的最前面：页头下面（该查没查的浅红块、读飞书失败那句之后）、项目条和
-清单②（`s-new`）前面，当然也在块②（`s-period`）前面。一个项目一小段（`.pc`，和块②、块④同一套类，不加新样式）：
-项目名 → 一句（判不全的灰字接在后面）→ 建议 → 卡片；整块最后一行「明细：近 72 小时的新帖 ↓」跳到清单②。
+（`rising_html`）、一处拼接——放在所有块的最前面：页头下面（该查没查的浅红块、读飞书失败那句之后），当然也在块②
+（`s-period`）前面。一个项目一小段（`.pc`，和块②、块④同一套类，不加新样式）：项目名 → 一句（判不全的灰字接在后面）
+→ 建议 → 卡片。明细（清单②，`s-new`）是紧跟在这一块下面的一个折叠（PR-5a，`strategy_page` 拼的），这里不再放
+「明细：近 72 小时的新帖 ↓」那一行链接（2c 时清单②还在下面好几块之后，才要它）。
 句子、卡片上的字全是 rising 拼好的纯文本，这里只排版、转义（项目名、方向、素人编号都是表里来的，一律过
 `panel_view._e`）。卡片上「表里这一行」「打开」两个链接只放行 http(s)（和清单②同一个判法）。
 
@@ -21,8 +22,6 @@ from .panel_view import _e, _post_cell, _record_link, _safe_href
 FAILED = "这一块这次没算出来（{name}）"
 SUB = ("在冒头 = 机器在这一篇上记了起量时间；快到线 = 还没爆、离这张表的爆贴线不到 {line} 条。"
        "判法和页首那一句、清单②「为什么在这」同一个；投不投由策略定。")
-DETAIL = "明细："
-DETAIL_LINK = "近 {hours} 小时的新帖 ↓"
 RECORD = "表里这一行"
 
 
@@ -89,6 +88,4 @@ def _section(result: Optional["rising.Result"]) -> str:
         return ""
     parts = [head(), f"<p class=sub>{_e(SUB.format(line=strategy.NEAR_LINE))}</p>"]
     parts += [_project(project, result.now_ms) for project in result.projects]
-    link = _e(DETAIL_LINK.format(hours=strategy.NEW_POST_HOURS))
-    parts.append(f"<p class=foot-note>{DETAIL}<a href='#s-new'>{link}</a></p>")
     return "".join(parts)
