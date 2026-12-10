@@ -810,9 +810,9 @@ class Bitable:
                 return items
             page_token = data.get("page_token") or ""
             if not page_token or page_token in seen_tokens:
-                # 重复 token = 上游分页状态异常。返回 None（读不到）而不是
-                # 死循环：调用方会把「元数据读不到」当成拒跑的理由。
-                return items if not page_token else None
+                # 缺 token 或重复 token = 上游分页状态异常（拿不全所有列）。返回 None
+                # （读不到）而不是返回半截列表或死循环：调用方会把「元数据读不到」当成拒跑 / 没查成。
+                return None
             seen_tokens.add(page_token)
         return None
 

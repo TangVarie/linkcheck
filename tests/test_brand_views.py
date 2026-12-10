@@ -588,6 +588,16 @@ class TestFeishuViewRequests(unittest.TestCase):
         self.assertEqual(state["hidden"], ["fldOld", "fldA", "fldB"])
         self.assertEqual(results, {"a": ["fldA"], "b": ["fldB"]})
 
+    def test_incomplete_fields_pagination_fails_exposure_audit(self):
+        cap = Captured(
+            ok({"items": [BRAND], "has_more": False}),
+            ok({"items": [{"field_id": "fldLink", "field_name": F.link, "type": 15}],
+                "has_more": True, "page_token": ""}),
+        )
+        with self.assertRaises(feishu.FeishuError):
+            self.run_with(cap, lambda t: brand_views.exposed_columns(
+                t, brand_views.allowed_columns(Settings())))
+
 
 if __name__ == "__main__":
     unittest.main()
