@@ -1279,11 +1279,13 @@ def _prior_strikes(row: Row, settings: Optional[Settings] = None) -> int:
 
 
 def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.Snapshot,
-                         settings: Settings) -> tuple[str, int]:
+                         settings: Settings, *,
+                         suspect_option_ready: bool = True) -> tuple[str, int]:
     """评论页是真的、小红书 detail 却查不到这篇笔记（snapshot.unreachable）时的巡查结论。
 
     走两击定罪，和评论接口取不到时一个规矩（2026-12-10 运营定：第 1 次写进流量状态）：
     * 第 1 次：巡查状态保持「正常」，流量状态打「疑似受限」（Tags.suspect）；1 小时后复查；
+      （表里还没建「疑似受限」选项时暂退回巡查状态写「疑似受限」，免得失去持久记号）；
     * 连续第 2 次：巡查状态「已失效」，流量状态打失效标签（Tags.link_dead，「待确认」），
       同时自动摘掉「疑似受限」——不管一次两次，运营都能在「流量状态」同一列里筛出来。
     两次都**不打「风控中」**：风控中留给人工判的内容风控，运营要分得出那是人打的还是
@@ -1311,11 +1313,12 @@ def _unreachable_outcome(row: Row, verdict: analyze.Verdict, snapshot: analyze.S
     suspect = settings.tags.suspect
     if suspect:
         verdict.tags.add(suspect)
-    tag_note = f"流量状态打「{suspect}」" if suspect else STATUS_SUSPECT
+    tag_note = (f"流量状态打「{suspect}」" if (suspect and suspect_option_ready)
+                else STATUS_SUSPECT)
     verdict.notes.insert(0, (
         f"⚠ {snapshot.unreachable} → {tag_note}（第 {strikes} 次，{hold_text}后复查，"
         f"连续 {settings.safety.strikes_before_gone} 次查不到判{STATUS_GONE}）"))
-    return STATUS_OK, strikes
+    return (STATUS_OK if suspect_option_ready else STATUS_SUSPECT), strikes
 
 
 CONFIRMED_GONE = "评论接口返回了空壳，详情接口也查不到这篇笔记：笔记已不存在或对外不可见"
@@ -2095,6 +2098,15 @@ def refresh(
             return remember(finish(row, verdict, None, status=STATUS_SKIPPED,
                                    credits=credits, cost_yuan=cost_yuan, touch_tags=False))
 
+        # 表里「流量状态」已经建了「疑似受限」选项（或测试未传 known_options）时，
+        # 第 1 次查不到把「疑似受限」落到流量状态、巡查状态保持「正常」；选项还没建的老表
+        # 暂退回巡查状态写「疑似受限」，防止归档行计数清零或复查没查成时丢掉持久嫌疑记号。
+        suspect_option_ready = (
+            bool(settings.tags.suspect)
+            and (known_options is None or settings.tags.suspect in known_options)
+        )
+        suspect_status = STATUS_OK if suspect_option_ready else STATUS_SUSPECT
+
         # —— 取不到内容：两击定罪 ——
         if snapshot is None and error is not None and error.kind is protocol.Failure.GONE:
             strikes = _prior_strikes(row, settings) + 1
@@ -2109,7 +2121,7 @@ def refresh(
             else:
                 verdict = analyze.suspect_verdict(settings, strikes, error.operator_text(),
                                                   current_tags=row.current_tags)
-                outcome = finish(row, verdict, None, status=STATUS_OK,
+                outcome = finish(row, verdict, None, status=suspect_status,
                                  credits=credits, cost_yuan=cost_yuan,
                                  comments_read=False)
                 outcome.suspect = True
@@ -2207,7 +2219,9 @@ def refresh(
 
         if snapshot.unreachable:
             # 评论页是真的、detail 却查不到这篇：两击定罪，不打风控中（见 _unreachable_outcome）。
-            status, strikes = _unreachable_outcome(row, verdict, snapshot, settings)
+            status, strikes = _unreachable_outcome(
+                row, verdict, snapshot, settings,
+                suspect_option_ready=suspect_option_ready)
             outcome = finish(row, verdict, snapshot, status=status,
                              credits=credits, cost_yuan=cost_yuan, comments_read=True)
             outcome.fields[f.consecutive_failures] = strikes
@@ -2244,7 +2258,8 @@ def refresh(
                     "这一轮详情接口没查成，结论不变，下一轮再查"))
                 status = STATUS_GONE
             else:
-                # 疑似受限标签也留着（巡查状态保持正常）：不加回去的话 tags.merge 会撤掉它。
+                # 疑似受限标签也留着（巡查状态保持正常，选项未建时退回巡查状态=疑似受限）：
+                # 不加回去的话 tags.merge 会撤掉它。
                 if settings.tags.suspect:
                     verdict.tags.add(settings.tags.suspect)
                 if not strikes:
@@ -2266,10 +2281,12 @@ def refresh(
                         note = (f"⚠ 上一轮查不到这篇（{suspect_label}），这一轮详情接口没查成，"
                                 f"{hold:g} 小时后再查")
                     else:
+                        tag_note = (f"流量状态打「{suspect_label}」" if suspect_option_ready
+                                    else STATUS_SUSPECT)
                         note = (f"⚠ 之前查不到过这篇（连续 {strikes} 次），这一轮详情接口没查成"
-                                f" → 流量状态打「{suspect_label}」，{hold:g} 小时后再查")
+                                f" → {tag_note}，{hold:g} 小时后再查")
                     verdict.notes.insert(0, note)
-                status = STATUS_OK
+                status = suspect_status
             outcome = finish(row, verdict, snapshot, status=status,
                              credits=credits, cost_yuan=cost_yuan, comments_read=True)
             if not held_gone:

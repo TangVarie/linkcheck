@@ -759,6 +759,19 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
     refresh_status = feishu.read_text(cells.get(f.refresh_status))
+    observed_ms = feishu.read_timestamp_ms(cells.get(f.count_observed_at))
+    # 2026-12-10 起第 1 次查不到也写 巡查状态=正常 + 流量状态=疑似受限：评论页真读到的轮次
+    # （detail 不可见）会同步推进 评论数观测时间 == 最近检查时间，算本轮扫到；评论页本身取失败
+    # （非权威 GONE）不会推进 评论数观测时间，不能算本轮成功巡查，免得旧负面快照误算进本期。
+    is_suspect = (settings.tags.has_suspect(row.current_tags)
+                  or refresh_status == runner.STATUS_SUSPECT
+                  or (refresh_status == runner.STATUS_OK
+                      and (row.consecutive_failures or 0) >= 1))
+    comments_observed = (
+        observed_ms is not None
+        and row.last_updated_ms is not None
+        and observed_ms == row.last_updated_ms
+    )
     id_ms = row.id_publish_ms(now)
     published = row.publish_time_ms if row.publish_time_ms is not None else id_ms
     return ReportRow(
@@ -772,7 +785,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         kept=row.keep_watching,
         interval_hours=row.refresh_interval_hours(settings, now),
         record_id=row.record_id, post_key=_post_key(row), last_checked_ms=row.last_updated_ms,
-        successfully_checked=refresh_status == runner.STATUS_OK,
+        successfully_checked=(refresh_status == runner.STATUS_OK
+                              and (not is_suspect or comments_observed)),
         negative_found=negative, negative_digest_count=count,
         negative_count_lower_bound=lower, reasons=list(reasons), adhoc=adhoc,
         post_alias=_post_alias(row), past_line=past_line,
@@ -781,7 +795,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                            in negative_digest_comments(digest, settings)],
         tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status,
         previous_count=feishu.read_int(cells.get(f.previous_comment_count)),
-        observed_ms=feishu.read_timestamp_ms(cells.get(f.count_observed_at)),
+        observed_ms=observed_ms,
         surge_ms=row.surge_time_ms, comment_status=row.comment_status.strip(),
         negative_status=feishu.read_text(cells.get(f.negative_status)).strip(),
         writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),

@@ -774,6 +774,70 @@ class TestSuspectInTrafficStatus(unittest.TestCase):
         self.assertIsNotNone(finding)
         self.assertEqual(finding.kind, "疑似受限")
 
+    def test_missing_suspect_option_preserves_legacy_status_on_archived_inconclusive(self):
+        """Codex P2 回归：老表「流量状态」还没建「疑似受限」选项时，已归档的旧版疑似受限行
+        复查没查成、计数清零，巡查状态必须保持「疑似受限」，不能同时丢掉标签和巡查状态。"""
+        from xhsearch import summary
+        settings = Settings()
+        settings.visibility_check = True
+        settings.detail_within_days = 0
+        row = legacy_suspect(xhs_row(age_days=37))
+        calls = []
+
+        def fake_get(url, headers=None, params=None, timeout=None):
+            calls.append(url)
+            if "get_note_comments" in url:
+                return tikhub_no_comments_yet()
+            return tikhub_err(400, "请求失败，请重试")
+
+        old_options = ["观察中", "无水花", "评估中", "爆贴", "大爆", "风控中", "疑似限流", "待确认"]
+        with mock.patch.object(runner.transport, "get", side_effect=fake_get):
+            report = runner.refresh([row], TIKHUB_ONLY, settings, now=NOW,
+                                    known_options=old_options)
+        [outcome] = report.outcomes
+        f = settings.fields
+        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.refresh_status], runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        # 落表后的行依然是未决嫌疑，且照常进待办
+        written = replace(row, refresh_status=outcome.status, consecutive_failures=0,
+                          current_tags=outcome.fields.get(f.traffic_status, row.current_tags))
+        self.assertTrue(written.has_unresolved_verdict(settings))
+        self.assertIn("疑似受限", summary._todo_reasons(
+            written, settings, refresh_status=written.refresh_status,
+            negative_status="", stale=False))
+
+    def test_report_row_successfully_checked_excludes_failed_first_strike_fetch(self):
+        """Codex P2 回归：第 1 次取数失败（巡查状态=正常 + 流量状态=疑似受限，但评论数观测时间
+        没跟最近检查时间一起推进）不算 successfully_checked；评论页读到了、只是 detail 查不到的
+        （评论数观测时间 == 最近检查时间）和普通正常行照常算 successfully_checked。"""
+        from xhsearch import summary
+        settings = Settings()
+        f = settings.fields
+        t_old, t_now = 1796000000000, 1796100000000
+        # 1) 评论页没取到（非权威 GONE 第 1 击）：评论数观测时间停在旧时刻 → False
+        failed_row = replace(suspect(xhs_row(age_days=10)), last_updated_ms=t_now)
+        rr_failed = summary._report_row(
+            failed_row, {f.refresh_status: runner.STATUS_OK, f.count_observed_at: t_old},
+            settings, reasons=["疑似受限"], now=NOW)
+        self.assertFalse(rr_failed.successfully_checked)
+        # 1b) 没建评论数观测时间列时，第 1 击也保守不算 successfully_checked
+        rr_no_obs = summary._report_row(
+            failed_row, {f.refresh_status: runner.STATUS_OK},
+            settings, reasons=["疑似受限"], now=NOW)
+        self.assertFalse(rr_no_obs.successfully_checked)
+        # 2) 评论页读到了、detail 查不到：评论数观测时间 == 最近检查时间 → True
+        rr_read = summary._report_row(
+            failed_row, {f.refresh_status: runner.STATUS_OK, f.count_observed_at: t_now},
+            settings, reasons=["疑似受限"], now=NOW)
+        self.assertTrue(rr_read.successfully_checked)
+        # 3) 普通正常行（即使老表没建评论数观测时间列）→ True
+        ok_row = replace(xhs_row(age_days=10), refresh_status=runner.STATUS_OK,
+                         consecutive_failures=0, last_updated_ms=t_now)
+        rr_ok = summary._report_row(
+            ok_row, {f.refresh_status: runner.STATUS_OK}, settings, reasons=[], now=NOW)
+        self.assertTrue(rr_ok.successfully_checked)
+
 
 class TestPlanAndMoney(unittest.TestCase):
     def setUp(self):
