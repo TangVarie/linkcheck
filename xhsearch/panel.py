@@ -59,6 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
 from . import board as board_mod
+from . import brand_views
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -1088,6 +1089,12 @@ class Projects:
             log=self.log)
         if result.created or result.placement:
             result.order_notes = notes + list(order.notes)
+        if isinstance(result.created, list) and result.created:
+            # 品牌对外视图：新列飞书默认是显示着的，马上藏起来（见 brand_views）。
+            # 从不抛；藏不成的进「没成的」，列照样算建好了。
+            done, problems = brand_views.hide_new_columns(table, result.created, log=self.log)
+            result.brand_hidden = done
+            result.failures.extend(problems)
         return result
 
     def _settings_for_table(self, table_id: str) -> Settings:
@@ -2744,6 +2751,9 @@ class _Deps:
     standby: Optional[Standby] = None
     # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
     keeping: Optional[Keeping] = None
+    # 品牌对外视图每天查一遍的结果（见 brand_views.Watch），只并进监控面板的卡片。
+    # None = 没接登记表 / 只测渲染的用例。
+    brand_views: Optional["brand_views.Watch"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -3403,6 +3413,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             resolved = resolutions.snapshot() if resolutions is not None else {}
             overview = summary.for_display(overview, resolved,
                                            self.deps.settings or Settings())
+            # 对外视图露了名单以外的列：并进卡片的体检。**只在这里并**——日报正文、
+            # 策略面板、看板走 _cached_view()，看不到这几行（交付材料 22 §七：只在内部报）。
+            if self.deps.brand_views is not None:
+                overview = self.deps.brand_views.annotate(overview)
         return overview, error, fetched_at
 
     def _page(self) -> str:
@@ -4273,6 +4287,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  standby: Optional[Standby] = None,
                  keeping: Optional[Keeping] = None,
                  search_daily: Optional["search_daily_mod.Feed"] = None,
+                 brand_views: Optional["brand_views.Watch"] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -4281,7 +4296,8 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping,
-        search_daily=search_daily, render_login=render_login or panel_view.login_page,
+        search_daily=search_daily, brand_views=brand_views,
+        render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
     return PanelServer((host, config.port), deps)
@@ -4352,13 +4368,17 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     # 策略面板的「搜索可见（每天一次）」：只读 cron 写好的那一格，面板这边从不发搜索请求。
     search_daily = (search_daily_mod.Feed(projects._store, feishu_base=config.feishu_base)
                     if projects.enabled else None)
+    # 品牌对外视图每天看一眼（只读视图，不花钱；结果只进监控面板的卡片）。
+    watch = (brand_views.Watch(projects.list, projects._bitable, resolved)
+             if projects.enabled else None)
     server = build_server(config, cache, logs=logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),
-                          keeping=keeping, search_daily=search_daily)
+                          keeping=keeping, search_daily=search_daily,
+                          brand_views=watch)
     cache.start()
     if search_daily is not None:
         search_daily.prime()
@@ -4374,6 +4394,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
         # 每期结算（北京时间 16:00）后记一笔各项目的数，给「比上一期」用。
         threading.Thread(target=closes.run, args=(cache,), name="panel-closes",
                          daemon=True).start()
+    if watch is not None:
+        threading.Thread(target=watch.run, name="panel-brand-views", daemon=True).start()
     print(f"面板已启动：0.0.0.0:{config.port}"
           f"（缓存 {config.cache_seconds:.0f} 秒刷一次，"
           + (f"{config.idle_minutes:g} 分钟没人看就停，有人来先取一趟新的，"
@@ -4395,6 +4417,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
           if projects.enabled else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("搜索可见日检：" + ("策略面板只读 cron 写的结果，这个进程不发搜索请求"
           if search_daily is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
+    print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
+          if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"
           if report_drafts is not None else "未配置 DEEPSEEK_API_KEY"), flush=True)
     try:

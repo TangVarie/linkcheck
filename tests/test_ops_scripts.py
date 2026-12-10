@@ -179,8 +179,10 @@ class FakeTable:
     """
 
     def __init__(self, meta, records=(), table_id="tblA", fail=None,
-                 shows_as=5, format_sent=True):
+                 shows_as=5, format_sent=True, views=()):
         self.meta = meta
+        self.views = list(views)
+        self.hidden = []
         self.records = list(records)
         self.table_id = table_id
         self.fail = fail
@@ -199,7 +201,15 @@ class FakeTable:
         info = (self.meta or {}).get(NEXT_CHECK_COLUMN)
         if info is None:
             return {}
-        return {NEXT_CHECK_COLUMN: {"property": {"formula_expression": info.get("formula")}}}
+        return {NEXT_CHECK_COLUMN: {"field_id": "fldNext",
+                                    "property": {"formula_expression": info.get("formula")}}}
+
+    def list_views(self):
+        return list(self.views)
+
+    def hide_fields_in_view(self, view_id, field_ids):
+        self.hidden.append((view_id, list(field_ids)))
+        return list(field_ids)
 
     def search(self, field_names, *, filter_spec=None, max_records=None):
         self.searched.append((list(field_names), filter_spec))
@@ -729,6 +739,19 @@ class TestUpdaterRun(unittest.TestCase):
         self.assertIn("✓ 按日期显示", text)
         self.assertIn("已在表尾建好", text)
         self.assertIn("这次换了 1 张，建了 1 张", text)
+
+    def test_a_created_column_is_hidden_in_brand_views_only(self):
+        """建出来的列马上在「帖子清单」开头的视图里藏起来；别的视图不碰（交付材料 22 §七）。"""
+        missing = FakeTable(without_column(meta_with()), table_id="tblMissing", views=[
+            {"view_id": "vewAll", "view_name": "全部", "view_type": "grid"},
+            {"view_id": "vewBrand", "view_name": "帖子清单", "view_type": "grid"}])
+        old = FakeTable(meta_with(), table_id="tblOld", views=[
+            {"view_id": "vewBrand2", "view_name": "帖子清单", "view_type": "grid"}])
+        code, text = self.run_it([("缺", missing), ("老", old)], apply=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(missing.hidden, [("vewBrand", ["fldNext"])])
+        self.assertEqual(old.hidden, [], "只换公式、没建列的表不碰视图")
+        self.assertIn("对外视图「帖子清单」里藏好了新列", text)
 
     def test_the_older_column_name_is_updated_in_place_not_duplicated(self):
         """「下次巡查时间」那张表：换它的公式，不在表尾再建一列「下次检查时间」。"""

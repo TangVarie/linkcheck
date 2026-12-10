@@ -810,9 +810,9 @@ class Bitable:
                 return items
             page_token = data.get("page_token") or ""
             if not page_token or page_token in seen_tokens:
-                # 重复 token = 上游分页状态异常。返回 None（读不到）而不是
-                # 死循环：调用方会把「元数据读不到」当成拒跑的理由。
-                return items if not page_token else None
+                # 缺 token 或重复 token = 上游分页状态异常（拿不全所有列）。返回 None
+                # （读不到）而不是返回半截列表或死循环：调用方会把「元数据读不到」当成拒跑 / 没查成。
+                return None
             seen_tokens.add(page_token)
         return None
 
@@ -1020,6 +1020,148 @@ class Bitable:
         )
         _check(resp)
 
+    # ---------- 视图：品牌对外视图的小保护用（见 brand_views.py）----------
+    #
+    # 只有两样：读视图（列表、某个视图藏了哪几列），和**往某个视图的「隐藏的列」
+    # 里加**。绝不从里面拿掉、绝不碰视图的别的设置。
+
+    # 视图「隐藏的列」接口的长度上限（飞书文档：hidden_fields 最多 300 个）。
+    VIEW_HIDDEN_MAX = 300
+    # 跨 Bitable 实例按 (app_token, table_id, view_id) 串行化视图读-改-写，
+    # 防止面板并发补列时两个线程读到同一份旧 property 互相覆盖 hidden_fields / filter_info。
+    _VIEW_LOCKS_GUARD = threading.Lock()
+    _VIEW_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+
+    @classmethod
+    def _view_lock(cls, app_token: str, table_id: str, view_id: str) -> threading.Lock:
+        key = (app_token, table_id, view_id)
+        with cls._VIEW_LOCKS_GUARD:
+            lock = cls._VIEW_LOCKS.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                cls._VIEW_LOCKS[key] = lock
+            return lock
+
+    def list_views(self) -> list[dict[str, str]]:
+        """这张表的全部视图：[{"view_id", "view_name", "view_type"}]，自动翻页。
+
+        读不到**抛 FeishuError**，不返回空列表：空列表的意思是「这张表没有对外视图」，
+        读失败当成没有，保护就悄悄停了。
+        """
+        page_token = ""
+        views: list[dict[str, str]] = []
+        seen_tokens: set[str] = set()
+        for _ in range(_page_limit(100)):
+            url = self._url("views?page_size=100")
+            if page_token:
+                url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
+            data = self._read(lambda: transport.request_with_retry(
+                "GET", url, self._headers(), "",
+                timeout=self.timeout,
+                should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
+            ))
+            for item in data.get("items") or []:
+                if isinstance(item, dict) and item.get("view_id"):
+                    views.append({"view_id": str(item["view_id"]),
+                                  "view_name": str(item.get("view_name") or ""),
+                                  "view_type": str(item.get("view_type") or "")})
+            if not data.get("has_more"):
+                return views
+            page_token = data.get("page_token") or ""
+            if not page_token or page_token in seen_tokens:
+                raise FeishuError(-1, "列视图时飞书的翻页状态不对（重复或缺 page_token），这次没读全")
+            seen_tokens.add(page_token)
+        raise FeishuError(-1, "列视图翻页次数超了上限，这次没读全")
+
+    def _view_property(self, view_id: str) -> dict[str, Any]:
+        """一个视图的 property（hidden_fields / filter_info / hierarchy_config），原样。"""
+        data = self._read(lambda: transport.request_with_retry(
+            "GET", self._url(f"views/{urllib.parse.quote(view_id, safe='')}"),
+            self._headers(), "",
+            timeout=self.timeout,
+            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
+        ))
+        prop = (data.get("view") or {}).get("property")
+        return dict(prop) if isinstance(prop, dict) else {}
+
+    def view_hidden_fields(self, view_id: str) -> list[str]:
+        """这个视图藏了哪几列：field_id 列表（飞书给 null = 一列没藏 = 空列表）。"""
+        hidden = self._view_property(view_id).get("hidden_fields") or []
+        return [str(x) for x in hidden if x]
+
+    def hide_fields_in_view(self, view_id: str, field_ids: Iterable[str]) -> list[str]:
+        """把这几列在这个视图里藏起来。返回**这次新藏上的** field_id（已经藏着的不算）。
+
+        `PATCH .../views/:view_id` 的 hidden_fields 是整份替换还是追加，飞书文档没写清
+        （待验证清单 P16），所以按最保守的读-改-写：
+
+            现在藏着的（原样） ∪ 这次要藏的
+
+        写之前硬断言新集合包含全部旧的；property 里别的设置（筛选、分组）原样带回去，
+        万一这个接口对 property 是整体覆盖，筛选也不会被冲掉。同一个视图跨实例串行更新，
+        且瞬时失败（网络/5xx/429 或写冲突业务码）重试前**重新读一次 property 再算并集**，
+        不重发过期的整份 property。写完**再读一遍核**：要藏的都藏上了、原来藏着的一个没少、
+        筛选和写之前一样。哪一条不对都抛——对外视图上品牌看得到，宁可报出来让人去飞书看一眼。
+        """
+        wanted = [str(i) for i in dict.fromkeys(field_ids) if i]
+        if not wanted:
+            return []
+        url = self._url(f"views/{urllib.parse.quote(view_id, safe='')}")
+        with self._view_lock(self.app_token, self.table_id, view_id):
+            for attempt in range(_READ_ATTEMPTS):
+                before = self._view_property(view_id)
+                old = [str(x) for x in (before.get("hidden_fields") or []) if x]
+                added = [i for i in wanted if i not in old]
+                if not added:
+                    return []
+                merged = old + added
+                lost = [i for i in old if i not in merged]
+                if lost:
+                    # 到不了这里——除非上面的合并逻辑被改坏。
+                    raise FeishuError(-1, f"拒绝执行：这次改动会让视图少藏 {len(lost)} 列")
+                if len(merged) > self.VIEW_HIDDEN_MAX:
+                    raise FeishuError(-1, f"这个视图要藏的列超过飞书上限 {self.VIEW_HIDDEN_MAX}，没动")
+                prop = {k: v for k, v in before.items() if v is not None and k != "hidden_fields"}
+                prop["hidden_fields"] = merged
+                body = json.dumps({"property": prop}, ensure_ascii=False)
+                # 单次发送（should_retry=False）：若遇网络/5xx/429 或瞬时业务码，由外层循环
+                # 退避并重新读最新 property 后再重算并集，绝不重发旧 body。
+                resp = transport.request_with_retry(
+                    "PATCH", url, self._headers(), body,
+                    timeout=self.timeout,
+                    should_retry=lambda _r: False,
+                )
+                transient_http = resp.status == 0 or resp.status >= 500 or resp.status == 429
+                if transient_http:
+                    if attempt < _READ_ATTEMPTS - 1:
+                        time.sleep(transport.backoff_delay(
+                            attempt, _READ_BASE_DELAY, resp.retry_after))
+                        continue
+                    _check(resp)
+                try:
+                    _check(resp)
+                except FeishuError as exc:
+                    if exc.code not in _TRANSIENT_READ_CODES:
+                        raise
+                    if attempt == _READ_ATTEMPTS - 1:
+                        raise FeishuError(
+                            exc.code,
+                            f"{exc.msg}（同一个视图更新隔几秒连试了 {_READ_ATTEMPTS} 次都是这个结果）",
+                            exc.hint) from exc
+                    time.sleep(transport.backoff_delay(
+                        attempt, _READ_BASE_DELAY, resp.retry_after))
+                    continue
+                after = self._view_property(view_id)
+                now_hidden = {str(x) for x in (after.get("hidden_fields") or []) if x}
+                missing = [i for i in merged if i not in now_hidden]
+                if missing:
+                    raise FeishuError(-1, f"写完再读，这个视图还有 {len(missing)} 列没藏上")
+                if _filter_shape(after.get("filter_info")) != _filter_shape(before.get("filter_info")):
+                    raise FeishuError(-1, "写完再读，这个视图的筛选条件和写之前不一样了——"
+                                          "去飞书看一眼它的筛选还在不在")
+                return added
+            raise AssertionError("unreachable")
+
     def set_formula(self, column: str, expression: str, *,
                     result_type: Optional[dict] = None) -> bool:
         """把一个**已有公式列**的公式换掉。只给 tools/update_next_check_formula.py 用。
@@ -1207,6 +1349,23 @@ class Bitable:
 # ——人员、附件、超链接、公式、创建时间、最后更新时间——说明那一列
 # 压根不是给机器写的，硬写必然失败。
 _WRITABLE_TYPES = frozenset({1, 2, 3, 4, 5, 7})
+
+
+def _filter_shape(filter_info: Any) -> Any:
+    """视图筛选条件的「意思」，用来比写前写后是不是同一个筛选。
+
+    只比 连接词 + 每条的（列、比较方式、值），不比 condition_id 这类飞书
+    自己分配的编号——重写一遍编号可能变，筛选的意思没变。没有筛选（null 或
+    空条件）都算 None。
+    """
+    if not isinstance(filter_info, dict):
+        return None
+    conditions = [c for c in (filter_info.get("conditions") or []) if isinstance(c, dict)]
+    if not conditions:
+        return None
+    return (str(filter_info.get("conjunction") or ""),
+            sorted(json.dumps([c.get("field_id"), c.get("operator"), c.get("value")],
+                              ensure_ascii=False, sort_keys=True) for c in conditions))
 
 
 def value_fits(field_type: Any, value: Any) -> bool:
