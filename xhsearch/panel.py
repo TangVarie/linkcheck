@@ -63,6 +63,7 @@ from . import boosts as boosts_mod
 from . import brand_views
 from . import directions, directions_view, manual_numbers, period_check, period_view
 from . import rising, rising_view
+from . import after_burst, after_burst_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -3587,6 +3588,19 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.log_message("「各方向这一期怎么样」算不出来：%s", name)
             return None, name
 
+    def _after_burst(self, board, overview, this_period, by_direction):
+        """块③「爆帖之后搜索动没动？」：(after_burst.Result 或 None, 出错时的类名)。搜索指数用块②已经算好的那一份
+        （this_period，None = 没接登记表或块②没算出来），爆帖、产品帖用块④那一份（by_direction，None = 块④没算出来），
+        投流记录、表里有哪些列用面板缓存（overview）；都是这一刻已经在内存里的，不另读飞书。出错只记类名。"""
+        if board is None:
+            return None, ""
+        try:
+            return after_burst.build(this_period, by_direction, overview, self.deps.settings or Settings()), ""
+        except Exception as exc:                                # noqa: BLE001
+            name = type(exc).__name__
+            self.log_message("「爆帖之后搜索动没动」算不出来：%s", name)
+            return None, name
+
     def _rising(self, board, by_direction, periods):
         """块①「近 3 天有没有冒头的帖？」：(rising.Result 或 None, 出错时的类名)。帖子就是策略面板清单②那一份
         （board.new_posts）；各方向本期的数用块④已经算好的那一份（by_direction，None = 块④没算出来，那半句不说），
@@ -3608,9 +3622,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 「自己查（数据大库）」的「本期」也用同一份执行期（Feed 后台读的那一格，页面不等飞书）；一次都还没读成
         # （没接登记表、还在读第一遍、算不出来）= None，那一块都按最近 30 天、说一句执行期还没读到。
         # 块④「各方向这一期怎么样？」也用这一份（每次刷新跟着面板缓存重算）。块①「近 3 天有没有冒头的帖？」用块④
-        # 算好的那一份（同一个结果传两处，不再算一遍）。
+        # 算好的那一份（同一个结果传两处，不再算一遍）。块③「爆帖之后搜索动没动？」用块②、块④算好的那两份；
+        # 块④产品方向那张卡上「发在爆帖起量后 2 天内」那一行是块③的数，所以块③先算、块④后拼。
         period_html, period_head, ended, periods, direction_html = "", "", (), None, ""
-        rising_html = ""
+        rising_html, after_html = "", ""
         if board is not None:
             result, failed = self._this_period(board, overview)
             if failed:
@@ -3626,8 +3641,11 @@ class PanelHandler(BaseHTTPRequestHandler):
                 except Exception as exc:                        # noqa: BLE001
                     self.log_message("执行期刚结束的项目算不出来：%s", type(exc).__name__)
             by_direction, failed = self._by_direction(board, overview, periods)
+            after, after_failed = self._after_burst(board, overview, result, by_direction)
+            after_html = (after_burst_view.failed(after_failed) if after_failed
+                          else after_burst_view.section(after))
             direction_html = (directions_view.failed(failed) if failed
-                              else directions_view.section(by_direction))
+                              else directions_view.section(by_direction, after_burst.products_by_table(after)))
             found, failed = self._rising(board, by_direction, periods)
             rising_html = rising_view.failed(failed) if failed else rising_view.section(found)
         return panel_view.strategy_page(
@@ -3635,7 +3653,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
             period_html=period_html, period_head=period_head, ended=ended, periods=periods,
-            direction_html=direction_html, rising_html=rising_html)
+            direction_html=direction_html, rising_html=rising_html, after_html=after_html)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
@@ -3660,7 +3678,20 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "search_daily": search_daily,
                 "this_period": self._this_period_json(board, overview, period),
                 "by_direction": self._by_direction_json(board, overview, periods, by_direction),
-                "rising": self._rising_json(board, by_direction[0], periods)}
+                "rising": self._rising_json(board, by_direction[0], periods),
+                "after_burst": self._after_burst_json(board, overview, period[0], by_direction[0])}
+
+    def _after_burst_json(self, board, overview, this_period, by_direction) -> Optional[list]:
+        """/api/strategy 的 `after_burst`（键见 after_burst.as_json）：一个项目一条，只有数和日子。流量看板还没读出来、
+        块②一条搜索指数都没有 = []；算不出来 = null（日志只记类名）。"""
+        result, failed = self._after_burst(board, overview, this_period, by_direction)
+        if failed:
+            return None
+        try:
+            return after_burst.as_json(result)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("/api/strategy after_burst 拼不出来：%s", type(exc).__name__)
+            return None
 
     def _rising_json(self, board, by_direction, periods) -> Optional[list]:
         """/api/strategy 的 `rising`（键见 rising.as_json）：一个项目一条。流量看板还没读出来 = []；
