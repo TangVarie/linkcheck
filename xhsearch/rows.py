@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -78,6 +78,9 @@ PURPOSE_REPLIES = "replies"
 # 「预计花费」（乐观口径）猜一篇帖子有没有折叠的楼中楼：表里评论数超过一页
 # （10 条）才算它会展开满。预算预留（悲观口径）一律按满额算。
 REPLY_ESTIMATE_OVER = 10
+# 认「旧帖留下的格子」时，链接 ID 的创建时刻往前让的余量（Row.post_start_ms）：
+# ID 是平台服务器的时钟，跟我们差几分钟很正常，让一小时足够，又远小于重发的间隔。
+REPOST_ID_SLACK_MS = 3_600_000
 
 
 # 「作品ID」那一格的写法：`7584415806646124545 ← https://v.douyin.com/abc/`
@@ -150,7 +153,13 @@ class Row:
     comment_status: str = ""
     # 「起量时间」那一格的现值。None = 还没起过量，这一轮判起量就写；
     # 有值 = 已经记过第一次，之后再猛的一轮也不覆盖它。
+    # 早于这篇帖子最早可能存在的时刻的（在原行重发前旧帖留下的），读进来就当空着，
+    # 见 drop_old_post_stamps。
     surge_time_ms: Optional[int] = None
+    # 表里那一格原来的起量时间，**只在它被认成旧帖留下的时候有值**。不从表里读：
+    # 只由 drop_old_post_stamps（row_from_record 构造完调的）置位，runner 写新的
+    # 起量时间时拿它在诊断信息里补一句「原来那格是旧帖的」。
+    old_post_surge_ms: Optional[int] = None
     queued: bool = False
     # 「是否巡查」那一格的现值。日常巡查（sweep）只看勾着的行；**queue 不看它**
     # ——勾「排队刷新」是人明确说「我现在就要这一行的数据」，和「这一行日常
@@ -168,6 +177,8 @@ class Row:
     blue_word_sources: str = ""
     # 「评估基线评论数 / 评估基线时间」的现值：评估中的增长判据拿这一轮和它比
     # （见 analyze._eval_growth）。两格都有才算有基线。
+    # 基线时间早于这篇帖子最早可能存在的时刻的（旧帖留下的），读进来两格一起当空着，
+    # 见 drop_old_post_stamps。
     eval_baseline_count: Optional[int] = None
     eval_baseline_ms: Optional[int] = None
     # 「限流前评论数」那一格（0 / 空 = 没有在跟的掉量），见 Fields.throttle_baseline。
@@ -230,6 +241,37 @@ class Row:
         if seconds > now.timestamp() + 86400:
             return None
         return seconds * 1000
+
+    def post_start_ms(self, settings: Settings,
+                      now: Optional[datetime] = None) -> Optional[int]:
+        """这一行**现在这篇帖子**最早可能存在的时刻（毫秒）。None = 判不了。
+
+        团队重发帖子是在飞书原行换链接、换发布时间，不新开一行（TV D-207：换了
+        时间就当新的一篇）。带时间戳的机器格子（起量时间、评估基线时间）早于这个
+        时刻，就不可能属于现在这篇，是重发前旧帖留下的（见 drop_old_post_stamps）。
+
+        取下面两样里**较晚**的那个：
+
+        1. 「发布时间」那一格所在那**一天的零点**，按表的显示时区（Display，
+           不写死 +8）。用零点不用时刻本身：日期列只有日子、同一天里先起量后补
+           时刻的都不会误伤。发布时间在未来的不用——那是填错了，analyze.decide
+           另有诊断，这里拿它当下限会把真起量藏掉。
+        2. 链接 ID 里编的创建时刻减 REPOST_ID_SLACK_MS（平台时钟和我们差几分钟
+           很正常）。定时发布的帖 ID 比发布早，只会让下限更早，安全。
+
+        两样都没有（没填发布时间、链接解不出 ID 时间，比如小红书短链）→ None，照旧。
+        """
+        now = now or datetime.now(timezone.utc)
+        candidates: list[int] = []
+        published = _utc(self.publish_time_ms)
+        if published is not None and published <= now:
+            day = published.astimezone(settings.display.tz()).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            candidates.append(int(day.timestamp() * 1000))
+        created = self.id_publish_ms(now)
+        if created is not None:
+            candidates.append(created - REPOST_ID_SLACK_MS)
+        return max(candidates) if candidates else None
 
     def schedule_publish_ms(self, settings: Settings,
                             now: Optional[datetime] = None) -> Optional[int]:
@@ -559,6 +601,35 @@ class Row:
         if interval is None:
             return float("-inf")
         return self.hours_since_check(now) - interval
+
+
+def drop_old_post_stamps(row: Row, settings: Settings,
+                         now: Optional[datetime] = None) -> Row:
+    """在原行重发（TV D-207）以后，旧帖留下的带时间戳的格子不算现在这篇的。**纯函数**：
+    不改传进来的 Row、不碰表、不发请求；要改就返回一个改过的副本，不用改就原样返回。
+
+    runner.row_from_record 构造完 Row 就调它，所以所有读侧（巡查、面板、流量看板、
+    数据大库、策略面板、日报）读到的是同一个值。只管两样能自己证明属于旧帖的：
+
+    * 「起量时间」早于 Row.post_start_ms → 当空着（这一轮判起量就按这一篇重新写），
+      原值记在 old_post_surge_ms，runner 在诊断里说一声；
+    * 「评估基线时间」早于它 → 基线两格一起当空着（两格都有才算有基线），评估中的
+      增长判据下一次进来重新记，不拿旧帖的基线把新帖提前判成无水花。只有一格的
+      本来就当没有基线（analyze._eval_growth），这里不动它、不另加判断。
+
+    表里那几格原样不动：读的时候认出来就够了，下一次真写会覆盖。上次评论数、档位、
+    置顶状态、失效退避不在这里（留给下一步）。
+    """
+    start = row.post_start_ms(settings, now)
+    if start is None:
+        return row
+    changes: dict[str, Any] = {}
+    if row.surge_time_ms is not None and row.surge_time_ms < start:
+        changes.update(surge_time_ms=None, old_post_surge_ms=row.surge_time_ms)
+    if (row.eval_baseline_count is not None and row.eval_baseline_ms is not None
+            and row.eval_baseline_ms < start):
+        changes.update(eval_baseline_ms=None, eval_baseline_count=None)
+    return replace(row, **changes) if changes else row
 
 
 def plan_calls(row: Row, settings: Settings, now: Optional[datetime] = None) -> list[ToolCall]:

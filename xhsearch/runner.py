@@ -28,7 +28,7 @@ from . import analyze, feishu, protocol, providers, shortlink, tags, transport
 from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
-                   format_resolved_id, mark_kept, share_key,
+                   format_resolved_id, mark_kept, share_key, drop_old_post_stamps,
                    gone_check_call, gone_check_needed, gone_check_reserve,
                    hidden_check_needed, hidden_check_reserve)
 from .rows import post_aliases as rows_post_aliases
@@ -1713,9 +1713,12 @@ def refresh(
             # 「起量时间」**只写第一次**：它回答「什么时候起来的」，是个历史
             # 事实；后面每一波都覆盖的话，这一列就退化成「最近一次涨得猛的
             # 时间」，而那个问题「评论增量」已经回答了。格子空着才写。
+            # 「空着」按 Row 读出来的算：在原行重发以后，早于这篇发出来的那格是旧帖
+            # 留下的，row_from_record 已经把它读成空着（rows.drop_old_post_stamps）。
             # 写的时刻和「最近检查时间」是同一个 checked_at——两列必须逐字
             # 对得上，否则运营拿它对运行日志会差出几分钟。
             # 评估中的增长判据：记基线（第一次进判断，或这个窗口涨够了）。
+            # 基线同理：旧帖留下的基线读成空着，这一轮当「第一次进判断」重记。
             # 时刻和「最近检查时间」是同一个 checked_at——下一轮到没到窗口，
             # 和到没到期是同一把尺子量的。
             if verdict.eval_baseline_reset and snapshot.comment_count is not None:
@@ -1736,8 +1739,17 @@ def refresh(
                 # 诊断却照样落表。那就成了「表里写着已记录、格子根本不存在」。
                 # 同一条纪律在 cli 里已有先例：整列被挡下时连「本轮巡查时间
                 # 区间」都不报，因为报一个表里不存在的时刻正是要修的病。
+                first = "；这是它第一次起量"
+                old = _ms_to_utc(row.old_post_surge_ms)
+                if old is not None:
+                    # 表里那一格原来有值、读的时候认成了重发前旧帖留下的
+                    # （rows.drop_old_post_stamps）：说一声，免得人以为机器覆盖了历史。
+                    # 说的是表里**原来**那个值（读得到，那一列就在），这一轮的写不写得进
+                    # 照样不说（不说「已记进/已改记」），理由同上。
+                    first += (f"（表里原来的「{f.surge_time}」{settings.display.minute(old)} "
+                              "早于这篇发出来，是在原行重发前旧帖留下的，不算这一篇的）")
                 fields[f.failure_reason] = (
-                    fields[f.failure_reason] + "；这是它第一次起量"
+                    fields[f.failure_reason] + first
                 )[:500]
             # 赞藏不再写表（四列已去掉）。snapshot.like_count / collect_count
             # 仍然解析、仍然当「这一轮真的量到了东西」的存活证据用
@@ -2692,7 +2704,8 @@ def _void_gone_writes(report: RunReport, settings: Settings, gone: int, total: i
 # ---------- 与飞书表的对接 ----------
 
 
-def row_from_record(record: dict[str, Any], settings: Settings) -> Row:
+def row_from_record(record: dict[str, Any], settings: Settings, *,
+                    now: Optional[datetime] = None) -> Row:
     """一条飞书 record → 一个 Row。**纯函数，不发请求。**
 
     抽出来是为了给第二个读侧用：监控面板要按更宽的列做一次 search
@@ -2700,10 +2713,15 @@ def row_from_record(record: dict[str, Any], settings: Settings) -> Row:
     但「这一格怎么读成 Row 的哪个字段」必须和 load_rows 逐字相同——
     两处各写一遍的话，面板算出来的「到期几行、预计多少钱」迟早和
     真正开跑时不是一个数，而那正是最难发现的一类不一致。
+
+    读完再过一道 rows.drop_old_post_stamps：在原行重发（TV D-207）以后，早于这篇
+    帖子最早可能存在的时刻的「起量时间」「评估基线时间」是旧帖留下的，读成空着
+    （表里不动）。now 是「此刻」（发布时间在不在未来、链接 ID 时间可不可信拿它比），
+    不传就是现在；巡查和面板传它们自己的那个时刻。
     """
     f = settings.fields
     cells = record.get("fields") or {}
-    return Row(
+    row = Row(
         record_id=record.get("record_id") or "",
         link_cell=feishu.read_text(cells.get(f.link)),
         publish_time_ms=feishu.read_timestamp_ms(cells.get(f.publish_time)),
@@ -2733,6 +2751,7 @@ def row_from_record(record: dict[str, Any], settings: Settings) -> Row:
         collation_interactions=feishu.read_int(cells.get(f.collation_interactions)),
         collation_status=feishu.read_text(cells.get(f.collation_status)),
     )
+    return drop_old_post_stamps(row, settings, now)
 
 
 def load_rows(
@@ -2820,7 +2839,7 @@ def load_rows(
         record_id = record.get("record_id") or ""
         if wanted and record_id not in wanted:
             continue
-        row = row_from_record(record, settings)
+        row = row_from_record(record, settings, now=now)
         if kept is not None and not wanted and not only_queued:
             mark_kept(row, kept)
         if seen is not None:
