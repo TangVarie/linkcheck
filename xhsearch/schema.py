@@ -48,7 +48,7 @@ def expected_schema(settings: Settings) -> list[tuple]:
     这张清单就是 docs/表结构.md 的机器可执行版。
     """
     f = settings.fields
-    statuses = [runner.STATUS_OK, runner.STATUS_SUSPECT, runner.STATUS_GONE,
+    statuses = [runner.STATUS_OK, runner.STATUS_GONE,
                 runner.STATUS_FAILED, runner.STATUS_SKIPPED]
     return [
         # —— 人工维护 ——

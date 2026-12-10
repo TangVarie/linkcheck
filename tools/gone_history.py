@@ -87,9 +87,9 @@ class Finding:
 
 def classify(table: str, record_id: str, status: str, strikes: int,
              last_ms: Optional[int], diag: str, platform: str,
-             slowest_hours: float) -> Optional[Finding]:
+             slowest_hours: float, tags: tuple[str, ...] = ()) -> Optional[Finding]:
     """一行 → 一条发现；不是失效 / 嫌疑的行返回 None。纯函数。"""
-    from xhsearch.rows import STATUS_FAILED, STATUS_GONE, STATUS_SUSPECT
+    from xhsearch.rows import STATUS_FAILED, STATUS_GONE, STATUS_OK, STATUS_SUSPECT
 
     if last_ms is None:
         return None
@@ -103,7 +103,9 @@ def classify(table: str, record_id: str, status: str, strikes: int,
                 earliest = one_shot
         return Finding(table, record_id, "已失效", at, strikes, last_ms, code, platform,
                        earliest)
-    if status == STATUS_SUSPECT:
+    if (status == STATUS_SUSPECT
+            or STATUS_SUSPECT in (tags or ())
+            or (status == STATUS_OK and strikes >= 1)):
         return Finding(table, record_id, "疑似受限", last_ms, strikes, last_ms, code, platform)
     if status == STATUS_FAILED and strikes >= 1:
         # 熔断拦下的那一次：写成「刷新失败」，但已经记过一次失败。
@@ -202,8 +204,9 @@ def main(argv: list[str]) -> int:
         slowest = per.refresh.slowest_interval_hours() or 72
         try:
             known = table.field_names() or set()
-            wanted = [c for c in (f.link, f.refresh_status, f.consecutive_failures,
-                                  f.last_updated, f.failure_reason, f.monitoring)
+            wanted = [c for c in (f.link, f.refresh_status, f.traffic_status,
+                                  f.consecutive_failures, f.last_updated,
+                                  f.failure_reason, f.monitoring)
                       if not known or c in known]
             records = table.search(wanted)
         except feishu.FeishuError as exc:
@@ -215,7 +218,8 @@ def main(argv: list[str]) -> int:
             diag = feishu.read_text((record.get("fields") or {}).get(f.failure_reason))
             item = classify(label, row.record_id, row.refresh_status,
                             row.consecutive_failures, row.last_updated_ms, diag,
-                            row.parsed.platform or "", slowest)
+                            row.parsed.platform or "", slowest,
+                            tags=tuple(row.current_tags))
             if item is not None:
                 findings.append(item)
                 found += 1

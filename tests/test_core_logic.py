@@ -1036,8 +1036,12 @@ class TestRiskDetection(unittest.TestCase):
                              f"{prev} → {count} 同时判成了起量和限流")
 
     def test_first_strike_tags_nothing(self):
-        """一次抖动就把好帖子标成风控 = 运营全线停投。绝不能发生。"""
-        self.assertEqual(analyze.suspect_verdict(self.settings, 1, "取不到").tags, set())
+        """第 1 次查不到：流量状态打「疑似受限」（巡查状态保持正常），绝不打风控或待确认，且保留热度档。"""
+        self.assertEqual(analyze.suspect_verdict(self.settings, 1, "取不到").tags, {"疑似受限"})
+        v = analyze.suspect_verdict(self.settings, 1, "取不到", current_tags=["爆贴", "已复盘"])
+        self.assertEqual(v.tags, {"疑似受限", "爆贴"})
+        self.assertNotIn("风控中", v.tags)
+        self.assertNotIn("待确认", v.tags)
 
     def test_all_decided_tags_stay_inside_namespace(self):
         ns = set(self.settings.tags.namespace())

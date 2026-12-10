@@ -289,7 +289,10 @@ class TestNoPointlessFailover(FailoverTest):
             on_post=lambda i: self.fail("GONE 不该触发降级"),
         )
         self.assertEqual(self.post_calls, [])
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
+        outcome = report.outcomes[0]
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        self.assertIn(self.settings.tags.suspect, outcome.fields[self.settings.fields.traffic_status])
         self.assertEqual(report.failovers, 0)
 
     def test_a_billed_failure_still_shows_up_on_the_bill(self):
@@ -317,8 +320,8 @@ class TestNoPointlessFailover(FailoverTest):
     def test_no_note_behind_a_real_comment_page_is_a_first_strike(self):
         """评论页是正常形态（作者、排序策略都在，零评论）、detail 却返回空 data：
         2026-12-09 两篇测试帖实测，被藏起来（仅自己可见）的帖子和刚删的帖子评论接口
-        都是这个样子，detail 也分不清删了还是藏了。运营定：走两击定罪，第一次只记
-        「疑似受限」，不打「风控中」（那是人工的），也不打失效标签。"""
+        都是这个样子，detail 也分不清删了还是藏了。运营定：走两击定罪，第一次流量状态
+        打「疑似受限」、巡查状态保持「正常」，不打「风控中」（那是人工的），也不打失效标签。"""
         row = xhs_row()
         row.consecutive_failures = 0
         dead_detail = transport.Response(200, "application/json", json.dumps({
@@ -331,9 +334,12 @@ class TestNoPointlessFailover(FailoverTest):
         )
         [outcome] = report.outcomes
         f = self.settings.fields
-        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
-        self.assertNotIn(self.settings.tags.risk, set(outcome.tag_plan.computed))
-        self.assertNotIn(self.settings.tags.link_dead, set(outcome.tag_plan.computed))
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        computed = set(outcome.tag_plan.computed)
+        self.assertIn(self.settings.tags.suspect, computed)
+        self.assertNotIn(self.settings.tags.risk, computed)
+        self.assertNotIn(self.settings.tags.link_dead, computed)
         self.assertTrue(outcome.fields[f.failure_reason].startswith(
             "⚠ 评论接口照常回答，详情接口却查不到这篇笔记"))
         self.assertEqual(outcome.fields[f.consecutive_failures], 1)
@@ -343,7 +349,7 @@ class TestNoPointlessFailover(FailoverTest):
 
         这时候信 detail 一次就判死，就是拿一次抖动杀掉一条好帖子，正是这个项目最不能
         犯的错。评论照常、别人却打不开的帖（2026-12-09 测试帖 ②）也是这个样子，所以
-        记一次嫌疑（疑似受限），评论数照写，1 小时后再看。
+        记一次嫌疑（流量状态打疑似受限、巡查状态保持正常），评论数照写，1 小时后再看。
         """
         dead_detail = transport.Response(200, "application/json", json.dumps({
             "code": 200, "data": {"code": 0, "success": True, "data": []},
@@ -353,9 +359,11 @@ class TestNoPointlessFailover(FailoverTest):
             on_post=lambda i: self.fail("不该降级"),
         )
         [outcome] = report.outcomes
-        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
         self.assertEqual(outcome.fields[self.settings.fields.comment_count], 150)
         computed = set(outcome.tag_plan.computed)
+        self.assertIn(self.settings.tags.suspect, computed)
         self.assertNotIn(self.settings.tags.risk, computed)
         self.assertNotIn(self.settings.tags.link_dead, computed)
 

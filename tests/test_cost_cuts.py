@@ -955,7 +955,10 @@ class TestSharedResultsCountOnceInTheBreaker(SharingTest):
         self.assertEqual(len(self.get_calls), 2)
         self.assertFalse(report.breaker_tripped)
         self.assertEqual(report.breaker_attempted, 1)
-        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_SUSPECT] * 3)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_OK] * 3)
+        self.assertTrue(all(o.suspect for o in report.outcomes))
+        for o in report.outcomes:
+            self.assertIn("疑似受限", o.fields[self.settings.fields.traffic_status])
 
     def test_three_distinct_dead_notes_still_trip_it(self):
         """三篇都只有启发式的空壳（detail 确认不了）= 上游漂移的形态，小样本熔断照拦。"""

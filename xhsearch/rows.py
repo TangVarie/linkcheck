@@ -315,6 +315,20 @@ class Row:
         return (now - updated).total_seconds() / 3600
 
     @property
+    def is_suspect(self) -> bool:
+        """这一行挂着「疑似受限」：流量状态里有「疑似受限」（2026-12-10 起），
+        或巡查状态还是旧版的「疑似受限」（过渡兼容）。"""
+        return (self.refresh_status == STATUS_SUSPECT
+                or STATUS_SUSPECT in (self.current_tags or ()))
+
+    def is_suspect_row(self, settings: Optional[Settings] = None) -> bool:
+        """同 is_suspect，但按 settings.tags.suspect 认自定义标签名。"""
+        if settings is None:
+            return self.is_suspect
+        return (self.refresh_status == STATUS_SUSPECT
+                or settings.tags.has_suspect(self.current_tags))
+
+    @property
     def breaker_strike_pending(self) -> bool:
         """上一轮的失效判定被熔断挡下、只记了一次失败：等着第二次看。
 
@@ -327,25 +341,44 @@ class Row:
 
     @property
     def suspect_recheck_pending(self) -> bool:
-        """上一轮记了一次嫌疑（巡查状态=疑似受限）、等着第二次看的行。
+        """上一轮记了一次嫌疑（流量状态=疑似受限、巡查状态=正常，或旧版巡查状态=疑似受限）、
+        等着第二次看的行。
 
         2026-12-09 运营定：疑似受限的行 1 小时后复查（Safety.breaker_recheck_hours），
         不等分层间隔（老帖是 72 小时）——第一次查不到的帖要尽快给出第二次结论，
         品牌方点开打不开的帖不能在表上挂三天「疑似受限」。见 is_due。
+
+        同时认「巡查状态=正常 且 连续失败次数 ≥ 1」：表里还没建「疑似受限」选项时，
+        标签写入会被安全跳过，但计数已经写上去了，1 小时后仍应照常复查。
         """
-        return self.refresh_status == STATUS_SUSPECT and (self.consecutive_failures or 0) >= 1
+        return ((self.is_suspect or self.refresh_status == STATUS_OK)
+                and (self.consecutive_failures or 0) >= 1)
+
+    def has_suspect_recheck_pending(self, settings: Settings) -> bool:
+        """同 suspect_recheck_pending，按 settings.tags.suspect 认标签名。"""
+        return ((self.is_suspect_row(settings) or self.refresh_status == STATUS_OK)
+                and (self.consecutive_failures or 0) >= 1)
 
     @property
     def verdict_unresolved(self) -> bool:
         """行上挂着一个还没被推翻的「查不到」结论：疑似受限、已失效，或者中间夹了一轮
-        刷新失败、计数还在（刷新失败不动计数和失效标签）。
+        刷新失败、计数还在（刷新失败不动计数和失效标签），以及选项还没建但计数 ≥ 1 的正常行。
 
         这种行复查时评论页照常不算它还在的证据（查不到的帖评论接口也照常回答），要等
         detail 答上来：计划里没有 detail 时 runner 当场补查一次（_check_visibility 的
         recheck），detail 没查成时保留原结论。
         """
-        return (self.refresh_status in (STATUS_SUSPECT, STATUS_GONE)
-                or (self.refresh_status == STATUS_FAILED and (self.consecutive_failures or 0) >= 1))
+        return (self.is_suspect
+                or self.refresh_status == STATUS_GONE
+                or (self.refresh_status in (STATUS_OK, STATUS_FAILED)
+                    and (self.consecutive_failures or 0) >= 1))
+
+    def has_unresolved_verdict(self, settings: Settings) -> bool:
+        """同 verdict_unresolved，按 settings.tags 认标签名。"""
+        return (self.is_suspect_row(settings)
+                or self.refresh_status == STATUS_GONE
+                or (self.refresh_status in (STATUS_OK, STATUS_FAILED)
+                    and (self.consecutive_failures or 0) >= 1))
 
     # 已归档的疑似受限行只在第一次嫌疑之后这么多小时内给一次复查：运营手动勾「排队刷新」
     # 查一篇老帖、第一次查不到，1 小时后机器自己补上第二次；更早以前的嫌疑不翻旧账。
@@ -362,8 +395,11 @@ class Row:
         现在熔断轮照常盖时间戳、记一次失败，这里按时间戳把它挡 breaker_recheck_hours，
         到点复查一次，还取不到就按两击定罪判失效往下走（owner 2026-09 拍板：
         「最多两次，两次还不行就算失效」）。
+
+        已经挂着「疑似受限」标签的行只是复查时碰上网络抖动（巡查状态=刷新失败），
+        不是熔断拦下的：不挡运营手动勾「排队刷新」。
         """
-        if not self.breaker_strike_pending:
+        if not self.breaker_strike_pending or self.is_suspect_row(settings):
             return False
         since = self.hours_since_check(now)
         return 0 <= since < settings.safety.breaker_recheck_hours
@@ -480,11 +516,11 @@ class Row:
         if interval is None:
             # 已归档。例外：刚记了一次嫌疑的疑似受限行（多半是运营勾排队刷新查的老帖）
             # 给一次 1 小时后的复查，把两击定罪走完。
-            if not (self.suspect_recheck_pending
+            if not (self.has_suspect_recheck_pending(settings)
                     and self.hours_since_check(now) < self.ARCHIVED_SUSPECT_WINDOW_HOURS):
                 return None
             return recheck
-        if self.breaker_strike_pending or self.suspect_recheck_pending:
+        if self.breaker_strike_pending or self.has_suspect_recheck_pending(settings):
             # 熔断只记了一次失败的行、记了一次嫌疑（疑似受限）的行：不等分层间隔
             # （老帖是 72 小时），等待期一过就复查，给「两次」一个明确的第二次。
             interval = min(interval, recheck)

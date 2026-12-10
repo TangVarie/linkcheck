@@ -348,11 +348,17 @@ class TestCheckedAtIsPerRow(RunnerTest):
 
 class TestDeadPostDetection(RunnerTest):
     def test_first_strike_does_not_convict(self):
-        """两击定罪。一次抖动/一次上游话术变化就判死，会把整张表刷红。"""
+        """两击定罪。一次抖动/一次上游话术变化就判死，会把整张表刷红。
+        2026-12-10 起第 1 次在流量状态打「疑似受限」，巡查状态保持「正常」，人工标签原样保住。"""
         report = self.run_with([err(200, 1003, "未找到对应内容")], [xhs_row(tags=["已复盘"])])
         outcome = report.outcomes[0]
-        self.assertEqual(outcome.status, runner.STATUS_SUSPECT)
-        self.assertNotIn(self.settings.fields.traffic_status, outcome.fields)  # 一个标签都不打
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        final = outcome.fields[self.settings.fields.traffic_status]
+        self.assertIn("疑似受限", final)
+        self.assertIn("已复盘", final)
+        self.assertNotIn("待确认", final)
+        self.assertNotIn("风控中", final)
         self.assertEqual(outcome.fields[self.settings.fields.consecutive_failures], 1)
         self.assertIn("第 1 次", outcome.fields[self.settings.fields.failure_reason])
 
@@ -360,7 +366,10 @@ class TestDeadPostDetection(RunnerTest):
         """上一轮判过风控，这一轮取不到 —— 不能因此把风控摘掉。"""
         report = self.run_with([err(200, 1003, "未找到对应内容")],
                                [xhs_row(tags=["风控中", "已复盘"])])
-        self.assertNotIn(self.settings.fields.traffic_status, report.outcomes[0].fields)
+        final = report.outcomes[0].fields[self.settings.fields.traffic_status]
+        self.assertIn("风控中", final)
+        self.assertIn("已复盘", final)
+        self.assertIn("疑似受限", final)
 
     def test_second_strike_convicts(self):
         row = xhs_row(tags=["已复盘"])
@@ -1329,8 +1338,11 @@ class TestFailurePathsLeaveStatusColumnsAlone(RunnerTest):
 
     def test_first_strike_suspect(self):
         report = self.run_with([err(200, 1003, "未找到对应内容")], [self._row()])
-        self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
-        self.assert_untouched(report.outcomes[0])
+        outcome = report.outcomes[0]
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(outcome.suspect)
+        self.assertIn("疑似受限", outcome.fields[self.settings.fields.traffic_status])
+        self.assert_untouched(outcome)
 
     def test_convicted_gone(self):
         report = self.run_with([err(200, 1008, "当前作品已删除。")],
@@ -1930,7 +1942,9 @@ class TestCrossRunBreaker(RunnerTest):
         r1 = self._gone_report(2, "a")
         r2 = self._gone_report(2, "b")
         self.assertFalse(runner.apply_cross_run_breaker([r1, r2], self.settings))
-        self.assertEqual(r1.outcomes[0].status, runner.STATUS_SUSPECT)
+        self.assertEqual(r1.outcomes[0].status, runner.STATUS_OK)
+        self.assertTrue(r1.outcomes[0].suspect)
+        self.assertIn("疑似受限", r1.outcomes[0].fields[self.settings.fields.traffic_status])
 
     def test_second_looks_do_not_count_toward_the_global_sample(self):
         """跨表加总也只算第一次看的行：第二次的结论已经定了。"""

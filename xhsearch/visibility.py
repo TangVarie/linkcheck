@@ -372,7 +372,7 @@ def intake(tables: Iterable[Iterable[tuple[Row, Any]]], *,
             if link.platform != "xhs":
                 out._skip(SKIP_NOT_XHS)
                 continue
-            if row.refresh_status in (STATUS_GONE, STATUS_SUSPECT):
+            if row.refresh_status == STATUS_GONE or row.is_suspect:
                 # 已失效、疑似受限的帖子搜不到是应该的，对了也说明不了什么。
                 out._skip(SKIP_DEAD)
                 continue
