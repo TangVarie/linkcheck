@@ -233,6 +233,10 @@ class ProjectSnapshot:
     # 临时查过的那几行（那几行另外也在 report_rows 里，日报按它们数）。它们的状态停在最后一次检查。
     # panel._collect_one 填；None = 不知道（直接喂 records 的快照），看板退回用 report_rows 里那几行。
     unmonitored_rows: Optional[list["ReportRow"]] = None
+    # 这张表的投流记录（boosts.BoostLog，2026-12 策略面板改版第 4 步 4a）：「开投时间」「维护时间」「维护情况」三列认出来的
+    # 一行 × 一个日子，连没勾巡查的行。同一趟 search 读回来的（表里有的列才请求，见 boosts.COLUMNS），只读不写；
+    # 策略面板块①②和 /api/strategy 都从这里拿。panel._collect_one 填；None = 不知道（读表失败、直接喂 records 的快照）。
+    boosts: Any = None
 
     @property
     def needs_attention(self) -> int:

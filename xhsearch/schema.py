@@ -301,7 +301,7 @@ def schema_problems(settings: Settings, meta: dict) -> list[str]:
     boost = [c.name for c in _boost_missing(meta)]
     if boost:
         problems.append(
-            f"投流和封面文案的列缺了：{'、'.join(boost)}。人工列，机器不读不写、巡查不受影响；"
+            f"投流和封面文案的列缺了：{'、'.join(boost)}。人工列，机器不写、巡查不读（策略面板只读其中几列），巡查不受影响；"
             "在面板「项目」里点这张表的「补齐缺的列」就能建上。")
     return problems
 
@@ -352,7 +352,8 @@ def _readout_diff(meta) -> tuple[list, list, list]:
 
 # ---------- 投流维护三列：人工列，体检只看在不在 ----------
 #
-# 2026-10-10 加进标准模板，纯人工、机器不读不写。起初只进了建表模板，体检和
+# 2026-10-10 加进标准模板，纯人工：巡查不读不写；策略面板只读（块①②，之后块③）
+# 「维护情况」「维护时间」认投流记录（xhsearch/boosts.py）。起初只进了建表模板，体检和
 # 「补齐缺的列」都不管它们——结果新加进来的老表缺这三列没人发现（运营反馈）。
 # 现在和截图读数四列一样：每张表都该有，缺了体检会说、面板一键能补。
 # 只看在不在，**不看类型和选项**：选项是运营填的时候自己长出来的，类型
@@ -371,7 +372,7 @@ _MULTI = 4
 def _maintenance_missing(meta) -> list[MissingColumn]:
     return [MissingColumn(
                 name=name, type_code=_MULTI, type_label="多选",
-                note=f"人工列（{hint}），机器不读不写；建成空的多选，"
+                note=f"人工列（{hint}），机器不写、巡查不读（策略面板只读其中几列）；建成空的多选，"
                      "填的时候飞书自动加选项")
             for name, hint in MAINTENANCE_COLUMNS if name not in (meta or {})]
 
@@ -469,7 +470,8 @@ BUSINESS_NAMES = tuple(c.name for c in BUSINESS_COLUMNS)
 #
 # 2026-12-07 负责人定（G-26，2026-12-10 精简为九列：投流 8 列 + 封面文案）：
 # 每张表都该有。和投流维护三列、标准业务列一样：新建表带上，缺了体检提醒（巡查不受影响），面板一键能补。
-# 只看在不在，**不看类型和选项**；机器不读不写。
+# 只看在不在，**不看类型和选项**；巡查不读不写；策略面板只读（块①②，之后块③）
+# 「开投时间」「投流结果」「投流平台」三列认投流记录（xhsearch/boosts.py），别的几列面板也不读。
 # 「封面文案」由写作台导出时写（表里有这一列才写），面板只管把列建出来。
 # 不并进 BUSINESS_COLUMNS：那边的「标准」是线上在跑的表本来就有的列（见上），
 # 这九列是新定的，线上的表都还没有。2027 年的新表单可能会改这一组。
@@ -519,7 +521,7 @@ def _boost_missing(meta) -> list[MissingColumn]:
     return [MissingColumn(
                 name=c.name, type_code=c.type_code, type_label=type_name(c.type_code),
                 options=list(c.options), formatter=c.formatter,
-                note=f"人工列（{c.hint}），机器不读不写")
+                note=f"人工列（{c.hint}），机器不写、巡查不读（策略面板只读其中几列）")
             for c in BOOST_COLUMNS if not c.present_in(meta)]
 
 

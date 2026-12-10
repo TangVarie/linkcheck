@@ -597,12 +597,12 @@ FULL_LAYOUT: tuple = (
     "collation_status",
     "collation_comments",
     "collation_interactions",
-    # 投流维护三列（2026-10-10 加，XIWU表里原来没有）：纯人工，机器不读不写；
+    # 投流维护三列（2026-10-10 加，XIWU表里原来没有）：纯人工，巡查不读不写，策略面板只读；
     # 列名在 schema.MAINTENANCE_COLUMNS，体检看它们在不在、缺了能一键补。排在
     # 截图读数后面，因为「维护效果」记的就是投流后 12 小时的曝光增长。三列都
     # 建成空的多选，和「作者」一样，填的时候飞书自动加选项——选项名由运营自己定。
     *(BusinessColumn(name, MULTI) for name, _hint in schema.MAINTENANCE_COLUMNS),
-    # 投流记录九列（2026-12-07 加，G-26）：纯人工，机器不读不写，紧跟投流维护三列。
+    # 投流记录九列（2026-12-07 加，G-26）：纯人工，巡查不读不写，策略面板只读其中三列，紧跟投流维护三列。
     # 定义在 schema.BOOST_COLUMNS（「封面文案」也在那一组，位置在上面「文案」后面）。
     *(c for c in schema.BOOST_COLUMNS if c.name != schema.COVER_COPY_COLUMN),
     # 蓝词三件套现在是巡查列（机器回填新蓝词、翻「是否截图」），类型和选项

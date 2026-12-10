@@ -18,18 +18,24 @@
 * 摆哪几个项目：和块②、块④同一批——策略页项目条上的项目、项目条的顺序；同一个代号下一张表已经开始了的老表不单独摆
   （`period_check.superseded`，执行期用块④那一份；没给 = 都摆，和块④执行期没读到时一样）。
 
-这个项目属于哪种见 `_mode`（第一条满足的生效）。**本 PR 不做**：「本项目最近一次投流记录」和投流记录卡（要读投流
-那几列，第 4 步）；清单②折进块①当明细（收尾那一步）——这次只在块①最后放一个跳到清单②的链接。
+这个项目属于哪种见 `_mode`（第一条满足的生效）。
 
-只 import strategy、directions、period_check、config（tests/test_rising.py 按语法树查）。
+**投流记录**（第 4 步 4a 加）：读表时挂在项目快照上的那一份（`boosts.BoostLog`，项目条那一行 `ProjectLine.boosts` 原样
+带过来，不另读飞书）。句子后面每个项目都接半句（`boost_half`：「本项目最近一次投流记录：MM-DD。」/「本项目表里没有投流
+记录。」/「本项目表里没有投流列。」），没读全那一种不接，不知道（None）也不接；只说表里记没记，不写「没投」。卡片多一张
+「投流记录」（`_boost_card`），跟着原来的卡片一起出（有在冒头或快到线的才出，不新加出卡的条件），放在最后。
+
+**本 PR 不做**：清单②折进块①当明细（收尾那一步）——这次只在块①最后放一个跳到清单②的链接。
+
+只 import strategy、directions、period_check、boosts、config（tests/test_rising.py 按语法树查）。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
-from . import directions, period_check, strategy
+from . import boosts, directions, period_check, strategy
 from .config import Settings
 
 # 判断词：只有这三个（句子里的判断只从这里取）。
@@ -92,6 +98,20 @@ NEAR_GAP = "差 {g} 条"
 # 快到线那张卡最多列几篇，多的写「另 k 篇见明细」（明细 = 清单②）。
 NEAR_SHOWN = 5
 NEAR_MORE = "另 {k} 篇见明细"
+# 投流记录（第 4 步 4a）。句子后面那半句（`boost_half`）：只说表里有没有记，不说投没投。{day} 是 MM-DD。
+BOOST_LAST = "本项目最近一次投流记录：{day}。"
+BOOST_NONE = "本项目表里没有投流记录。"
+BOOST_NO_COLUMNS = "本项目表里没有投流列。"
+# 投流记录卡（`_boost_card`）：第一行近 30 天几次、最近一次哪天、其中「没投上」几次；最近 boosts.SHOWN 条一条一行
+# （日子 · 哪一列 · 平台 · 结果，带「表里这一行」）；认不出的格子数一句灰字；最后固定一句说明。
+CARD_BOOST = "投流记录"
+BOOST_COUNT = "近 {days} 天 {n} 次"
+BOOST_LAST_DAY = "最近一次 {day}"
+BOOST_NOT_PLACED = "其中「{word}」{k} 次"
+BOOST_EMPTY = "表里没有投流记录"
+BOOST_COLUMNS_GONE = "表里没有投流列"
+BOOST_UNREADABLE = "另 {n} 格写了字但认不出日子"
+BOOST_NOTE = "表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。"
 # 负数用真减号（U+2212），正数和 0 带「+」。
 MINUS = "−"
 
@@ -183,6 +203,10 @@ class ProjectRising:
     caveats: list = field(default_factory=list)
     suggestion: str = ""
     period: str = ""
+    # 这个项目的投流记录（boosts.BoostLog；项目条那一行带过来的）。没读全的那一种、不知道的 = None（不接半句、不出卡）。
+    # table_url 是这张表的链接（项目条那一行的），投流记录卡上「表里这一行」照清单②的拼法（strategy._record_url）拼。
+    boosts: Any = None
+    table_url: str = ""
 
 
 @dataclass
@@ -284,7 +308,7 @@ def _caveats(line: strategy.ProjectLine, rows: list) -> list:
 
 def _project(line: strategy.ProjectLine, rows: list, settings: Settings,
              dproject: Optional[directions.Project], failed: bool, now_ms: int) -> ProjectRising:
-    project = ProjectRising(label=line.label, table_id=line.table_id,
+    project = ProjectRising(label=line.label, table_id=line.table_id, table_url=line.table_url,
                             period=dproject.name if dproject is not None else period_check.period_name(line.label))
     if not line.error:
         project.new_count = len(rows)
@@ -297,9 +321,21 @@ def _project(line: strategy.ProjectLine, rows: list, settings: Settings,
         project.directions_failed = failed and any(values_of(r) for r in project.rising)
     if project.mode != MODE_UNREAD:
         project.caveats = _caveats(line, rows)
-    project.sentence = sentence(project, tallies, now_ms, settings)
+        project.boosts = line.boosts
+    project.sentence = sentence(project, tallies, now_ms, settings) + boost_half(project.boosts)
     project.suggestion = SUGGESTION if project.rising or project.near else ""
     return project
+
+
+def boost_half(log: Any) -> str:
+    """句子后面接的那半句（投流记录）：有记录「本项目最近一次投流记录：MM-DD。」；有列、一条都没有「本项目表里没有
+    投流记录。」；三列都没有「本项目表里没有投流列。」；不知道（None）= 空串。"""
+    if log is None:
+        return ""
+    if log.columns_missing:
+        return BOOST_NO_COLUMNS
+    last = log.last_day
+    return BOOST_LAST.format(day=boosts.mmdd(last)) if last is not None else BOOST_NONE
 
 
 def build(board: Optional[strategy.Board], settings: Optional[Settings],
@@ -383,8 +419,8 @@ def _near_line(row: strategy.NewRow) -> CardLine:
 
 def cards(project: ProjectRising, now_ms: int) -> list:
     """卡片（纯文本，页面转义），有在冒头或快到线的才有：① 在冒头的帖（全列）；② 这个方向这一期（块④的数；
-    块④没算出来写一句；都没有就不出）；③ 快到线的帖（最多列 NEAR_SHOWN 篇，多的写「另 k 篇见明细」）。
-    句子里的每个数这里都有（测试按正则逐个核）。"""
+    块④没算出来写一句；都没有就不出）；③ 快到线的帖（最多列 NEAR_SHOWN 篇，多的写「另 k 篇见明细」）；④ 投流记录
+    （跟着前面几张一起出，不知道的不出）。句子里的每个数这里都有（测试按正则逐个核）。"""
     days, n = window_days(), project.new_count
     out = []
     if project.rising:
@@ -405,7 +441,34 @@ def cards(project: ProjectRising, now_ms: int) -> list:
             lines.append(CardLine(small=NEAR_MORE.format(k=more)))
         out.append(Card(CARD_NEAR.format(days=days, n=n, m=len(project.near), line=strategy.NEAR_LINE),
                         tuple(lines)))
+    if out and project.boosts is not None:
+        out.append(_boost_card(project))
     return out
+
+
+def _boost_card(project: ProjectRising) -> Card:
+    """投流记录卡：近 30 天几次 · 最近一次哪天 · 其中「没投上」几次；最近几条一条一行（日子 · 哪一列 · 平台 · 结果，
+    「表里这一行」链到飞书那一行，拼法和清单②一样）；认不出的格子数（灰字）；最后固定一句说明。"""
+    log = project.boosts
+    if log.columns_missing:
+        lines = [CardLine(BOOST_COLUMNS_GONE)]
+    else:
+        head = [BOOST_COUNT.format(days=boosts.RECENT_DAYS, n=log.count_30d)]
+        last = log.last_day
+        if last is None:
+            head.append(BOOST_EMPTY)
+        else:
+            head.append(BOOST_LAST_DAY.format(day=boosts.mmdd(last)))
+            head.append(BOOST_NOT_PLACED.format(word=boosts.NOT_PLACED, k=log.not_placed_30d))
+        lines = [CardLine(" · ".join(head))]
+        for record in log.latest():
+            main = " · ".join(x for x in (boosts.mmdd(record.day), record.source, record.platform, record.result) if x)
+            url = strategy._record_url(project, record.record_id) if record.record_id else ""
+            lines.append(CardLine(main, record_url=url))
+        if log.unreadable:
+            lines.append(CardLine(small=BOOST_UNREADABLE.format(n=log.unreadable)))
+    lines.append(CardLine(small=BOOST_NOTE))
+    return Card(CARD_BOOST, tuple(lines))
 
 
 # ---------- /api/strategy 的 rising ----------
@@ -424,7 +487,7 @@ def project_json(project: ProjectRising, now_ms: int) -> dict:
     return {"project": project.label, "table_id": project.table_id, "mode": project.mode,
             "sentence": project.sentence, "rising_count": len(project.rising),
             "near_count": len(project.near), "new_count": project.new_count,
-            "caveats": list(project.caveats), "posts": posts}
+            "caveats": list(project.caveats), "posts": posts, "boosts": boosts.as_json(project.boosts)}
 
 
 def as_json(result: Optional[Result]) -> list:

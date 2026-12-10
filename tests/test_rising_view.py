@@ -23,7 +23,7 @@ import urllib.request
 from datetime import timedelta
 from unittest import mock
 
-from xhsearch import directions, panel, panel_view, rising, rising_view as rv, strategy
+from xhsearch import boosts, directions, panel, panel_view, rising, rising_view as rv, strategy
 from xhsearch.config import Settings
 
 from tests import test_rising as rt
@@ -162,6 +162,43 @@ class TestLinksAndEscaping(unittest.TestCase):
             self.assertNotIn(bad, html)
 
 
+class TestBoostCard(unittest.TestCase):
+    """投流记录卡（第 4 步 4a）：同一套类、同一个「表里这一行」链接、表里来的字一律转义。"""
+
+    def test_the_card_on_the_page(self):
+        html = rv.section(result_of(rt.one(rt.surging(), the_line=rt.boosted())))
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。"
+                      "本项目最近一次投流记录：12-05。</p>", html)
+        self.assertIn("<div class=pc-card><p class=pc-ct>投流记录</p><ul>"
+                      "<li><span class=pc-m>近 30 天 6 次 · 最近一次 12-05 · 其中「没投上」2 次</span></li>"
+                      "<li><span class=pc-m>12-05 · 开投时间 · 跑完了</span><span class=pc-s>"
+                      f"<a href='{e(rt.TABLE_URL)}&amp;record=recB07' target=_blank rel='noopener noreferrer'>"
+                      "表里这一行</a></span></li>", html)
+        self.assertIn("<li><span class=pc-s>另 2 格写了字但认不出日子</span></li>"
+                      "<li><span class=pc-s>表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。</span></li>"
+                      "</ul></div></div>", html)
+
+    def test_only_http_row_links(self):
+        bad = rt.one(rt.surging(record_url="", post_url=""),
+                     the_line=rt.line(boosts=rt.LOG, table_url="javascript:alert(1)?table=tblP2"))
+        html = rv.section(result_of(bad))
+        self.assertEqual(hrefs(html), ["#s-new"])
+        self.assertNotIn("javascript", html)
+
+    def test_platform_and_result_from_the_table_are_escaped(self):
+        log = rt.boosts.BoostLog(today=rt.TODAY, records=(rt.record("recB01", 12, 5, platform="<b>x</b>",
+                                                                    result="'\"<i>"),))
+        html = rv.section(result_of(rt.one(rt.surging(), the_line=rt.boosted(log))))
+        for raw in ("<b>x", "<i>", "'\""):
+            self.assertNotIn(raw, html)
+        self.assertIn(e("12-05 · 开投时间 · <b>x</b> · '\"<i>"), html)
+
+    def test_no_card_but_the_half_where_nothing_is_rising_or_near(self):
+        block = rv._project(rt.one(the_line=rt.boosted()), rt.NOW_MS)
+        self.assertIn("<p class=pc-say>近 3 天没有新帖。本项目最近一次投流记录：12-05。</p>", block)
+        self.assertNotIn("pc-cards", block)
+
+
 class TestDesignRules(unittest.TestCase):
     def pages(self):
         return rv.section(result_of(*rt.every_project())) + rv.failed("KeyError")
@@ -244,10 +281,14 @@ class TestRoute(unittest.TestCase):
         cls.table = SpyTable([
             rec("r1", xhs(1), days=1, comments=85, persona="S-1001",
                 **{DIRECTION: TOPIC_A, F.surge_time: surge, F.previous_comment_count: 55}),
-            rec("r2", xhs(2), days=1, comments=40, persona="S-1002", **{DIRECTION: TOPIC_B}),
-            rec("r3", xhs(3), days=10, tags=("爆贴",), **{DIRECTION: TOPIC_A})], table_id="tblDEMO")
+            rec("r2", xhs(2), days=1, comments=40, persona="S-1002", **{DIRECTION: TOPIC_B, boosts.OPS_MARK: "准备投流"}),
+            rec("r3", xhs(3), days=10, tags=("爆贴",),
+                **{DIRECTION: TOPIC_A, boosts.START: ms(NOW - timedelta(days=9)), boosts.PLATFORM: "聚光"})],
+            table_id="tblDEMO")
         meta = cls.table.fields_meta.return_value
         meta[DIRECTION] = {"type": 3, "ui_type": "", "options": None}
+        meta[boosts.START] = {"type": 5, "ui_type": "", "options": None}
+        meta[boosts.PLATFORM] = {"type": 3, "ui_type": "", "options": ["聚光"]}
         cls.cache = panel.Cache(lambda: panel.collect([("DEMO", cls.table)], Settings(), {}, now=NOW), ttl=999)
         cls.cache.refresh()
         cls.config = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0, cache_seconds=999)
@@ -290,8 +331,11 @@ class TestRoute(unittest.TestCase):
         block = self.block(html)
         self.assertIn("<p class=pc-h><b>DEMO</b></p>", block)
         self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
-                      "这个方向本期已出 1 篇爆（共 2 篇）。另 1 篇快到线。</p>", block)
+                      "这个方向本期已出 1 篇爆（共 2 篇）。另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("<p class=pc-ct>这个方向本期</p>", block)
+        self.assertIn("<p class=pc-ct>投流记录</p><ul><li><span class=pc-m>近 30 天 1 次 · 最近一次 11-29 · "
+                      "其中「没投上」0 次</span></li><li><span class=pc-m>11-29 · 开投时间 · 聚光</span>", block)
+        self.assertIn("<li><span class=pc-s>另 1 格写了字但认不出日子</span></li>", block)
         self.assertLess(html.index("<h2 id=s-rising>"), html.index("<h2 id=s-new>"))
         self.assertLess(html.index("<h2 id=s-new>"), html.index("<h2 id=s-direction>"))
         self.assertEqual(self.table.method_calls, before, "不另读、不写业务表")
@@ -309,6 +353,11 @@ class TestRoute(unittest.TestCase):
             self.assertEqual(post, {k: listed[post["record_id"]][k] for k in post}, "和清单② JSON 同样的键、同样的值")
         self.assertIn("by_direction", payload)
         self.assertTrue(payload["by_direction"])
+        self.assertEqual(item["boosts"], {"last_day": "11-29", "count_30d": 1, "not_placed_30d": 0, "unreadable": 1,
+                                          "columns_missing": False})
+        text = json.dumps(item["boosts"], ensure_ascii=False)
+        for raw in ("聚光", "准备投流", "r3", "开投时间"):
+            self.assertNotIn(raw, text)
 
     def test_a_crash_only_costs_this_block_and_logs_only_the_class(self):
         logs = []
@@ -334,7 +383,7 @@ class TestRoute(unittest.TestCase):
             payload = json.loads(self._get("/api/strategy"))
         block = self.block(html)
         self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
-                      "另 1 篇快到线。</p>", block)
+                      "另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("各方向本期的数这一趟没算出来", block)
         self.assertIsNone(payload["by_direction"])
         self.assertEqual(payload["rising"][0]["mode"], rising.MODE_RISING)
