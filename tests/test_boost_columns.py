@@ -1,6 +1,6 @@
-"""投流记录九列 + 封面文案：新建表带上，老表缺了体检说、「补齐缺的列」能建。全部离线。
+"""投流记录八列 + 封面文案：新建表带上，老表缺了体检说、「补齐缺的列」能建。全部离线。
 
-2026-12-07 负责人定（G-26）：这十列和投流维护三列、标准业务列一个待遇——
+2026-12-07 负责人定（G-26）：这九列和投流维护三列、标准业务列一个待遇——
 
 * 每张表都该有：新建表的模板带上，缺了体检提醒，面板一键补；
 * 人工列，机器不读不写：体检只看在不在，不看类型和选项，巡查不受影响；
@@ -16,7 +16,7 @@ from xhsearch import panel, provision, schema
 from xhsearch.config import Settings
 
 NAMES = ("投流预算", "投流人群", "投流平台", "开投时间", "开投时评论", "投流消耗",
-         "投流结果", "投流备注", "做数据方式", "封面文案")
+         "投流结果", "投流备注", "封面文案")
 
 
 def text_column():
@@ -24,7 +24,7 @@ def text_column():
 
 
 class TestTheGroup(unittest.TestCase):
-    def test_the_names_are_exactly_the_ten(self):
+    def test_the_names_are_exactly_the_nine(self):
         self.assertEqual(schema.BOOST_NAMES, NAMES)
         for column in schema.BOOST_COLUMNS:
             self.assertEqual(column.aliases, (), column.name)
@@ -63,7 +63,7 @@ class TestCheckup(unittest.TestCase):
     def test_only_presence_is_checked(self):
         """老表手工建过这几列、类型或选项不一样：机器不读，不算问题。"""
         meta = full_meta(self.settings)
-        for name in ("投流预算", "投流平台", "开投时间", "做数据方式"):
+        for name in ("投流预算", "投流平台", "开投时间", "投流备注"):
             meta[name] = text_column()
         meta["投流结果"] = {"type": 3, "ui_type": "", "options": ["别的"]}
         self.assertEqual(schema.schema_problems(self.settings, meta), [])
@@ -119,14 +119,12 @@ class TestBodies(unittest.TestCase):
         self.assertEqual(self.options("投流平台"), ["聚光", "App 薯条", "PC 薯条"])
         self.assertEqual(self.bodies["投流结果"]["type"], 3)
         self.assertEqual(self.options("投流结果"), ["跑完了", "没花完就停了", "没投上"])
-        self.assertEqual(self.bodies["做数据方式"]["type"], 4)
-        self.assertEqual(self.options("做数据方式"), ["点赞评", "买量"])
 
     def test_texts_are_plain(self):
         for name in ("投流人群", "投流备注", "封面文案"):
             self.assertEqual(self.bodies[name], {"field_name": name, "type": 1})
 
-    def test_one_click_builds_all_ten(self):
+    def test_one_click_builds_all_nine(self):
         meta = full_meta(self.settings, drop=NAMES)
         table = FakeTable(meta)
         result = provision.build_missing(table, provision.plan(self.settings, meta),
@@ -161,11 +159,11 @@ class TestNewTable(unittest.TestCase):
             self.assertIn(name, self.made["built"])
 
     def test_where_they_sit(self):
-        """封面文案挨着文案；投流九列跟在投流维护三列后面。"""
+        """封面文案挨着文案；投流八列跟在投流维护三列后面。"""
         names = [f["field_name"] for f in self.fields]
         self.assertEqual(names[names.index("文案") + 1], "封面文案")
         start = names.index("维护效果") + 1
-        self.assertEqual(tuple(names[start:start + 9]), NAMES[:9])
+        self.assertEqual(tuple(names[start:start + 8]), NAMES[:8])
 
     def test_each_is_in_the_template_once(self):
         layout = [item for item in provision.FULL_LAYOUT if not isinstance(item, str)]

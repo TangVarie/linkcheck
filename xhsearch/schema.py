@@ -462,12 +462,12 @@ BUSINESS_NAMES = tuple(c.name for c in BUSINESS_COLUMNS)
 
 # ---------- 投流记录 + 封面文案：人工列，体检只看在不在 ----------
 #
-# 2026-12-07 负责人定（G-26）：这十列是标准列，每张表都该有。和投流维护三列、
-# 标准业务列一样：新建表带上，缺了体检提醒（巡查不受影响），面板一键能补。
+# 2026-12-07 负责人定（G-26，2026-12-10 精简为九列：投流 8 列 + 封面文案）：
+# 每张表都该有。和投流维护三列、标准业务列一样：新建表带上，缺了体检提醒（巡查不受影响），面板一键能补。
 # 只看在不在，**不看类型和选项**；机器不读不写。
 # 「封面文案」由写作台导出时写（表里有这一列才写），面板只管把列建出来。
 # 不并进 BUSINESS_COLUMNS：那边的「标准」是线上在跑的表本来就有的列（见上），
-# 这十列是新定的，线上的表都还没有。2027 年的新表单可能会改这一组。
+# 这九列是新定的，线上的表都还没有。2027 年的新表单可能会改这一组。
 # 列名逐字照负责人定的，不认别的叫法（没有 aliases）。
 COVER_COPY_COLUMN = "封面文案"
 BOOST_COLUMNS: tuple = (
@@ -481,7 +481,6 @@ BOOST_COLUMNS: tuple = (
     BusinessColumn("投流结果", SINGLE, ("跑完了", "没花完就停了", "没投上"),
                    hint="执行投流的同事填"),
     BusinessColumn("投流备注", TEXT, hint="执行投流的同事填"),
-    BusinessColumn("做数据方式", MULTI, ("点赞评", "买量"), hint="执行的同事做的当天填"),
     BusinessColumn(COVER_COPY_COLUMN, TEXT, hint="写作台导出时自动写"),
 )
 BOOST_NAMES = tuple(c.name for c in BOOST_COLUMNS)
@@ -590,7 +589,7 @@ def _similarity(wanted: str, existing: str) -> int:
         return 90
     if len(a) >= 2 and a in b:
         return 70
-    # 投流那十列是「投流 / 开投 / 封面 + 通用词」：表里一列「备注」「预算」「封面」
+    # 投流那九列是「投流 / 开投 / 封面 + 通用词」：表里一列「备注」「预算」「封面」
     # 多半是别的东西，不能拿去改名成「投流备注」「投流预算」「封面文案」。
     if len(b) >= 2 and b in a and wanted not in BOOST_NAMES:
         return 60

@@ -482,7 +482,7 @@ def _layout_names(settings: Settings) -> list:
 # 巡查列**不在这里重复定义**：它们的名字和类型只有 schema.expected_schema
 # 一份真相，这里只按角色名引用（"link"、"traffic_status"……），改列名两边不漂。
 
-# 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS（投流和封面文案那十列在
+# 业务列的定义（列名、类型、选项）在 schema.BUSINESS_COLUMNS（投流和封面文案那九列在
 # schema.BOOST_COLUMNS）：体检、「补齐缺的列」和这里的建表模板用同一份，
 # 新建和补齐建出来的是同一个样子。
 _BIZ = {c.name: c for c in (*schema.BUSINESS_COLUMNS, *schema.TEMPLATE_ONLY_COLUMNS,
@@ -767,7 +767,7 @@ class ColumnOrder:
 
     names: tuple          # 建表时一次带上的列，按发出去的先后；names[0] 是索引列
     tail: tuple           # 建完再补的那 5 列，顺序固定
-    types: dict           # 列名 → 类型码（全部 66 列）
+    types: dict           # 列名 → 类型码（全部 65 列）
     source: str = "standard"   # "stored"：和标准顺序不一样（面板上存过、而且用上了）
     notes: tuple = ()     # 读存的顺序时跳过 / 补上 / 换掉了什么，给人看
 
