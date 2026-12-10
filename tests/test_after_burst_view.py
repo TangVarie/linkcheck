@@ -8,7 +8,8 @@
 * 页面上块的顺序：① → ② → ③ → ④ → 自己查；没给这一块时整页和加它以前一样；
 * 表里来的字（项目名）一律转义；没有链接、按钮、表单、脚本；不加新样式；
 * 块②没有搜索指数时整块一句；出错只这一块说一句类名；
-* 块④产品方向那张卡多一行，数是块③的；/api/strategy 多一个 after_burst（只有数和日子），算不出来是 null。
+* 块④产品方向那张卡多一行，数是块③的；/api/strategy 多一个 after_burst（只有数和日子），算不出来是 null；
+* 块②的图上画块③的组（第 4 步 4c）：块②的页面等块③算完再拼，块③出错时块②照常、图上只有投流记录的竖线。
 """
 
 import json
@@ -24,7 +25,7 @@ from unittest import mock
 
 from xhsearch import after_burst as ab
 from xhsearch import after_burst_view as av
-from xhsearch import directions as d, directions_view as dv, manual_numbers, panel, panel_view
+from xhsearch import boosts, directions as d, directions_view as dv, manual_numbers, panel, panel_view
 from xhsearch.config import Settings
 
 from tests import test_after_burst as at
@@ -187,10 +188,11 @@ class TestRoute(unittest.TestCase):
         frozen = mock.patch.object(panel, "datetime", FrozenDatetime)
         frozen.start()
         cls.addClassCleanup(frozen.stop)
-        # NOW = 北京时间 12-08 14:00：r1 11-28 发、11-30 起量；r2 是 12-01 发的产品帖。
+        # NOW = 北京时间 12-08 14:00：r1 11-28 发、11-30 起量；r2 是 12-01 发的产品帖，表里记了 12-05 一次投流
+        # （在 11-30 那组前后那几天以外，块③那一组照样不算分不开；块②图上画一条竖线）。
         cls.table = SpyTable([
             rec("r1", xhs(1), days=10, tags=("爆贴",), **{DIRECTION: TOPIC_A, F.surge_time: ms(NOW - timedelta(days=8))}),
-            rec("r2", xhs(2), days=7, **{DIRECTION: TOPIC_B}),
+            rec("r2", xhs(2), days=7, **{DIRECTION: TOPIC_B, boosts.OPS_MARK: "12/5🍟"}),
             rec("r3", xhs(3), days=5, tags=("爆贴",), **{DIRECTION: TOPIC_A})], table_id="tblDEMO")
         meta = cls.table.fields_meta.return_value
         meta[DIRECTION] = {"type": 3, "ui_type": "", "options": None}
@@ -267,6 +269,34 @@ class TestRoute(unittest.TestCase):
         for bad in ("r1", "r2", "xiaohongshu", TOPIC_A, TOPIC_B, "http"):
             self.assertNotIn(bad, text)
         self.assertEqual(self.table.method_calls, before, "不另读、不写业务表")
+
+    def period_block(self, html):
+        start = html.index("<h2 id=s-period>")
+        return html[start:html.index(HEAD, start)]
+
+    def test_block_two_draws_the_boost_line_and_the_group(self):
+        self.use(self.ready())
+        block = self.period_block(self._get("/strategy"))
+        self.assertIn("<title>12-05 投流记录 1 次</title></line>", block)
+        self.assertEqual(block.count("<line class=pc-boost "), 1)
+        self.assertIn("<title>11-30 组爆帖起量（1 篇）</title></polygon>", block)
+        self.assertEqual(block.count("<polygon class=pc-surge "), 1)
+        self.assertIn("</svg><p class=foot-note>竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组</p>",
+                      block)
+        (project,) = json.loads(self._get("/api/strategy"))["this_period"]["projects"]
+        self.assertEqual(project["boost_days"], [{"day": "2026-12-05", "k": 1}])
+        self.assertEqual(project["boost"], 1)
+
+    def test_block_two_still_renders_when_block_three_fails(self):
+        self.use(self.ready())
+        with mock.patch.object(panel.after_burst, "build", side_effect=KeyError("secret")):
+            html = self._get("/strategy")
+        self.assertIn(av.failed("KeyError"), html)
+        block = self.period_block(html)
+        self.assertIn("<svg class=pc-svg", block)
+        self.assertIn("<title>12-05 投流记录 1 次</title></line>", block)
+        self.assertNotIn("pc-surge", block, "块③没算出来，图上只有竖线")
+        self.assertNotIn("这一块出错了", block)
 
     def test_without_the_feed_one_line(self):
         self.use(None)

@@ -1104,6 +1104,59 @@ class TestBoostsOnThePostsCard(unittest.TestCase):
         self.assertEqual(pc.cards(line)[-1].lines[1].main, "投流记录 2 次")
 
 
+class TestBoostDays(unittest.TestCase):
+    """图上投流记录的竖线（第 4 步 4c）：同一份投流记录按日子数，只要图上那几天；和卡片上的次数同一份。"""
+
+    def test_same_day_merges_and_days_outside_the_chart_are_skipped(self):
+        # 金样例的图画 09-01～12-13；08-31 和 12-14 在图外。
+        log = boost_log(date(2026, 8, 31), date(2026, 9, 1), date(2026, 11, 30), date(2026, 11, 30),
+                        date(2026, 11, 30), date(2026, 12, 13), date(2026, 12, 14))
+        line = with_boosts(log)
+        self.assertEqual(pc.chart_span(line), (date(2026, 9, 1), date(2026, 12, 13)))
+        self.assertEqual(pc.boost_days(line), [(date(2026, 9, 1), 1), (date(2026, 11, 30), 3),
+                                               (date(2026, 12, 13), 1)])
+        self.assertEqual(pc._line_json(line)["boost_days"],
+                         [{"day": "2026-09-01", "k": 1}, {"day": "2026-11-30", "k": 3}, {"day": "2026-12-13", "k": 1}])
+
+    def test_the_card_number_is_the_sum_over_its_own_window(self):
+        # 卡片数执行期 11-10～12-09；图更宽（09-01～12-13），竖线照画，卡片上的数不变。
+        log = boost_log(date(2026, 9, 5), date(2026, 11, 9), date(2026, 11, 10), date(2026, 11, 30),
+                        date(2026, 11, 30), date(2026, 12, 9), date(2026, 12, 10))
+        line = with_boosts(log)
+        self.assertEqual(line.boosts, 4)
+        self.assertEqual(pc.cards(line)[1].lines[1].main, "投流记录 4 次")
+        inside = [k for day, k in pc.boost_days(line) if date(2026, 11, 10) <= day <= date(2026, 12, 9)]
+        self.assertEqual(sum(inside), line.boosts)
+        self.assertEqual(sum(k for _day, k in pc.boost_days(line)), 7)
+        self.assertEqual((line.sentence, line.verdict), (GOLDEN, "没拉起来"), "判词、句子不看它")
+
+    def test_a_card_window_past_the_chart_still_counts_its_own_days(self):
+        # 执行期没填结束：卡片数到今天（12-14），图只画到填到那天（12-13），12-14 那条不画。
+        rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD) + series_rows(date(2026, 12, 10), AFTER)
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 12, 1), date(2026, 12, 14))),)
+        line = only(scene(rows, {"tblP2": ("2026-11-10", "")}, tables=tables))
+        self.assertEqual(pc.chart_span(line)[1], date(2026, 12, 13))
+        self.assertEqual(line.boosts, 2)
+        self.assertEqual(pc.boost_days(line), [(date(2026, 12, 1), 1)])
+
+    def test_unknown_and_no_columns_are_none(self):
+        self.assertIsNone(pc.boost_days(only(golden())))
+        self.assertIsNone(pc._line_json(only(golden()))["boost_days"])
+        missing = with_boosts(boost_log(missing=True))
+        self.assertIsNone(pc.boost_days(missing))
+        self.assertIsNone(pc._line_json(missing)["boost_days"])
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 12, 1)), error="读表失败"),)
+        failed = only(scene(golden_rows(), {"tblP2": ("2026-11-10", "2026-12-09")}, tables=tables))
+        self.assertIsNone(pc.boost_days(failed))
+
+    def test_known_but_nothing_on_the_chart(self):
+        self.assertEqual(pc._line_json(with_boosts(boost_log()))["boost_days"], [])
+        # 没贴搜索指数（没有图）：知道投流记录也是空的
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 12, 1))),)
+        line = only(scene([], {"tblP2": ("2026-11-10", "2026-12-09")}, tables=tables))
+        self.assertEqual((line.boosts, pc.boost_days(line)), (1, []))
+
+
 class TestWhichTables(unittest.TestCase):
     def test_strip_projects_plus_pasted_tables_with_a_period_in_panel_order(self):
         rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD)
@@ -1231,7 +1284,7 @@ class TestJson(unittest.TestCase):
         self.assertEqual(set(project), {
             "table_id", "label", "code", "name", "period", "ended", "running_day", "stretch", "baseline",
             "comparisons", "verdict", "gate", "ratio", "pct_text", "sentence", "notes", "segments", "posts",
-            "hot", "boost", "category", "days"})
+            "hot", "boost", "boost_days", "category", "days"})
         self.assertEqual(set(project["stretch"]),
                          {"from", "to", "filled", "numeric", "censored", "screenshot", "mean"})
         self.assertEqual(set(project["baseline"]), set(project["stretch"]) | {"name"})
@@ -1246,6 +1299,7 @@ class TestJson(unittest.TestCase):
         self.assertEqual(project["stretch"]["mean"], 111)
         self.assertEqual(project["baseline"]["mean"], 127)
         self.assertIsNone(project["boost"])
+        self.assertIsNone(project["boost_days"])
 
     def test_a_gate_and_the_category_shape(self):
         rows = base_rows([127] * 6) + series_rows(date(2026, 11, 3), [70] * 37, metric="品类：词甲")

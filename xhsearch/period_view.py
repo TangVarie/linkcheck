@@ -4,7 +4,8 @@
 * 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
   一个项目一句判断或「数摆在这」、灰字注、建议、最多三张卡、一张逐日的图（`chart_svg`，服务端画的 SVG），
   折起来的「再比一段」（普通链接）、「逐日明细」，整块最后一个「怎么算的」。句子、卡片上的字全是
-  period_check 拼好的纯文本，这里只排版、转义。
+  period_check 拼好的纯文本，这里只排版、转义。图上投流记录的竖线、块③爆帖起量组的小三角（第 4 步 4c 加）
+  也是算好的数：竖线是 period_check.boost_days，小三角是 panel 传进来的块③那一份（after_burst.surges_by_table）。
 
 单独一个模块，和 search_daily_view 一个做法：`panel_view` 的两个页面函数只多几个参数、一处拼接。
 表里来的每个字（项目名、代号、指标、原值、日期原文）都过 `panel_view._e`，外链只放行 http(s)
@@ -365,6 +366,13 @@ NAME_ROWS = (12, 26)
 DATE_Y = 170
 TICK = 6
 LABEL_GAP = 40
+# 图上的记号（第 4 步 4c）：投流记录一天一条竖虚线（几条也只画一条），块③每组起量的第一天在图顶上画一个小三角。
+# 竖线、小三角各带一个 <title>（鼠标停上去看得到）；画了至少一个记号，图下面才有一行灰字图例。
+BOOST_TITLE = "{day} 投流记录 {k} 次"
+SURGE_TITLE = "{label} 组爆帖起量（{n} 篇）"
+MARKS_LEGEND = "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组"
+SURGE_TOP = PLOT_TOP + 2          # 小三角的尖：图顶往里一点，不碰顶上两行段名
+SURGE_H, SURGE_HALF = 6, 4
 # 纵轴最大值取「好看」的整数：1、1.2、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里，不小于最大那天的第一个。
 _NICE = (10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100)
 
@@ -442,13 +450,24 @@ def _details(line: "period_check.Line") -> str:
     return _strat_fold(_e(DAYS_TITLE.format(n=len(rows))), table)
 
 
-def _project(result: "period_check.Result", line: "period_check.Line") -> str:
+def _legend(line: "period_check.Line", boosts, surges) -> str:
+    """图下面那一行灰字图例：图上画了至少一个记号（竖线或小三角）才有。"""
+    span = period_check.chart_span(line)
+    if span is None or not (_inside(span, boosts) or _inside(span, surges)):
+        return ""
+    return f"<p class=foot-note>{_e(MARKS_LEGEND)}</p>"
+
+
+def _project(result: "period_check.Result", line: "period_check.Line", surges: Optional[dict] = None) -> str:
     parts = [f"<p class=pc-h><b>{_e(line.label)}</b> · {_e(_when(line, result.today))}</p>",
              f"<p class=pc-say>{_e(line.sentence)}</p>"]
     parts += [f"<p class=pc-note>{_e(note)}</p>" for note in line.notes]
     if line.suggestion:
         parts.append(f"<p class=pc-do>{_e(line.suggestion)}</p>")
-    parts += [_cards(line), chart_svg(line), _links(result, line), _details(line)]
+    boosts = period_check.boost_days(line) or []
+    marks = (surges or {}).get(line.table_id, [])
+    parts += [_cards(line), chart_svg(line, boosts, marks), _legend(line, boosts, marks), _links(result, line),
+              _details(line)]
     return f"<div class=pc>{''.join(parts)}</div>"
 
 
@@ -464,16 +483,19 @@ def failed(name: str) -> str:
     return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
 
 
-def section(result: Optional["period_check.Result"], offset_hours: float = 8.0) -> str:
+def section(result: Optional["period_check.Result"], offset_hours: float = 8.0,
+            surges: Optional[dict] = None) -> str:
     """策略面板「这一期做出来没有」整块。`result` 是 period_check.build 的结果；None = 没接登记表。
-    出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
+    `surges` 是块③分好的组（after_burst.surges_by_table：{table_id: [(起点, 组名, 几篇)]}）；不给、块③没算出来 = 图上
+    只画投流记录的竖线。出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
     try:
-        return _section(result, offset_hours)
+        return _section(result, offset_hours, surges)
     except Exception as exc:                                    # noqa: BLE001
         return failed(type(exc).__name__)
 
 
-def _section(result: Optional["period_check.Result"], offset_hours: float) -> str:
+def _section(result: Optional["period_check.Result"], offset_hours: float,
+             surges: Optional[dict] = None) -> str:
     head = BLOCK_HEAD + _block_sub(result, offset_hours)
     if result is None:
         return head + _empty(_e(period_check.NOTICES["none"]))
@@ -488,7 +510,7 @@ def _section(result: Optional["period_check.Result"], offset_hours: float) -> st
     if result.problems:
         parts.append(f"<p class=strat-dy>{_e(BLOCK_PROBLEMS.format(n=result.problems))}</p>")
     if result.lines:
-        parts += [_project(result, line) for line in result.lines]
+        parts += [_project(result, line, surges) for line in result.lines]
     else:
         parts.append(_empty(_e(BLOCK_NOTHING)))
     parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))
@@ -561,10 +583,19 @@ def _clip(start: date, end: date, first: date, last: date) -> Optional[tuple]:
     return (start, end) if start <= end else None
 
 
-def chart_svg(line: "period_check.Line") -> str:
+def _inside(span: tuple, marks) -> list:
+    """记号里日子在图上那几天（含头含尾）的那几个；marks 每个的第一样是日子。"""
+    first, last = span
+    return [mark for mark in marks or () if first <= mark[0] <= last]
+
+
+def chart_svg(line: "period_check.Line", boosts=(), surges=()) -> str:
     """逐日搜索指数（品牌词合计）一张图，服务端画的 SVG：对照段、本期各一块底色（顶上写段名），
     逐日一条线（没数的、「-」「<N」的那天断开，前后都断开的单独一天画一个点），「-」「<N」那几天在横轴上
     画一小竖，每段的日均一条虚线（写「日均 n」）。纵轴 0 到一个好看的整数，横轴写每段开头和最后一天。
+
+    boosts = [(日子, 条数)]（period_check.boost_days）：一天一条竖虚线，画在底色上面、线和点下面；
+    surges = [(起点, 组名, 几篇)]（块③那一份）：起点那天在图顶上一个小三角，画在最上面。图外的日子不画。
 
     颜色、字号全在 CSS（.pc-*，只用 token）；这里没有 style、没有颜色值、没有脚本。没贴的 = 空串。"""
     span = period_check.chart_span(line)
@@ -628,6 +659,13 @@ def chart_svg(line: "period_check.Line") -> str:
         labels.append((rank, x0 + 2, name))
     for _rank, x, name in sorted(labels, key=lambda item: item[0]):
         put_name(name, x)
+
+    # 投流记录：一天一条竖虚线，从图顶到横轴；在底色上面、日均和逐日的线下面。
+    for day, k in _inside(span, boosts):
+        x = _num(x_of(day))
+        title = _e(BOOST_TITLE.format(day=period_check.mmdd(day), k=k))
+        out.append(f"<line class=pc-boost x1='{x}' y1='{PLOT_TOP}' x2='{x}' y2='{PLOT_BOTTOM}'>"
+                   f"<title>{title}</title></line>")
 
     # 每段的日均：只画这一段自己有数的那几天（本期到填到那天为止）。「日均 n」本期的写在线的右头，
     # 别的段写在左头（本期和开始前 7 天挨着，这样两个字分得开）；先排本期、再开始前 7 天，
@@ -699,6 +737,14 @@ def chart_svg(line: "period_check.Line") -> str:
             kept.append(x)
             out.append(f"<text class=pc-t x='{_num(x)}' y='{DATE_Y}' text-anchor=middle>"
                        f"{_e(period_check.mmdd(day))}</text>")
+
+    # 块③的爆帖起量组：起点那天在图顶往里一点画一个尖朝上的小三角，压在最上面。
+    for day, label, count in _inside(span, surges):
+        x = x_of(day)
+        points = (f"{_num(x)},{SURGE_TOP} {_num(x - SURGE_HALF)},{SURGE_TOP + SURGE_H} "
+                  f"{_num(x + SURGE_HALF)},{SURGE_TOP + SURGE_H}")
+        title = _e(SURGE_TITLE.format(label=label, n=count))
+        out.append(f"<polygon class=pc-surge points='{points}'><title>{title}</title></polygon>")
 
     if line.stretch is not None and line.start is not None:
         what = (f"{line.name} {period_check.mmdd(line.start)}～{period_check.mmdd(line.end)}" if line.end

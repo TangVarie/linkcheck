@@ -1006,6 +1006,10 @@ p.strat-group{margin-top:24px}
 .pc-low{stroke:var(--t4);stroke-width:2}
 .pc-mean{stroke:var(--t3);stroke-width:1;stroke-dasharray:4 3}
 .pc-t{font-family:var(--f-num);font-size:var(--mi);fill:var(--t3)}
+/* 图上的记号（第 4 步 4c）：投流记录是灰色细竖虚线，块③爆帖起量组是图顶的赭石小三角
+   （赭石一屏只给一个焦点，策略页上就是这个三角）。 */
+.pc-boost{stroke:var(--t4);stroke-width:1;stroke-dasharray:3 3}
+.pc-surge{fill:var(--accent)}
 .pc .fold{margin-top:12px}
 .pc .foot-note{overflow-wrap:anywhere}
 ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7}
