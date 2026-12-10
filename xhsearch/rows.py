@@ -181,6 +181,9 @@ class Row:
     old_post_tags: list[str] = field(default_factory=list)
     # 旧的「限流前评论数」。非 0 时 runner 在这一轮写回 0（跟着流量状态那一列走）。
     old_post_throttle: Optional[int] = None
+    # 旧的「置顶状态」（表里那一格读成空着之前的值）。小红书行有值时，runner 这一轮的
+    # 评论数观测时间跟着「置顶状态」那一列走：通道看不到置顶、这一列没写成，观测时间也不写。
+    old_post_pin: str = ""
     # 旧帖的失效记录（连续失败次数、巡查状态、失效类标签）也当旧帖的、读成了空。
     # False = 认出来了，但最近一次检查已经在这篇发出来之后、连续失败次数 ≥ 1：那是新帖自己的
     # 两击定罪，照旧（见 _old_post_state）。True 的行这一轮写回时连续失败次数写 0
@@ -684,7 +687,7 @@ def _old_post_state(row: Row, settings: Settings, start: int) -> dict[str, Any]:
     """评论数是重发前量的那一行，读进来要改成什么（drop_old_post_stamps 的第二步）。
 
     * 「实时数据.评论数」→ 空着（旧帖的数不拿来比：不算增量、不判掉量、不判起量），原值记在 old_post_count；
-    * 「置顶状态」→ 空着（这一轮按新帖量到的写「置顶成功」或「无置顶」，不写「置顶掉了」）；
+    * 「置顶状态」→ 空着（这一轮按新帖量到的写「置顶成功」或「无置顶」，不写「置顶掉了」），原值记在 old_post_pin；
     * 「限流前评论数」→ 空着（旧帖的掉量不跟），原值记在 old_post_throttle；
     * 「整理时评论数」「整理时互动数」→ 空着：拿旧帖的基线比新帖，新帖要涨过旧帖的数才报「需重新整理」，
       换了一份整理碰巧互动量一样也认不出来；置空就按这一轮重记（analyze.recollect_check 本来就认
@@ -720,7 +723,7 @@ def _old_post_state(row: Row, settings: Settings, start: int) -> dict[str, Any]:
     changes: dict[str, Any] = dict(
         old_post_measured=True,
         old_post_count=row.previous_comment_count, previous_comment_count=None,
-        pin_status="",
+        pin_status="", old_post_pin=row.pin_status,
         current_tags=kept, old_post_tags=old,
         old_post_throttle=row.throttle_baseline, throttle_baseline=None,
         collation_comments=None, collation_interactions=None,
