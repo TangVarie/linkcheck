@@ -15,12 +15,16 @@ R1（tests/test_repost_stamps.py）管的是能自证属于旧帖的两格（起
   拿掉热度档位、失效类和「疑似限流」；人工标签、风控中、整理状态、数据整理原文、蓝词不动；新帖自己的两击照旧；
 * 巡查到写回（含写回前重读流量状态那一步）：旧档位和旧的疑似限流撤掉、人工标签和风控中留着、新档位在；
   上次评论数写 0、限流前评论数写 0（跟着流量状态那一列走）、置顶状态按新帖写；诊断补一句、不说「已记进」；
-  旧帖已失效的行马上到期；第一轮取不到内容什么都不多写、下一轮还认得出；没重发的行照旧；
+  旧帖已失效的行马上到期；第一轮取不到内容除了把旧帖的连续失败次数写 0 什么都不多写、下一轮还认得出；没重发的行照旧；
+* 两击之间夹一轮刷新失败：新帖的第 1 击和疑似受限留着，再查不到是第 2 击（rows._old_post_state 不看巡查状态，
+  靠 runner._clear_old_post_strikes 在第一次写回时把旧帖的计数写成 0）；
+* 撤旧标签那一列没写成（重读失败、熔断、类型不对）：评论数观测时间也不写，下一轮还认得出、旧标签再撤一次；
 * 读侧：第一次巡查之前，清单①、块④、流量看板、日报都不把它算爆、不进置顶掉了；清单②和块①说还没有评论数；
   ReportRow.old_post_measured 不进任何 JSON。
 """
 
 import json
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -168,12 +172,41 @@ class TestReadingARecognizedRow(unittest.TestCase):
         self.assertEqual((row.consecutive_failures, row.refresh_status), (0, ""))
         self.assertTrue(row.old_post_strikes)
 
-    def test_a_refresh_failure_after_the_repost_is_still_the_old_record(self):
-        """重发后那一轮是刷新失败（网络、熔断）：刷新失败不动计数，表里的 3 次还是旧帖的，照样清。"""
+    def test_a_refresh_failure_after_the_repost_cleared_the_old_record(self):
+        """重发后那一轮是刷新失败（网络、熔断）：那一轮已经把旧帖的计数写成 0 了（runner._clear_old_post_strikes），
+        表里是 0、巡查状态刷新失败 → 还是旧帖的失效记录，照样清，失效类标签照样拿掉。"""
         row = read(old_post(**{F.last_updated: ms(AFTER), F.refresh_status: STATUS_FAILED,
-                               F.consecutive_failures: 3}))
+                               F.consecutive_failures: 0,
+                               F.traffic_status: ["大爆", "待确认", "已复盘"]}))
         self.assertTrue(row.old_post_measured)
+        self.assertTrue(row.old_post_strikes)
         self.assertEqual((row.consecutive_failures, row.refresh_status), (0, ""))
+        self.assertEqual(row.current_tags, ["已复盘"])
+        self.assertEqual(row.old_post_tags, ["大爆", "待确认"])
+
+    def test_a_refresh_failure_between_the_new_posts_strikes_keeps_the_first(self):
+        """新帖第 1 击（计数 1、疑似受限）之后夹了一轮刷新失败：巡查状态是刷新失败，计数和疑似受限还是新帖自己的，
+        都留着（不看巡查状态），下一次查不到才接得上第 2 击。热度档位照样拿掉。"""
+        row = read(old_post(**{F.last_updated: ms(AFTER), F.refresh_status: STATUS_FAILED,
+                               F.consecutive_failures: 1,
+                               F.traffic_status: ["大爆", "疑似受限", "已复盘"]}))
+        self.assertTrue(row.old_post_measured)
+        self.assertFalse(row.old_post_strikes)
+        self.assertEqual((row.consecutive_failures, row.refresh_status), (1, STATUS_FAILED))
+        self.assertEqual(row.current_tags, ["疑似受限", "已复盘"])
+        self.assertEqual(row.old_post_tags, ["大爆"])
+
+    def test_old_strikes_left_by_a_failure_before_this_fix_are_held(self):
+        """过渡期剩的那一种：这次修之前就重发了、第一次查是刷新失败（那时不写计数），表里留着旧帖的 3 次。
+        读的时候分不出来，和没有重发认法之前一样先留着（计数、巡查状态、待确认），等下一次真有结论；档位照样拿掉。"""
+        row = read(old_post(**{F.last_updated: ms(AFTER), F.refresh_status: STATUS_FAILED,
+                               F.consecutive_failures: 3,
+                               F.traffic_status: ["大爆", "待确认", "已复盘"]}))
+        self.assertTrue(row.old_post_measured)
+        self.assertFalse(row.old_post_strikes)
+        self.assertEqual((row.consecutive_failures, row.refresh_status), (3, STATUS_FAILED))
+        self.assertEqual(row.current_tags, ["待确认", "已复盘"])
+        self.assertEqual(row.old_post_tags, ["大爆"])
 
     def test_the_new_posts_own_first_strike_is_kept(self):
         """重发后查过一次、记下了「查不到」（最近检查在这篇发出来之后、巡查状态正常、计数 1）：那是新帖自己的
@@ -519,6 +552,211 @@ class TestFirstCheckAfterARepost(RunnerTest):
         self.assertEqual(second.status, STATUS_GONE)
         self.assertEqual(second.fields[f.consecutive_failures], 2)
         self.assertEqual(second.fields[f.traffic_status], ["已复盘", "待确认"])
+
+    # —— 两击之间夹一轮刷新失败（Codex 意见 1）——
+
+    BLIP = transport.Response(0, "", "网络错误：timed out")
+
+    def test_a_refresh_failure_between_the_new_posts_strikes_does_not_restart_the_count(self):
+        """第 1 轮查不到（非权威）→ 第 1 击 + 疑似受限；第 2 轮超时 → 刷新失败，计数和疑似受限不动；
+        第 3 轮读表：第 1 击和疑似受限还在（1 小时后的复查也还在），再查不到就是第 2 击判已失效，不是又从第 1 击算起。"""
+        f = self.settings.fields
+        cells = self._big_old_post(**{F.traffic_status: ["大爆", "已复盘"], F.refresh_status: STATUS_GONE,
+                                      F.consecutive_failures: 3})
+        first = self._run([self._row(cells)], [err(200, 1003, "未找到对应内容")]).outcomes[0]
+        self.assertEqual((first.status, first.fields[f.consecutive_failures]), (STATUS_OK, 1))
+        self.assertEqual(first.fields[f.traffic_status], ["已复盘", "疑似受限"])
+        table = {**cells, **first.fields}
+
+        later = RUN_NOW + timedelta(hours=1, minutes=5)
+        second = self._run([self._row(table, now=later)], [self.BLIP] * 3, at=later).outcomes[0]
+        self.assertEqual(second.status, STATUS_FAILED)
+        for column in (f.consecutive_failures, f.traffic_status, f.count_observed_at):
+            self.assertNotIn(column, second.fields, column)
+        table = {**table, **second.fields}
+
+        third_at = later + timedelta(hours=1, minutes=5)
+        row = self._row(table, now=third_at)
+        self.assertTrue(row.old_post_measured)
+        self.assertFalse(row.old_post_strikes)
+        self.assertEqual((row.consecutive_failures, row.refresh_status, row.current_tags),
+                         (1, STATUS_FAILED, ["已复盘", "疑似受限"]))
+        self.assertTrue(row.has_suspect_recheck_pending(self.settings))
+        third = self._run([row], [err(200, 1003, "未找到对应内容")], at=third_at).outcomes[0]
+        self.assertEqual(third.status, STATUS_GONE)
+        self.assertEqual(third.fields[f.consecutive_failures], 2)
+        self.assertEqual(third.fields[f.traffic_status], ["已复盘", "待确认"])
+
+    def test_a_failed_first_round_writes_the_old_posts_strikes_off(self):
+        """旧帖判了已失效（连续失败 2 次、待确认）；重发后第一轮超时：刷新失败那一轮也把「连续失败次数」写成 0，
+        流量状态照旧不碰。写回以后的表再读：还是旧帖的失效记录（old_post_strikes），待确认读的时候拿掉、巡查状态空着。"""
+        f = self.settings.fields
+        cells = self._big_old_post(**{F.traffic_status: ["大爆", "待确认", "已复盘"],
+                                      F.refresh_status: STATUS_GONE, F.consecutive_failures: 2})
+        row = self._row(cells)
+        self.assertTrue(row.old_post_strikes)
+        report = self._run([row], [self.BLIP] * 3)
+        outcome = report.outcomes[0]
+        self.assertEqual(outcome.status, STATUS_FAILED)
+        self.assertEqual(outcome.fields[f.consecutive_failures], 0)
+        self.assertNotIn(f.traffic_status, outcome.fields)
+        written = self._written(report, cells)
+        self.assertEqual(written[f.consecutive_failures], 0)
+        later = RUN_NOW + timedelta(hours=1)
+        again = self._row({**cells, **written}, now=later)
+        self.assertTrue(again.old_post_measured)
+        self.assertTrue(again.old_post_strikes)
+        self.assertEqual((again.consecutive_failures, again.refresh_status), (0, ""))
+        self.assertEqual(again.current_tags, ["已复盘"])
+        self.assertEqual(again.old_post_tags, ["大爆", "待确认"])
+
+    def test_the_breaker_keeps_the_written_off_count(self):
+        """熔断只撤标签和定罪结论，不撤计数和时间戳：刷新失败那一轮写的 0 留着。"""
+        f = self.settings.fields
+        cells = self._big_old_post(**{F.refresh_status: STATUS_GONE, F.consecutive_failures: 2})
+        report = self._run([self._row(cells)], [self.BLIP] * 3)
+        runner._void_gone_writes(report, self.settings, 3, 3)
+        self.assertEqual(report.outcomes[0].fields[f.consecutive_failures], 0)
+
+    def test_writing_off_old_strikes_leaves_other_outcomes_alone(self):
+        """不碰的三样：没重发的行刷新失败照旧不写计数；一个字都不写的结果（运行被终止）照旧不写；
+        查不到的路径用它自己算的那一击（1），不改成 0。"""
+        f = self.settings.fields
+        plain = {F.publish_time: ms(RUN_NOW - timedelta(days=2)),
+                 F.count_observed_at: ms(RUN_NOW - timedelta(hours=9)),
+                 F.last_updated: ms(RUN_NOW - timedelta(hours=9)),
+                 F.comment_count: 40, F.refresh_status: STATUS_OK, F.consecutive_failures: 1,
+                 F.traffic_status: ["疑似受限"]}
+        row = self._row(plain)
+        self.assertFalse(row.old_post_measured)
+        failed = self._run([row], [self.BLIP] * 3).outcomes[0]
+        self.assertEqual(failed.status, STATUS_FAILED)
+        self.assertNotIn(f.consecutive_failures, failed.fields)
+
+        old = self._big_old_post(**{F.refresh_status: STATUS_GONE, F.consecutive_failures: 2})
+        stop = threading.Event()
+        stop.set()
+        deferred = self._run([self._row(old)], [], stop=stop).outcomes[0]
+        self.assertEqual((deferred.status, deferred.fields), (runner.STATUS_DEFERRED, {}))
+
+        gone = self._run([self._row(old)], [err(200, 1003, "未找到对应内容")]).outcomes[0]
+        self.assertEqual(gone.fields[f.consecutive_failures], 1)
+
+    def test_the_hook_only_fills_a_count_nobody_wrote(self):
+        """_clear_old_post_strikes 本身：只给读成旧帖失效记录、要写回、又没写计数的结果补 0。"""
+        f = self.settings.fields
+        old = self._row(self._big_old_post(**{F.consecutive_failures: 2}))
+        plain = self._row({F.publish_time: ms(RUN_NOW - timedelta(days=2)),
+                           F.count_observed_at: ms(RUN_NOW - timedelta(hours=9)), F.consecutive_failures: 1})
+        self.assertEqual((old.old_post_strikes, plain.old_post_strikes), (True, False))
+
+        def outcome(fields):
+            return runner.Outcome("rec1", STATUS_FAILED, dict(fields), "", 0)
+
+        cases = [(old, {f.refresh_status: STATUS_FAILED}, {f.refresh_status: STATUS_FAILED,
+                                                           f.consecutive_failures: 0}),
+                 (old, {}, {}),
+                 (old, {f.consecutive_failures: 1}, {f.consecutive_failures: 1}),
+                 (plain, {f.refresh_status: STATUS_FAILED}, {f.refresh_status: STATUS_FAILED})]
+        for row, fields, expected in cases:
+            result = runner._clear_old_post_strikes(row, outcome(fields), self.settings)
+            self.assertEqual(result.fields, expected, (row.record_id, fields))
+
+    # —— 撤旧标签那一列没写成：评论数观测时间也不写（Codex 意见 2）——
+
+    def test_the_observed_time_waits_for_the_tag_column(self):
+        """第一次查到新帖、写回前重读流量状态失败：流量状态、限流前评论数、评论数观测时间都不写（评论数、上次评论数 0 照写）。
+        写回以后的表再读还是重发行，旧档位和疑似限流照样拿掉；下一轮重读成功，撤旧标签和观测时间一起写。"""
+        f = self.settings.fields
+        cells = self._big_old_post()
+        report = self._run([self._row(cells)], self._fresh(5), throttle_ready=True)
+        self.assertEqual(report.outcomes[0].tag_plan.coupled, [f.throttle_baseline, f.count_observed_at])
+        failing = _Table({}, fail=True)
+        runner.write_back(failing, report)
+        written = failing.updates[0]["fields"]
+        for column in (f.traffic_status, f.throttle_baseline, f.count_observed_at):
+            self.assertNotIn(column, written, column)
+        self.assertEqual((written[f.comment_count], written[f.previous_comment_count]), (5, 0))
+
+        later = RUN_NOW + timedelta(hours=1)
+        table = {**cells, **written}
+        row = self._row(table, now=later)
+        self.assertTrue(row.old_post_measured)
+        self.assertEqual((row.previous_comment_count, row.old_post_count), (None, 5))
+        self.assertEqual(row.current_tags, ["已复盘"])
+        self.assertEqual(row.old_post_tags, ["大爆", "疑似限流"])
+        self.assertEqual((row.throttle_baseline, row.old_post_throttle), (None, 160))
+
+        report = self._run([row], self._fresh(7), throttle_ready=True, at=later)
+        written = self._written(report, table)
+        self.assertEqual(written[f.traffic_status], ["已复盘", "观察中"])
+        self.assertEqual(written[f.throttle_baseline], 0)
+        self.assertEqual(written[f.count_observed_at], 1787317320000)          # 08-21 13:02 UTC
+        self.assertEqual((written[f.comment_count], written[f.previous_comment_count]), (7, 0))
+        self.assertFalse(self._row({**table, **written}, now=later + timedelta(hours=1)).old_post_measured)
+
+    def test_a_reposted_row_with_nothing_to_retract_writes_its_observed_time(self):
+        """旧帖没留下机器标签（只有人工标签、限流前评论数是 0）：没有要撤的，观测时间不用跟着流量状态那一列走，
+        重读失败也照写；诊断那一句照样补。下一轮就按新帖自己的评论数比了。"""
+        f = self.settings.fields
+        cells = self._big_old_post(**{F.traffic_status: ["已复盘"], F.throttle_baseline: 0})
+        report = self._run([self._row(cells)], self._fresh(5), throttle_ready=True)
+        self.assertEqual(report.outcomes[0].tag_plan.retract, [])
+        self.assertEqual(report.outcomes[0].tag_plan.coupled, [])
+        failing = _Table({}, fail=True)
+        runner.write_back(failing, report)
+        written = failing.updates[0]["fields"]
+        self.assertNotIn(f.traffic_status, written)
+        self.assertEqual(written[f.count_observed_at], 1787313720000)
+        self.assertIn(self.NOTE, written[f.failure_reason])
+        row = self._row({**cells, **written}, now=RUN_NOW + timedelta(hours=1))
+        self.assertFalse(row.old_post_measured)
+        self.assertEqual(row.previous_comment_count, 5)
+
+    def _plain(self) -> dict:
+        """对照：没重发、发布 3 小时、表里还没有档位的行，这一轮会写「观察中」。"""
+        return {F.publish_time: ms(RUN_NOW - timedelta(hours=3)),
+                F.count_observed_at: ms(RUN_NOW - timedelta(hours=1)),
+                F.last_updated: ms(RUN_NOW - timedelta(hours=1)),
+                F.comment_count: 2, F.traffic_status: ["已复盘"]}
+
+    def test_the_breaker_drops_the_observed_time_of_a_reposted_row_only(self):
+        """熔断作废流量状态：重发行的评论数观测时间跟着撤；没重发的行照旧留着自己的观测时间。"""
+        f = self.settings.fields
+        reposted = self._run([self._row(self._big_old_post())], self._fresh(5), throttle_ready=True)
+        plain = self._run([self._row(self._plain())], self._fresh(5), throttle_ready=True)
+        self.assertEqual(plain.outcomes[0].fields[f.traffic_status], ["已复盘", "观察中"])
+        for report in (reposted, plain):
+            runner._void_gone_writes(report, self.settings, 3, 3)
+        self.assertNotIn(f.traffic_status, reposted.outcomes[0].fields)
+        self.assertNotIn(f.count_observed_at, reposted.outcomes[0].fields)
+        self.assertNotIn(f.throttle_baseline, reposted.outcomes[0].fields)
+        self.assertEqual(reposted.outcomes[0].fields[f.comment_count], 5)
+        self.assertNotIn(f.traffic_status, plain.outcomes[0].fields)
+        self.assertEqual(plain.outcomes[0].fields[f.count_observed_at], 1787313720000)
+
+    def test_a_mistyped_tag_column_holds_back_the_observed_time_of_a_reposted_row(self):
+        """「流量状态」建成了单选（写回按类型挡下）：重发行的评论数观测时间也不写；没重发的行照写。"""
+        f = self.settings.fields
+        types = {f.traffic_status: 3}
+        reposted = self._run([self._row(self._big_old_post())], self._fresh(5), throttle_ready=True)
+        written = self._written(reposted, self._big_old_post(), field_types=types, mistyped_fields=set())
+        self.assertNotIn(f.traffic_status, written)
+        self.assertNotIn(f.count_observed_at, written)
+        self.assertEqual(written[f.comment_count], 5)
+        plain = self._run([self._row(self._plain())], self._fresh(5), throttle_ready=True)
+        written = self._written(plain, self._plain(), field_types=types, mistyped_fields=set())
+        self.assertNotIn(f.traffic_status, written)
+        self.assertEqual(written[f.count_observed_at], 1787313720000)
+
+    def test_a_row_that_was_not_reposted_couples_nothing_new(self):
+        """没重发的行：coupled 照旧（这里没有限流那一格要跟，是空的），评论数观测时间照旧和评论数一起写。"""
+        f = self.settings.fields
+        report = self._run([self._row(self._plain())], self._fresh(5), throttle_ready=True)
+        self.assertEqual(report.outcomes[0].tag_plan.coupled, [])
+        written = self._written(report, self._plain())
+        self.assertEqual(written[f.traffic_status], ["已复盘", "观察中"])
+        self.assertEqual((written[f.comment_count], written[f.count_observed_at]), (5, 1787313720000))
 
 
 # ---------------------------------------------------------------- 读侧：第一次巡查之前

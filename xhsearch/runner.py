@@ -1268,6 +1268,25 @@ def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings)
 NOTE_UNREACHABLE = "note_unreachable"
 
 
+def _clear_old_post_strikes(row: Row, outcome: Outcome, settings: Settings) -> Outcome:
+    """在原行重发以后，读成旧帖失效记录的行（Row.old_post_strikes）：这一轮只要写回，就把表里的
+    「连续失败次数」一起写成 0。每一行的结果都从这里过一次（refresh 的 dispatch），不在各条失败路径上各补一句。
+
+    读的时候已经把旧帖的计数读成 0 了，可表里那一格还是旧帖的；刷新失败（网络、限流、内部错误）
+    那一轮不动计数，表里就留着旧帖的数，最近检查时间却推进到了这篇发出来之后——下一轮分不清那是
+    旧帖的还是新帖自己的第 1 击（rows._old_post_state 的 own_strikes）。这一轮写成 0，之后表里的
+    计数 ≥ 1 只能是新帖自己记的。
+
+    不碰的：一个字都不写的结果（顺延、冷却、搭车没刷成……）照旧不写；自己写了计数的路径
+    （查不到的两击定罪、已归档停掉复查的清零）用它们自己的数。熔断（_void_gone_writes）不动
+    计数和时间戳，不会把这一格撤掉。
+    """
+    f = settings.fields
+    if row.old_post_strikes and outcome.fields and f.consecutive_failures not in outcome.fields:
+        outcome.fields[f.consecutive_failures] = 0
+    return outcome
+
+
 def _is_suspect(row: Row, settings: Optional[Settings] = None) -> bool:
     """这一行现在是不是「疑似受限」：流量状态挂着疑似受限标签（现行），
     或巡查状态还是旧版的「疑似受限」（过渡兼容）。"""
@@ -1743,12 +1762,14 @@ def refresh(
             if verdict.eval_baseline_reset and snapshot.comment_count is not None:
                 fields[f.eval_baseline_count] = snapshot.comment_count
                 fields[f.eval_baseline_time] = int(checked_at.timestamp() * 1000)
+            # 只有标签那一列真写进去才该写的列（TagPlan.coupled），最后一起交给 tag_plan。
+            coupled: list[str] = []
+            tags_written = tag_plan is not None and f.traffic_status in fields
             if verdict.throttle_baseline is not None and touch_tags:
                 fields[f.throttle_baseline] = verdict.throttle_baseline
                 # 摘（恢复）或新打（记掉量前的数）都是跟着标签那一列走的。
-                if (tag_plan is not None and f.traffic_status in fields
-                        and (verdict.retract or verdict.throttle_baseline > 0)):
-                    tag_plan.coupled = [f.throttle_baseline]
+                if tags_written and (verdict.retract or verdict.throttle_baseline > 0):
+                    coupled.append(f.throttle_baseline)
             if row.old_post_measured and snapshot.comment_count is not None:
                 if touch_tags and throttle_ready and (row.old_post_throttle or 0) > 0:
                     # 旧帖那次掉量不跟了：写回现有的哨兵 0。旧帖的「疑似限流」这一轮从流量状态里
@@ -1756,8 +1777,15 @@ def refresh(
                     # 没写成，这一格也别清，不然标签还挂着、依据没了。标签那一列本来就不用写
                     # （表里已经没有「疑似限流」），清这一格不会和它对不上。
                     fields[f.throttle_baseline] = 0
-                    if tag_plan is not None and f.traffic_status in fields:
-                        tag_plan.coupled = [f.throttle_baseline]
+                    if tags_written and f.throttle_baseline not in coupled:
+                        coupled.append(f.throttle_baseline)
+                if tags_written and tag_plan.retract and f.count_observed_at in fields:
+                    # 评论数观测时间也跟着撤旧标签那一列走：标签那一列没写成（写回前重读失败、熔断、
+                    # 类型不对），这一格也不写。评论数和上次评论数 = 0 照写不要紧——观测时间还是重发前
+                    # 那个，下一轮照样认得出是重发行：评论数不拿来比，旧标签下一轮再撤。要是这一格先
+                    # 写了，下一轮就认不出了，旧档位又成了只升不降的起点、疑似限流和它的基线留在新帖上。
+                    # 老表没有这一格时退回的「最近检查时间」不绑（熔断的复查靠它往前走），见运营手册。
+                    coupled.append(f.count_observed_at)
                 # ⚠️ 和「这是它第一次起量」同一条规矩：不说「已记进 / 已清空某某列」——能不能
                 # 落表要到 write_back 才知道。只说这一行是怎么认出来的、这一轮按什么算。
                 measured = _ms_to_utc(row.count_measured_ms())
@@ -1766,6 +1794,8 @@ def refresh(
                     _append_note(fields, f.failure_reason,
                                  f"这一行在原行重发过：评论数是 {settings.display.minute(measured)} 量的，"
                                  f"早于这篇发出来，这一轮按新帖算（旧帖的{dropped}不算）")
+            if coupled:
+                tag_plan.coupled = coupled
             if verdict.surged and row.surge_time_ms is None:
                 fields[f.surge_time] = int(checked_at.timestamp() * 1000)
                 # 补一句「这是第一次」，把这一轮和后面几波区分开。
@@ -2411,7 +2441,7 @@ def refresh(
 
     def dispatch(row: Row) -> Outcome:
         try:
-            return guarded(row)
+            return _clear_old_post_strikes(row, guarded(row), settings)
         finally:
             claimed = owners.get(id(row))
             if claimed is not None:
