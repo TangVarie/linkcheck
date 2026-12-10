@@ -448,12 +448,18 @@ def _checked_key(row: summary.ReportRow) -> tuple:
     return (row.last_checked_ms is not None, row.last_checked_ms or 0)
 
 
+def direction_column(project: summary.ProjectSnapshot) -> bool:
+    """这张表有没有「方向」那一列（summary.has_direction_column）。一篇帖都没有时 Post.directions_known
+    看不到，策略面板块④（directions）要分清「表里没有这一列」和「这一期没有帖」，就问这里。"""
+    return summary.has_direction_column(project)
+
+
 def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]:
     """这张表里的帖子，按表里第一次出现的顺序。读表失败的表 = 空。"""
     if project.error or project.report_rows is None:
         return []
     tags = settings.tags
-    directions_known = summary.has_direction_column(project)
+    directions_known = direction_column(project)
     watched_rows = [r for r in project.report_rows if not r.adhoc]
     unwatched_rows = (project.unmonitored_rows if project.unmonitored_rows is not None
                       else [r for r in project.report_rows if r.adhoc])

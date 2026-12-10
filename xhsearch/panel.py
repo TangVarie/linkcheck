@@ -60,7 +60,7 @@ from urllib.parse import parse_qs, urlparse
 from . import balance as balance_mod
 from . import board as board_mod
 from . import brand_views
-from . import manual_numbers, period_check, period_view
+from . import directions, directions_view, manual_numbers, period_check, period_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -3556,13 +3556,35 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.log_message("「这一期做出来没有」算不出来：%s", name)
             return None, name
 
+    @staticmethod
+    def _read_periods(result) -> Optional[dict]:
+        """「这一期做出来没有」那一份里的执行期（Feed 后台读的那一格，页面不等飞书）；一次都还没读成
+        （没接登记表、还在读第一遍、算不出来）= None。「自己查（数据大库）」和块④「各方向这一期怎么样？」用它。"""
+        if result is not None and result.read_at_ms is not None:
+            return result.periods
+        return None
+
+    def _by_direction(self, board, overview, periods):
+        """块④「各方向这一期怎么样？」：(directions.Result 或 None, 出错时的类名)。就是策略面板那份缓存
+        （overview）现算，执行期用和「自己查」同一份（periods，None = 还没读到），不另读飞书。出错只记类名。"""
+        if board is None:
+            return None, ""
+        try:
+            return directions.build(overview, self.deps.settings or Settings(), board.projects, periods,
+                                    now_ms=board.as_of_ms), ""
+        except Exception as exc:                                # noqa: BLE001
+            name = type(exc).__name__
+            self.log_message("「各方向这一期怎么样」算不出来：%s", name)
+            return None, name
+
     def _strategy_page(self) -> str:
         # 不带 CSRF 令牌：这一页只看不改，脚本不发请求；「退出」是普通表单，不要这个头。
         board, error, fetched_at, overview = self._strategy_board()
         # 「这一期做出来没有」那一块、页头「搜索指数填到 …」、第一句里「执行期 … 结束了」：流量看板读出来以后才有。
         # 「自己查（数据大库）」的「本期」也用同一份执行期（Feed 后台读的那一格，页面不等飞书）；一次都还没读成
         # （没接登记表、还在读第一遍、算不出来）= None，那一块都按最近 30 天、说一句执行期还没读到。
-        period_html, period_head, ended, periods = "", "", (), None
+        # 块④「各方向这一期怎么样？」也用这一份（每次刷新跟着面板缓存重算）。
+        period_html, period_head, ended, periods, direction_html = "", "", (), None, ""
         if board is not None:
             result, failed = self._this_period(board, overview)
             if failed:
@@ -3570,19 +3592,22 @@ class PanelHandler(BaseHTTPRequestHandler):
             else:
                 period_html = period_view.section(result)
                 period_head = period_view.head_bit(result)
-            if result is not None and result.read_at_ms is not None:
-                periods = result.periods
+            periods = self._read_periods(result)
             if result is not None:
                 try:
                     ended = period_check.ended_recently(board.projects, result.periods,
                                                         board.as_of_ms, tables=overview.projects)
                 except Exception as exc:                        # noqa: BLE001
                     self.log_message("执行期刚结束的项目算不出来：%s", type(exc).__name__)
+            by_direction, failed = self._by_direction(board, overview, periods)
+            direction_html = (directions_view.failed(failed) if failed
+                              else directions_view.section(by_direction))
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
-            period_html=period_html, period_head=period_head, ended=ended, periods=periods)
+            period_html=period_html, period_head=period_head, ended=ended, periods=periods,
+            direction_html=direction_html)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
@@ -3597,14 +3622,31 @@ class PanelHandler(BaseHTTPRequestHandler):
             "new_post_hours": strategy_mod.NEW_POST_HOURS, "writer_column": False, "new_posts": [],
             "comments": [], "comment_archived": 0, "comment_gaps": [], "dropped": [],
             "dropped_archived": [], "drop_gaps": [], "drop_preview": strategy_mod.DROP_PREVIEW}
+        # 先日检、再「这一期」（两样都可能在后台排一趟读，顺序照旧）；块④用「这一期」那一份执行期，不另算一遍。
+        search_daily = self._search_daily_view()
+        period = self._this_period(board, overview)
         return {"error": error, "fetched_at": fetched_at, **payload,
-                "search_daily": self._search_daily_view(),
-                "this_period": self._this_period_json(board, overview)}
+                "search_daily": search_daily,
+                "this_period": self._this_period_json(board, overview, period),
+                "by_direction": self._by_direction_json(board, overview, self._read_periods(period[0]))}
 
-    def _this_period_json(self, board, overview) -> Optional[dict]:
+    def _by_direction_json(self, board, overview, periods) -> Optional[list]:
+        """/api/strategy 的 `by_direction`（键见 directions.as_json）：一个项目一条。流量看板还没读出来 = []；
+        算不出来 = null（日志只记类名）。"""
+        result, failed = self._by_direction(board, overview, periods)
+        if failed:
+            return None
+        try:
+            return directions.as_json(result)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("/api/strategy by_direction 拼不出来：%s", type(exc).__name__)
+            return None
+
+    def _this_period_json(self, board, overview, period=None) -> Optional[dict]:
         """/api/strategy 的 `this_period`（键见 period_check.as_json）。没接登记表、流量看板还没读出来 = null；
-        算不出来时 table 写 "failed"、read_error 写类名，别的键照摆（空）。"""
-        result, failed = self._this_period(board, overview)
+        算不出来时 table 写 "failed"、read_error 写类名，别的键照摆（空）。`period` = 已经算好的
+        _this_period 那一对（不给就现算）。"""
+        result, failed = period if period is not None else self._this_period(board, overview)
         if failed:
             now_ms = board.as_of_ms
             result = period_check.Result(state="failed", now_ms=now_ms,
