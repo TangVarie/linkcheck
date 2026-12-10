@@ -94,6 +94,8 @@ NO_RISK = "本期没有风控·失效的帖"
 NO_PRODUCT = "本期没有产品方向的帖"
 PRODUCT_NOTE = "承接帖，不按爆算"
 OTHER_NOTE = "不带流量 / 产品开头，不进上面那句"
+# 产品方向那张卡的第二行（第 4 步 4b）：块③「爆帖之后」那几组的窗口里发的产品帖，和块③同一批。
+AFTER_BURST = "发在爆帖起量后 2 天内的 {k} 篇（和块③同一批）"
 BLANK_NOTE = "表里有「方向」这一列、没填"
 NO_PREVIOUS = "没有上一期可比"
 PREV_ABSENT = "上期没有这个方向"
@@ -110,6 +112,11 @@ def kind_of(value: str) -> str:
         if value.startswith(prefix):
             return kind
     return OTHER
+
+
+def has_kind(post: board.Post, kind: str) -> bool:
+    """这一篇有没有填这一类的方向（`kind_of`）。块④数流量 / 产品篇数、块③（after_burst）挑爆帖和产品帖都用它。"""
+    return any(kind_of(v) == kind for v in post.directions)
 
 
 def is_hot(post: board.Post) -> bool:
@@ -225,6 +232,7 @@ class Project:
     sentence: str = ""
     suggestion: str = ""
     traffic_column: str = ""
+    tags_known: bool = True             # 表里有「流量状态」这一列（爆、风控数得了）
 
     @property
     def compared(self) -> bool:
@@ -319,12 +327,13 @@ def _project(table_id: str, label: str, *, col: board.BoardColumn, snapshot: Any
     with_dir = [p for p in project.items if p.directions]
     project.with_direction = len(with_dir)
     project.hot_with_direction = sum(is_hot(p) for p in with_dir)
-    traffic = [p for p in with_dir if any(kind_of(v) == TRAFFIC for v in p.directions)]
+    traffic = [p for p in with_dir if has_kind(p, TRAFFIC)]
     project.traffic, project.traffic_hot = len(traffic), sum(is_hot(p) for p in traffic)
-    project.product = sum(any(kind_of(v) == PRODUCT for v in p.directions) for p in with_dir)
-    project.other = sum(any(kind_of(v) == OTHER for v in p.directions) for p in with_dir)
+    project.product = sum(has_kind(p, PRODUCT) for p in with_dir)
+    project.other = sum(has_kind(p, OTHER) for p in with_dir)
     project.weeks = _weeks(project.items)
-    project.mode = _mode(project, unread=bool(col.error), known=known, tags_known=_tags_known(col))
+    project.tags_known = _tags_known(col)
+    project.mode = _mode(project, unread=bool(col.error), known=known, tags_known=project.tags_known)
     if previous is not None:
         project.previous_id, project.previous = previous[0], previous[1]
         project.previous_start, project.previous_end = previous[2], previous[3]
@@ -381,6 +390,31 @@ def build(overview: Any, settings: Optional[Settings], board_projects, periods: 
             previous=previous.get(table_id), columns=columns, snapshots=snapshots, today=today,
             column=column))
     return result
+
+
+# ---------- 块③「爆帖之后」要的两批帖（after_burst 用，不另定口径）----------
+
+
+def hot_posts(project: Project) -> Optional[list]:
+    """这个项目本期算作「爆」的那几篇：就是块④那一句里数的爆，两块的爆帖数对得上。
+
+    分类模式 = 带流量方向的帖里爆的（句子里流量「出 h 爆」那几篇）；不分类模式 = 有方向值的帖里爆的（「出 h 爆」）；
+    没有「方向」这一列、方向都空着、只填了贴型（句子不分方向数爆）= 本期全部帖子里爆的；本期 0 篇 = []。
+    读不到、表里没有「流量状态」（爆数不了）= None。"""
+    if project.mode == MODE_UNREAD or not project.tags_known:
+        return None
+    if project.mode == MODE_BY_KIND:
+        return [p for p in project.items if has_kind(p, TRAFFIC) and is_hot(p)]
+    if project.mode == MODE_PLAIN:
+        return [p for p in project.items if p.directions and is_hot(p)]
+    return [p for p in project.items if is_hot(p)]
+
+
+def product_posts(project: Project) -> Optional[list]:
+    """这个项目本期的产品帖（带产品方向的，卡片「产品 n 篇」那几篇）：只有分类模式分得出；别的几种 = None（分不出）。"""
+    if project.mode != MODE_BY_KIND:
+        return None
+    return [p for p in project.items if has_kind(p, PRODUCT)]
 
 
 # ---------- 句子 ----------
@@ -550,9 +584,13 @@ def _blank_line(project: Project, text: str) -> CardLine:
     return CardLine(text, BLANK_NOTE, (text, data_params(project, board.BLANK_DIRECTION)))
 
 
-def _product_card(project: Project) -> Card:
-    """分类模式第三张：产品方向（篇数、按篇数列最多 3 个），再加不分类的方向几篇、方向空着几篇（有才写）。"""
+def _product_card(project: Project, after_burst: Optional[int] = None) -> Card:
+    """分类模式第三张：产品方向（篇数、按篇数列最多 3 个），再加不分类的方向几篇、方向空着几篇（有才写）。
+    after_burst = 块③算出来的「发在爆帖起量后 2 天内」的产品帖篇数（几组的窗口合起来，一篇只算一次）；
+    块③这个项目算不出来 = None，不写这一行（不写 0）。"""
     lines = [CardLine(f"产品 {project.product} 篇", PRODUCT_NOTE) if project.product else CardLine(NO_PRODUCT)]
+    if after_burst is not None:
+        lines.append(CardLine(AFTER_BURST.format(k=after_burst)))
     lines += [_direction_line(project, t) for t in sorted(project.of_kind(PRODUCT), key=_by_posts)[:TOP]]
     others = sorted(project.of_kind(OTHER), key=_by_posts)
     if others:
@@ -564,16 +602,17 @@ def _product_card(project: Project) -> Card:
     return Card(CARD_PRODUCT, tuple(lines))
 
 
-def cards(project: Project) -> list:
+def cards(project: Project, after_burst: Optional[int] = None) -> list:
     """卡片（纯文本，页面转义）。分类模式三张：篇数最多的流量方向、风控·失效最多的流量方向、产品方向；
     不分类模式两三张：篇数最多的方向、风控·失效最多的方向、方向空着的帖（0 篇不出）；「方向」都空着的
-    只一张方向空着的帖；别的几种没有卡片。句子里的每个数这里都有（测试按正则逐个核）。"""
+    只一张方向空着的帖；别的几种没有卡片。句子里的每个数这里都有（测试按正则逐个核）。
+    after_burst：块③给的「发在爆帖起量后 2 天内」的产品帖篇数（只进产品方向那张卡；None = 不写）。"""
     if project.mode == MODE_ALL_BLANK:
         return [Card(CARD_BLANK, (_blank_line(project, f"{project.posts} 篇"),))]
     if project.mode == MODE_BY_KIND:
         traffic = project.of_kind(TRAFFIC)
         return [_top_card(project, traffic, CARD_TOP_TRAFFIC, _traffic_summary(project)),
-                _risk_card(project, traffic, CARD_RISK_TRAFFIC), _product_card(project)]
+                _risk_card(project, traffic, CARD_RISK_TRAFFIC), _product_card(project, after_burst)]
     if project.mode == MODE_PLAIN:
         out = [_top_card(project, project.tallies, CARD_TOP, _plain_summary(project)),
                _risk_card(project, project.tallies, CARD_RISK)]

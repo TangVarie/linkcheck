@@ -78,9 +78,9 @@ def _main(line: "directions.CardLine") -> str:
     return f"<span class=pc-m>{text}</span>"
 
 
-def _cards(project: "directions.Project") -> str:
+def _cards(project: "directions.Project", after_burst: Optional[int] = None) -> str:
     out = []
-    for card in directions.cards(project):
+    for card in directions.cards(project, after_burst):
         items = "".join(
             f"<li>{_main(cl)}" + (f"<span class=pc-s>{_e(cl.small)}</span>" if cl.small else "") + "</li>"
             for cl in card.lines)
@@ -103,12 +103,12 @@ def _detail(project: "directions.Project") -> str:
     return _strat_fold(_e(DETAIL_TITLE.format(n=len(rows))), f"<p class=fold-why>{_e(DETAIL_WHY)}</p>{table}")
 
 
-def _project(project: "directions.Project", read: bool) -> str:
+def _project(project: "directions.Project", read: bool, after_burst: Optional[int] = None) -> str:
     parts = [f"<p class=pc-h><b>{_e(project.label)}</b> · {_e(_when(project, read))}</p>",
              f"<p class=pc-say>{_e(project.sentence)}</p>"]
     if project.suggestion:
         parts.append(f"<p class=pc-do>{_e(project.suggestion)}</p>")
-    parts += [_cards(project), _detail(project)]
+    parts += [_cards(project, after_burst), _detail(project)]
     return f"<div class=pc>{''.join(parts)}</div>"
 
 
@@ -117,22 +117,25 @@ def failed(name: str) -> str:
     return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
 
 
-def section(result: Optional["directions.Result"]) -> str:
+def section(result: Optional["directions.Result"], after: Optional[dict] = None) -> str:
     """策略面板块④整块。`result` 是 directions.build 的结果；None 或项目条上没有项目 = 空串（和「自己查」一样，
-    项目条那里已经说了）。出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
+    项目条那里已经说了）。`after` = 块③算出来的 {table_id: 发在爆帖起量后 2 天内的产品帖篇数}
+    （after_burst.products_by_table；没有的项目产品方向那张卡不多那一行）。
+    出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
     try:
-        return _section(result)
+        return _section(result, after or {})
     except Exception as exc:                                    # noqa: BLE001
         return failed(type(exc).__name__)
 
 
-def _section(result: Optional["directions.Result"]) -> str:
+def _section(result: Optional["directions.Result"], after: dict) -> str:
     if result is None or not result.projects:
         return ""
     sub = BLOCK_SUB
     if not result.periods_read:
         sub += NOT_READ.format(days=board.DEFAULT_DAYS)
     parts = [BLOCK_HEAD, f"<p class=sub>{_e(sub)}</p>"]
-    parts += [_project(project, result.periods_read) for project in result.projects]
+    parts += [_project(project, result.periods_read, after.get(project.table_id))
+              for project in result.projects]
     parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))
     return "".join(parts)
