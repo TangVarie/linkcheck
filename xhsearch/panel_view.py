@@ -6888,7 +6888,8 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
-                  ended=(), periods: Optional[dict] = None, direction_html: str = "") -> str:
+                  ended=(), periods: Optional[dict] = None, direction_html: str = "",
+                  rising_html: str = "") -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
@@ -6897,7 +6898,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     三样都只在读到流量看板（board 不是 None）以后放。`periods`：流量看板存着的各项目执行期
     （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。
     `direction_html`：块④「各方向这一期怎么样？」，directions_view.section 拼好的（只看），放在「这一期做出来
-    没有」后面、「自己查」前面，也只在读到流量看板以后放。"""
+    没有」后面、「自己查」前面，也只在读到流量看板以后放。
+    `rising_html`：块①「近 3 天有没有冒头的帖？」，rising_view.section 拼好的（只看），放在所有块的最前面：
+    该查没查的浅红块、读飞书失败那句之后，项目条、清单②、「这一期做出来没有」之前；空着时整页和加它以前一字不差。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -6993,6 +6996,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
     content = (
         f"{header}{_stale_banner(board, offset_hours, settings)}{problem}"
+        f"{rising_html}"
         f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"
         "<p class=sub>近 30 天有发帖的项目。爆了、置顶、置顶掉了只算归档线以内（每张表自己的天数）的"
         "小红书爆贴，和下面名单一个范围；失效、风控是全表的数，同日报。"

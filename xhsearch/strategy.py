@@ -212,6 +212,11 @@ class NewRow:
         return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
 
     @property
+    def direction_known(self) -> bool:
+        """这张表有「方向」这一列（没有的记在 missing 里：清单②那一格写「—」，块①不说方向）。"""
+        return summary.DIRECTION_COLUMN not in self.missing
+
+    @property
     def delta(self) -> Optional[int]:
         """增量 = 评论数 - 上次评论数；有一个没有就是 None。"""
         if self.comment_count is None or self.previous_count is None:
