@@ -619,9 +619,11 @@ details[open]>:not(summary){animation:detail-in var(--t-sm) var(--ease-out) both
 .fold-hint::after{content:"";display:inline-block;width:6px;height:6px;margin:0 2px 2px 8px;
   border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);
   transition:transform var(--t-sm) var(--ease-out)}
-.fold[open] .fold-hint::after{transform:translateY(3px) rotate(-135deg)}
-.fold .fold-close,.fold[open] .fold-open{display:none}
-.fold[open] .fold-close{display:inline}
+.fold[open]>summary .fold-hint::after{transform:translateY(3px) rotate(-135deg)}
+/* 只认这一块自己的 summary（>summary）：策略页「交给执行的」里套着「已归档」这些小折叠，
+ * 写成后代选择器的话外层一打开，里面收着的也显示「收起」。 */
+.fold .fold-close,.fold[open]>summary .fold-open{display:none}
+.fold[open]>summary .fold-close{display:inline}
 .fold-why{margin:0;padding:0 0 16px;font-size:var(--sm);line-height:1.6;color:var(--t3)}
 .fold-why b{color:var(--t1)}
 .resolved{margin-top:20px}
@@ -922,6 +924,12 @@ ul.foot-note li{margin:4px 0}
 .strat-hand{margin-top:32px}
 .strat-hand>summary{font-size:var(--body)}
 .strat-hand>.lede{margin:0 0 16px}
+/* 折叠里的清单①③④、其他项目标题照章节标题（.content>h2）的样子，字体同这一页的标题用系统黑体
+ * （不用显示字体，理由见上面 .strat-page h1）；紧跟开头那句的第一个不再空 48px。 */
+.strat-hand>h2{margin:48px 0 16px;font-family:var(--f-sans);font-size:var(--d3);font-weight:900;
+  line-height:1.3}
+@media (max-width:900px){.strat-hand>h2{margin-top:40px}}
+.strat-hand>.lede+h2{margin-top:0}
 .strat-answer b{color:var(--danger-deep)}
 .strat-answer a{white-space:nowrap}
 /* 改过参数的表：一行灰字，写不下就省略号，全文在 title 里。默认参数的表不写，行矮一点。 */
@@ -956,6 +964,8 @@ p.strat-group{margin-top:24px}
 /* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
 @media (max-width:700px){
   .tablewrap.strat-wrap{overflow-x:visible}
+  /* 手机上 .fold 是白底（待办那边用的）；「交给执行的」里全是白卡片，留在灰底上才分得开。 */
+  .fold.strat-hand{background:transparent}
   .tablewrap table.strat{display:block;min-width:0;border:0;background:transparent}
   .strat thead{display:none}
   .strat tbody{display:grid;gap:8px}
@@ -6263,7 +6273,8 @@ def _new_notes(settings: Settings) -> str:
         "「约第 0～2 天」这样的范围；链接里也解不出时刻的不在这里（机器也不查它们）。",
         f"评论数旁边括号里是那个数量到的时刻（「{_e(f.count_observed_at)}」）；那一格空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」（查失败的轮次也推进检查时刻，评论数还是上一次的）。上次评论数是再前"
-        "一次量到的数，增量是两个相减，里面都有我们铺的评论。红字「该查没查」和上面名单一个意思。",
+        "一次量到的数，增量是两个相减，里面都有我们铺的评论。红字「该查没查」是这一行按它自己的间隔该查了、又多过了 "
+        f"{strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查，那一行的数是旧的。",
         f"起量时间是机器第一次见它起量的那一轮（比上一次量到的涨了 {th.surge_ratio:.0%} 以上、而且至少多 "
         f"{th.surge_min_gain} 条；第一次量的不判），之后不再改，空着写「—」。",
         f"离爆贴线：这张表的爆贴门槛（默认 {th.tier_hot} 条，登记表里改过的按改的，鼠标停在格子上看得到），"
@@ -6600,24 +6611,29 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings) -> str:
     派给执行的在下一句和最下面折起来的那一块）。
 
     现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
-    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。
-    判不全（表缺「起量时间」「评论状态」）、没读全、数是旧的，都不说「没有」，写待核实。"""
+    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在起量里，
+    所以第二个数写「另 N 篇」（清单②的小计两样都算，数会比这里大）。
+    判不全的不说「没有」，写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；
+    已经算在起量里的不管）、项目没读全、数是旧的。「评论状态」只管「评论没显示」，这一句不用它。"""
     hours = strategy_mod.NEW_POST_HOURS
     rows = board.new_posts
     surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in rows)
     near = sum(strategy_mod.REASON_NEAR in r.reasons and strategy_mod.REASON_SURGE not in r.reasons
                for r in rows)
     lines = (*board.projects, *board.others)
-    lacking = sum(1 for r in rows if _new_lacking(r, settings))
+    lacking = sum(settings.fields.surge_time in r.missing for r in rows)
+    nocount = sum(r.to_line is None and strategy_mod.REASON_SURGE not in r.reasons for r in rows)
     failed = sum(1 for p in lines if p.error)
     stale = sum(1 for p in lines if p.overdue_rows)
     caveats = "、".join(x for x in (
-        f"{lacking} 篇新帖的表缺列、判不全" if lacking else "",
+        f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
+        f"{nocount} 篇新帖还没有评论数" if nocount else "",
         f"{failed} 个项目这一趟没读全" if failed else "",
         f"{stale} 个项目的数是旧的" if stale else "") if x)
     if surge or near:
         what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
-                                     f"<b class=num>{near}</b> 篇{strategy_mod.REASON_NEAR}" if near else "")
+                                     f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
+                                     f"{strategy_mod.REASON_NEAR}" if near else "")
                          if x)
         tail = f"<span class=muted>（{caveats}，可能不止这些）</span>" if caveats else ""
         return (f"<p class=strat-decide>今天要你定的：近 {hours} 小时的新帖里 {what}，"
