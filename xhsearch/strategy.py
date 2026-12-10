@@ -34,6 +34,8 @@
 日期（当地 0 点）的，链接 ID 的时刻落在那一天里就按它判（_window_ms），解不出的按 0 点。「已经爆了」用
 上面那个 hot_level；爆贴线是这张表自己的「爆贴门槛」（ProjectSnapshot.hot_line，机器打「爆贴」的那条线）；档位
 是 Tags.top_tier；「为什么在这」见 new_reasons。表里没有的列记在 NewRow.missing，页面写「待核实」。
+「方向」（2026-12 第 2 步 2a，只读不写）是业务表里执行发帖时填的那一格，原值照列（summary.read_directions）；
+表里没有这一列的记在 missing 里（summary.DIRECTION_COLUMN），那一格写「—」，不写「空」。
 
 清单③（CommentRow）：勾了巡查、归档线以内（和清单①同一条线：过了线、不在「老帖继续查」名单上的才算已归档）、
 有负面（ReportRow.negative_found：负面状态是「有负面」，日报「仍有负面的帖子」同一个判法）或我们铺的评论没显示
@@ -51,6 +53,11 @@
 「该查没查」：一行此刻的间隔（这张表自己的分层间隔，`ReportRow.interval_hours`）再加
 OVERDUE_GRACE_HOURS 还没查过，就算。从没查过的行不算（刚贴进表、cron 五分钟内会来）；
 不再自动查的行（已归档、没有发布时间）也不算。
+
+「自己查（数据大库）」（self_queries，2026-12 第 2 步 2a）：项目条上每个项目四个链接，跳到数据大库、条件带好——
+本期爆帖按方向、差一点到线的（评论 30～49 条）、近 7 天按方向、本期掉了的（失效类或风控中，board.CAT_DROP）。
+「本期」= 流量看板存着的这张表的执行期（board.stored_periods，和「这一期做出来没有」同一份，页面不另读飞书）；
+没设的按最近 30 天（board.DEFAULT_DAYS）。这里只拼查询串，不数、不读。
 """
 
 from __future__ import annotations
@@ -59,6 +66,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from . import board as board_mod
 from . import daily_report, summary
 from .config import Settings
 from .rows import STATUS_GONE
@@ -198,6 +206,7 @@ class NewRow:
     overdue: bool
     missing: frozenset = frozenset()
     reasons: list[str] = field(default_factory=list)
+    directions: tuple = ()          # 「方向」那一格的值（飞书里的顺序）；表里没有这一列的看 missing
 
     def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
         return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
@@ -221,10 +230,21 @@ class NewRow:
 
 
 def new_post_columns(settings: Settings) -> tuple:
-    """清单②要用、表里可能没有的列（老表可能缺）。缺了的那一格写「待核实」。"""
+    """清单②要用、表里可能没有的列（老表可能缺）。缺了的那一格写「待核实」（「方向」写「—」）。
+    「方向」这里写的是 summary.DIRECTION_COLUMN，表里叫别名的也算有（见 _lacks）。"""
     f = settings.fields
     return (f.previous_comment_count, f.count_observed_at, f.surge_time, f.traffic_status,
-            f.comment_status, f.negative_status, f.collation_source, summary.WRITER_COLUMN)
+            f.comment_status, f.negative_status, f.collation_source, summary.WRITER_COLUMN,
+            summary.DIRECTION_COLUMN)
+
+
+def _lacks(project: summary.ProjectSnapshot, column: str) -> bool:
+    """这张表没有这一列。columns 是 None（不知道有哪些列）= 按都有算；「方向」按 summary 的那几个名字认。"""
+    if project.columns is None:
+        return False
+    if column == summary.DIRECTION_COLUMN:
+        return not summary.has_direction_column(project)
+    return column not in project.columns
 
 
 def new_reasons(row: NewRow, settings: Settings) -> list[str]:
@@ -441,9 +461,10 @@ class Board:
     # 那一次结算刚过、面板还在记（或刚起来还没读进来）：没有名单不等于没记下。
     close_settling: bool = False
     # 清单②：近 NEW_POST_HOURS 小时的新帖，评论数从高到低。writer_column = 这几行里至少有一行的表
-    # 有「撰稿人」那一列（都没有就整列不显示）。
+    # 有「撰稿人」那一列（都没有就整列不显示）；direction_column 是「方向」那一列，同一个做法。
     new_posts: list[NewRow] = field(default_factory=list)
     writer_column: bool = False
+    direction_column: bool = False
     # 清单③：归档线以内的行；comment_archived = 已归档的同样的行几行（只数不列）。
     # comment_gaps / drop_gaps：（项目名, 缺什么）——表里缺那几列，这个项目的行判不全（读不全的表另在
     # incomplete 里）。
@@ -588,8 +609,7 @@ def build(overview: summary.Overview, settings: Settings,
         line.hot = 0 if tags_known else None
         line.pinned = 0 if (tags_known and pins_known) else None
         line.pin_lost = 0 if (tags_known and pins_known) else None
-        missing = frozenset(c for c in new_post_columns(settings)
-                            if project.columns is not None and c not in project.columns)
+        missing = frozenset(c for c in new_post_columns(settings) if _lacks(project, c))
         hot_line = project.hot_line if project.hot_line is not None else settings.thresholds.tier_hot
         for row in project.report_rows:
             if row.adhoc:
@@ -684,6 +704,7 @@ def build(overview: summary.Overview, settings: Settings,
     board.archived.sort(key=lambda r: _sort_key(r, order))
     board.new_posts.sort(key=lambda r: _new_sort_key(r, order))
     board.writer_column = any(summary.WRITER_COLUMN not in r.missing for r in board.new_posts)
+    board.direction_column = any(summary.DIRECTION_COLUMN not in r.missing for r in board.new_posts)
     board.comments.sort(key=lambda r: (r.dead, not r.negative, *_newest_first(r, order)))
     for rows in (board.dropped, board.dropped_archived):
         rows.sort(key=lambda r: (order.get(r.table_id, 0), r.new is not True,
@@ -721,9 +742,42 @@ def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, lev
         comment_status=row.comment_status, negative_status=row.negative_status,
         exposure=row.exposure, screenshot=row.screenshot,
         archived=row.past_line and not row.kept, kept=row.past_line and row.kept,
-        overdue=overdue(row, now_ms), missing=missing)
+        overdue=overdue(row, now_ms), missing=missing, directions=tuple(row.directions))
     item.reasons = new_reasons(item, settings)
     return item
+
+
+# 「自己查（数据大库）」：每个项目四个链接（名字照这里，页面原样写）。
+SELF_HOT = "本期爆帖按方向"
+SELF_NEAR = "差一点到线的"
+SELF_RECENT_DAYS = 7
+SELF_RECENT = f"近 {SELF_RECENT_DAYS} 天按方向"
+SELF_DROP = "本期掉了的"
+
+
+def self_queries(table_id: str, period: Optional[board_mod.Period],
+                 settings: Settings) -> list[tuple[str, list]]:
+    """「自己查（数据大库）」一个项目的四个链接：[(名字, 数据大库的查询串 [(键, 值)])]，页面拼成 /data?…。
+
+    period = 流量看板存着的这张表的执行期（board.stored_periods 里那一段；None 或两头空 = 没设）。设了的，
+    「本期」那三个带 from / to（哪头空着哪头不带）；没设的带 days=30（board.DEFAULT_DAYS）。爆帖 = 流量状态里
+    「爆贴」「大爆」两个精确的名字（settings 里的，任一）；差一点到线 = 评论数大于 29、小于 50；掉了 = cat=drop。
+    查询串照 board.query_params 拼（和数据大库自己的筛选、导出同一个写法，parse_query 读回来一样）。"""
+    if period is not None and period.is_set:
+        span: dict = {"start": period.start, "end": period.end}
+    else:
+        span = {"days": board_mod.DEFAULT_DAYS}
+    tables = (table_id,)
+    hot = tuple(t for t in (settings.tags.hot, settings.tags.super_hot) if t)
+    queries = (
+        (SELF_HOT, board_mod.Query(tables=tables, tags=hot, sort=board_mod.SORT_DIRECTION, **span)),
+        (SELF_NEAR, board_mod.Query(tables=tables, cmin=board_mod.NEAR_CMIN,
+                                    cmax=board_mod.NEAR_CMAX, **span)),
+        (SELF_RECENT, board_mod.Query(tables=tables, days=SELF_RECENT_DAYS,
+                                      sort=board_mod.SORT_DIRECTION)),
+        (SELF_DROP, board_mod.Query(tables=tables, cat=board_mod.CAT_DROP, **span)),
+    )
+    return [(name, board_mod.query_params(query)) for name, query in queries]
 
 
 # 贴进表格时，开头是这几个字的格子会被当成公式（公式注入）。
@@ -794,7 +848,8 @@ def _new_row_json(row: NewRow, now_ms: int) -> dict:
             "negative_status": row.negative_status, "exposure": row.exposure,
             "screenshot": row.screenshot, "archived": row.archived, "kept": row.kept,
             "overdue": row.overdue, "missing_columns": sorted(row.missing),
-            "reasons": list(row.reasons), "next_step": NEXT_NEW}
+            "reasons": list(row.reasons), "next_step": NEXT_NEW,
+            "directions": list(row.directions)}
 
 
 def _basics_json(row: Any, now_ms: int) -> dict:

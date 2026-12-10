@@ -133,9 +133,12 @@ class TestColumnsRead(unittest.TestCase):
         self.assertNotIn(WRITER, project.columns)
         line = strategy.build(summary.Overview(projects=[project], generated_at=NOW),
                               Settings(), now=NOW)
+        # 「方向」也是表里有才请求（这张表没有）：和撰稿人一样记进 missing，整列不显示。
         self.assertEqual(line.new_posts[0].missing,
-                         frozenset({WRITER, F.count_observed_at, F.surge_time}))
+                         frozenset({WRITER, F.count_observed_at, F.surge_time,
+                                    summary.DIRECTION_COLUMN}))
         self.assertFalse(line.writer_column)
+        self.assertFalse(line.direction_column)
 
     def test_hot_line_is_each_tables_own(self):
         """爆贴线 = 这张表的「爆贴门槛」（登记表逐表改的，和机器打「爆贴」同一个数）。"""
@@ -374,7 +377,7 @@ class TestCells(unittest.TestCase):
         html = section(page(build(snap([full("r", xhs(1))]))))
         # 「为什么在这」紧跟在帖子后面：笔记本屏幕上表比框宽时，横滑才看得到的只剩固定的「下一步」。
         self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子（打开）</th><th>为什么在这</th>"
-                      "<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
+                      "<th>方向</th><th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
                       "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th>"
                       "<th>曝光</th><th>下一步</th>", html)
         self.assertIn("<td class=c-next><b>策略定：投流 / 加评论 / 不动</b></td>", html)
@@ -439,7 +442,8 @@ class TestJson(unittest.TestCase):
                           first["exposure"], first["reasons"], first["missing_columns"],
                           first["next_step"]),
                          ("r1", "S-1001", 35, 40, -5, ago(2), ago(10), 50, 15, 600,
-                          ["起量", "离线不到 20 条", "评论没显示"], [WRITER],
+                          ["起量", "离线不到 20 条", "评论没显示"],
+                          sorted([WRITER, summary.DIRECTION_COLUMN]),
                           "策略定：投流 / 加评论 / 不动"))
         self.assertEqual([r["record_id"] for r in payload["new_posts"]], ["r1", "r2"])
 

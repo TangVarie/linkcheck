@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from . import analyze, feishu, keep as keep_mod, links, readout, rows as rows_mod, runner
+from . import analyze, feishu, keep as keep_mod, links, readout, rows as rows_mod, runner, schema
 from .config import Settings
 
 # 「卡住了」的判据：超过它应有刷新间隔的这么多倍还没被刷到。
@@ -309,6 +309,10 @@ class ReportRow:
     # 链接 ID 里的时刻（Row.id_publish_ms，**最早可能**的发布时刻；解不出 = None）。表里的发布时间只填了
     # 日期（当地 0 点）时，清单②拿它判「不满 72 小时」（strategy._window_ms），发布第几天照旧按表里的。
     id_ms: Optional[int] = None
+    # 「方向」那一格的值（read_directions，飞书里的顺序；空着 = 空）。数据大库按它筛、排、导出，策略面板
+    # 清单②多一列（2026-12 第 2 步 2a）。同一趟 search 读回来的，表里没有这一列就不请求（见 DIRECTION_NAMES）；
+    # 「表里没有这一列」看 ProjectSnapshot.columns（has_direction_column），不在这一格里分。
+    directions: tuple = ()
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -377,6 +381,57 @@ PERSONA_COLUMN = "素人编号"
 # 「撰稿人」：写作台导出时写（表里没有这一列会自动建一列，填钥匙的名字）。手贴进表的行没有。
 # 只有策略面板清单②读它；表里没有这一列就不请求（按名字请求不存在的列整个 search 会报错）。
 WRITER_COLUMN = "撰稿人"
+
+# 「方向」：执行发帖时填的业务列（schema.BUSINESS_COLUMNS 里那一列）。面板**只读不写**（2026-12 策略面板改版
+# 第 2 步 2a）：数据大库按它筛、排、导出，策略面板清单②多一列。线上几张表叫法不一，名字按这个顺序认，
+# 表里第一个有的就用（pick_direction_column）：schema 里那一列的名字、它的 aliases、认近似列名用的
+# COLUMN_ALIASES——都是 schema 那一份，这里不另抄。和「撰稿人」一样，表里没有就不请求。
+_DIRECTION = next(c for c in schema.BUSINESS_COLUMNS if c.name == schema.DIRECTION_COLUMN)
+DIRECTION_COLUMN = _DIRECTION.name
+DIRECTION_NAMES = tuple(dict.fromkeys(
+    (_DIRECTION.name, *_DIRECTION.aliases, *schema.COLUMN_ALIASES.get(_DIRECTION.name, ()))))
+
+
+def pick_direction_column(known) -> str:
+    """这张表的「方向」那一列叫什么：DIRECTION_NAMES 里第一个表里有的；都没有 = 空串。**纯函数**，
+    在 search 之前调（和 pick_label_column 同一个原因：按名字请求不存在的列，整个 search 报 1254045）。"""
+    return next((name for name in DIRECTION_NAMES if name in (known or ())), "")
+
+
+def has_direction_column(project: "ProjectSnapshot") -> bool:
+    """这张表有没有「方向」那一列。columns 是 None（直接喂 records 的快照，不知道有哪些列）= 按有算，
+    和清单②缺列的判法一样。没有的，页面上写「这张表没有「方向」这一列」，不写「空」。"""
+    return project.columns is None or bool(pick_direction_column(project.columns))
+
+
+def read_directions(value: Any) -> tuple:
+    """「方向」那一格 → 几个值，飞书里的顺序。看格子本身是什么，不猜列的类型：
+
+    * list[str]（或带 name 的对象）= 多选：一个选项一个值。有的值是款式标、不是方向，也照列，不归并、不去掉；
+    * str = 单选或文本，list[dict]（{"text": …} 分段）= 富文本：整格**一个**值，「流量-某话题」这种前缀不拆；
+    * None 和别的 = 空。
+
+    每个值去掉首尾空白，空的不要；同一格里重复的只留第一个。"""
+    if isinstance(value, list) and not any(isinstance(item, dict) and "text" in item
+                                           for item in value):
+        raw = feishu.read_multi_select(value)
+    elif isinstance(value, (str, list)):
+        raw = [feishu.read_text(value)]
+    else:
+        raw = []
+    out: list[str] = []
+    for item in raw:
+        item = item.strip()
+        if item and item not in out:
+            out.append(item)
+    return tuple(out)
+
+
+def _direction_cell(cells: dict) -> Any:
+    """这一行「方向」那一格（DIRECTION_NAMES 里第一个读回来的名字）。面板只请求表里第一个有的那一列，
+    所以读回来的至多一个；空着的格子飞书不返回，就是 None。"""
+    return next((cells[name] for name in DIRECTION_NAMES if name in cells), None)
+
 
 # 「笔记内容」排第一是因为运营表里那一列就叫这个名字（2026-08 确认）；
 # 后面几个是兜底，别的表换了叫法不至于整栏空掉。
@@ -802,7 +857,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         exposure=readout.exposure(row.collation_text),
         screenshot=not (readout.blank(cells.get(readout.SCREENSHOT_COLUMN))
                         and readout.blank(row.collation_text)),
-        id_ms=id_ms)
+        id_ms=id_ms,
+        directions=tuple(clean(d) for d in read_directions(_direction_cell(cells))))
 
 
 def build_report_rows(records: list[dict], settings: Settings, *,

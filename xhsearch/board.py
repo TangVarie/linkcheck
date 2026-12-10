@@ -37,6 +37,16 @@
 * 「已失效」那个细分就当「帖子被删除 / 隐藏」用（运营定）：两个接口都说没有这篇笔记，删了和藏了机器分不出来。
 * 一篇同一张表里有几行时，几样都按「任何一行有」算（和日报「同帖重复行」一个思路：一行的正常
   不能把另一行的失效盖掉）；评论数、巡查状态等显示的值取最近检查的那一行。
+
+**方向**（2026-12 策略面板改版第 2 步 2a：「周一打开就能自己按方向筛、导出」）：业务表里执行发帖时填的
+「方向」那一列，面板只读不写（`summary.read_directions`，读法和列名见那边）。线上填法不一：带前缀的
+「流量-某话题」、多选几个值（有的是款式标）、只填了「流量贴 / 产品贴」、空着——一律原值照列，不拆前缀、
+不归并。一篇几行时取这几行的并集（显示的那一行在前，按行的顺序去重）。数据大库能按它筛（`dir=`，几个
+任一命中；`（空）` = 表里有这一列、这一篇空着，**表里没有这一列的不算空着**）、按它排（`sort=direction`，
+按第一个值的字面排，同方向评论数从高到低，空着的排最后），导出的 CSV 末尾多「方向」「起量时间」两列。
+
+数据大库的 `cat=drop`「掉了的」= 失效类或风控中（上面那两个口径的并集，看板本身没有这一行）：策略面板
+「自己查（数据大库）」那一行「本期掉了的」点过去就是它。
 """
 
 from __future__ import annotations
@@ -85,10 +95,12 @@ CAT_HOT = "hot"
 CAT_SUPER = "super"
 CAT_PREP = "prep"
 CAT_BOOST = "boost"
+# 只有数据大库有、看板上没有这一行：失效类或风控中（「掉了的」，策略面板「自己查」那一行点过来）。
+CAT_DROP = "drop"
 DEAD_CAT = {rows_mod.STATUS_GONE: CAT_GONE, rows_mod.STATUS_SUSPECT: CAT_SUSPECT,
             rows_mod.STATUS_FAILED: CAT_FAILED}
 CATS = (CAT_ALL, CAT_DEAD, CAT_GONE, CAT_SUSPECT, CAT_FAILED, CAT_RISK, CAT_HOT, CAT_SUPER,
-        CAT_PREP, CAT_BOOST)
+        CAT_PREP, CAT_BOOST, CAT_DROP)
 # 按流量状态里的标签数的几行（表里缺「流量状态」那一列就待核实）。
 TAG_CATS = (CAT_RISK, CAT_HOT, CAT_SUPER, CAT_PREP, CAT_BOOST)
 # 人打的两样：流量状态里有其中哪个名字就算。表里的选项叫「爆帖预备」（provision 建的），
@@ -103,10 +115,16 @@ DISPLAY_LIMIT = 500
 SORT_COMMENTS = "comments"
 SORT_PUBLISH = "publish"
 SORT_CHECKED = "checked"
+SORT_DIRECTION = "direction"
 SORTS = {SORT_COMMENTS: "评论数从高到低", SORT_PUBLISH: "发布时间从新到旧",
-         SORT_CHECKED: "最近检查从新到旧"}
+         SORT_CHECKED: "最近检查从新到旧", SORT_DIRECTION: "方向（同方向评论数从高到低）"}
 # 巡查状态那一格空着（还没查过、或者表里缺那一列）。
 BLANK_STATUS = "（空）"
+# 方向空着：表里有「方向」那一列、这一篇的几行都没填。表里没有那一列的帖不算（筛它时不出现）。
+BLANK_DIRECTION = "（空）"
+# 「差一点到线的」：评论 30～49 条。数据大库的 cmin 是「大于」、cmax 是「小于」，所以是 29、50。
+NEAR_CMIN = 29
+NEAR_CMAX = 50
 # 筛选框里巡查状态的顺序（数据里出现过的才摆）。
 STATUS_ORDER = (rows_mod.STATUS_OK, rows_mod.STATUS_SUSPECT, rows_mod.STATUS_GONE,
                 rows_mod.STATUS_FAILED, rows_mod.STATUS_SKIPPED, rows_mod.STATUS_COOLDOWN,
@@ -114,6 +132,9 @@ STATUS_ORDER = (rows_mod.STATUS_OK, rows_mod.STATUS_SUSPECT, rows_mod.STATUS_GON
 PLATFORMS = {"xhs": "小红书", "douyin": "抖音"}
 MAX_DAYS = 366
 MAX_TEXT = 60
+# 方向筛选的一个值最长留多少字：方向是拿整格原值去对的（一个字不差才算命中），按 MAX_TEXT 截了，
+# 长于 60 字的方向勾上也一篇都筛不出来。这里只防有人塞一条超长的网址。
+MAX_DIRECTION = 500
 
 _FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
 
@@ -392,12 +413,18 @@ class Post:
     super_hot: bool = False
     prep: bool = False              # 流量状态里有「爆帖预备」（人打的）
     boost: bool = False             # 流量状态里有「建议投流」（人打的）
+    directions: tuple = ()          # 「方向」：这几行的并集（显示的那一行在前）；空着 = 空
+    directions_known: bool = True   # 假 = 这张表没有「方向」那一列（不是空着）
+    surge_ms: Optional[int] = None  # 「起量时间」：这几行里最早的那个
 
     def has(self, cat: str) -> bool:
         if cat == CAT_ALL:
             return True
         if cat == CAT_DEAD:
             return bool(self.dead)
+        if cat == CAT_DROP:
+            # 失效类或风控中：带风控中的 dead 是空的（见 posts_of），所以两样要分开看。
+            return bool(self.dead) or self.risk
         if cat in (CAT_GONE, CAT_SUSPECT, CAT_FAILED):
             return bool(self.dead) and DEAD_CAT[self.dead] == cat
         return {CAT_RISK: self.risk, CAT_HOT: self.hot, CAT_SUPER: self.super_hot,
@@ -426,6 +453,7 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
     if project.error or project.report_rows is None:
         return []
     tags = settings.tags
+    directions_known = summary.has_direction_column(project)
     watched_rows = [r for r in project.report_rows if not r.adhoc]
     unwatched_rows = (project.unmonitored_rows if project.unmonitored_rows is not None
                       else [r for r in project.report_rows if r.adhoc])
@@ -440,10 +468,15 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
         chosen = watched or unwatched
         rep = max(chosen, key=_checked_key)
         seen_tags: list[str] = []
+        seen_dirs: list[str] = []
         for row in [rep, *chosen]:
             for tag in row.tags:
                 if tag not in seen_tags:
                     seen_tags.append(tag)
+            for value in row.directions:
+                if value not in seen_dirs:
+                    seen_dirs.append(value)
+        surges = [r.surge_ms for r in chosen if r.surge_ms is not None]
         statuses = {row.refresh_status for row in chosen}
         risk = bool(tags.risk) and tags.risk in seen_tags
         super_hot = bool(tags.super_hot) and tags.super_hot in seen_tags
@@ -468,7 +501,9 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
             dead="" if risk else dead, dead_but_risk=bool(dead) and risk,
             risk=risk, hot=hot, super_hot=super_hot,
             prep=any(t in seen_tags for t in PREP_TAGS),
-            boost=any(t in seen_tags for t in BOOST_TAGS)))
+            boost=any(t in seen_tags for t in BOOST_TAGS),
+            directions=tuple(seen_dirs), directions_known=directions_known,
+            surge_ms=min(surges) if surges else None))
     return out
 
 
@@ -651,6 +686,7 @@ class Query:
     days: Optional[int] = None      # 最近 N 天（含今天）；设了就不看 start / end
     statuses: tuple = ()            # 巡查状态，任一；BLANK_STATUS = 空着
     tags: tuple = ()                # 流量状态，任一
+    dirs: tuple = ()                # 方向，任一；BLANK_DIRECTION = 空着（表里没有这一列的不算）
     cat: str = ""                   # 看板的分类（CATS）
     cmin: Optional[int] = None      # 评论数大于
     cmax: Optional[int] = None      # 评论数小于
@@ -680,12 +716,12 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
         values = params.get(key) or [""]
         return (values[-1] or "").strip()
 
-    def many(key: str) -> tuple:
+    def many(key: str, limit: int = MAX_TEXT) -> tuple:
         out = []
         for value in params.get(key) or []:
-            value = (value or "").strip()
+            value = (value or "").strip()[:limit]
             if value and value not in out:
-                out.append(value[:MAX_TEXT])
+                out.append(value)
         return tuple(out[:200])
 
     problems = []
@@ -726,7 +762,8 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
     if sort not in SORTS:
         sort = SORT_COMMENTS
     return Query(tables=many("t"), start=start, end=end, days=days, statuses=many("st"),
-                 tags=many("tag"), cat="" if cat == CAT_ALL else cat, cmin=counts[0],
+                 tags=many("tag"), dirs=many("dir", MAX_DIRECTION), cat="" if cat == CAT_ALL else cat,
+                 cmin=counts[0],
                  cmax=counts[1], platform=platform, watched=watched,
                  text=one("q")[:MAX_TEXT], sort=sort), problems
 
@@ -740,6 +777,7 @@ def query_params(query: Query) -> list[tuple[str, str]]:
         out += [(k, v) for k, v in (("from", query.start), ("to", query.end)) if v]
     out += [("st", s) for s in query.statuses]
     out += [("tag", t) for t in query.tags]
+    out += [("dir", d) for d in query.dirs]
     for key, value in (("cat", query.cat), ("pf", query.platform), ("w", query.watched),
                        ("q", query.text)):
         if value:
@@ -761,6 +799,16 @@ class Found:
     failed: list                    # 读表失败、不在结果里的项目名
     unknown_tables: int = 0         # 查询串里指名、面板上没有的表
     no_time: int = 0                # 按发布时间筛了、算不出发布时间没算进来的帖子
+    # 数据里出现过的方向（按篇数从多到少，同数按名字），末尾是 BLANK_DIRECTION（有表有这一列时才放）。
+    directions: list = field(default_factory=list)
+
+
+def direction_values(post: Post) -> tuple:
+    """筛「方向」时这一篇算哪几个值：有就是它们；表里有这一列、空着 = BLANK_DIRECTION；
+    表里没有这一列 = 什么都不算（筛「（空）」时不出现）。"""
+    if post.directions:
+        return post.directions
+    return (BLANK_DIRECTION,) if post.directions_known else ()
 
 
 def _sort_key(query: Query):
@@ -768,6 +816,10 @@ def _sort_key(query: Query):
         return lambda p: (p.publish_ms is None, -(p.publish_ms or 0), -(p.comment_count or 0))
     if query.sort == SORT_CHECKED:
         return lambda p: (p.checked_ms is None, -(p.checked_ms or 0), -(p.comment_count or 0))
+    if query.sort == SORT_DIRECTION:
+        # 按第一个方向值的字面排，空着的（含表里没有这一列的）排最后；同方向评论数从高到低。
+        return lambda p: (not p.directions, p.directions[0] if p.directions else "",
+                          p.comment_count is None, -(p.comment_count or 0), -(p.publish_ms or 0))
     return lambda p: (p.comment_count is None, -(p.comment_count or 0), -(p.publish_ms or 0))
 
 
@@ -780,6 +832,8 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
     machine = settings.tags.namespace()
     all_statuses: list[str] = []
     all_tags: list[str] = []
+    dir_counts: dict = {}
+    any_direction_column = False
     hits, failed, no_time = [], [], 0
     for project in overview.projects:
         if project.error:
@@ -791,6 +845,9 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
             if status not in all_statuses:
                 all_statuses.append(status)
             all_tags.extend(t for t in post.tags if t not in all_tags)
+            for value in post.directions:
+                dir_counts[value] = dir_counts.get(value, 0) + 1
+            any_direction_column = any_direction_column or post.directions_known
             if wanted and post.table_id not in wanted:
                 continue
             if query.platform and post.platform != query.platform:
@@ -800,6 +857,8 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
             if query.statuses and status not in query.statuses:
                 continue
             if query.tags and not set(query.tags) & set(post.tags):
+                continue
+            if query.dirs and not set(query.dirs) & set(direction_values(post)):
                 continue
             if query.cat and not post.has(query.cat):
                 continue
@@ -822,16 +881,20 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
     all_statuses.sort(key=lambda s: (s == BLANK_STATUS, order.get(s, len(order)), s))
     rank = {t: i for i, t in enumerate(machine)}
     all_tags.sort(key=lambda t: (rank.get(t, len(rank)), t))
+    directions = sorted(dir_counts, key=lambda d: (-dir_counts[d], d))
+    if any_direction_column and BLANK_DIRECTION not in directions:
+        directions.append(BLANK_DIRECTION)
     return Found(posts=hits, projects=[(p.table_id, p.label) for p in overview.projects],
                  statuses=all_statuses, tags=all_tags, failed=failed,
-                 unknown_tables=len(wanted - names), no_time=no_time)
+                 unknown_tables=len(wanted - names), no_time=no_time, directions=directions)
 
 
 # ---------- 导出 ----------
 
+# 「方向」「起量时间」是 2026-12 加的，**只往末尾追加**：已有的导入模板按列的位置对，插在中间会错位。
 CSV_HEAD = ("项目", "素人编号", "撰稿人", "内容", "平台", "帖子链接", "发布时间", "发布时间来源",
             "评论数", "巡查状态", "流量状态", "置顶状态", "是否巡查", "最近检查时间", "表里几行",
-            "表里这一行")
+            "表里这一行", "方向", "起量时间")
 
 
 def safe_cell(value: Any) -> str:
@@ -848,7 +911,7 @@ def post_cells(post: Post) -> list[str]:
             "" if post.comment_count is None else str(post.comment_count),
             post.refresh_status, "、".join(post.tags), post.pin_status,
             "是" if post.watched else "否（状态停在最后一次检查）", stamp(post.checked_ms),
-            str(post.rows), post.record_url]
+            str(post.rows), post.record_url, "、".join(post.directions), stamp(post.surge_ms)]
 
 
 def _csv(head: tuple, rows: list) -> str:
@@ -908,4 +971,5 @@ def post_json(post: Post) -> dict:
             "checked_ms": post.checked_ms, "refresh_status": post.refresh_status,
             "tags": list(post.tags), "pin_status": post.pin_status, "watched": post.watched,
             "dead": post.dead, "risk": post.risk, "hot": post.hot, "super_hot": post.super_hot,
-            "prep": post.prep, "boost": post.boost}
+            "prep": post.prep, "boost": post.boost, "directions": list(post.directions),
+            "directions_known": post.directions_known, "surge_ms": post.surge_ms}
