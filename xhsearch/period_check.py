@@ -24,6 +24,8 @@
 第一条满足的生效），过不了只给数、不给判词。句子、卡片、注都是这里拼好的纯文本（页面那边转义）：
 句子里的每个数卡片上都有；不用因果词（`CAUSAL`）；判词只从 `WORDS` 里取。
 发帖、爆帖数就是流量看板这一期那一格（`board.build` 按各项目执行期算的），不另数。
+卡片上「投流记录 k 次」（第 4 步 4a 加）数的是同一段里的投流记录：读表时挂在项目快照上的那一份
+（`ProjectSnapshot.boosts`，boosts.BoostLog，只按属性读，不 import），不另读飞书；判词、句子不看它。
 
 只 import 流量看板（board）和配置（config），不 import 飞书、面板、供应商那几层，也不 import 搜索可见
 那三个模块（tests/test_period_check.py 按语法树查）。
@@ -714,8 +716,11 @@ CARD_POSTS = "本期帖子"
 CARD_WORDS = "品类对照词"
 POSTS_SAME = "和流量看板这一期那一格同一个数"
 POSTS_SAME_RECENT = "和流量看板那一格同一个数"
-BOOST_TODO = "投流记录：还没接（下一步）"
+# 「本期帖子」卡片第二行：这一段里的投流记录（`_boosts`）。只摆数，判词、句子不看它。
+BOOST_COUNT = "投流记录 {k} 次"
+BOOST_NO_COLUMNS = "表里没有投流列"
 UNKNOWN = "待核实"
+BOOST_UNKNOWN = f"投流记录{UNKNOWN}"
 
 
 def half_up(value: Any) -> int:
@@ -1058,7 +1063,8 @@ class Line:
     period 是存着的执行期（`board.Period`，没设 = None）；series 是这个代号的品牌词合计（没贴 = None）；
     stretch / baseline 只有设了开始日期、也贴了数才有（G1、G2 时是 None）。
     posts / hot 就是流量看板这一期那一格（`board.build` 按各项目执行期：CAT_ALL、CAT_HOT + CAT_SUPER），
-    表里缺那一列 = None（待核实）；posts_span 是那一格数的是哪段（「第二期」或「最近 30 天」）。"""
+    表里缺那一列 = None（待核实）；posts_span 是那一格数的是哪段（「第二期」或「最近 30 天」）。
+    boosts 是同一段里的投流记录条数（`_boosts`）。"""
 
     table_id: str
     label: str
@@ -1076,6 +1082,9 @@ class Line:
     posts: Optional[int] = None
     hot: Optional[int] = None
     posts_span: str = ""
+    # 投流记录：帖子数那一段里的条数（`_boosts`）；None = 不知道（读表失败、没算）或表里没有投流列（boosts_missing）。
+    boosts: Optional[int] = None
+    boosts_missing: bool = False
     category: list = field(default_factory=list)
     sentence: str = ""
     notes: list = field(default_factory=list)
@@ -1272,6 +1281,31 @@ def _posts(overview: Any, settings: Optional[Settings], table_ids: list, periods
     return out
 
 
+def _boosts(overview: Any, table_ids: list, periods: dict, today: date) -> dict:
+    """投流记录：{table_id: (条数或 None, 表里没有投流列)}。读的是读表时挂在项目快照上的那一份（`boosts` 属性，
+    boosts.BoostLog），不另读飞书；读表失败、没有那一份的不在里面（卡片写待核实）。
+
+    数的是和帖子数同一段：设了执行期的按执行期（北京时间，含头含尾，哪头空着哪头不限），没设的最近 30 天（含今天，
+    和流量看板那一格一样）。记录本来就没有今天以后的（boosts 那边算认不出），所以执行期没填结束的数到今天。"""
+    wanted = set(table_ids)
+    out: dict = {}
+    for project in getattr(overview, "projects", None) or ():
+        table_id = getattr(project, "table_id", "")
+        log = getattr(project, "boosts", None)
+        if table_id not in wanted or log is None or getattr(project, "error", ""):
+            continue
+        if log.columns_missing:
+            out[table_id] = (None, True)
+            continue
+        period = periods.get(table_id)
+        if period is not None and period.is_set:
+            first, last = board.parse_day(period.start), board.parse_day(period.end)
+        else:
+            first, last = today - timedelta(days=board.DEFAULT_DAYS - 1), today
+        out[table_id] = (log.count_between(first, last), False)
+    return out
+
+
 def _count(col: board.BoardColumn, cat: str) -> Optional[int]:
     cell = col.cells.get(cat)
     return None if cell is None else cell.count
@@ -1309,16 +1343,18 @@ def _category(series: Series, period: Stretch, baseline: Stretch) -> Category:
 
 
 def _line(table_id: str, label: str, *, the_sheet: Sheet, periods: dict, everyone: list,
-          vs: list, posts: dict, today: date, now_ms: int) -> Line:
+          vs: list, posts: dict, today: date, now_ms: int, boosts: Optional[dict] = None) -> Line:
     code = project_code(label)
     period = periods.get(table_id)
     count, hot, own = posts.get(table_id, (None, None, bool(period and period.is_set)))
+    boost_count, boost_missing = (boosts or {}).get(table_id, (None, False))
     series = None
     if code:
         series = next((s for s in the_sheet.series if s.code == code and s.kind == "brand"), None)
     line = Line(table_id=table_id, label=label, code=code, name=period_name(label), period=period,
                 ended=bool(period and period.ended(now_ms)), series=series, posts=count, hot=hot,
-                posts_span=period_name(label) if own else RECENT)
+                posts_span=period_name(label) if own else RECENT, boosts=boost_count,
+                boosts_missing=boost_missing)
     start, end = line.start, line.end
     if start is not None and not line.ended and today >= start:
         line.running_day = (today - start).days + 1
@@ -1424,11 +1460,12 @@ def build(overview: Any, settings: Optional[Settings], board_projects, snapshot:
     by_table, result.vs_problems = parse_vs(vs, [t for t, _ in chosen], periods)
     result.vs = sorted((e for entries in by_table.values() for e in entries), key=lambda e: e.index)
     posts = _posts(overview, settings, [t for t, _ in chosen], periods, now_ms)
+    boost_counts = _boosts(overview, [t for t, _ in chosen], periods, today)
     everyone = [(p.table_id, p.label) for p in projects]
     for table_id, label in chosen:
         result.lines.append(_line(table_id, label, the_sheet=the_sheet, periods=periods,
                                   everyone=everyone, vs=by_table.get(table_id, []), posts=posts,
-                                  today=today, now_ms=now_ms))
+                                  today=today, now_ms=now_ms, boosts=boost_counts))
     result.heads = _heads(result.lines, the_sheet, result.expected)
     return result
 
@@ -1652,7 +1689,16 @@ def _posts_card(line: Line) -> Card:
     else:
         main = f"发 {line.posts} 篇 · 爆 {line.hot} 篇"
     small = POSTS_SAME if line.posts_span != RECENT else f"{RECENT} · {POSTS_SAME_RECENT}"
-    return Card(CARD_POSTS, (CardLine(main, small), CardLine(BOOST_TODO)))
+    return Card(CARD_POSTS, (CardLine(main, small), CardLine(boost_text(line))))
+
+
+def boost_text(line: Line) -> str:
+    """「本期帖子」卡片第二行：「投流记录 k 次」（帖子数那一段里的）；表里没有投流列「表里没有投流列」；不知道「投流记录待核实」。"""
+    if line.boosts_missing:
+        return BOOST_NO_COLUMNS
+    if line.boosts is None:
+        return BOOST_UNKNOWN
+    return BOOST_COUNT.format(k=line.boosts)
 
 
 def cards(line: Line) -> list:
@@ -1783,7 +1829,7 @@ def _line_json(line: Line) -> dict:
         "verdict": j.verdict, "gate": j.gate, "ratio": _ratio_text(j.ratio),
         "pct_text": j.pct or None, "sentence": line.sentence, "notes": list(line.notes),
         "segments": [piece.mean for piece in segments(line)],
-        "posts": line.posts, "hot": line.hot, "boost": None,
+        "posts": line.posts, "hot": line.hot, "boost": line.boosts,
         "category": [{"word": c.word, "period_mean": c.period.shown, "baseline_mean": c.baseline.shown,
                       "pct_text": c.pct or None, "enough": c.enough} for c in line.category],
         "days": [{"date": d.day.isoformat(), "raw": d.raw, "value": d.value, "kind": d.kind,

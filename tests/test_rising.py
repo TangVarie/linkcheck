@@ -14,17 +14,21 @@
 * 句子里只有固定的判断词，没有因果词；句子里的每个数卡片上都有；「近 3 天」跟着 NEW_POST_HOURS 走；
 * 摆哪几个项目和块④一样（项目条、项目条的顺序、同一个代号的老表不单独摆）；
 * /api/strategy 的 rising：每篇在冒头的帖只给清单② JSON 里本来就有的键；
-* 只 import strategy、directions、period_check、config。
+* 投流记录（第 4 步 4a）：句子后面接半句（有记录 / 没记录 / 没有投流列三种，没读全的不接、不知道的不接），不写「没投」；
+  投流记录卡跟着原来的卡片出（不新加出卡的条件），最近 5 条新的在前、行链接和清单②一个拼法；JSON 只给数和日子；
+* 只 import strategy、directions、period_check、boosts、config。
 """
 
 import ast
 import itertools
+import json
 import pathlib
 import re
 import unittest
+from datetime import date
 from unittest import mock
 
-from xhsearch import board, directions as d, panel_view, period_check as pc, rising, strategy, summary
+from xhsearch import board, boosts, directions as d, panel_view, period_check as pc, rising, strategy, summary
 from xhsearch.config import Settings
 
 from tests.test_strategy import F, NOW, NOW_MS, build, snap, xhs
@@ -419,6 +423,153 @@ class TestWhichProjects(unittest.TestCase):
         self.assertEqual(rising.as_json(None), [])
 
 
+# ---------------------------------------------------------------- 投流记录（第 4 步 4a）
+
+TABLE_URL = "https://example.invalid/base/bascDEMO?table=tblP2"
+TODAY = date(2026, 12, 8)
+
+
+def record(rid, month, day, source=boosts.START, platform="", result=""):
+    return boosts.Record(record_id=rid, day=date(2026, month, day), source=source, platform=platform, result=result)
+
+
+# 近 30 天 = 11-09～12-08：recB01 在外面；里面 6 条，「没投上」2 条；还有 2 格认不出。
+LOG = boosts.BoostLog(today=TODAY, unreadable=2, records=(
+    record("recB01", 11, 2, platform="聚光", result="没投上"),
+    record("recB02", 11, 20, source=boosts.OPS_MARK),
+    record("recB03", 11, 25, platform="聚光", result="没投上"),
+    record("recB04", 11, 28, source=boosts.OPS_TIME),
+    record("recB05", 12, 1, platform="App 薯条", result="没投上"),
+    record("recB06", 12, 3, source=boosts.OPS_MARK),
+    record("recB07", 12, 5, result="跑完了")))
+EMPTY = boosts.BoostLog(today=TODAY)
+NO_COLUMNS = boosts.BoostLog(today=TODAY, columns_missing=True)
+OLD_ONLY = boosts.BoostLog(today=TODAY, records=(record("recB01", 10, 1, source=boosts.OPS_MARK),))
+
+
+def boosted(log=LOG, **kw):
+    return line(boosts=log, table_url=TABLE_URL, **kw)
+
+
+def boost_card(project):
+    (card,) = [c for c in rising.cards(project, NOW_MS) if c.title == rising.CARD_BOOST]
+    return card
+
+
+class TestBoostHalfSentence(unittest.TestCase):
+    def test_with_records_says_the_last_day(self):
+        project = one(surging(previous=55), the_line=boosted())
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+                                           "本项目最近一次投流记录：12-05。")
+
+    def test_with_the_columns_but_no_record(self):
+        self.assertEqual(one(near(), the_line=boosted(EMPTY)).sentence,
+                         "近 3 天 1 篇新帖，没有在冒头的；1 篇快到线（离爆贴线不到 20 条）。本项目表里没有投流记录。")
+
+    def test_without_any_boost_column(self):
+        self.assertEqual(one(row(comments=5), the_line=boosted(NO_COLUMNS)).sentence,
+                         "近 3 天 1 篇新帖，没有冒头的。本项目表里没有投流列。")
+
+    def test_no_new_posts_still_gets_the_half(self):
+        self.assertEqual(one(the_line=boosted()).sentence, "近 3 天没有新帖。本项目最近一次投流记录：12-05。")
+
+    def test_a_record_older_than_30_days_is_still_the_last_one(self):
+        self.assertEqual(one(the_line=boosted(OLD_ONLY)).sentence, "近 3 天没有新帖。本项目最近一次投流记录：10-01。")
+
+    def test_not_read_fully_gets_no_half_and_no_card(self):
+        project = one(surging(), the_line=boosted(error="这张表这一趟没读全，数字待核实"))
+        self.assertEqual((project.sentence, project.boosts), ("这一趟没读全，答不了。", None))
+        self.assertEqual(rising.cards(project, NOW_MS), [])
+        self.assertIsNone(rising.project_json(project, NOW_MS)["boosts"])
+
+    def test_unknown_gets_no_half(self):
+        self.assertEqual(one(the_line=boosted(None)).sentence, "近 3 天没有新帖。")
+
+    def test_never_says_did_not_boost(self):
+        for log in (LOG, EMPTY, NO_COLUMNS, OLD_ONLY):
+            for project in (one(the_line=boosted(log)), one(near(), the_line=boosted(log))):
+                with self.subTest(sentence=project.sentence):
+                    self.assertNotIn("没投", project.sentence)
+                    rest = card_text(project).replace(rising.BOOST_NOTE, "").replace(boosts.NOT_PLACED, "")
+                    self.assertNotIn("没投", rest)
+
+
+class TestBoostCard(unittest.TestCase):
+    def test_the_card_counts_lists_five_newest_first_and_notes(self):
+        project = one(surging(previous=55), near(), the_line=boosted())
+        self.assertEqual(titles(project)[-1], "投流记录", "放在最后")
+        card = boost_card(project)
+        self.assertEqual([(cl.main, cl.small) for cl in card.lines], [
+            ("近 30 天 6 次 · 最近一次 12-05 · 其中「没投上」2 次", ""),
+            ("12-05 · 开投时间 · 跑完了", ""),
+            ("12-03 · 维护情况", ""),
+            ("12-01 · 开投时间 · App 薯条 · 没投上", ""),
+            ("11-28 · 维护时间", ""),
+            ("11-25 · 开投时间 · 聚光 · 没投上", ""),
+            ("", "另 2 格写了字但认不出日子"),
+            ("", "表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。")])
+
+    def test_each_record_links_to_its_row_like_the_new_posts_list(self):
+        card = boost_card(one(surging(), the_line=boosted()))
+        self.assertEqual([cl.record_url for cl in card.lines[1:6]],
+                         [f"{TABLE_URL}&record=recB0{n}" for n in (7, 6, 5, 4, 3)])
+        self.assertEqual({cl.post_url for cl in card.lines}, {""})
+        bare = boost_card(one(surging(), the_line=line(boosts=LOG)))
+        self.assertEqual({cl.record_url for cl in bare.lines}, {""}, "没有表链接就不给行链接")
+
+    def test_no_record_in_the_table(self):
+        card = boost_card(one(surging(), the_line=boosted(EMPTY)))
+        self.assertEqual([(cl.main, cl.small) for cl in card.lines],
+                         [("近 30 天 0 次 · 表里没有投流记录", ""), ("", rising.BOOST_NOTE)])
+
+    def test_only_old_records(self):
+        card = boost_card(one(surging(), the_line=boosted(OLD_ONLY)))
+        self.assertEqual([cl.main for cl in card.lines],
+                         ["近 30 天 0 次 · 最近一次 10-01 · 其中「没投上」0 次", "10-01 · 维护情况", ""])
+
+    def test_no_boost_column(self):
+        card = boost_card(one(surging(), the_line=boosted(NO_COLUMNS)))
+        self.assertEqual([(cl.main, cl.small) for cl in card.lines],
+                         [("表里没有投流列", ""), ("", rising.BOOST_NOTE)])
+
+    def test_unreadable_cells_alone_still_show(self):
+        log = boosts.BoostLog(today=TODAY, unreadable=1)
+        card = boost_card(one(surging(), the_line=boosted(log)))
+        self.assertEqual([(cl.main, cl.small) for cl in card.lines],
+                         [("近 30 天 0 次 · 表里没有投流记录", ""), ("", "另 1 格写了字但认不出日子"), ("", rising.BOOST_NOTE)])
+
+    def test_the_card_only_comes_with_rising_or_near_posts(self):
+        self.assertEqual(titles(one(near(), the_line=boosted())), ["快到线的帖（近 3 天 1 篇新帖里 1 篇，离爆贴线不到 20 条）",
+                                                                   "投流记录"])
+        for project in (one(the_line=boosted()), one(row(comments=5), the_line=boosted()),
+                        one(row(comments=5, missing=frozenset({F.surge_time})), the_line=boosted())):
+            with self.subTest(mode=project.mode):
+                self.assertEqual(rising.cards(project, NOW_MS), [])
+
+    def test_no_card_when_unknown(self):
+        self.assertNotIn("投流记录", titles(one(surging(), the_line=line(boosts=None))))
+
+    def test_the_card_numbers_match_the_sentence(self):
+        project = one(surging(), the_line=boosted())
+        self.assertIn("12-05", NUM.findall(project.sentence))
+        self.assertIn("最近一次 12-05", boost_card(project).lines[0].main)
+
+
+class TestBoostJson(unittest.TestCase):
+    def test_numbers_and_the_day_only(self):
+        item = rising.project_json(one(surging(), the_line=boosted()), NOW_MS)
+        self.assertEqual(item["boosts"], {"last_day": "12-05", "count_30d": 6, "not_placed_30d": 2, "unreadable": 2,
+                                          "columns_missing": False})
+        self.assertEqual(rising.project_json(one(the_line=boosted(NO_COLUMNS)), NOW_MS)["boosts"],
+                         {"last_day": None, "count_30d": 0, "not_placed_30d": 0, "unreadable": 0,
+                          "columns_missing": True})
+
+    def test_no_table_text_in_the_json(self):
+        text = json.dumps(rising.project_json(one(surging(), the_line=boosted()), NOW_MS)["boosts"], ensure_ascii=False)
+        for raw in ("recB0", "聚光", "薯条", "没投上", "跑完了", "开投时间", "维护情况", TABLE_URL):
+            self.assertNotIn(raw, text)
+
+
 # ---------------------------------------------------------------- 句子的规矩
 
 def every_project():
@@ -436,6 +587,11 @@ def every_project():
         one(row(comments=1, missing=lacking)), one(near(missing=lacking), row(comments=2, missing=lacking)),
         one(near(), row(comments=3)), one(*[near(comments=31 + i) for i in range(7)]),
         one(row(comments=1), row(comments=None), the_line=line(overdue_rows=2)),
+        # 投流记录那半句和那张卡（三种说法 × 有卡 / 没卡，没读全的不接）。
+        one(surging(previous=55), near(), the_line=boosted()), one(the_line=boosted()),
+        one(near(), the_line=boosted(EMPTY)), one(row(comments=5), the_line=boosted(NO_COLUMNS)),
+        one(surging(), the_line=boosted(NO_COLUMNS)), one(the_line=boosted(OLD_ONLY)),
+        one(surging(), the_line=boosted(error="x")),
     ]
 
 
@@ -454,8 +610,12 @@ class TestSentenceRules(unittest.TestCase):
             with self.subTest(sentence=project.sentence):
                 tokens = NUM.findall(project.sentence)
                 if not rising.cards(project, NOW_MS):
-                    # 没有卡片的几种只说窗口和新帖篇数。
-                    self.assertLessEqual(set(tokens), {str(rising.window_days()), str(project.new_count)})
+                    # 没有卡片的几种只说窗口和新帖篇数；投流记录那半句每次都接，卡片却跟着原来的条件出（不新加出卡的
+                    # 条件），所以这几种多一个「最近一次」的日子——就是表里最近那一条的日子，别的数没有。
+                    allowed = {str(rising.window_days()), str(project.new_count)}
+                    if project.boosts is not None and project.boosts.last_day is not None:
+                        allowed.add(boosts.mmdd(project.boosts.last_day))
+                    self.assertLessEqual(set(tokens), allowed)
                     continue
                 have = set(NUM.findall(card_text(project)))
                 for token in tokens:
@@ -501,7 +661,7 @@ class TestJson(unittest.TestCase):
                               now_ms=NOW_MS)
         (item,) = rising.as_json(result)
         self.assertEqual(set(item), {"project", "table_id", "mode", "sentence", "rising_count", "near_count",
-                                     "new_count", "caveats", "posts"})
+                                     "new_count", "caveats", "posts", "boosts"})
         self.assertEqual((item["project"], item["table_id"], item["mode"]), (LABEL, TABLE, rising.MODE_RISING))
         self.assertEqual((item["rising_count"], item["near_count"], item["new_count"]), (1, 1, 3))
         self.assertEqual(item["sentence"], result.projects[0].sentence)
@@ -520,7 +680,7 @@ class TestJson(unittest.TestCase):
                          [("ZETA", rising.MODE_NO_NEW, []), (LABEL, rising.MODE_UNREAD, [])])
 
 
-# ---------------------------------------------------------------- 只 import strategy、directions、period_check、config
+# ---------------------------------------------------------------- 只 import strategy、directions、period_check、boosts、config
 
 class TestPurity(unittest.TestCase):
     def imports(self):
@@ -548,9 +708,9 @@ class TestPurity(unittest.TestCase):
                        "time", "datetime"):
             self.assertNotIn(banned, names)
 
-    def test_only_strategy_directions_period_check_and_config_from_the_package(self):
+    def test_only_strategy_directions_period_check_boosts_and_config_from_the_package(self):
         _names, local, modules = self.imports()
-        self.assertEqual(local, {"strategy", "directions", "period_check", "config"})
+        self.assertEqual(local, {"strategy", "directions", "period_check", "boosts", "config"})
         self.assertLessEqual(modules, {"__future__", "dataclasses", "typing"})
 
     def test_the_direction_column_flag_on_a_new_post(self):

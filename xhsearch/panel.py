@@ -59,6 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import balance as balance_mod
 from . import board as board_mod
+from . import boosts as boosts_mod
 from . import brand_views
 from . import directions, directions_view, manual_numbers, period_check, period_view
 from . import rising, rising_view
@@ -449,12 +450,13 @@ def _collect_one(label, table, settings, api_keys, *,
     # 「相关截图」「数据整理」跟着同一次 search 读回来，数「截图传了、
     # 数没出来」的行（见下面），策略面板清单②也从「数据整理」拆曝光；「撰稿人」
     # 只有清单②用；「方向」（只读不写）给数据大库筛、排、导出和清单②，表里叫法不一，
-    # 只请求第一个有的那个名字（pick_direction_column）——都不多发一个请求。
+    # 只请求第一个有的那个名字（pick_direction_column）；投流记录那五列（只读不写，boosts.COLUMNS：
+    # 开投时间、投流结果、投流平台、维护时间、维护情况）给策略面板块①②——都不多发一个请求。
     wanted = [c for c in summary.panel_fields(
                   settings, show_digest=show_digest,
                   extra=(picked, summary.PERSONA_COLUMN, summary.WRITER_COLUMN,
                          summary.pick_direction_column(known),
-                         readout.SCREENSHOT_COLUMN, readout.DATA_COLUMN))
+                         readout.SCREENSHOT_COLUMN, readout.DATA_COLUMN, *boosts_mod.COLUMNS))
               if c in known]
     # 不按「是否巡查」筛，一次读回整张表，在这里分成两份：在管的行照旧统计；
     # 没勾的行只挑「最近临时查过、查出了问题」的（summary.adhoc_todos）——
@@ -495,6 +497,12 @@ def _collect_one(label, table, settings, api_keys, *,
     snap.report_pin_available = f.pinned_status in known
     # 策略面板清单②按它分「表里没有这一列（待核实）」和「这一格空着」。
     snap.columns = frozenset(known)
+    # 投流记录（策略面板块①②用）：整张表都算，没勾巡查的行也算（和流量看板数帖子一样）。纯函数，
+    # 读回来的格子再怪也不该让这张表整个读失败——真出了错只是这一样不知道（None），页面上那半句、那张卡不出。
+    try:
+        snap.boosts = boosts_mod.build(everything, settings, columns=known, now=now, clean=scrub)
+    except Exception:                                           # noqa: BLE001
+        snap.boosts = None
     snap.adhoc_todos = summary.adhoc_todos(
         label=label, app_token=table.app_token, table_id=table.table_id,
         records=unmonitored, settings=settings, now=now, feishu_base=feishu_base,

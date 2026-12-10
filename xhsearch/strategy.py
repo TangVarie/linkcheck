@@ -428,6 +428,9 @@ class ProjectLine:
     # 该查没查的那几行（overdue_rows 数的就是它们），最久没查的在前。
     overdue_list: list[StaleRow] = field(default_factory=list)
     auto_rows: int = 0          # 机器还会自己去查的行（有间隔的：线内的、名单上的老帖）
+    # 这张表的投流记录（boosts.BoostLog），就是读表时挂在项目快照上的那一份（ProjectSnapshot.boosts），原样带过来给
+    # 块①（rising）用；None = 不知道（读表失败、直接喂 records 的快照）。
+    boosts: Any = None
 
     @property
     def open_items(self) -> int:
@@ -565,7 +568,8 @@ def build(overview: summary.Overview, settings: Settings,
             label=project.label, table_id=project.table_id, table_url=project.table_url,
             error=project.error, archive_days=project.archive_days,
             refresh_text=project.refresh_text, refresh_custom=project.refresh_custom,
-            latest_checked_ms=project.latest_checked_ms)
+            latest_checked_ms=project.latest_checked_ms,
+            boosts=None if project.error else project.boosts)
         if project.error or project.report_rows is None:
             line.error = project.error or "这张表这一趟没读全，数字待核实"
             board.projects.append(line)

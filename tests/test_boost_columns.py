@@ -3,7 +3,7 @@
 2026-12-07 负责人定（G-26）：这九列和投流维护三列、标准业务列一个待遇——
 
 * 每张表都该有：新建表的模板带上，缺了体检提醒，面板一键补；
-* 人工列，机器不读不写：体检只看在不在，不看类型和选项，巡查不受影响；
+* 人工列，机器不写、巡查不读（策略面板只读其中几列）：体检只看在不在，不看类型和选项，巡查不受影响；
 * 建出来的类型、选项照负责人定的（金额两位小数，开投时间到分钟）；
 * 表里一列「备注」「预算」「封面」这种通用名字，不拿去改名成投流那几列。
 """
@@ -52,7 +52,7 @@ class TestCheckup(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         for name in NAMES:
             self.assertIn(name, problems[0])
-        for words in ("人工列", "机器不读不写", "巡查不受影响", "补齐缺的列"):
+        for words in ("人工列", "机器不写", "策略面板只读", "巡查不受影响", "补齐缺的列"):
             self.assertIn(words, problems[0])
 
     def test_present_ones_are_not_told(self):

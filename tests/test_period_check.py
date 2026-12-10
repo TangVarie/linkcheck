@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from types import SimpleNamespace
 
-from xhsearch import board, manual_numbers, summary
+from xhsearch import board, boosts, manual_numbers, summary
 from xhsearch import period_check as pc
 from xhsearch.config import Settings
 
@@ -638,7 +638,7 @@ class TestGolden(unittest.TestCase):
         ])
         self.assertEqual(posts.title, "本期帖子")
         self.assertEqual([(cl.main, cl.small) for cl in posts.lines],
-                         [("发 0 篇 · 爆 0 篇", "和流量看板这一期那一格同一个数"), ("投流记录：还没接（下一步）", "")])
+                         [("发 0 篇 · 爆 0 篇", "和流量看板这一期那一格同一个数"), ("投流记录待核实", "")])
 
     def test_the_period_stops_at_its_end_even_when_filled_further(self):
         line = only(golden())
@@ -1037,6 +1037,71 @@ class TestPosts(unittest.TestCase):
                              now_ms=NOW))
         self.assertEqual((line.posts, line.hot), (1, None))
         self.assertEqual(pc.cards(line)[-1].lines[0].main, "发 1 篇 · 爆几篇待核实")
+
+
+def boost_log(*dates, missing=False):
+    """读表时挂在项目快照上的那一份投流记录（boosts.BoostLog）：每个日子一条，今天 = TODAY。"""
+    records = tuple(boosts.Record(record_id=f"recB{i}", day=d, source=boosts.START) for i, d in enumerate(dates))
+    return boosts.BoostLog(today=TODAY, records=records, columns_missing=missing)
+
+
+def with_boosts(log, periods=None, **kw):
+    """金样例那一套，只是 DEMO_phase2 那张表带着投流记录。"""
+    tables = (table("DEMO_phase1", "tblP1"), table("DEMO_phase2", "tblP2", boosts=log))
+    periods = periods or {"tblP1": ("2026-09-01", "2026-10-31"), "tblP2": ("2026-11-10", "2026-12-09")}
+    return only(scene(golden_rows(), periods, tables=tables, shown=["tblP2"], **kw))
+
+
+class TestBoostsOnThePostsCard(unittest.TestCase):
+    """「本期帖子」卡片第二行（第 4 步 4a）：帖子数那一段里的投流记录条数；判词、句子不看它。"""
+
+    def test_counts_the_records_inside_the_period_and_changes_nothing_else(self):
+        log = boost_log(date(2026, 11, 9), date(2026, 11, 10), date(2026, 11, 30), date(2026, 11, 30),
+                        date(2026, 12, 9), date(2026, 12, 10))
+        line, plain = with_boosts(log), only(golden())
+        index, posts = pc.cards(line)
+        self.assertEqual([(cl.main, cl.small) for cl in posts.lines],
+                         [("发 0 篇 · 爆 0 篇", "和流量看板这一期那一格同一个数"), ("投流记录 4 次", "")])
+        self.assertEqual((line.sentence, line.verdict, line.suggestion, line.notes),
+                         (GOLDEN, "没拉起来", pc.SUGGESTION, []))
+        self.assertEqual((line.sentence, line.verdict, line.suggestion, line.notes),
+                         (plain.sentence, plain.verdict, plain.suggestion, plain.notes))
+        self.assertEqual(index, pc.cards(plain)[0], "搜索指数那张卡一字不动")
+        self.assertEqual(pc._line_json(line)["boost"], 4)
+
+    def test_no_record_in_the_period_is_zero(self):
+        line = with_boosts(boost_log(date(2026, 11, 1)))
+        self.assertEqual(pc.cards(line)[1].lines[1].main, "投流记录 0 次")
+        self.assertEqual(pc._line_json(line)["boost"], 0)
+
+    def test_no_boost_column_says_so(self):
+        line = with_boosts(boost_log(missing=True))
+        self.assertEqual(pc.cards(line)[1].lines[1].main, "表里没有投流列")
+        self.assertIsNone(pc._line_json(line)["boost"])
+        self.assertEqual(line.sentence, GOLDEN)
+
+    def test_unknown_is_to_be_checked(self):
+        self.assertEqual(pc.cards(only(golden()))[1].lines[1].main, "投流记录待核实")
+        self.assertIsNone(pc._line_json(only(golden()))["boost"])
+
+    def test_a_table_that_failed_to_read_is_to_be_checked(self):
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 12, 1)), error="读表失败"),)
+        line = only(scene([], {"tblP2": ("2026-11-10", "2026-12-09")}, tables=tables))
+        self.assertEqual(pc.boost_text(line), "投流记录待核实")
+
+    def test_without_a_period_it_counts_the_same_last_30_days_as_the_posts(self):
+        # 今天 12-14：最近 30 天 = 11-15～12-14。
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 11, 14), date(2026, 11, 15),
+                                                                   date(2026, 12, 14))),)
+        line = only(scene([], {}, tables=tables))
+        self.assertEqual(line.posts_span, pc.RECENT)
+        self.assertEqual(pc.cards(line)[-1].lines[1].main, "投流记录 2 次")
+
+    def test_a_period_without_an_end_counts_up_to_today(self):
+        tables = (table("DEMO_phase2", "tblP2", boosts=boost_log(date(2026, 11, 30), date(2026, 12, 1),
+                                                                   date(2026, 12, 14))),)
+        line = only(scene([], {"tblP2": ("2026-12-01", "")}, tables=tables))
+        self.assertEqual(pc.cards(line)[-1].lines[1].main, "投流记录 2 次")
 
 
 class TestWhichTables(unittest.TestCase):
