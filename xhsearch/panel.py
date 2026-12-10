@@ -447,10 +447,12 @@ def _collect_one(label, table, settings, api_keys, *,
     # 一行都读不回来（和 runner.load_rows 同一条纪律）。
     # 「相关截图」「数据整理」跟着同一次 search 读回来，数「截图传了、
     # 数没出来」的行（见下面），策略面板清单②也从「数据整理」拆曝光；「撰稿人」
-    # 只有清单②用——都不多发一个请求。
+    # 只有清单②用；「方向」（只读不写）给数据大库筛、排、导出和清单②，表里叫法不一，
+    # 只请求第一个有的那个名字（pick_direction_column）——都不多发一个请求。
     wanted = [c for c in summary.panel_fields(
                   settings, show_digest=show_digest,
                   extra=(picked, summary.PERSONA_COLUMN, summary.WRITER_COLUMN,
+                         summary.pick_direction_column(known),
                          readout.SCREENSHOT_COLUMN, readout.DATA_COLUMN))
               if c in known]
     # 不按「是否巡查」筛，一次读回整张表，在这里分成两份：在管的行照旧统计；
@@ -3558,7 +3560,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 不带 CSRF 令牌：这一页只看不改，脚本不发请求；「退出」是普通表单，不要这个头。
         board, error, fetched_at, overview = self._strategy_board()
         # 「这一期做出来没有」那一块、页头「搜索指数填到 …」、第一句里「执行期 … 结束了」：流量看板读出来以后才有。
-        period_html, period_head, ended = "", "", ()
+        # 「自己查（数据大库）」的「本期」也用同一份执行期（Feed 后台读的那一格，页面不等飞书）；一次都还没读成
+        # （没接登记表、还在读第一遍、算不出来）= None，那一块都按最近 30 天、说一句执行期还没读到。
+        period_html, period_head, ended, periods = "", "", (), None
         if board is not None:
             result, failed = self._this_period(board, overview)
             if failed:
@@ -3566,6 +3570,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             else:
                 period_html = period_view.section(result)
                 period_head = period_view.head_bit(result)
+            if result is not None and result.read_at_ms is not None:
+                periods = result.periods
             if result is not None:
                 try:
                     ended = period_check.ended_recently(board.projects, result.periods,
@@ -3576,7 +3582,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             board=board, error=error, fetched_at=fetched_at,
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
-            period_html=period_html, period_head=period_head, ended=ended)
+            period_html=period_html, period_head=period_head, ended=ended, periods=periods)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""

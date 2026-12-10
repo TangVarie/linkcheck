@@ -952,6 +952,12 @@ ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);li
   color:var(--t2)}
 ul.strat-others li{margin:4px 0}
 ul.strat-others b{color:var(--t1)}
+/* 「自己查（数据大库）」：一个项目一行，四个链接；没设执行期的灰字跟在后面。 */
+ul.strat-self{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.8;
+  color:var(--t2)}
+ul.strat-self li{margin:4px 0}
+ul.strat-self b{color:var(--t1)}
+ul.strat-self a{white-space:nowrap}
 /* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行，「下一步」（每行一样，表头上面
  * 加粗写着）折成两行。笔记本上框比表窄时，要横滑才看全的只剩「下一步」。 */
 .strat-new th{white-space:normal}
@@ -1073,6 +1079,8 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-new td.c-exp::before{content:"· 曝光 ";color:var(--t3)}
   .strat-new td.c-why{order:70}
   .strat-new td.c-why::before{content:"为什么在这 ";color:var(--t3)}
+  .strat-new td.c-dir{order:60}
+  .strat-new td.c-dir::before{content:"· 方向 ";color:var(--t3)}
   .strat-new td.c-next{order:80}
   .strat-new td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单③：「项目 · 素人编号 …… 打开」/「第 N 天 · 评论 87（09:40）· 评论显示 … · 负面 …」/「→ 转交评论区」。
@@ -1175,6 +1183,7 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
 .dl-sum b{font-family:var(--f-num);color:var(--t1)}
 .dl td.c-label{min-width:12em;max-width:22em;color:var(--t1)}
 .dl td.c-tags .chip{margin:0 4px 0 0}
+.dl td.c-dir{min-width:6em;max-width:16em;color:var(--t1)}
 /* 素人发帖（/people）：两种看法用分段切换（链接，不是按钮：切过去是另一个查询串）。 */
 .pp-views{margin:0 0 16px}
 .dl-form>div>input[type=date]{width:100%}
@@ -6285,8 +6294,16 @@ def _new_lacking(r: "strategy_mod.NewRow", settings: Settings) -> str:
     return "".join(f"「{c}」" for c in (f.surge_time, f.comment_status) if c in r.missing)
 
 
+def _direction_text(directions, known: bool) -> str:
+    """「方向」那一格：几个值用「、」连（原值照列，转义）；空着写「—」；表里没有这一列写「—」，title 说明。
+    清单②和数据大库共用。"""
+    if not known:
+        return (f"<span class=muted title='这张表没有「{_e(summary.DIRECTION_COLUMN)}」这一列'>—</span>")
+    return _e("、".join(directions)) or _muted("—")
+
+
 def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, settings: Settings,
-             writer_column: bool) -> str:
+             writer_column: bool, direction_column: bool = False) -> str:
     f = settings.fields
     if writer_column:
         if summary.WRITER_COLUMN in r.missing:
@@ -6297,6 +6314,10 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
         writer = f"<td class=c-writer>{writer}</td>"
     else:
         writer = ""
+    direction = ""
+    if direction_column:
+        direction = (f"<td class=c-dir>"
+                     f"{_direction_text(r.directions, summary.DIRECTION_COLUMN not in r.missing)}</td>")
     post = _post_cell(r.post_url)
     if r.platform == strategy_mod.DOUYIN:
         post += " <span class=chip>抖音</span>"
@@ -6325,7 +6346,7 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
                else _muted("—"))
     return (f"<tr>{_record_cell(r)}"
             f"<td class='num c-persona'>{_e(r.persona) or _muted('—')}</td>{writer}"
-            f"<td class=c-post>{post}</td><td class=c-why>{why}</td>"
+            f"<td class=c-post>{post}</td><td class=c-why>{why}</td>{direction}"
             f"<td class='nowrap c-day'>{day}</td>"
             f"<td class='nowrap c-count'>{_new_count(r, now_ms, offset_hours, settings)}</td>"
             f"<td class='nowrap c-surge'>{surge}</td><td class=c-tier>{tier}</td>"
@@ -6362,6 +6383,9 @@ def _new_notes(settings: Settings) -> str:
         "当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
         f"撰稿人只有经写作台导出的行才有，手贴进表的写「没记」；这几行的表都没有「"
         f"{_e(summary.WRITER_COLUMN)}」这一列时整列不显示。",
+        f"方向是执行发帖时在表里填的「{_e(summary.DIRECTION_COLUMN)}」，原样照列（一格几个值用「、」连，"
+        "前缀不拆）；空着写「—」，表里没有这一列的也写「—」，鼠标停在上面看得到；这几行的表都没有这一列时整列不显示。"
+        "要按方向筛、排、导出，用下面「自己查（数据大库）」那几个链接。",
         "写「待核实」的是这张表里没有那一列，不是 0。",
     ]
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
@@ -6392,11 +6416,13 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
                 else f"<div class=empty>{_icon('inbox')}近 {hours} 小时没有新帖。</div>")
         return head + body
     writer = "<th>撰稿人</th>" if board.writer_column else ""
+    direction = "<th>方向</th>" if board.direction_column else ""
     table_head = (f"<tr><th>项目</th><th>素人编号</th>{writer}<th>帖子（打开）</th><th>为什么在这</th>"
-                  "<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
+                  f"{direction}<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
                   "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th>"
                   "<th>下一步</th></tr>")
-    body = "".join(_new_row(r, now_ms, offset_hours, settings, board.writer_column) for r in rows)
+    body = "".join(_new_row(r, now_ms, offset_hours, settings, board.writer_column,
+                            board.direction_column) for r in rows)
     flag = f"<p class=strat-flag>{gaps}。</p>" if gaps else ""
     fixed = ("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
              "<p class=strat-fixed>要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上"
@@ -6830,16 +6856,46 @@ def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
             f"</span></summary><p class=lede>{lede}</p>{inner}</details>")
 
 
+def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings: Settings) -> str:
+    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：项目条上每个项目一行，四个链接跳到数据大库、
+    条件带好（strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
+    「这一期做出来没有」同一份）；None = 还没读到，「本期」都按最近 30 天，说一句。只是普通链接：不发请求、
+    不读飞书。默认展开（就几行字）。项目条空着 = 整块不放（项目条那里已经说了）。"""
+    if not board.projects:
+        return ""
+    days = board_mod.DEFAULT_DAYS
+    tags = settings.tags
+    sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾两列是方向、起量时间）。"
+           f"「本期」是流量看板上这张表的执行期；爆帖 = {_e(tags.hot)}、{_e(tags.super_hot)}；"
+           f"差一点到线 = 评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条；"
+           "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
+    if periods is None:
+        sub += f"执行期这一趟还没读到（没接登记表，或者还在读），「本期」先都按最近 {days} 天。"
+    items = []
+    for line in board.projects:
+        period = (periods or {}).get(line.table_id)
+        links = " · ".join(
+            f"<a href='{_e('/data?' + _urlencode(params))}'>{_e(name)}</a>"
+            for name, params in strategy_mod.self_queries(line.table_id, period, settings))
+        note = ""
+        if periods is not None and not (period is not None and period.is_set):
+            note = f" <span class=muted>没设执行期，按最近 {days} 天</span>"
+        items.append(f"<li><b>{_e(line.label)}</b>：{links}{note}</li>")
+    return (f"<h2 id=s-self>自己查（数据大库）</h2>{sub}</p>"
+            f"<ul class=strat-self>{''.join(items)}</ul>")
+
+
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
-                  ended=()) -> str:
+                  ended=(), periods: Optional[dict] = None) -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
     `period_html` / `period_head`：「这一期做出来没有」那一块和页头「搜索指数填到 …」那一小段，
     period_view.section / head_bit 拼好的；`ended`：执行期刚结束的项目，给第一句（_strat_decide）。
-    三样都只在读到流量看板（board 不是 None）以后放。"""
+    三样都只在读到流量看板（board 不是 None）以后放。`periods`：流量看板存着的各项目执行期
+    （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -6945,6 +7001,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{strip}"
         f"{_new_section(board, settings, now_ms, offset_hours)}"
         f"{period_html}"
+        f"{_self_section(board, periods, settings)}"
         f"{search_daily_html}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
@@ -7279,6 +7336,7 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
     cats = [("", "不限"), (board_mod.CAT_DEAD, "疑似受限 / 已失效 / 刷新失败（不含风控中）"),
             (board_mod.CAT_GONE, "其中 " + board_mod.GONE_LABEL), (board_mod.CAT_SUSPECT, "其中 疑似受限"),
             (board_mod.CAT_FAILED, "其中 刷新失败"), (board_mod.CAT_RISK, tags.risk),
+            (board_mod.CAT_DROP, "掉了的（失效类或风控中）"),
             (board_mod.CAT_HOT, f"{tags.hot}（不含{tags.super_hot}）"),
             (board_mod.CAT_SUPER, tags.super_hot),
             (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
@@ -7303,6 +7361,8 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         f"{_dl_picks('st', found.statuses, query.statuses)}</div>"
         f"<div class=wide><span class=lbl>流量状态（任一）</span>"
         f"{_dl_picks('tag', found.tags, query.tags)}</div>"
+        f"<div class=wide><span class=lbl>方向（任一；「{_e(board_mod.BLANK_DIRECTION)}」= 表里有这一列、没填）</span>"
+        f"{_dl_picks('dir', found.directions, query.dirs)}</div>"
         f"<div><span class=lbl>看板分类（和流量看板同一个口径）</span>"
         f"{_dl_select('cat', cats, query.cat, '看板分类')}</div>"
         f"<div><span class=lbl>平台</span>"
@@ -7341,6 +7401,7 @@ def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
     count = ("<span class=muted>—</span>" if post.comment_count is None
              else f"<span class=num>{post.comment_count}</span>")
     tags = "".join(f"<span class=chip>{_e(t)}</span>" for t in post.tags) or "<span class=muted>—</span>"
+    direction = _direction_text(post.directions, post.directions_known)
     checked = _e(_clock(post.checked_ms, now_ms, offset_hours))
     if not post.watched:
         checked += "<span class=muted>（状态停在这一刻）</span>"
@@ -7350,7 +7411,7 @@ def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
             f"<td>{_post_cell(post.post_url)}</td><td class=nowrap>{published}</td>"
             f"<td class='right nowrap'>{count}</td>"
             f"<td class=nowrap>{_e(post.refresh_status) or '<span class=muted>—</span>'}</td>"
-            f"<td class=c-tags>{tags}</td>"
+            f"<td class=c-tags>{tags}</td><td class=c-dir>{direction}</td>"
             f"<td class=nowrap>{_e(post.pin_status) or '<span class=muted>—</span>'}</td>"
             f"<td class=nowrap>{checked}</td></tr>")
 
@@ -7391,7 +7452,11 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
              f"<a href='/data?{_e(_urlencode([('tag', tags.hot), ('tag', tags.super_hot)]))}'>"
              f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}</a>"
              "<a href='/data?cmin=30'>评论数大于 30</a>"
-             "<a href='/data?cat=dead'>疑似受限 / 已失效 / 刷新失败</a></p>")
+             "<a href='/data?cat=dead'>疑似受限 / 已失效 / 刷新失败</a>"
+             f"<a href='/data?{_e(_urlencode([('cmin', str(board_mod.NEAR_CMIN)), ('cmax', str(board_mod.NEAR_CMAX))]))}'>"
+             f"差一点到线的（评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条）</a>"
+             f"<a href='/data?{_e(_urlencode([('tag', tags.hot), ('tag', tags.super_hot), ('sort', board_mod.SORT_DIRECTION)]))}'>"
+             f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}，按方向排</a></p>")
     posts = found.posts
     per: dict = {}
     for post in posts:
@@ -7405,7 +7470,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
     if posts:
         head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
-                "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>置顶状态</th>"
+                "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
                 "<th>最近检查</th></tr>")
         rows = "".join(_dl_row(p, now_ms, offset_hours) for p in posts[:board_mod.DISPLAY_LIMIT])
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"

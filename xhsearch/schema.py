@@ -434,12 +434,17 @@ class BusinessColumn:
         return any(name in (meta or {}) for name in (self.name, *self.aliases))
 
 
+# 「方向」：执行发帖时填。2026-12 起面板**只读**它（数据大库按它筛、排、导出，策略面板清单②多一列，
+# 见 summary.DIRECTION_NAMES：这个名字、它的 aliases、下面 COLUMN_ALIASES 里的叫法），从不写；
+# 别的业务列照旧不读不写。
+DIRECTION_COLUMN = "方向"
+
 # 每张表都该有的：体检查、补齐建（缺了建的是第一个名字，XIWU那套）。
 BUSINESS_COLUMNS: tuple = (
     BusinessColumn("素人编号", TEXT),
     BusinessColumn("笔记状态", MULTI, ("已发布", "重点关注⭐️", "控评&置顶✅",
                                       "已投流，等回收数据", "待回复", "待删除竞品评论")),
-    BusinessColumn("方向", SINGLE, ("流量贴", "产品贴")),
+    BusinessColumn(DIRECTION_COLUMN, SINGLE, ("流量贴", "产品贴")),
     BusinessColumn("内容配图", ATTACHMENT, aliases=("笔记配图",)),
     BusinessColumn("文案", TEXT, aliases=("笔记内容",)),
     BusinessColumn("随贴评论", TEXT),
@@ -564,7 +569,7 @@ COLUMN_ALIASES = {
     "发布截图": ("发布后截图", "发帖截图"),
     "相关截图": ("截图", "数据截图", "后台截图", "后台数据截图"),
     "笔记状态": ("状态", "帖子状态", "内容状态"),
-    "方向": ("内容方向", "笔记方向", "帖子方向"),
+    DIRECTION_COLUMN: ("内容方向", "笔记方向", "帖子方向"),
     "找人备注": ("备注",),
     "已删除评论留底": ("删评留底", "删除评论留底", "已删评论留底"),
     "反馈链接": ("链接", "笔记链接", "帖子链接", "发布链接", "作品链接", "视频链接"),

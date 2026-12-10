@@ -897,6 +897,64 @@ class TestKeepInSnapshot(unittest.TestCase):
         self.assertEqual(snap.kept[0].learned_key, "")
 
 
+class TestDirections(unittest.TestCase):
+    """「方向」那一格（2026-12 策略面板改版第 2 步 2a：面板只读、不写）。值全是编的：流量-话题甲、
+    产品-话题乙、贴型A、款式B。线上四种填法都要接住：带前缀的单选 / 文本、多选几个值、只填贴型、空着或没这一列。"""
+
+    def test_names_are_the_schema_ones(self):
+        from xhsearch import schema
+        self.assertEqual(summary.DIRECTION_COLUMN, schema.DIRECTION_COLUMN)
+        self.assertIn(schema.DIRECTION_COLUMN, schema.BUSINESS_NAMES)
+        self.assertEqual(summary.DIRECTION_NAMES,
+                         (schema.DIRECTION_COLUMN, *schema.COLUMN_ALIASES[schema.DIRECTION_COLUMN]))
+
+    def test_the_four_shapes_of_a_cell(self):
+        read = summary.read_directions
+        # 多选：list[str]（带 name 的对象也认），一个选项一个值；款式标也照列，不归并
+        self.assertEqual(read(["流量-话题甲", "款式B"]), ("流量-话题甲", "款式B"))
+        self.assertEqual(read([{"name": "贴型A"}, {"name": "款式B"}]), ("贴型A", "款式B"))
+        # 单选 / 文本：str，整格一个值，前缀不拆（几种分隔符都原样）
+        for value in ("流量-话题甲", "流量－话题甲", "流量—话题甲", "流量_话题甲", "产品贴"):
+            self.assertEqual(read(value), (value,))
+        # 富文本：分段 list[dict]，拼成一个值
+        self.assertEqual(read([{"type": "text", "text": "产品-"}, {"type": "text", "text": "话题乙"}]),
+                         ("产品-话题乙",))
+        # 空着：飞书不返回这一格
+        self.assertEqual(read(None), ())
+
+    def test_blanks_dropped_and_repeats_kept_once(self):
+        read = summary.read_directions
+        self.assertEqual(read([" 款式B ", "", "款式B", "贴型A", "   "]), ("款式B", "贴型A"))
+        self.assertEqual(read("  流量-话题甲 \n"), ("流量-话题甲",))
+        for blank in ("", "   ", [], [{"type": "text", "text": "  "}], 3, {"x": 1}):
+            self.assertEqual(read(blank), (), blank)
+
+    def test_first_name_the_table_has(self):
+        pick = summary.pick_direction_column
+        self.assertEqual(pick({"帖子方向", "笔记方向"}), "笔记方向")
+        self.assertEqual(pick({"内容方向", "方向"}), "方向")
+        self.assertEqual(pick({"反馈链接"}), "")
+        self.assertEqual(pick(None), "")
+
+    def test_has_the_column(self):
+        snap = summary.ProjectSnapshot(label="DEMO", app_token="bascnAAA", table_id="tblBBB")
+        self.assertTrue(summary.has_direction_column(snap), "不知道有哪些列 = 按有算")
+        snap.columns = frozenset({"反馈链接", "帖子方向"})
+        self.assertTrue(summary.has_direction_column(snap))
+        snap.columns = frozenset({"反馈链接"})
+        self.assertFalse(summary.has_direction_column(snap))
+
+    def test_report_rows_carry_the_values(self):
+        snap = snapshot([
+            record("r1", extra={"方向": ["贴型A", "款式B", "贴型A"]}),
+            record("r2", extra={"笔记方向": " 流量-话题甲 "}),
+            record("r3", extra={"内容方向": [{"type": "text", "text": "产品-话题乙"}]}),
+            record("r4"),
+        ])
+        self.assertEqual([r.directions for r in snap.report_rows],
+                         [("贴型A", "款式B"), ("流量-话题甲",), ("产品-话题乙",), ()])
+
+
 def rows_of(link):
     from xhsearch import rows
     return rows.post_aliases(rows.Row(record_id="", link_cell=link))
