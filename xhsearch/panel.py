@@ -3623,15 +3623,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         # （没接登记表、还在读第一遍、算不出来）= None，那一块都按最近 30 天、说一句执行期还没读到。
         # 块④「各方向这一期怎么样？」也用这一份（每次刷新跟着面板缓存重算）。块①「近 3 天有没有冒头的帖？」用块④
         # 算好的那一份（同一个结果传两处，不再算一遍）。块③「爆帖之后搜索动没动？」用块②、块④算好的那两份；
-        # 块④产品方向那张卡上「发在爆帖起量后 2 天内」那一行是块③的数，所以块③先算、块④后拼。
+        # 块④产品方向那张卡上「发在爆帖起量后 2 天内」那一行是块③的数，所以块③先算、块④后拼。块②图上的小三角
+        # 是块③分好的组（4c），所以块②的页面也等块③算完再拼；块③没算出来，块②图上只画投流记录的竖线。
         period_html, period_head, ended, periods, direction_html = "", "", (), None, ""
         rising_html, after_html = "", ""
         if board is not None:
-            result, failed = self._this_period(board, overview)
-            if failed:
-                period_html = period_view.failed(failed)
-            else:
-                period_html = period_view.section(result)
+            result, period_failed = self._this_period(board, overview)
+            if not period_failed:
                 period_head = period_view.head_bit(result)
             periods = self._read_periods(result)
             if result is not None:
@@ -3644,6 +3642,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             after, after_failed = self._after_burst(board, overview, result, by_direction)
             after_html = (after_burst_view.failed(after_failed) if after_failed
                           else after_burst_view.section(after))
+            period_html = (period_view.failed(period_failed) if period_failed
+                           else period_view.section(result, surges=after_burst.surges_by_table(after)))
             direction_html = (directions_view.failed(failed) if failed
                               else directions_view.section(by_direction, after_burst.products_by_table(after)))
             found, failed = self._rising(board, by_direction, periods)

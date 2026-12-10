@@ -425,6 +425,15 @@ def products_by_table(result: Optional[Result]) -> dict:
     return {p.table_id: p.products_union for p in result.projects if p.products_union is not None}
 
 
+def surges_by_table(result: Optional[Result]) -> dict:
+    """块②图上的起量点要的（第 4 步 4c）：{table_id: [(组的起点 a, 组名, 这一组几篇爆帖)]}，就是这一块分好的组，
+    不另分。没分组的项目不在里面；这一块没算出来（None）= {}。"""
+    if result is None:
+        return {}
+    return {p.table_id: [(g.anchor, g.name, len(g.posts)) for g in p.groups]
+            for p in result.projects if p.groups}
+
+
 # ---------- 句子 ----------
 
 

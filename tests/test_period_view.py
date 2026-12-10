@@ -9,6 +9,10 @@
 明细里一律转义、图的断线（一段一个 M）和点、纵轴好看的最大值、横轴日期不挤、「再比一段」只是本页
 GET 链接（&amp;）、出错只这一块说一句类名、页头「搜索指数填到 …」每个状态。数全是编的（金样例见
 tests/test_period_check.py）。
+
+图上的记号（第 4 步 4c）钉的是：投流记录一天一条竖虚线（同一天几条也一条，位置就是那天，<title> 写几次）、块③每组
+起量的第一天在图顶一个小三角（<title> 写组名和几篇）、图外的不画、画了记号才有图例、块③没算出来只画竖线、
+<title> 里的字转义、两个新类只用 token。块③那一份借 tests/test_after_burst.py 的金样例。
 """
 
 import ast
@@ -17,10 +21,14 @@ import re
 import unicodedata
 import unittest
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from unittest import mock
 
+from xhsearch import after_burst as ab, directions as d
 from xhsearch import manual_numbers, panel, panel_view, period_check, period_view as pv, summary
+from xhsearch.config import Settings
 
+from tests import test_after_burst as at
 from tests import test_period_check as pcs
 
 BEIJING = period_check.BEIJING
@@ -649,6 +657,134 @@ class TestChart(unittest.TestCase):
             self.assertLessEqual(float(x), 560)
 
 
+def marks_scene(*boost_days):
+    """块②、块③同一份（借 tests/test_after_burst.py 的金样例：执行期 12-01～12-20，搜索指数 11-20～12-13，块③三组
+    12-03/04（2 篇）、12-07（1 篇）、12-11/12（2 篇）），DEMO_phase2 那张表带着 boost_days 那几天的投流记录（一天一条）。
+    图画 11-24～12-20。回 (块②那一行, 块③那一份)。"""
+    records = [at.boost(f"recM{i}", when) for i, when in enumerate(boost_days)]
+    tab = at.table(at.golden_posts(), boosts=at.log(*records))
+    ov = summary.Overview(projects=[tab])
+    strip = [SimpleNamespace(table_id=tab.table_id, label=tab.label)]
+    this = period_check.build(ov, Settings(), strip,
+                              pcs.snapshot(at.index_rows(at.values(**at.GOLDEN)), {"tblP2": at.P2}), now_ms=at.NOW)
+    found = d.build(ov, Settings(), strip, this.periods, now_ms=at.NOW)
+    return this, ab.build(this, found, ov, Settings())
+
+
+def x_at(line, day):
+    first, last = period_check.chart_span(line)
+    slot = (pv.PLOT_RIGHT - pv.PLOT_LEFT) / ((last - first).days + 1)
+    return pv._num(pv.PLOT_LEFT + ((day - first).days + 0.5) * slot)
+
+
+BOOST_LINE = re.compile(r"<line class=pc-boost x1='([\d.]+)' y1='32' x2='\1' y2='152'><title>([^<]*)</title></line>")
+SURGE = re.compile(r"<polygon class=pc-surge points='([\d.]+),34 ([\d.]+),40 ([\d.]+),40'>"
+                   r"<title>([^<]*)</title></polygon>")
+LEGEND = f"<p class=foot-note>{panel_view._e(pv.MARKS_LEGEND)}</p>"
+
+
+class TestMarks(unittest.TestCase):
+    """块②图上的记号（第 4 步 4c）：投流记录的竖虚线、块③爆帖起量组的小三角、图例。"""
+
+    def test_one_dashed_line_per_boost_day_at_that_day(self):
+        this, _after = marks_scene(date(2026, 11, 20), date(2026, 11, 28), date(2026, 12, 9), date(2026, 12, 9))
+        line = pcs.only(this)
+        self.assertEqual(period_check.chart_span(line), (date(2026, 11, 24), date(2026, 12, 20)))
+        days = period_check.boost_days(line)
+        self.assertEqual(days, [(date(2026, 11, 28), 1), (date(2026, 12, 9), 2)], "11-20 在图外；12-09 两条是一个数")
+        svg = pv.chart_svg(line, days)
+        self.assertEqual(BOOST_LINE.findall(svg), [(x_at(line, date(2026, 11, 28)), "11-28 投流记录 1 次"),
+                                                   (x_at(line, date(2026, 12, 9)), "12-09 投流记录 2 次")])
+        self.assertNotIn("pc-surge", svg)
+
+    def test_a_small_triangle_per_block_three_group(self):
+        this, after = marks_scene()
+        line = pcs.only(this)
+        surges = ab.surges_by_table(after)
+        self.assertEqual(surges, {"tblP2": [(date(2026, 12, 3), "12-03/04", 2), (date(2026, 12, 7), "12-07", 1),
+                                            (date(2026, 12, 11), "12-11/12", 2)]})
+        svg = pv.chart_svg(line, [], surges["tblP2"])
+        found = SURGE.findall(svg)
+        self.assertEqual([title for *_xs, title in found],
+                         ["12-03/04 组爆帖起量（2 篇）", "12-07 组爆帖起量（1 篇）", "12-11/12 组爆帖起量（2 篇）"])
+        for (tip, left, right, _t), anchor in zip(found, (date(2026, 12, 3), date(2026, 12, 7), date(2026, 12, 11))):
+            self.assertEqual(tip, x_at(line, anchor))
+            self.assertEqual((float(tip) - float(left), float(right) - float(tip)), (pv.SURGE_HALF, pv.SURGE_HALF))
+        self.assertNotIn("pc-boost", svg)
+        # 尖在图顶往里一点：顶上两行段名（基线 y 12、26，字在基线上面）碰不到它
+        self.assertGreater(pv.SURGE_TOP, pv.PLOT_TOP)
+        self.assertGreater(pv.SURGE_TOP, max(pv.NAME_ROWS) + 4)
+
+    def test_layers_bands_then_lines_then_the_data_then_triangles(self):
+        this, after = marks_scene(date(2026, 12, 5))
+        line = pcs.only(this)
+        svg = pv.chart_svg(line, period_check.boost_days(line), ab.surges_by_table(after)["tblP2"])
+        last_band = svg.rindex("<rect class=pc-")
+        self.assertLess(last_band, svg.index("<line class=pc-boost"))
+        self.assertLess(svg.index("<line class=pc-boost"), svg.index("<path class=pc-line"))
+        self.assertLess(svg.index("<path class=pc-line"), svg.index("<polygon class=pc-surge"))
+        self.assertTrue(svg.startswith("<svg class=pc-svg viewBox='0 0 560 180' "), "图的大小不变")
+
+    def test_marks_outside_the_chart_are_skipped(self):
+        this, _after = marks_scene()
+        line = pcs.only(this)
+        svg = pv.chart_svg(line, [(date(2026, 11, 23), 1), (date(2026, 12, 21), 3), (date(2026, 11, 24), 1)],
+                           [(date(2026, 11, 23), "11-23", 1), (date(2026, 12, 21), "12-21", 2),
+                            (date(2026, 12, 20), "12-20", 1)])
+        self.assertEqual([t for _x, t in BOOST_LINE.findall(svg)], ["11-24 投流记录 1 次"])
+        self.assertEqual([found[-1] for found in SURGE.findall(svg)], ["12-20 组爆帖起量（1 篇）"])
+        html = pv.section(this, surges={"tblP2": [(date(2026, 12, 25), "12-25", 1)]})
+        self.assertNotIn("pc-surge", html)
+        self.assertNotIn(LEGEND, html, "记号都在图外，一个没画，不写图例")
+
+    def test_the_legend_only_when_a_mark_is_drawn(self):
+        this, after = marks_scene(date(2026, 12, 5))
+        both = pv.section(this, surges=ab.surges_by_table(after))
+        self.assertEqual(both.count(LEGEND), 1)
+        self.assertIn("</svg>" + LEGEND, both, "图例紧跟在图下面")
+        self.assertEqual(pv.MARKS_LEGEND, "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组")
+        quiet, _ = marks_scene()
+        self.assertNotIn(LEGEND, pv.section(quiet))
+        self.assertNotIn("pc-boost", pv.section(quiet))
+        self.assertIn(LEGEND, pv.section(quiet, surges=ab.surges_by_table(after)), "只有小三角也写")
+        for html in (pv.section(pcs.golden()), pv.section(pcs.golden(), surges={})):
+            self.assertNotIn(LEGEND, html)
+            self.assertNotIn("pc-boost", html)
+
+    def test_block_three_missing_draws_only_the_lines(self):
+        this, _after = marks_scene(date(2026, 12, 5))
+        for surges in (None, ab.surges_by_table(None)):
+            html = pv.section(this, surges=surges)
+            self.assertEqual(len(BOOST_LINE.findall(html)), 1)
+            self.assertNotIn("pc-surge", html)
+            self.assertIn(LEGEND, html)
+        self.assertEqual(ab.surges_by_table(None), {})
+
+    def test_only_this_projects_groups(self):
+        this, after = marks_scene()
+        html = pv.section(this, surges={"tblOTHER": ab.surges_by_table(after)["tblP2"]})
+        self.assertNotIn("pc-surge", html)
+
+    def test_titles_are_escaped(self):
+        this, _after = marks_scene()
+        svg = pv.chart_svg(pcs.only(this), [], [(date(2026, 12, 3), "<b>甲</b>'", 1)])
+        self.assertNotIn("<b>", svg)
+        self.assertIn(f"<title>{e('<b>甲</b>' + chr(39) + ' 组爆帖起量（1 篇）')}</title>", svg)
+
+    def test_design_rules_with_marks(self):
+        this, after = marks_scene(date(2026, 11, 28), date(2026, 12, 9), date(2026, 12, 9))
+        html = pv.section(this, surges=ab.surges_by_table(after))
+        svg = svg_of(html)
+        for bad in ("style=", "<script", "fill='", "stroke='", "#", "gradient", "shadow"):
+            self.assertNotIn(bad, svg, bad)
+        bad = {ch for ch in html if ord(ch) > 0x2100 and unicodedata.category(ch) == "So"}
+        self.assertEqual(bad, set(), "小三角是画的，不是字")
+        text = re.sub(r"<(?!/?title)[^>]+>", "", html)
+        self.assertEqual(re.findall(r"\d(天|行|个|条|次|张|轮|篇|处|段)", text), [])
+        for word in period_check.CAUSAL:
+            self.assertNotIn(word, re.sub(r"<[^>]+>", "", html).replace("带的", ""), word)
+
+
 class TestMoreLinks(unittest.TestCase):
     def fold(self, html):
         return re.search(r"<span class=fold-t>再比一段</span>.*?</details>", html, re.S).group(0)
@@ -761,6 +897,8 @@ class TestBlockDesignRules(unittest.TestCase):
         css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
         for selector, want in ((".pc-ctl", "fill:var(--fill)"), (".pc-per", "fill:var(--tint-primary)"),
                                (".pc-line", "stroke:var(--primary)"), (".pc-low", "stroke:var(--t4)"),
+                               (".pc-boost", "stroke:var(--t4)"), (".pc-boost", "stroke-dasharray:"),
+                               (".pc-surge", "fill:var(--accent)"),
                                (".pc-t", "font-size:var(--mi)"), (".pc-t", "font-family:var(--f-num)"),
                                (".pc-t", "fill:var(--t3)"), (".pc-svg", "width:100%"),
                                (".pc-svg", "max-width:560px")):
