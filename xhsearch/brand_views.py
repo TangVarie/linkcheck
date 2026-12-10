@@ -89,19 +89,36 @@ def hide_new_columns(table: "feishu.Bitable", names: Iterable[str], *,
     if raw is None:
         log("🙈 对外视图：读不到字段，新列没藏")
         return [], [f"新列没能在对外视图里自动藏起来：读不到这张表的列——{manual}"]
-    ids = [str(raw[n]["field_id"]) for n in names
-           if n in raw and raw[n].get("field_id") and not raw[n].get("is_primary")]
-    if not ids:
-        return [], []
+    ids: list[str] = []
+    resolved_names: list[str] = []
+    unresolved: list[str] = []
+    for n in names:
+        info = raw.get(n)
+        if isinstance(info, dict) and info.get("is_primary"):
+            continue
+        fid = str(info.get("field_id") or "") if isinstance(info, dict) else ""
+        if fid:
+            ids.append(fid)
+            resolved_names.append(n)
+        else:
+            unresolved.append(n)
     done: list[str] = []
     problems: list[str] = []
+    if unresolved:
+        log(f"🙈 对外视图：{len(unresolved)} 个新列找不到字段编号，没自动藏")
+        problems.append(
+            f"新列中 {len(unresolved)} 列找不到字段编号（{'、'.join(unresolved)}），没能在对外视图里自动藏起来——"
+            f"去飞书在「{PREFIX}」开头的视图里把它们藏起来"
+        )
+    if not ids:
+        return done, problems
     for view in views:
         try:
             added = table.hide_fields_in_view(view["view_id"], ids)
         except Exception as exc:                                # noqa: BLE001
             log(f"🙈 对外视图：有 1 个视图没藏成（{type(exc).__name__}）")
             problems.append(f"对外视图「{view['view_name']}」里新列没藏成（{_why(exc)}）——"
-                            f"去飞书在这个视图里把 {'、'.join(names)} 藏起来，再看一眼它的筛选还在不在")
+                            f"去飞书在这个视图里把 {'、'.join(resolved_names)} 藏起来，再看一眼它的筛选还在不在")
             continue
         done.append(f"对外视图「{view['view_name']}」里藏好了新列"
                     + (f"（{len(added)} 列）" if added else "（本来就藏着）"))

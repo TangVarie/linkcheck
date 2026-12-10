@@ -1027,6 +1027,20 @@ class Bitable:
 
     # 视图「隐藏的列」接口的长度上限（飞书文档：hidden_fields 最多 300 个）。
     VIEW_HIDDEN_MAX = 300
+    # 跨 Bitable 实例按 (app_token, table_id, view_id) 串行化视图读-改-写，
+    # 防止面板并发补列时两个线程读到同一份旧 property 互相覆盖 hidden_fields / filter_info。
+    _VIEW_LOCKS_GUARD = threading.Lock()
+    _VIEW_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+
+    @classmethod
+    def _view_lock(cls, app_token: str, table_id: str, view_id: str) -> threading.Lock:
+        key = (app_token, table_id, view_id)
+        with cls._VIEW_LOCKS_GUARD:
+            lock = cls._VIEW_LOCKS.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                cls._VIEW_LOCKS[key] = lock
+            return lock
 
     def list_views(self) -> list[dict[str, str]]:
         """这张表的全部视图：[{"view_id", "view_name", "view_type"}]，自动翻页。
@@ -1084,43 +1098,69 @@ class Bitable:
             现在藏着的（原样） ∪ 这次要藏的
 
         写之前硬断言新集合包含全部旧的；property 里别的设置（筛选、分组）原样带回去，
-        万一这个接口对 property 是整体覆盖，筛选也不会被冲掉。写完**再读一遍核**：
-        要藏的都藏上了、原来藏着的一个没少、筛选和写之前一样。哪一条不对都抛——
-        对外视图上品牌看得到，宁可报出来让人去飞书看一眼。
+        万一这个接口对 property 是整体覆盖，筛选也不会被冲掉。同一个视图跨实例串行更新，
+        且瞬时失败（网络/5xx/429 或写冲突业务码）重试前**重新读一次 property 再算并集**，
+        不重发过期的整份 property。写完**再读一遍核**：要藏的都藏上了、原来藏着的一个没少、
+        筛选和写之前一样。哪一条不对都抛——对外视图上品牌看得到，宁可报出来让人去飞书看一眼。
         """
         wanted = [str(i) for i in dict.fromkeys(field_ids) if i]
-        before = self._view_property(view_id)
-        old = [str(x) for x in (before.get("hidden_fields") or []) if x]
-        added = [i for i in wanted if i not in old]
-        if not added:
+        if not wanted:
             return []
-        merged = old + added
-        lost = [i for i in old if i not in merged]
-        if lost:
-            # 到不了这里——除非上面的合并逻辑被改坏。
-            raise FeishuError(-1, f"拒绝执行：这次改动会让视图少藏 {len(lost)} 列")
-        if len(merged) > self.VIEW_HIDDEN_MAX:
-            raise FeishuError(-1, f"这个视图要藏的列超过飞书上限 {self.VIEW_HIDDEN_MAX}，没动")
-        prop = {k: v for k, v in before.items() if v is not None and k != "hidden_fields"}
-        prop["hidden_fields"] = merged
-        body = json.dumps({"property": prop}, ensure_ascii=False)
-        # 发的是完整的目标集合，重发一遍结果一样，所以「过一会儿再试」的业务码
-        # （刚建完列常见的数据未就绪、写冲突）可以照读请求那样退避重发（_read）。
-        self._read(lambda: transport.request_with_retry(
-            "PATCH", self._url(f"views/{urllib.parse.quote(view_id, safe='')}"),
-            self._headers(), body,
-            timeout=self.timeout,
-            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
-        ))
-        after = self._view_property(view_id)
-        now_hidden = {str(x) for x in (after.get("hidden_fields") or []) if x}
-        missing = [i for i in merged if i not in now_hidden]
-        if missing:
-            raise FeishuError(-1, f"写完再读，这个视图还有 {len(missing)} 列没藏上")
-        if _filter_shape(after.get("filter_info")) != _filter_shape(before.get("filter_info")):
-            raise FeishuError(-1, "写完再读，这个视图的筛选条件和写之前不一样了——"
-                                  "去飞书看一眼它的筛选还在不在")
-        return added
+        url = self._url(f"views/{urllib.parse.quote(view_id, safe='')}")
+        with self._view_lock(self.app_token, self.table_id, view_id):
+            for attempt in range(_READ_ATTEMPTS):
+                before = self._view_property(view_id)
+                old = [str(x) for x in (before.get("hidden_fields") or []) if x]
+                added = [i for i in wanted if i not in old]
+                if not added:
+                    return []
+                merged = old + added
+                lost = [i for i in old if i not in merged]
+                if lost:
+                    # 到不了这里——除非上面的合并逻辑被改坏。
+                    raise FeishuError(-1, f"拒绝执行：这次改动会让视图少藏 {len(lost)} 列")
+                if len(merged) > self.VIEW_HIDDEN_MAX:
+                    raise FeishuError(-1, f"这个视图要藏的列超过飞书上限 {self.VIEW_HIDDEN_MAX}，没动")
+                prop = {k: v for k, v in before.items() if v is not None and k != "hidden_fields"}
+                prop["hidden_fields"] = merged
+                body = json.dumps({"property": prop}, ensure_ascii=False)
+                # 单次发送（should_retry=False）：若遇网络/5xx/429 或瞬时业务码，由外层循环
+                # 退避并重新读最新 property 后再重算并集，绝不重发旧 body。
+                resp = transport.request_with_retry(
+                    "PATCH", url, self._headers(), body,
+                    timeout=self.timeout,
+                    should_retry=lambda _r: False,
+                )
+                transient_http = resp.status == 0 or resp.status >= 500 or resp.status == 429
+                if transient_http:
+                    if attempt < _READ_ATTEMPTS - 1:
+                        time.sleep(transport.backoff_delay(
+                            attempt, _READ_BASE_DELAY, resp.retry_after))
+                        continue
+                    _check(resp)
+                try:
+                    _check(resp)
+                except FeishuError as exc:
+                    if exc.code not in _TRANSIENT_READ_CODES:
+                        raise
+                    if attempt == _READ_ATTEMPTS - 1:
+                        raise FeishuError(
+                            exc.code,
+                            f"{exc.msg}（同一个视图更新隔几秒连试了 {_READ_ATTEMPTS} 次都是这个结果）",
+                            exc.hint) from exc
+                    time.sleep(transport.backoff_delay(
+                        attempt, _READ_BASE_DELAY, resp.retry_after))
+                    continue
+                after = self._view_property(view_id)
+                now_hidden = {str(x) for x in (after.get("hidden_fields") or []) if x}
+                missing = [i for i in merged if i not in now_hidden]
+                if missing:
+                    raise FeishuError(-1, f"写完再读，这个视图还有 {len(missing)} 列没藏上")
+                if _filter_shape(after.get("filter_info")) != _filter_shape(before.get("filter_info")):
+                    raise FeishuError(-1, "写完再读，这个视图的筛选条件和写之前不一样了——"
+                                          "去飞书看一眼它的筛选还在不在")
+                return added
+            raise AssertionError("unreachable")
 
     def set_formula(self, column: str, expression: str, *,
                     result_type: Optional[dict] = None) -> bool:

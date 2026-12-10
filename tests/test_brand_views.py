@@ -174,6 +174,36 @@ class TestHideNewColumns(unittest.TestCase):
         for secret in ("帖子清单", "投流平台", "vewBrand", "fldBoostPlat", "tblA"):
             self.assertNotIn(secret, text)
 
+    def test_unresolved_columns_are_reported_not_silently_skipped(self):
+        raw = standard_raw()
+        raw["无编号列"] = {"field_id": "", "is_primary": False}
+        table = FakeViewTable(raw, [BRAND])
+        done, problems = self.hide(table, ["缺失新列", "无编号列"])
+        self.assertEqual(done, [])
+        self.assertEqual(table.hide_calls, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("缺失新列", problems[0])
+        self.assertIn("无编号列", problems[0])
+        self.assertIn("去飞书", problems[0])
+        text = "\n".join(self.lines)
+        for secret in ("缺失新列", "无编号列", "帖子清单"):
+            self.assertNotIn(secret, text)
+
+    def test_partial_unresolved_still_hides_resolved_and_reports_missing(self):
+        table = FakeViewTable(standard_raw(), [BRAND])
+        done, problems = self.hide(table, ["投流平台", "缺失新列", "素人编号"])
+        self.assertEqual(table.hide_calls, [("vewBrand", ["fldBoostPlat"])])
+        self.assertEqual(len(done), 1)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("缺失新列", problems[0])
+        self.assertNotIn("素人编号", problems[0])
+        self.assertNotIn("投流平台", problems[0])
+
+    def test_primary_column_only_is_still_exempt(self):
+        table = FakeViewTable(standard_raw(), [BRAND])
+        self.assertEqual(self.hide(table, ["素人编号"]), ([], []))
+        self.assertEqual(table.hide_calls, [])
+
 
 class TestExposedColumns(unittest.TestCase):
     allowed = brand_views.allowed_columns(Settings())
@@ -466,6 +496,97 @@ class TestFeishuViewRequests(unittest.TestCase):
         with self.assertRaises(feishu.FeishuError):
             self.run_with(cap, lambda t: t.hide_fields_in_view("vewB", ["fldNew"]))
         self.assertEqual([c["method"] for c in cap.calls], ["GET"])
+
+    def test_retry_refreshes_property_instead_of_replaying_stale_body(self):
+        updated_filter = {"conjunction": "and", "conditions": [
+            {"condition_id": "c2", "field_id": "fldPlat", "operator": "isNotEmpty", "value": None}]}
+        conflict = transport.Response(status=200, content_type="application/json",
+                                      body=json.dumps({"code": 1254291, "msg": "write conflict"}))
+        cap = Captured(
+            self.view(["fldOld"], self.FILTER),
+            conflict,
+            self.view(["fldOld", "fldOther"], updated_filter),
+            ok({"view": {}}),
+            self.view(["fldOld", "fldOther", "fldNew"], updated_filter),
+        )
+        with mock.patch.object(feishu.time, "sleep"):
+            added = self.run_with(cap, lambda t: t.hide_fields_in_view("vewB", ["fldNew"]))
+        self.assertEqual(added, ["fldNew"])
+        self.assertEqual([c["method"] for c in cap.calls], ["GET", "PATCH", "GET", "PATCH", "GET"])
+        second_patch = cap.calls[3]["body"]["property"]
+        self.assertEqual(second_patch["hidden_fields"], ["fldOld", "fldOther", "fldNew"])
+        self.assertEqual(second_patch["filter_info"], updated_filter)
+
+    def test_transient_http_500_refreshes_property_before_retry(self):
+        err500 = transport.Response(status=500, content_type="text/plain", body="boom")
+        cap = Captured(
+            self.view(["fldOld"], self.FILTER),
+            err500,
+            self.view(["fldOld", "fldOther"], self.FILTER),
+            ok({"view": {}}),
+            self.view(["fldOld", "fldOther", "fldNew"], self.FILTER),
+        )
+        with mock.patch.object(feishu.time, "sleep"):
+            added = self.run_with(cap, lambda t: t.hide_fields_in_view("vewB", ["fldNew"]))
+        self.assertEqual(added, ["fldNew"])
+        self.assertEqual([c["method"] for c in cap.calls], ["GET", "PATCH", "GET", "PATCH", "GET"])
+        self.assertEqual(cap.calls[3]["body"]["property"]["hidden_fields"],
+                         ["fldOld", "fldOther", "fldNew"])
+
+    def test_concurrent_updates_across_bitable_instances_are_serialized(self):
+        import threading
+        state = {"hidden": ["fldOld"], "filter": self.FILTER}
+        state_lock = threading.Lock()
+        first_get_entered = threading.Event()
+        release_first = threading.Event()
+        order = []
+
+        def fake_req(method, url, headers, body="", **_kw):
+            if method == "GET":
+                with state_lock:
+                    snap = (list(state["hidden"]), state["filter"])
+                    idx = len(order)
+                    order.append(("GET", idx))
+                if idx == 0:
+                    first_get_entered.set()
+                    release_first.wait(timeout=2.0)
+                return self.view(snap[0], snap[1])
+            if method == "PATCH":
+                payload = json.loads(body)["property"]
+                with state_lock:
+                    state["hidden"] = list(payload["hidden_fields"])
+                    state["filter"] = payload.get("filter_info")
+                    order.append(("PATCH", list(state["hidden"])))
+                return ok({"view": {}})
+            raise AssertionError(method)
+
+        results = {}
+        errors = []
+
+        def worker(tag, fid):
+            try:
+                t = http_table()
+                results[tag] = t.hide_fields_in_view("vewConcurrent", [fid])
+            except BaseException as exc:
+                errors.append(exc)
+
+        with mock.patch.object(feishu.Bitable, "token", return_value="t"), \
+             mock.patch.object(transport, "request_with_retry", side_effect=fake_req):
+            t1 = threading.Thread(target=worker, args=("a", "fldA"))
+            t2 = threading.Thread(target=worker, args=("b", "fldB"))
+            t1.start()
+            self.assertTrue(first_get_entered.wait(timeout=2.0))
+            t2.start()
+            # Give t2 time to block on the per-view lock while t1 holds it.
+            feishu.time.sleep(0.05)
+            self.assertEqual(len(order), 1, "第二个实例必须等第一个实例完成读-改-写再读")
+            release_first.set()
+            t1.join(timeout=3.0)
+            t2.join(timeout=3.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(state["hidden"], ["fldOld", "fldA", "fldB"])
+        self.assertEqual(results, {"a": ["fldA"], "b": ["fldB"]})
 
 
 if __name__ == "__main__":
