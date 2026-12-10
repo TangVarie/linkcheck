@@ -622,7 +622,7 @@ def build_snapshot(
     todos: list[TodoRow] = []
     for record in records:
         cells = record.get("fields") or {}
-        row = runner.row_from_record(record, settings)
+        row = runner.row_from_record(record, settings, now=now)
         if kept is not None:
             rows_mod.mark_kept(row, kept)
         snap.total_rows += 1
@@ -871,7 +871,7 @@ def build_report_rows(records: list[dict], settings: Settings, *,
     out = []
     for record in records:
         cells = record.get("fields") or {}
-        row = runner.row_from_record(record, settings)
+        row = runner.row_from_record(record, settings, now=now)
         if adhoc and recent_only and not _checked_recently(row, now):
             continue
         reasons = _todo_reasons(
@@ -1019,7 +1019,7 @@ def adhoc_todos(
     out: list[TodoRow] = []
     for record in records:
         cells = record.get("fields") or {}
-        row = runner.row_from_record(record, settings)
+        row = runner.row_from_record(record, settings, now=now)
         if not _checked_recently(row, now):
             continue
         refresh_status = feishu.read_text(cells.get(f.refresh_status))
@@ -1750,7 +1750,7 @@ def preview_cost(records: list[dict], old: Settings, new: Settings, *,
     now = now or datetime.now(timezone.utc)
 
     def rows_for(settings: Settings) -> list:
-        out = [runner.row_from_record(r, settings) for r in records]
+        out = [runner.row_from_record(r, settings, now=now) for r in records]
         if kept is not None:
             for row in out:
                 rows_mod.mark_kept(row, kept)
@@ -1799,7 +1799,7 @@ def preview_tier_shift(records: list[dict], old: Settings, new: Settings,
     now = now or datetime.now(timezone.utc)
     shift = TierShift()
     for record in records:
-        row = runner.row_from_record(record, old)
+        row = runner.row_from_record(record, old, now=now)
         count = row.previous_comment_count
         if count is None:
             continue
