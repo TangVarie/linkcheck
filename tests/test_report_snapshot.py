@@ -19,11 +19,11 @@ def ms(value):
 
 
 def record(rid, *, post=None, status=runner.STATUS_OK, negative=False, count=99,
-           digest=None, checked=None, reasons=None, link=True):
+           digest=None, checked=None, reasons=None, link=True, published=None):
     f = Settings().fields
     cells = {
         f.link: ("https://www.xiaohongshu.com/explore/" + (post or f"65a1b2c3d4e5f6071829{int(rid):04x}")) if link else "",
-        f.publish_time: ms(NOW - timedelta(hours=12)),
+        f.publish_time: ms(published or NOW - timedelta(hours=12)),
         f.last_updated: ms(checked or NOW - timedelta(hours=1)),
         f.refresh_status: status,
         f.comment_count: count,
@@ -126,9 +126,13 @@ class TestExistingSnapshot(unittest.TestCase):
         self.assertEqual(actual["post_states"]["pending"], 2)
 
     def test_window_boundaries_and_stale_rows_are_not_historical_daily_counts(self):
-        snap = project([record(1, checked=START, negative=True),
-                        record(2, checked=START - timedelta(milliseconds=1), negative=True),
-                        record(3, checked=END, negative=True)])
+        # 发布时间放在窗口之前：最近检查早于发布那天 0 点的行是在原行重发、新帖还没查过（rows._old_post_state），
+        # 巡查状态按 Row 读成空，不算成功巡查（summary._refresh_status）。这里测的是窗口边界，不是重发。
+        published = START - timedelta(hours=12)
+        snap = project([record(1, checked=START, negative=True, published=published),
+                        record(2, checked=START - timedelta(milliseconds=1), negative=True,
+                               published=published),
+                        record(3, checked=END, negative=True, published=published)])
         actual = report(snap)
         self.assertEqual(actual["window_checked_posts"], 1)
         self.assertEqual(actual["negative_posts"], 3)

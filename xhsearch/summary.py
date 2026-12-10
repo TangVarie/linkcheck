@@ -680,7 +680,7 @@ def build_snapshot(
         if row.queued or row.is_due(settings, now):
             due.append(row)
 
-        refresh_status = feishu.read_text(cells.get(f.refresh_status))
+        refresh_status = _refresh_status(row, cells, settings, now)
         if refresh_status:
             snap.refresh_status_counts[refresh_status] = \
                 snap.refresh_status_counts.get(refresh_status, 0) + 1
@@ -811,6 +811,28 @@ def negative_digest_comments(text: str, settings: Settings) -> list[tuple[str, s
     return out
 
 
+def _refresh_status(row: rows_mod.Row, cells: dict, settings: Settings,
+                    now: Optional[datetime] = None) -> str:
+    """读侧（面板计数、待办原因、「交给执行的」、日报和结算的失效数）看的「巡查状态」。
+
+    在原行重发以后、旧帖的失效记录被认出来的行（Row.old_post_strikes，见 rows._old_post_state）用
+    Row 认过的值（空着）：表里那一格是重发前旧帖判的（已失效、刷新失败、正常……），新帖还没查过，按它算就会
+    在面板上挂着旧帖的已失效、算进失效数、整批转交给执行，旧帖查成功的那一次也会算成这一篇查过。
+    表里那一格不动，下一次写回会覆盖。
+
+    只在 old_post_strikes 的行上换成 Row 的值，别的行照旧读表里那一格：新帖自己的两击
+    （_old_post_state 的 own_strikes）那一格就是新帖的，old_post_strikes 是 False，照读；Row 是别处
+    直接拼的（测试、工具，没过 row_from_record）也是 False，它的 refresh_status 不一定填了，照读 cells。
+    old_post_strikes 的行「最近检查时间」已经在这篇发出来之后（新帖第一次查就是刷新失败、或者查到了但评论数
+    还没量到，计数仍是 0），那一格就是新帖这一轮写的，也照读：和 _old_post_state 认新帖自己的击是同一个口径。
+    """
+    if row.old_post_strikes:
+        start = row.post_start_ms(settings, now)
+        if row.last_updated_ms is None or start is None or row.last_updated_ms < start:
+            return row.refresh_status
+    return feishu.read_text(cells.get(settings.fields.refresh_status))
+
+
 def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                 reasons: list[str], adhoc: bool = False, label_column: str = "",
                 clean=None, past_line: bool = False,
@@ -821,7 +843,7 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     digest = feishu.read_text(cells.get(f.negative_digest)) if negative else ""
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
-    refresh_status = feishu.read_text(cells.get(f.refresh_status))
+    refresh_status = _refresh_status(row, cells, settings, now)
     # 「评论数观测时间」用 Row 读出来的那一个（row_from_record），和巡查认重发行是同一格、同一个口径。
     # 经 row_from_record 来的 Row 和 cells 是同一条 record，两边一定一样；Row 是别处直接拼的
     # （测试、工具）、没带这一格时才看 cells。
@@ -890,7 +912,7 @@ def build_report_rows(records: list[dict], settings: Settings, *,
         if adhoc and recent_only and not _checked_recently(row, now):
             continue
         reasons = _todo_reasons(
-            row, settings, refresh_status=feishu.read_text(cells.get(settings.fields.refresh_status)),
+            row, settings, refresh_status=_refresh_status(row, cells, settings, now),
             negative_status=feishu.read_text(cells.get(settings.fields.negative_status)),
             stale=False if adhoc else _is_stale(row, settings, now))
         out.append(_report_row(row, cells, settings, reasons=reasons, adhoc=adhoc,
@@ -1037,7 +1059,7 @@ def adhoc_todos(
         row = runner.row_from_record(record, settings, now=now)
         if not _checked_recently(row, now):
             continue
-        refresh_status = feishu.read_text(cells.get(f.refresh_status))
+        refresh_status = _refresh_status(row, cells, settings, now)
         reasons = _todo_reasons(
             row, settings, refresh_status=refresh_status,
             negative_status=feishu.read_text(cells.get(f.negative_status)), stale=False)
