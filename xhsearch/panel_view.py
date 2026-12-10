@@ -560,8 +560,11 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 /* 搜索指数（每周一贴，period_view.monitor_section）。标题里「指数每周一贴」几个字不在 BW Display 子集里，
  * 整句换系统黑体（和策略页标题一样），免得一句标题两种字；重出子集（tools/build_panel_fonts.py）后删掉这一条。 */
 .content>h2#s-index{font-family:var(--f-sans)}
-.mn-line{margin:8px 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2)}
-.mn-list{margin:8px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7}
+/* 这两处逐字显示表里的代号、指标原文：一长串不带断点的字（贴错列的链接）在这里折行，不把整页撑宽。 */
+.mn-line{margin:8px 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2);
+  overflow-wrap:anywhere}
+.mn-list{margin:8px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;
+  overflow-wrap:anywhere}
 .mn-list li{margin:4px 0}
 /* 新建表给谁开权限：在建表那个框里、发丝线隔开。改这里不用重新部署。 */
 .share{margin-top:24px;padding-top:16px;border-top:1px solid var(--hl);font-size:var(--sm)}

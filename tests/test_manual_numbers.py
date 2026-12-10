@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from xhsearch import board, feishu, manual_numbers as mn, panel_settings, provision, transport
+from xhsearch import board, feishu, manual_numbers as mn, panel_settings, period_view, provision, transport
 
 CHAT = "oc_demo_ops"
 PLAN = provision.SharePlan(editor_chats=(CHAT,), labels={CHAT: "示例运营群"})
@@ -349,6 +349,9 @@ class TestRecovery(CreateCase):
         self.assertEqual(result["shared"], [])
         self.assertEqual(len(result["share_failures"]), 1)
         self.assertIn("示例运营群", result["share_failures"][0])
+        # 「直接新建一张」那边叫人把应用拉进群「再来一次」：这张表开过就不再开、没有再点的按钮，不这么说。
+        self.assertEqual(result["share_failures"][0],
+                         "给群「示例运营群」开可编辑失败：飞书接口报错 [1063002] Permission denied")
         self.assertTrue(self.saved()["shared"], "开过一次就记上")
         self.create()
         self.assertEqual(len(self.calls("add_member")), 1, "不自动重试：每加一次群就发一条通知")
@@ -613,6 +616,86 @@ class TestFeed(FeedCase):
         self.feed.created({"state": "exists", "url": "", "shared": [], "share_failures": [],
                            "shared_now": False, "location": dict(LOC)})
         self.assertIsNone(self.feed.view().created)
+
+    def click_while_reading(self):
+        """后台那一趟读到一半（表的位置已经读过了）时，有人点了按钮、建完了（panel.py 那条路：create 再 created）。"""
+        mn._PENDING.clear()
+        self.addCleanup(mn._PENDING.clear)
+        original = self.store.read_one
+        clicked = []
+
+        def read_one(key):
+            value = original(key)
+            if key == board.KEY and not clicked:
+                clicked.append(mn.create(self.workspace, self.store, PLAN, log=quiet))
+                self.feed.created(clicked[0])
+            return value
+
+        self.store.read_one = read_one
+        return clicked
+
+    def test_a_read_started_before_the_click_does_not_undo_it(self):
+        """点之前就在读的那一趟读到「还没建」「被删了」：读完不能盖掉刚建好的，不然按钮刷新出来的页面
+        一边说「建好了」、一边又说表还没建、又给一个建表按钮。"""
+        for setup, before in (("missing", "created"), ("deleted", "recreated")):
+            with self.subTest(setup=setup):
+                self.setUp()
+                if setup == "missing":
+                    self.store.values.pop(mn.KEY)
+                else:
+                    self.workspace.tables["bascnDEMO1"] = []
+                    self.table.fail = feishu.FeishuError(1254004, "TableIdNotFound")
+                self.feed.view()
+                clicked = self.click_while_reading()
+                self.jobs.pop(0)()                  # 这一趟读到的是点以前的样子
+                self.assertEqual(clicked[0]["state"], before)
+                snap = self.feed.view()
+                self.assertEqual(snap.state, "ready")
+                self.assertEqual(snap.location["table_id"], clicked[0]["location"]["table_id"])
+                self.assertTrue(snap.refreshing, "点完要的那一趟重读还在后面")
+                html, _ = period_view.monitor_section(snap, None, ["DEMO_phase1"],
+                                                      feishu_base="https://demo.example.cn",
+                                                      now_ms=int(self.wall.now * 1000))
+                self.assertIn("建好了：", html)
+                self.assertNotIn("data-manual-create", html)
+                self.assertEqual(len(self.jobs), 1)
+                self.run_jobs()                      # 点完要的那一趟：读到的是新表
+                snap = self.feed.view()
+                self.assertEqual((snap.state, snap.refreshing), ("ready", False))
+                self.assertEqual(snap.location["table_id"], clicked[0]["location"]["table_id"])
+
+    def test_a_click_clears_the_note_of_a_read_that_failed_before_it(self):
+        """上一趟没读成（飞书抖了一下），接着点按钮建成了：刷新出来不能一边说「建好了」、一边说「没读到表，
+        下面是 … 读的那份；1 分钟后再读」（点完马上就重读，「正在重读」那句也要能出来）。"""
+        mn._PENDING.clear()
+        self.addCleanup(mn._PENDING.clear)
+        self.store.values.pop(mn.KEY)
+        self.feed.view()
+        self.run_jobs()
+        self.assertEqual(self.feed.view().state, "missing")
+        self.store.read_one = mock.Mock(side_effect=feishu.FeishuError(1254290, "TooManyRequest"))
+        self.feed.prime(force=True)
+        self.run_jobs()
+        self.assertEqual(self.feed.view().error, "FeishuError")
+        del self.store.read_one
+        self.feed.created(mn.create(self.workspace, self.store, PLAN, log=quiet))
+        snap = self.feed.view()
+        self.assertEqual((snap.state, snap.error, snap.refreshing), ("ready", "", True))
+
+    def test_a_click_after_a_first_read_that_failed_reads_as_loading(self):
+        """一遍都没读成过（state=error）时点了「开权限」（重新部署前打开的页面）：清掉没读成那句以后不能
+        剩一个没有类名的 error，页面说正在读表。"""
+        self.table.fail = feishu.FeishuError(1254045, "x")
+        self.feed.view()
+        self.run_jobs()
+        self.assertEqual(self.feed.view().state, "error")
+        self.feed.created({"state": "exists", "url": LOC["url"], "shared": ["群 示例运营群 可编辑"],
+                           "share_failures": [], "shared_now": True, "location": dict(LOC)})
+        snap = self.feed.view()
+        self.assertEqual((snap.state, snap.error), ("loading", ""))
+        self.table.fail = None
+        self.run_jobs()
+        self.assertEqual(self.feed.view().state, "ready")
 
     def test_exists_that_shared_this_time_is_a_receipt_and_keeps_the_rows(self):
         """表早就有、这一次只补开了权限：没开成的要在页面上说（按钮只刷新页面，不看回包）。"""

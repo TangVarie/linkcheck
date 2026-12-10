@@ -38,6 +38,7 @@
 读这张表的列（缺日期、原值、项目代号、指标哪一列就停，页面上点名），再把行读回来（每页 500 行）。
 读这张表报错时再看一眼这个 base 里还有没有它：没有了就是被人在飞书里删了。
 手里只留原样的格子；怎么算（今天是哪天、该贴到哪天）都在出页面那一刻用 period_check 算。
+点过按钮（`Feed.created`）以后，点之前就开始的那一趟读完不往上盖：它读到的是建表以前的样子。
 
 日志里只打类名，不打表里的值。不 import 搜索可见那三个模块（search_daily、trial、visibility）。
 """
@@ -217,7 +218,10 @@ def _share(workspace, store, loc: dict, plan: Any, *, log) -> tuple:
     发一遍通知（开不成的也不重试：每加一个群就发一条飞书通知）。`plan` 在建任何东西之前就算好了。"""
     _save(store, dict(loc, shared=True))
     result = provision.share_table(workspace, loc["app_token"], plan, log=log)
-    return list(result.granted), list(result.failures)
+    # 加群失败那一句叫人「把应用拉进群，再来一次」：这张表记上「开过」就不再开，页面上也没有再点的按钮，
+    # 只能去飞书「分享」里手动加（页面上接着就说），那半句去掉。
+    failures = [str(f).replace(provision.GROUP_RETRY, "") for f in result.failures]
+    return list(result.granted), failures
 
 
 def _save(store, loc: dict) -> None:
@@ -327,6 +331,8 @@ class Feed:
         self._running = False
         self._again = False                # 正在读的时候又要求立刻重读（刚建完表）：读完再来一遍
         self._next = 0.0                   # 单调钟：到了这一刻才再读
+        # 刚点过按钮（created）就加一。在那以前开始的那一趟读到的是建表以前的样子，读完不往上盖。
+        self._gen = 0
 
     # ---------- 什么时候读 ----------
 
@@ -349,6 +355,8 @@ class Feed:
                 self._running = False
 
     def _refresh(self) -> None:
+        with self._lock:
+            gen = self._gen
         found, error = None, ""
         try:
             found = self._read()
@@ -357,13 +365,16 @@ class Feed:
             error = type(exc).__name__
             self._log(f"⚠ 搜索指数表这一趟没读到（{error}），1 分钟后再读")
         with self._lock:
-            if found is not None:
-                (self._state, self._location, self._rows, self._periods,
-                 self._missing) = found
-                self._read_at = self._wall()
-            elif self._read_at is None and self._state == "loading":
-                self._state = "error"
-            self._error = error
+            # 这一趟开始以后有人点过按钮：读到的（或没读成）是点以前的样子，不盖掉刚记的新位置。
+            # created 已经要了立刻再读一遍（_again），下一趟读的才算。
+            if gen == self._gen:
+                if found is not None:
+                    (self._state, self._location, self._rows, self._periods,
+                     self._missing) = found
+                    self._read_at = self._wall()
+                elif self._read_at is None and self._state == "loading":
+                    self._state = "error"
+                self._error = error
             self._next = self._clock() + (FEED_RETRY if error else FEED_TTL)
             again, self._again = self._again, False
             self._running = again
@@ -416,7 +427,9 @@ class Feed:
     def created(self, result: dict) -> None:
         """刚点过按钮：把回执记下（页面上说一句建好了、权限开给了谁、哪几处没开成），位置先换成新的，
         立刻重读。表早就有、这一次只补开了权限的（`exists` + `shared_now`）也记：没开成的要在页面上说
-        （按钮那边只刷新页面，不看回包）；只是不清掉手里读到的行。什么都没做的 `exists` 不记。"""
+        （按钮那边只刷新页面，不看回包）；只是不清掉手里读到的行。什么都没做的 `exists` 不记。
+        记了的，点之前就在读的那一趟读完不往上盖（它读到的是建表以前的样子：没建、被删了、权限没开），
+        上一趟没读成的那句也清掉：按钮刷新出来的页面不自相矛盾，等这里要的那一趟重读。"""
         state = result.get("state")
         loc = result.get("location")
         fresh = state in ("created", "recreated")
@@ -431,4 +444,9 @@ class Feed:
                 self._location = dict(loc)
                 if fresh:
                     self._state, self._rows, self._missing = "ready", (), ()
+                # 正在读的那一趟是点以前开始的，读完不往上盖；上一趟没读成的那句也不留（马上就重读）。
+                self._gen += 1
+                self._error = ""
+                if self._state == "error":
+                    self._state = "loading"        # 一遍都还没读成过：页面说正在读
         self.prime(force=True)

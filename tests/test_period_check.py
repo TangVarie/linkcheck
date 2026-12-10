@@ -177,8 +177,47 @@ class TestCodesAndMetrics(unittest.TestCase):
         rows = [row("2026-12-01", "50", metric=f"品类：词{i}") for i in range(1, 8)]
         sheet = pc.sheet(rows, LABELS, TODAY)
         self.assertEqual([s.metric for s in sheet.series], [f"品类：词{i}" for i in range(1, 6)])
-        self.assertEqual([i.text for i in sheet.infos], ["品类词超过 5 个，多出来的没用上：词6、词7"])
+        self.assertEqual([i.text for i in sheet.infos],
+                         ["品类词超过 5 个，只用最近还在贴的 5 个，这几个没用上：词6、词7"])
         self.assertEqual(sheet.problems, [])
+
+    def test_a_word_no_longer_pasted_does_not_block_a_new_one(self):
+        """5 个词贴到 11-20，之后「词1」换成了「词6」：用的是最近还在贴的 5 个（词2～词6），
+        旧的「词1」让出名额、提醒一句；「该贴到」也不再拖着它。"""
+        old = [row(d.isoformat(), "50", metric=f"品类：词{i}")
+               for d in days(date(2026, 11, 1), 20) for i in range(1, 6)]
+        new = [row(d.isoformat(), "60", metric=f"品类：词{i}")
+               for d in days(date(2026, 11, 21), 17) for i in range(2, 7)]
+        sheet = pc.sheet(old + new, LABELS, TODAY)
+        self.assertEqual([s.metric for s in sheet.series], [f"品类：词{i}" for i in range(2, 7)])
+        self.assertEqual([i.text for i in sheet.infos],
+                         ["品类词超过 5 个，只用最近还在贴的 5 个，这几个没用上：词1"])
+        self.assertEqual(sheet.infos[0].count, 20, "旧词那 20 行都算在这一句里")
+        self.assertEqual(sheet.problems, [])
+        self.assertEqual(sheet.behind(date(2026, 12, 7)), [])
+        self.assertEqual(sheet.behind(date(2026, 12, 13)), [("DEMO", date(2026, 12, 7))])
+
+    def test_spaces_and_letter_case_do_not_make_another_word(self):
+        """第二周把「示例丁」打成「示例 丁」、把「AB示例词」打成「ab示例词」：还是那个词，不占第 6 个、不被扔掉，
+        也不说「超过 5 个」。页面上按第一次贴的写法列。"""
+        first = ["示例甲", "示例乙", "示例丙", "示例丁", "AB示例词"]
+        second = ["示例甲", "示例乙", "示例丙", "示例 丁", "ab示例词"]
+        rows = ([row(f"2026-12-0{d}", "50", metric=f"品类：{w}") for d in range(1, 4) for w in first]
+                + [row(f"2026-12-0{d}", "60", metric=f"品类：{w}") for d in range(4, 8) for w in second])
+        sheet = pc.sheet(rows, LABELS, TODAY)
+        self.assertEqual(sheet.infos, [])
+        self.assertEqual([s.metric for s in sheet.series], [f"品类：{w}" for w in first])
+        for s in sheet.series:
+            self.assertEqual(s.filled_to, date(2026, 12, 7), s.metric)
+        self.assertEqual(sheet.behind(date(2026, 12, 13)), [("DEMO", date(2026, 12, 7))])
+        self.assertEqual(pc.word_key("Ab 示例词"), pc.word_key("AB示例词"))
+        self.assertNotEqual(pc.word_key("示例丁"), pc.word_key("示例丁戊"))
+
+    def test_the_same_word_twice_on_a_day_in_two_spellings_is_one_day(self):
+        sheet = pc.sheet([row("2026-12-01", "50", metric="品类：AB示例词", rid="recA"),
+                          row("2026-12-01", "50", metric="品类：ab 示例词", rid="recB")], LABELS, TODAY)
+        self.assertEqual([s.metric for s in sheet.series], ["品类：AB示例词"])
+        self.assertEqual([i.key for i in sheet.infos], ["dup_same"])
 
     def test_words_are_counted_per_code(self):
         rows = ([row("2026-12-01", "50", metric=f"品类：词{i}") for i in range(1, 6)]

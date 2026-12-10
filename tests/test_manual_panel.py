@@ -181,6 +181,9 @@ class TestManualTableOverHttp(unittest.TestCase):
         html = self._page(headers)
         self.assertIn("表建好了，但有 1 处权限没开成", html)
         self.assertNotIn("data-manual-create=share", html, "开过了，不再给按钮")
+        # 没有再点的地方：不叫人「再来一次」，只说去飞书「分享」里手动加。
+        self.assertNotIn("再来一次", html)
+        self.assertIn("Permission denied。去飞书「分享」里手动加。", html)
         self._run_jobs()
         html = self._page(headers)
         self.assertIn("表建好了，但有 1 处权限没开成", html, "重读之后也还在说")

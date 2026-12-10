@@ -76,7 +76,7 @@ REASONS = {
 # 只是提醒、不算「要改」的几句。
 INFOS = {
     "metric_other": "指标写成了「{metric}」：只认「品牌词合计」和「品类：词」（这几行留着，不算错）",
-    "too_many_words": "品类词超过 5 个，多出来的没用上：{words}",
+    "too_many_words": "品类词超过 5 个，只用最近还在贴的 5 个，这几个没用上：{words}",
     "dup_same": "{n} 处同一天两行、数一样，可以删掉一行",
     "shot_yield": "{n} 天截图读数让位给后台原数",
     "code_closed": "项目代号「{code}」的表都停用了（结案）：这几行留着，不用、不算错",
@@ -235,6 +235,7 @@ def parse_metric(text: Any) -> tuple[str, str]:
     """「指标」那一格 →（"brand" | "category" | "other", 词）。
 
     认「品牌词合计」和「品类：词」（写成 `品类:词`、`品类 词` 也认，词最多 20 个字）。
+    词照原样交回；哪几种写法算同一个词见 `word_key`。
     别的原样交回（"other"），那几行留着、不用，页面上提醒一句、不算错。"""
     text = _nfkc(text).strip()
     if re.sub(r"\s+", "", text) == BRAND:
@@ -246,6 +247,12 @@ def parse_metric(text: Any) -> tuple[str, str]:
         if word and len(word) <= WORD_MAX_CHARS:
             return "category", word
     return "other", text
+
+
+def word_key(word: str) -> str:
+    """两个品类词算不算同一个：空白不算、英文字母不分大小写（「示例 丁」就是「示例丁」，「ab示例词」就是「AB示例词」）。
+    不然手一抖多打个空格、换了大小写，就成了另一个词：占掉 5 个里的一个，那几周的数不算进原来那个词。"""
+    return re.sub(r"\s+", "", word).casefold()
 
 
 def metric_key(kind: str, word: str) -> str:
@@ -460,7 +467,10 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
     closed_codes = set(codes_of(closed)) - set(codes)
     problems: dict = {}
     infos: dict = {}
-    words: dict = {}                 # 代号 -> [品类词]（第一次出现的顺序）
+    words: dict = {}                 # 代号 -> [品类词的 word_key]（第一次出现的顺序）
+    spelled: dict = {}               # (代号, word_key) -> 第一次出现的写法（页面上就这么写）
+    latest: dict = {}                # (代号, word_key) -> 这个词贴到的最后一天（挑哪 5 个用）
+    word_rows: dict = {}             # (代号, word_key) -> [(日子, record_id)]（没用上的要列出来）
     candidates: dict = {}            # (代号, 指标, 日子) -> [(Value, 截图, record_id)]
     order: list = []                 # (代号, 指标, kind, word) 第一次出现的顺序
     total = blank = 0
@@ -510,19 +520,37 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
             continue
         if kind == "category":
             mine = words.setdefault(code, [])
-            if word not in mine:
-                mine.append(word)
-            if mine.index(word) >= MAX_WORDS:
-                extra = issue(infos, f"too_many_words:{code}", "", False)
-                extra.add(mmdd(day), record_id)
-                extra.text = INFOS["too_many_words"].format(words="、".join(mine[MAX_WORDS:]))
-                continue
+            same = word_key(word)
+            if same not in mine:
+                mine.append(same)
+                spelled[(code, same)] = word
+            word = spelled[(code, same)]
+            if (code, same) not in latest or day > latest[(code, same)]:
+                latest[(code, same)] = day
+            word_rows.setdefault((code, same), []).append((day, record_id))
         metric = metric_key(kind, word)
         if (code, metric, kind, word) not in order:
             order.append((code, metric, kind, word))
         screenshot = SCREENSHOT in _nfkc(row.get(COL_SOURCE))
         candidates.setdefault((code, metric, day), []).append((value, screenshot, record_id))
 
+    # 一个代号超过 5 个品类词：只用最近还在贴的 5 个（贴到的最后一天越晚越先；一样晚的按第一次出现的先后），
+    # 换下来不再贴的词不占名额、不挡新词；没用上的那几个词整个不用，提醒一句。
+    unused: set = set()
+    for code, mine in words.items():
+        if len(mine) <= MAX_WORDS:
+            continue
+        used = sorted(mine, key=lambda w: (-latest[(code, w)].toordinal(), mine.index(w)))[:MAX_WORDS]
+        left = [w for w in mine if w not in used]
+        extra = issue(infos, f"too_many_words:{code}", INFOS["too_many_words"].format(
+            words="、".join(spelled[(code, w)] for w in left)), False)
+        for w in left:
+            unused.add((code, metric_key("category", spelled[(code, w)])))
+            for day, rid in word_rows[(code, w)]:
+                extra.add(mmdd(day), rid)
+    if unused:
+        order = [o for o in order if (o[0], o[1]) not in unused]
+        candidates = {k: v for k, v in candidates.items() if (k[0], k[1]) not in unused}
     series: dict = {(code, metric): Series(code=code, metric=metric, kind=kind, word=word)
                     for code, metric, kind, word in order}
     dup_same = shot_yield = 0
@@ -548,7 +576,7 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
     rank = {code: i for i, code in enumerate(codes)}
     ordered = sorted(series.values(), key=lambda s: (
         rank.get(s.code, len(rank)), s.kind != "brand",
-        words.get(s.code, []).index(s.word) if s.kind == "category" else 0))
+        words.get(s.code, []).index(word_key(s.word)) if s.kind == "category" else 0))
     return Sheet(codes=codes, series=[s for s in ordered if s.days],
                  problems=list(problems.values()), infos=list(infos.values()),
                  rows=total, blank=blank)

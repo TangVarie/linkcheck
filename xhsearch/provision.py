@@ -1040,6 +1040,11 @@ class ShareResult:
     failures: list = field(default_factory=list)
 
 
+# 加群失败那一句的后半：叫人把应用拉进群「再来一次」（「直接新建一张」「按上面的设置补」都能再点）。
+# 「搜索指数」表的权限只开一次、没有再点的地方，manual_numbers 把这半句去掉，只留「去飞书「分享」里手动加」。
+GROUP_RETRY = "。飞书要求应用本身在这个群里——群设置里把它作为机器人加进去，再来一次"
+
+
 _PHONE = re.compile(r"^\+?\d{6,15}$")
 
 
@@ -1154,9 +1159,7 @@ def share_table(workspace: feishu.Workspace, app_token: str, plan: SharePlan,
         try:
             workspace.add_member(app_token, "openchat", chat, "edit")
         except Exception as exc:                                # noqa: BLE001
-            result.failures.append(
-                f"给群「{shown}」开可编辑失败：{exc}。飞书要求应用本身在这个群里"
-                "——群设置里把它作为机器人加进去，再来一次")
+            result.failures.append(f"给群「{shown}」开可编辑失败：{exc}{GROUP_RETRY}")
             log(f"🔑 [{tag}] 开群可编辑失败 {shown}：{exc}")
             continue
         result.granted.append(f"群 {shown} 可编辑")

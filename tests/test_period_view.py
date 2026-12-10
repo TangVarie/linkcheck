@@ -141,6 +141,13 @@ class TestStates(unittest.TestCase):
         self.assertNotIn(e(pv.EMPTY), html)
         self.assertNotIn("mn-table", html)
 
+    def test_a_missing_column_does_not_say_the_table_is_empty(self):
+        """缺列时 manual_numbers.read 不读行，row_count 是 0：不能接着说「共 0 行」，像是贴的数没了。"""
+        html, _ = section(snap(missing=("原值",)))
+        self.assertRegex(html, r"表在这里：<a [^>]+>linkcheck · 人工填的数 › 搜索指数</a> · .+ 读的表</p>")
+        self.assertNotIn("共 0 行", html)
+        self.assertRegex(section(snap())[0], r"读的表 · 共 0 行</p>", "列都在、真没贴：照说")
+
     def test_a_failed_read_keeps_the_last_copy(self):
         html, _ = section(snap(rows=week(), error="FeishuError"))
         self.assertRegex(html, r"这一趟没读到表（FeishuError），下面是 .+ 读的那份；1 分钟后再读。")
@@ -197,6 +204,18 @@ class TestReady(unittest.TestCase):
         css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
         self.assertIn(".note.bad{background:var(--tint-danger);color:var(--danger-deep)}", css)
         self.assertLess(css.index(".note{background"), css.index(".note.bad{"), "写在 .note 后面才盖得住")
+
+    def test_projects_with_no_numbers_yet_are_listed_grey_not_late(self):
+        """只有 DEMO 贴了：ZETA 一天都没贴过，不算晚（其他项目先不贴），可也列一句，漏贴了看得到。"""
+        line = e("表里还没有这几个项目的数：ZETA（只有要看搜索指数的项目才贴；一天都没贴过的不算晚）")
+        html, count = section(snap(rows=week()))
+        self.assertIn(f"<p class='mn-line muted'>{line}</p>", html)
+        self.assertNotIn("note bad", html)
+        self.assertEqual(count, "")
+        html, _ = section(snap(rows=week() + week("ZETA")))
+        self.assertNotIn(e("表里还没有这几个项目的数"), html, "都贴了就不说")
+        html, _ = section(snap(rows=[r("2026-12-0x", "100")]))
+        self.assertNotIn(e("表里还没有这几个项目的数"), html, "一条能用的都没有时不说这一句")
 
     def test_a_word_no_longer_pasted_does_not_keep_the_late_line(self):
         """品类词换了：旧词停在 11-22，品牌词合计和新词都贴到了 12-06，不说晚了。"""
@@ -346,6 +365,19 @@ class TestDesignRules(unittest.TestCase):
     def test_the_heading_uses_the_system_font(self):
         css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
         self.assertIn(".content>h2#s-index{font-family:var(--f-sans)}", css)
+
+    def test_long_unbroken_text_from_the_table_wraps(self):
+        """指标、项目代号原样显示：一长串不带断点的字（把链接贴进了指标那一格）在手机上不能把整页撑宽。
+        灰字提醒（.mn-list）在折叠外面、不被裁，代号那一行是 .mn-line。"""
+        rows = week() + [r("2026-12-04", "1", metric="brandwords_total_https://demo.example.cn/base/"
+                                                     "bascnAAAAAAAAAAAAAAAAAAAAAAAA")]
+        html, _ = section(snap(rows=rows))
+        self.assertIn("<ul class='mn-list muted'>", html)
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        for selector in (".mn-line", ".mn-list"):
+            with self.subTest(selector=selector):
+                rule = re.search(re.escape(selector) + r"\{([^}]*)\}", css).group(1)
+                self.assertIn("overflow-wrap:anywhere", rule)
 
 
 class TestOnThePage(unittest.TestCase):

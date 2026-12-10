@@ -48,10 +48,13 @@ KEPT = "权限沿用原来那个 base 的（还是同一个 base，这次没再�
 SHARED_LATER = "权限这次开了：{granted}。"
 SHARE_FAILED = "表建好了，但有 {n} 处权限没开成：{failures}。去飞书「分享」里手动加。"
 LINK_TEXT = f"{manual_numbers.BASE_NAME} › {manual_numbers.TABLE_NAME}"
-LINK_LINE = "表在这里：{link} · {at} 读的表 · 共 {n} 行"
+LINK_LINE = "表在这里：{link} · {at} 读的表"
+# 缺必要的列时不说几行：那时根本没读行（manual_numbers.read），「共 0 行」像是贴的数没了。
+ROW_COUNT = " · 共 {n} 行"
 CODES = "项目代号写：{codes}"
 NO_CODES = "面板上还没有项目"
 OVERDUE = "该贴到 {expected}，现在填到 {filled}"
+NOT_YET = "表里还没有这几个项目的数：{codes}（只有要看搜索指数的项目才贴；一天都没贴过的不算晚）"
 MONDAY = "今天周一，"
 ROW_WARN = ("表里 {n} 行，快到飞书单表上限（套餐默认 2,000 行）：请飞书管理员调高上限，"
             "或者告诉工程。")
@@ -61,7 +64,7 @@ COLUMNS = ("项目代号", "指标", "填到", "缺的日子", "截图读数")
 
 
 def _line(text_html: str, cls: str = "mn-line") -> str:
-    return f"<p class={cls}>{text_html}</p>"
+    return f"<p class='{cls}'>{text_html}</p>"
 
 
 def _note(text_html: str, icon: str = "alert-triangle", cls: str = "note") -> str:
@@ -149,6 +152,20 @@ def _overdue(sheet: "period_check.Sheet", now_ms: int) -> str:
     return _note(_e(text), cls="note bad")
 
 
+def _not_yet(sheet: "period_check.Sheet", codes: dict) -> str:
+    """在跑的项目里，表里一天能用的数都没有的：灰字列出来，不算晚。
+
+    「晚了」只看贴过的项目：目前只有要看搜索指数的项目才贴（其他项目先不贴），把一天都没贴过的也算晚，
+    这些项目会一直亮着红框。可也不能一声不吭——漏贴了一个该贴的项目时，这一行就是看得到它的地方。"""
+    if not sheet.series:
+        return ""
+    pasted = {s.code for s in sheet.series}
+    left = [code for code in codes if code not in pasted]
+    if not left:
+        return ""
+    return _line(_e(NOT_YET.format(codes="、".join(left))), cls="mn-line muted")
+
+
 def _series_table(sheet: "period_check.Sheet") -> str:
     if not sheet.series:
         return ""
@@ -205,7 +222,10 @@ def _ready(snapshot: "manual_numbers.Snapshot", sheet: Optional["period_check.Sh
                            cls="problem"))
     link = _table_link(location)
     if at:
-        parts.append(_line(LINK_LINE.format(link=link, at=_e(at), n=snapshot.row_count)))
+        line = LINK_LINE.format(link=link, at=_e(at))
+        if not snapshot.missing:
+            line += ROW_COUNT.format(n=snapshot.row_count)
+        parts.append(_line(line))
         if snapshot.refreshing and not snapshot.error:
             # 这一次打开页面才开始重读：下面还是上一次读的那份，刚贴的数要等读完再刷新才看得到。
             parts.append(_line(_e(REFRESHING.format(at=at))))
@@ -222,6 +242,7 @@ def _ready(snapshot: "manual_numbers.Snapshot", sheet: Optional["period_check.Sh
         return parts
     parts.append(_overdue(sheet, now_ms))
     parts.append(_series_table(sheet))
+    parts.append(_not_yet(sheet, codes))
     if snapshot.row_count >= manual_numbers.ROW_WARN:
         parts.append(_note(_e(ROW_WARN.format(n=snapshot.row_count))))
     parts.append(_problems(sheet, feishu_base, location))
