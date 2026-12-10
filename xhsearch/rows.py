@@ -142,12 +142,20 @@ class Row:
     # 负面词/竞品词组：查的是**别人**写了什么，和上面正好相反。
     # 两者共用同一份第一页评论，不额外发请求。
     negative_keywords: list[str] = field(default_factory=list)
+    # 「流量状态」的现值。在原行重发以后、还没量到新帖之前（old_post_measured），旧帖的
+    # 档位、疑似限流、失效类标签读进来就拿掉（表里其实还挂着，拿掉的那几个在 old_post_tags）。
     current_tags: list[str] = field(default_factory=list)
+    # 「实时数据.评论数」那一格的现值（名字是历史原因：runner 写新评论数时把它搬进「上次评论数」）。
+    # old_post_measured 的行读成空着：旧帖的数不拿来比。
     previous_comment_count: Optional[int] = None
     last_updated_ms: Optional[int] = None
+    # 「评论数观测时间」那一格：上面那个评论数是哪一刻量到的（Fields.count_observed_at）。
+    # 和「最近检查时间」不是一回事：取不到内容的轮次推进那一格，不推进这一格。见 count_measured_ms。
+    count_observed_ms: Optional[int] = None
     consecutive_failures: int = 0
     # 「置顶状态」单选的现值：上一轮是 置顶成功/置顶掉了、这一轮没置顶
     # → 置顶掉了；否则 → 无置顶。「掉了」和「从来没有」的区分全靠它。
+    # old_post_measured 的行读成空着：旧帖置顶过不算，新帖没置顶写「无置顶」，不写「置顶掉了」。
     pin_status: str = ""
     # 「评论状态」现值：手填的（不是机器那两个值）不覆盖。
     comment_status: str = ""
@@ -160,6 +168,27 @@ class Row:
     # 只由 drop_old_post_stamps（row_from_record 构造完调的）置位，runner 写新的
     # 起量时间时拿它在诊断信息里补一句「原来那格是旧帖的」。
     old_post_surge_ms: Optional[int] = None
+    # —— 在原行重发以后，第一次量到新帖之前（小修第二步）——
+    # 下面几格都**不从表里读**：只由 drop_old_post_stamps（row_from_record 构造完调的）置位。
+    # old_post_measured = 这一行现在的评论数是在这篇帖子发出来之前量的（count_measured_ms 早于
+    # post_start_ms），这一行的机器状态是重发前旧帖的：上次评论数、置顶状态、限流前评论数、
+    # 两格整理基线读成空着，旧档位和疑似限流从流量状态里拿掉，按新帖算。
+    old_post_measured: bool = False
+    # 旧帖的评论数（表里「实时数据.评论数」那一格原来的数）。只给诊断用，不拿来比。
+    old_post_count: Optional[int] = None
+    # 从流量状态里拿掉的那几个标签（表里其实还挂着）。runner 写回时把它们撤掉，
+    # 写回前重读现值（_reconcile_tags）也照样拿掉，见 TagPlan.retract。
+    old_post_tags: list[str] = field(default_factory=list)
+    # 旧的「限流前评论数」。非 0 时 runner 在这一轮写回 0（跟着流量状态那一列走）。
+    old_post_throttle: Optional[int] = None
+    # 旧的「置顶状态」（表里那一格读成空着之前的值）。只给诊断用：小红书行是「置顶成功」「置顶掉了」、
+    # 这一轮通道看不到置顶时，runner 在重发那句后面请人手工清这一格（机器不清、不等）。
+    old_post_pin: str = ""
+    # 旧帖的失效记录（连续失败次数、巡查状态、失效类标签）也当旧帖的、读成了空。
+    # False = 认出来了，但最近一次检查已经在这篇发出来之后、连续失败次数 ≥ 1：那是新帖自己的
+    # 两击定罪，照旧（见 _old_post_state）。True 的行这一轮写回时连续失败次数写 0
+    # （runner._clear_old_post_strikes）。
+    old_post_strikes: bool = False
     queued: bool = False
     # 「是否巡查」那一格的现值。日常巡查（sweep）只看勾着的行；**queue 不看它**
     # ——勾「排队刷新」是人明确说「我现在就要这一行的数据」，和「这一行日常
@@ -182,10 +211,12 @@ class Row:
     eval_baseline_count: Optional[int] = None
     eval_baseline_ms: Optional[int] = None
     # 「限流前评论数」那一格（0 / 空 = 没有在跟的掉量），见 Fields.throttle_baseline。
+    # old_post_measured 的行读成空着（旧帖的掉量不跟），原值在 old_post_throttle。
     throttle_baseline: Optional[int] = None
     # 「巡查状态」的现值。选行只用它认一种情况：熔断记过一次失败的行
     # （刷新失败 + 连续失败次数 ≥ 1），要在 breaker_recheck_hours 之后提前复查，
     # 而不是等分层间隔、也不是排队勾一在就每 5 分钟重刷。
+    # 旧帖的失效记录（old_post_strikes）读成空着，「连续失败次数」读成 0：不按失效退避。
     refresh_status: str = ""
     # 「作品ID」那一格的现值：抖音短链上一次展开出来的 aweme_id（带着它
     # 对应的那条短链，见 read_resolved_id）。对得上就直接用 ID，不再展开。
@@ -194,6 +225,8 @@ class Row:
     # 「数据整理」原文（AI 读截图吐的那行字），从里面拆出这次整理的互动量。
     collation_text: str = ""
     # 「整理时评论数」「整理时互动数」「整理状态」三格的现值。
+    # old_post_measured 的行前两格读成空着（旧帖的基线会把新帖的「要不要重新整理」判晚），
+    # 「整理状态」不动，见 drop_old_post_stamps。
     collation_comments: Optional[int] = None
     collation_interactions: Optional[int] = None
     collation_status: str = ""
@@ -272,6 +305,16 @@ class Row:
         if created is not None:
             candidates.append(created - REPOST_ID_SLACK_MS)
         return max(candidates) if candidates else None
+
+    def count_measured_ms(self) -> Optional[int]:
+        """「实时数据.评论数」那个数是哪一刻量到的：「评论数观测时间」；那一格空着、或表里没有
+        这一列，退回「最近检查时间」。None = 两样都没有。
+
+        观测时间优先：取不到内容的轮次也推进「最近检查时间」，但不推进观测时间，所以重发后
+        第一次巡查失败了，下一轮照样认得出这一行的评论数还是旧帖的（drop_old_post_stamps）。
+        没有观测时间列的老表退回最近检查时间，失败一轮之后就认不出了（docs/运营手册.md 常见问题）。
+        """
+        return self.count_observed_ms if self.count_observed_ms is not None else self.last_updated_ms
 
     def schedule_publish_ms(self, settings: Settings,
                             now: Optional[datetime] = None) -> Optional[int]:
@@ -609,7 +652,7 @@ def drop_old_post_stamps(row: Row, settings: Settings,
     不改传进来的 Row、不碰表、不发请求；要改就返回一个改过的副本，不用改就原样返回。
 
     runner.row_from_record 构造完 Row 就调它，所以所有读侧（巡查、面板、流量看板、
-    数据大库、策略面板、日报）读到的是同一个值。只管两样能自己证明属于旧帖的：
+    数据大库、策略面板、日报）读到的是同一个值。第一步只管两样能自己证明属于旧帖的：
 
     * 「起量时间」早于 Row.post_start_ms → 当空着（这一轮判起量就按这一篇重新写），
       原值记在 old_post_surge_ms，runner 在诊断里说一声；
@@ -617,8 +660,13 @@ def drop_old_post_stamps(row: Row, settings: Settings,
       增长判据下一次进来重新记，不拿旧帖的基线把新帖提前判成无水花。只有一格的
       本来就当没有基线（analyze._eval_growth），这里不动它、不另加判断。
 
-    表里那几格原样不动：读的时候认出来就够了，下一次真写会覆盖。上次评论数、档位、
-    置顶状态、失效退避不在这里（留给下一步）。
+    第二步（重发后第一次检查当新帖）：这一行的评论数是在这篇发出来之前量的
+    （Row.count_measured_ms 早于 post_start_ms，置 old_post_measured）→ 这一行现在的机器状态
+    都是重发前旧帖的，见 _old_post_state。量到新帖的那一轮写了新的评论数观测时间，之后就
+    认不出了，照常；取不到内容的轮次不推进观测时间，下一轮还认得出。「蓝词字段」「蓝词来源」
+    不在这里（人和机器共用、只追加，要不要重来留给 owner）。
+
+    表里那几格原样不动：读的时候认出来就够了，下一次真写会覆盖。
     """
     start = row.post_start_ms(settings, now)
     if start is None:
@@ -629,7 +677,60 @@ def drop_old_post_stamps(row: Row, settings: Settings,
     if (row.eval_baseline_count is not None and row.eval_baseline_ms is not None
             and row.eval_baseline_ms < start):
         changes.update(eval_baseline_ms=None, eval_baseline_count=None)
+    measured = row.count_measured_ms()
+    if measured is not None and measured < start:
+        changes.update(_old_post_state(row, settings, start))
     return replace(row, **changes) if changes else row
+
+
+def _old_post_state(row: Row, settings: Settings, start: int) -> dict[str, Any]:
+    """评论数是重发前量的那一行，读进来要改成什么（drop_old_post_stamps 的第二步）。
+
+    * 「实时数据.评论数」→ 空着（旧帖的数不拿来比：不算增量、不判掉量、不判起量），原值记在 old_post_count；
+    * 「置顶状态」→ 空着（这一轮按新帖量到的写「置顶成功」或「无置顶」，不写「置顶掉了」），原值记在 old_post_pin；
+    * 「限流前评论数」→ 空着（旧帖的掉量不跟），原值记在 old_post_throttle；
+    * 「整理时评论数」「整理时互动数」→ 空着：拿旧帖的基线比新帖，新帖要涨过旧帖的数才报「需重新整理」，
+      换了一份整理碰巧互动量一样也认不出来；置空就按这一轮重记（analyze.recollect_check 本来就认
+      「基线空着 = 重新记」，写的是真数，不写空）。「整理状态」不是基线（只拿来比要不要重写），
+      「数据整理」原文和截图是人 / AI 填的，都不动；
+    * 「流量状态」里拿掉机器**可撤回**的标签（Tags.retractable：热度档位、疑似受限、失效类标签、退役旧名）
+      和「疑似限流」（sticky，但它是旧帖掉量的结论），拿掉的记在 old_post_tags，runner 写回时撤掉。
+      「风控中」（owner 定的 sticky，人摘）和人工标签（不在机器命名空间里）一个都不动；
+    * 失效记录（「连续失败次数」→ 0、「巡查状态」→ 空）：选行不按旧帖的失效退避、熔断记录，按新帖的分层到期。
+
+    失效记录有一个例外：「最近检查时间」已经在这篇发出来之后、「连续失败次数」≥ 1——那是新帖自己的
+    两击定罪（查不到的轮次不推进评论数观测时间，这一行还认得出来）。那一套连同疑似受限 / 失效类标签
+    照旧，不然新帖查不到就永远停在第 1 击。不看巡查状态：两击之间夹一轮刷新失败（网络、限流）是常事，
+    那一轮写「刷新失败」、不动计数，第 1 击得留着，下一次查不到才是第 2 击，1 小时后那次复查也不丢。
+    这样认得准，靠的是 runner 那一头（_clear_old_post_strikes）：读成旧帖失效记录的行，这篇发出来以后
+    第一次写回就把表里的「连续失败次数」写成 0（刷新失败那一轮也写），所以这一轮之后表里的计数 ≥ 1
+    只能是新帖自己记的。
+    过渡期剩一种认不准的：这个改动上线之前就重发了、重发后第一次查又是刷新失败的行，表里留着旧帖的计数
+    （那时刷新失败不写它）。它和没有这套重发认法之前一样：旧帖的计数和失效类标签先留着，等下一次真有
+    结论再说（查到了清零；查不到就接着留着的计数定罪）。热度档位、置顶状态这些照样按新帖读。
+    """
+    t = settings.tags
+    own_strikes = (row.last_updated_ms is not None and row.last_updated_ms >= start
+                   and (row.consecutive_failures or 0) >= 1)
+    # 热度档位按评论数来，永远是旧帖的；失效类（可撤回、又不是热度档位的）看上面那个例外。
+    drop = {tag for tag in t.retractable() if t.rank(tag) >= 0 or not own_strikes}
+    if t.throttled:
+        drop.add(t.throttled)
+    drop.discard(t.risk)
+    kept, old = [], []
+    for tag in row.current_tags or []:
+        (old if (tag or "").strip() in drop else kept).append(tag)
+    changes: dict[str, Any] = dict(
+        old_post_measured=True,
+        old_post_count=row.previous_comment_count, previous_comment_count=None,
+        pin_status="", old_post_pin=row.pin_status,
+        current_tags=kept, old_post_tags=old,
+        old_post_throttle=row.throttle_baseline, throttle_baseline=None,
+        collation_comments=None, collation_interactions=None,
+    )
+    if not own_strikes:
+        changes.update(consecutive_failures=0, refresh_status="", old_post_strikes=True)
+    return changes
 
 
 def plan_calls(row: Row, settings: Settings, now: Optional[datetime] = None) -> list[ToolCall]:

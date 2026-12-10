@@ -313,6 +313,10 @@ class ReportRow:
     # 清单②多一列（2026-12 第 2 步 2a）。同一趟 search 读回来的，表里没有这一列就不请求（见 DIRECTION_NAMES）；
     # 「表里没有这一列」看 ProjectSnapshot.columns（has_direction_column），不在这一格里分。
     directions: tuple = ()
+    # 在原行重发以后、第一次量到新帖之前的行（Row.old_post_measured）：comment_count / previous_count
+    # 已经是空的、tags 里没有旧档位、pin_status 空着。只读的标记，留给后面用（页头「有 N 行是重发
+    # 占了旧行」那句是收尾 PR-5 的事）；这次不上页面、不进 /api/strategy 或别的 JSON。
+    old_post_measured: bool = False
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -814,7 +818,11 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     count, lower = negative_digest_count(digest, settings) if negative else (0, False)
     clean = clean or (lambda text: text)
     refresh_status = feishu.read_text(cells.get(f.refresh_status))
-    observed_ms = feishu.read_timestamp_ms(cells.get(f.count_observed_at))
+    # 「评论数观测时间」用 Row 读出来的那一个（row_from_record），和巡查认重发行是同一格、同一个口径。
+    # 经 row_from_record 来的 Row 和 cells 是同一条 record，两边一定一样；Row 是别处直接拼的
+    # （测试、工具）、没带这一格时才看 cells。
+    observed_ms = (row.count_observed_ms if row.count_observed_ms is not None
+                   else feishu.read_timestamp_ms(cells.get(f.count_observed_at)))
     # 2026-12-10 起第 1 次查不到也写 巡查状态=正常 + 流量状态=疑似受限：评论页真读到的轮次
     # （detail 不可见）会同步推进 评论数观测时间 == 最近检查时间，算本轮扫到；评论页本身取失败
     # （非权威 GONE）不会推进 评论数观测时间，不能算本轮成功巡查，免得旧负面快照误算进本期。
@@ -849,8 +857,11 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         negative_comments=[(clean(text), word) for text, word
                            in negative_digest_comments(digest, settings)],
         tags=list(row.current_tags), pin_status=row.pin_status, refresh_status=refresh_status,
-        previous_count=feishu.read_int(cells.get(f.previous_comment_count)),
+        # 在原行重发以后、第一次量到新帖之前：「上次评论数」那一格也是旧帖的（和 comment_count 一样当没有）。
+        previous_count=(None if row.old_post_measured
+                        else feishu.read_int(cells.get(f.previous_comment_count))),
         observed_ms=observed_ms,
+        old_post_measured=row.old_post_measured,
         surge_ms=row.surge_time_ms, comment_status=row.comment_status.strip(),
         negative_status=feishu.read_text(cells.get(f.negative_status)).strip(),
         writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),

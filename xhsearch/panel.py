@@ -1340,8 +1340,9 @@ class Projects:
             raise feishu.FeishuError(-1, provision.NOT_A_COLLABORATOR)
         f = self.settings.fields
         # 估花费要的列和 cron 选行一样多（到期、帖龄、失效退避、评论数都要看）。
+        # 「评论数观测时间」cron 有就读（runner.load_rows）：认在原行重发过的行要它。
         wanted = [c for c in dict.fromkeys(
-            (*f.must_read(), f.resolved_id)) if c in meta]
+            (*f.must_read(), f.resolved_id, f.count_observed_at)) if c in meta]
         filter_spec = None
         if f.monitoring in meta:
             filter_spec = {"conjunction": "and", "conditions": [
