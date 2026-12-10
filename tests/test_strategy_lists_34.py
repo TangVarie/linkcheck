@@ -9,7 +9,7 @@
   已归档的只数不列；
 * ③ 下一步：有负面 → 转交评论区；评论没显示 → 补评或改评；两样都有两个都写；挂着链接失效的只写「链接失效，
   见掉了的帖」、排最后（评论状态停在失效之前）；表头那句的数缺列写待核实，不写 0；
-* ③ 本周方向只写一句「还没有地方登记」，没有输入框；
+* ③ 本周方向不写占位的话（12-10 改版删掉了「还没有地方登记」那一句），没有输入框；
 * ④ 范围：链接失效、风控中（日报那两样，全表）、疑似限流（流量状态里的标签）；两个平台都在；归档线以内的
   按项目分块、每个项目先显示 5 行、其余收进 <details>；已归档的整块收起来；两块加起来就是日报的数；
 * ④ 「上次结算后新出现」：只比失效、风控，和项目条、日报同一份名单（daily_report.new_ids / new_flags）；
@@ -229,10 +229,10 @@ class TestCommentCells(unittest.TestCase):
         text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]), broken)), "s-cmt"))
         self.assertIn("（有负面 1 篇（项目B待核实）、评论没显示 0 篇（项目B待核实），", text)
 
-    def test_weekly_direction_has_no_home_yet(self):
-        """本周方向没有地方登记（策略版本表是第 2 步）：只写一句，不放输入框、不编一个来源。"""
+    def test_weekly_direction_has_no_placeholder(self):
+        """本周方向等策略版本页做出来再显示：12-10 改版删掉了占位的那一句，也不放输入框、不编一个来源。"""
         html = section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt")
-        self.assertIn("<p class=strat-dy>本周方向还没有地方登记，策略版本表建好后这里显示。</p>", html)
+        self.assertNotIn("本周方向", html)
         for tag in ("<input", "<textarea", "<form", "<button"):
             self.assertNotIn(tag, html)
 
