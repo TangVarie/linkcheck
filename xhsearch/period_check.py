@@ -1148,9 +1148,9 @@ def periods_of(snapshot: Any) -> dict:
     return board.stored_periods(getattr(snapshot, "periods_raw", None))
 
 
-def _pairs(items) -> list:
+def pairs(items) -> list:
     """[(table_id, 项目名)]：认 strategy.ProjectLine / summary.ProjectSnapshot（有 table_id、label）、
-    (table_id, 项目名) 对，或者只有 table_id 的字符串（项目名就当是它）。"""
+    (table_id, 项目名) 对，或者只有 table_id 的字符串（项目名就当是它）。策略面板块④（directions）也用。"""
     out = []
     for item in items or ():
         if isinstance(item, str):
@@ -1162,9 +1162,9 @@ def _pairs(items) -> list:
     return out
 
 
-def _superseded(table_id: str, label: str, periods: dict, everyone: list, today: date) -> bool:
+def superseded(table_id: str, label: str, periods: dict, everyone: list, today: date) -> bool:
     """这张表的执行期结束了、同一个代号已经有下一张表开始了（开始日期晚于它的结束、不晚于今天）：
-    它不再单独摆一行，只当下一张的对照（「比第一期」）。"""
+    它不再单独摆一行，只当下一张的对照（「比第一期」）。策略面板块④（directions）摆哪几张表也按它。"""
     period = periods.get(table_id)
     end = board.parse_day(period.end) if period else None
     code = project_code(label)
@@ -1188,15 +1188,15 @@ def ended_recently(board_projects, periods: dict, now_ms: int, tables=None) -> l
     today = beijing_today(now_ms)
     periods = periods or {}
     first, last = today - timedelta(days=ENDED_RECENT_DAYS), today - timedelta(days=1)
-    strip = _pairs(board_projects)
-    everyone = _pairs(tables) if tables is not None else strip
+    strip = pairs(board_projects)
+    everyone = pairs(tables) if tables is not None else strip
     out = []
     for table_id, label in strip:
         period = periods.get(table_id)
         end = board.parse_day(period.end) if period else None
         if end is None or not first <= end <= last:
             continue
-        if _superseded(table_id, label, periods, everyone, today):
+        if superseded(table_id, label, periods, everyone, today):
             continue
         out.append((label, end))
     return out
@@ -1208,8 +1208,9 @@ def _table_name(label: str) -> str:
     return name if name != "本期" else str(label)
 
 
-def _previous(table_id: str, code: str, start: date, everyone: list, periods: dict):
-    """同一个代号、执行期两头都填了、结束早于这一期开始的表里，结束最晚的那张：(table_id, 项目名, 开始, 结束)。"""
+def previous_table(table_id: str, code: str, start: date, everyone: list, periods: dict):
+    """同一个代号、执行期两头都填了、结束早于这一期开始的表里，结束最晚的那张：(table_id, 项目名, 开始, 结束)；
+    没有 = None。策略面板块④（directions）的「上期」也是它。"""
     found = None
     for other_id, other_label in everyone:
         if other_id == table_id or project_code(other_label) != code:
@@ -1225,9 +1226,15 @@ def _previous(table_id: str, code: str, start: date, everyone: list, periods: di
     return found
 
 
+# 老名字照旧能用（2026-12 块④要用，改成公开的名字）。
+_pairs = pairs
+_superseded = superseded
+_previous = previous_table
+
+
 def _tail(table_id: str, code: str, start: date, everyone: list, periods: dict) -> str:
     """开始前 7 天落在同一个代号哪一期里：执行期两头都填了、开始早于这一期、和 start−7…start−1 有重叠的表里
-    开始最晚的那张的名字（「第一期」）；没有 = 空。和 `_previous` 分开判断：两期共用边界那天（上一期结束 =
+    开始最晚的那张的名字（「第一期」）；没有 = 空。和 `previous_table` 分开判断：两期共用边界那天（上一期结束 =
     这一期开始）时，开始前 7 天整段都在上一期里，句子里也要写明是它的尾巴。"""
     first_day, last_day = start - timedelta(days=PRE_DAYS), start - timedelta(days=1)
     found = None
@@ -1323,7 +1330,7 @@ def _line(table_id: str, label: str, *, the_sheet: Sheet, periods: dict, everyon
         last = series.filled_to if end is None else min(end, series.filled_to)
         line.stretch = stretch(series, start, last, name=line.name, source="period")
         first_day, last_day = start - timedelta(days=PRE_DAYS), start - timedelta(days=1)
-        prev = _previous(table_id, code, start, everyone, periods)
+        prev = previous_table(table_id, code, start, everyone, periods)
         line.tail = _tail(table_id, code, start, everyone, periods)
         name = BASELINE + (f"（{TAIL.format(name=line.tail)}）" if line.tail else "")
         line.baseline = stretch(series, first_day, last_day, name=name, source="baseline")
@@ -1352,8 +1359,8 @@ def _line(table_id: str, label: str, *, the_sheet: Sheet, periods: dict, everyon
 
 def _chosen(projects: list, board_projects, periods: dict, the_sheet: Sheet, today: date) -> list:
     """这一块摆哪几张表（面板顺序）：项目条上的项目，加上代号贴了品牌词合计、又设了执行期的表；
-    同一个代号下一张表已经开始了的老表不单独摆（`_superseded`，它只当对照）。"""
-    strip = {table_id for table_id, _ in _pairs(board_projects)}
+    同一个代号下一张表已经开始了的老表不单独摆（`superseded`，它只当对照）。"""
+    strip = {table_id for table_id, _ in pairs(board_projects)}
     pasted = {s.code for s in the_sheet.series if s.kind == "brand"}
     everyone = [(p.table_id, p.label) for p in projects]
     out = []
@@ -1361,7 +1368,7 @@ def _chosen(projects: list, board_projects, periods: dict, the_sheet: Sheet, tod
         period = periods.get(table_id)
         if table_id not in strip and not (project_code(label) in pasted and period and period.is_set):
             continue
-        if _superseded(table_id, label, periods, everyone, today):
+        if superseded(table_id, label, periods, everyone, today):
             continue
         out.append((table_id, label))
     return out

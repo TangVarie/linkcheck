@@ -6888,14 +6888,16 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
-                  ended=(), periods: Optional[dict] = None) -> str:
+                  ended=(), periods: Optional[dict] = None, direction_html: str = "") -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
     `period_html` / `period_head`：「这一期做出来没有」那一块和页头「搜索指数填到 …」那一小段，
     period_view.section / head_bit 拼好的；`ended`：执行期刚结束的项目，给第一句（_strat_decide）。
     三样都只在读到流量看板（board 不是 None）以后放。`periods`：流量看板存着的各项目执行期
-    （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。"""
+    （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。
+    `direction_html`：块④「各方向这一期怎么样？」，directions_view.section 拼好的（只看），放在「这一期做出来
+    没有」后面、「自己查」前面，也只在读到流量看板以后放。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -7001,6 +7003,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{strip}"
         f"{_new_section(board, settings, now_ms, offset_hours)}"
         f"{period_html}"
+        f"{direction_html}"
         f"{_self_section(board, periods, settings)}"
         f"{search_daily_html}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
