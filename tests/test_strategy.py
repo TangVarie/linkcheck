@@ -1518,7 +1518,8 @@ class TestRoutesWithTheSearchIndexFeed(TestRoutes):
         self.assertEqual(status, 200)
         self.assertIn("<h2 id=s-period>这一期做出来没有</h2>", body)
         self.assertIn("搜索指数在读，几秒后刷新。", body)
-        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数在读</p>", body)
+        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数在读 "
+                      "<button type=button class=sm data-copy=copySummary>复制小结</button></p>", body)
         status, body, _ = self._call("/api/strategy?vs=tblA:2026-10-01:2026-10-30", headers=auth)
         self.assertEqual(status, 200)
         this = json.loads(body)["this_period"]

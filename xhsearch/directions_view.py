@@ -128,6 +128,14 @@ def section(result: Optional["directions.Result"], after: Optional[dict] = None)
         return failed(type(exc).__name__)
 
 
+def summary_lines(result: Optional["directions.Result"]) -> list:
+    """页头「复制小结」里这一块的几行（PR-5b）：[(项目名, pc-say 那一句)]，和 section 摆的是同一批、同一句。
+    这一块不在页面上（None、项目条空着）= []。"""
+    if result is None or not result.projects:
+        return []
+    return [(project.label, project.sentence) for project in result.projects]
+
+
 def _section(result: Optional["directions.Result"], after: dict) -> str:
     if result is None or not result.projects:
         return ""

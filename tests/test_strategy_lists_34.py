@@ -642,7 +642,10 @@ class TestRoute(unittest.TestCase):
         self.assertEqual([r["record_id"] for r in payload["dropped"]], ["d1"])
         self.assertEqual([r["record_id"] for r in payload["dropped_archived"]], ["d2"])
         self.assertEqual(self.table.method_calls, before, "清单③④不该另读或写飞书")
-        self.assertIsNone(re.search(r"<(input|textarea)\b", html))
+        self.assertIsNone(re.search(r"<input\b", html))
+        # 唯一的 textarea 是页头「复制小结」藏着的那段字（PR-5b，只读、藏着，和「复制这几条」一样）。
+        self.assertEqual(re.findall(r"<textarea\b[^>]*>", html),
+                         ["<textarea id=copySummary class=daily-text readonly hidden>"])
 
 
 if __name__ == "__main__":

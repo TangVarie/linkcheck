@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
@@ -5894,7 +5895,7 @@ def _runway_box(runway, config, outages=()) -> list:
 # 该查没查的行不一定在名单里，页头那块「数是旧的」逐行给它们的「表里这一行」（_stale_banner）。
 
 # 这一页自己的脚本，不带主页那一大段：只有深浅模式（和主页同一个写法、同一个 localStorage 键）
-# 和「复制这几条」。**一个 fetch 都没有**（tests/test_strategy 钉着）。
+# 和「复制这几条」（页头「复制小结」也用它，PR-5b）。**一个 fetch 都没有**（tests/test_strategy 钉着）。
 _STRATEGY_SCRIPT = r"""
 (function(){
   var rootEl = document.documentElement;
@@ -6801,6 +6802,40 @@ def _strat_answer(board: "strategy_mod.Board") -> str:
             f"{pin} 篇）{archived} · {more}<a href='#s-pin'>看名单 ↓</a>{new}</p>")
 
 
+# 「复制小结」（收尾第 2 步 PR-5b）：页头一个按钮，复制页面上已经有的那几句，纯文本。
+# 块①～④每个项目那一句是各块自己的 summary_lines 给的（和页面上 pc-say 同一句，panel 拼好传进来）。
+SUMMARY_ID = "copySummary"
+SUMMARY_FAILED = "（这一块这次没算出来）"
+_JUMP_LINK = re.compile(r"\s*<a href='#[^']*'>[^<]*↓</a>")
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _plain(text_html: str) -> str:
+    """页面上一句话的纯文本：「↓」跳转链接整个拿掉（连同前面的空格），别的标签去掉、字留着，
+    转义还原一次，空白并成一个。"""
+    text = _TAG.sub("", _JUMP_LINK.sub("", text_html or ""))
+    return " ".join(html.unescape(text).split())
+
+
+def _strat_summary(read_at: str, period_head: str, decide: str, blocks) -> str:
+    """「复制小结」那段字，一行一句：页头那一行（时刻，加上 period_head 那一小段「搜索指数填到 …」，整段照抄）→ 第一句「今天要你定的」→
+    块①～④里页面上有的，每块一行问题、一个项目一行「项目名：那一句」。
+
+    `blocks` = [(这一块的问题, [(项目名, 那一句)] 或 None)]，照页面顺序；None = 页面上这一块是「没算出来」那一句，
+    这里问题下面也只写一行「（这一块这次没算出来）」（不带类名）；空的（这一块不在页面上、或者没有项目那一句）整块不写。
+    名单、搜索可见、卡片、链接都不进来：只有页面上已经有的句子。"""
+    head = _plain(period_head)
+    lines = [f"策略面板小结（内部，勿外发）· 面板 {read_at} 读的飞书" + (f" {head}" if head else ""),
+             _plain(decide)]
+    for question, said in blocks:
+        if said is None:
+            lines += [question, SUMMARY_FAILED]
+        elif said:
+            lines.append(question)
+            lines += [f"{label}：{say}" for label, say in said]
+    return "\n".join(lines)
+
+
 # 页头那块「数是旧的」每个项目最多列几行（机器整个停了的时候每张表都是一大片，列全了没法看）。
 _STALE_LIST_MAX = 5
 
@@ -6899,7 +6934,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
                   ended=(), periods: Optional[dict] = None, direction_html: str = "",
-                  rising_html: str = "", after_html: str = "") -> str:
+                  rising_html: str = "", after_html: str = "", summary_blocks=()) -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
@@ -6914,7 +6949,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     整页顺序（PR-5a）：页头 → 该查没查的浅红块 → 读飞书失败那句 → 块① → 清单②（折叠）→ 块② → 块③ → 块④ →
     搜索可见 → 自己查 → 项目条 → 交给执行的（折叠）→ 什么都没挂着的项目那一行。
     `after_html`：块③「爆帖之后搜索动没动？」，after_burst_view.section 拼好的（只看），放在「这一期做出来没有」后面、
-    块④前面，也只在读到流量看板以后放；空着时整页和加它以前一字不差。"""
+    块④前面，也只在读到流量看板以后放；空着时整页和加它以前一字不差。
+    `summary_blocks`：页头「复制小结」里块①～④那几行（PR-5b），[(这一块的问题, [(项目名, 那一句)] 或 None)]，
+    照页面顺序，panel 用各块的 summary_lines 拼好（和页面上那一句同一份），写法见 _strat_summary。
+    按钮和它复制的那段字只在读到流量看板以后放。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -6932,7 +6970,16 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
-    answer = (_strat_decide(board, settings, ended) + _strat_answer(board)) if board is not None else ""
+    decide = _strat_decide(board, settings, ended) if board is not None else ""
+    answer = (decide + _strat_answer(board)) if board is not None else ""
+    # 「复制小结」（PR-5b）：按钮接在小标那一行末尾（不在标题和第一句中间另占一行），复制下面那个藏着的 textarea，
+    # 用的是这一页现成的 data-copy 脚本（浏览器不让自动复制时把它摊开、选中）。不发请求、不存。
+    copy = ""
+    if board is not None:
+        eyebrow += f" <button type=button class=sm data-copy={SUMMARY_ID}>复制小结</button>"
+        copy = (f"<label class=sr-only for={SUMMARY_ID}>策略面板小结</label>"
+                f"<textarea id={SUMMARY_ID} class=daily-text readonly hidden>"
+                f"{_e(_strat_summary(read_at, period_head, decide, summary_blocks))}</textarea>")
     # 「交给执行的」那一块开头的话（12-10 改版前在第一屏）：名单空着时不指着不存在的行和链接说话。
     # 「表里这一行」在手机卡片上不放，所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
     if board is None:
@@ -6946,7 +6993,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                      f"「{_e(settings.fields.queued)}」，每行约 <span class=num>¥0.07</span> 起"
                      "（手机上没有这个链接，办法见名单下面的小字）。")
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
-    header = (f"<header class=ph><p class=eb>{eyebrow}</p><h1>策略面板</h1>{answer}"
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1>策略面板</h1>{answer}"
               + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""
     if error:

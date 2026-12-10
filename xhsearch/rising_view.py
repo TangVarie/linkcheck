@@ -58,10 +58,14 @@ def _cards(project: "rising.ProjectRising", now_ms: int) -> str:
     return f"<div class=pc-cards>{''.join(out)}</div>" if out else ""
 
 
+def _say(project: "rising.ProjectRising") -> tuple:
+    """pc-say 那一句：(句子, 接在后面的灰字「（判不全的几样）」，没有是空串)。页面和「复制小结」都用它。"""
+    return project.sentence, (f"（{'；'.join(project.caveats)}）" if project.caveats else "")
+
+
 def _project(project: "rising.ProjectRising", now_ms: int) -> str:
-    say = _e(project.sentence)
-    if project.caveats:
-        say += f"<span class=muted>（{_e('；'.join(project.caveats))}）</span>"
+    sentence, note = _say(project)
+    say = _e(sentence) + (f"<span class=muted>{_e(note)}</span>" if note else "")
     parts = [f"<p class=pc-h><b>{_e(project.label)}</b></p>", f"<p class=pc-say>{say}</p>"]
     if project.suggestion:
         parts.append(f"<p class=pc-do>{_e(project.suggestion)}</p>")
@@ -81,6 +85,14 @@ def section(result: Optional["rising.Result"]) -> str:
         return _section(result)
     except Exception as exc:                                    # noqa: BLE001
         return failed(type(exc).__name__)
+
+
+def summary_lines(result: Optional["rising.Result"]) -> list:
+    """页头「复制小结」里这一块的几行（PR-5b）：[(项目名, pc-say 那一句的纯文本，灰字接在后面)]，
+    和 section 摆的是同一批项目、同一句（_say）。这一块不在页面上（None、项目条空着）= []。"""
+    if result is None or not result.projects:
+        return []
+    return [(project.label, "".join(_say(project))) for project in result.projects]
 
 
 def _section(result: Optional["rising.Result"]) -> str:
