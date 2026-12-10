@@ -1949,6 +1949,42 @@ class Standby:
         return standby_mod.apply(self.settings.channels, self.keys, self.state().enabled)
 
 
+class BoardPeriods:
+    """流量看板每个项目的执行期：「面板设置」里 board.KEY（board.periods）那一格，一个项目一段。
+
+    读走 SettingsStore 自己的缓存（几分钟；写完立刻失效），读不到不让页面挂掉：按「都没设」摆、
+    把原因说出来。写只改请求里带的那几个项目，但要带上读到的那一份是哪一刻写的（base）：
+    两个人同时改，后保存的那个会被拦下、让他刷新再改，不会悄悄盖掉前一个人的。
+    **不写业务表、不发付费请求，cron 从不读它。**
+    """
+
+    def __init__(self, projects: "Projects", *, wall: Callable[[], float] = time.time):
+        self.projects = projects
+        self._wall = wall
+
+    @property
+    def enabled(self) -> bool:
+        return self.projects.enabled
+
+    def raw(self) -> tuple[Any, str]:
+        """(那一格的值, 读不到的原因)。**从不抛。**"""
+        if not self.projects.enabled:
+            return {}, self.projects.why_disabled()
+        try:
+            return self.projects._store().get_json(board_mod.KEY, {}), ""
+        except Exception as exc:                                # noqa: BLE001
+            return {}, f"读执行期设置失败：{exc}"
+
+    def save(self, payload: Any, overview: summary.Overview) -> dict:
+        """存。base 对不上抛 board.Conflict，格式不对抛 ValueError，写飞书失败照原样抛。"""
+        if not self.projects.enabled:
+            raise PermissionError(self.projects.why_disabled())
+        now_ms = int(self._wall() * 1000)
+        known = {p.table_id: p.label for p in overview.projects}
+        return self.projects._store().update_json(
+            board_mod.KEY, lambda current: board_mod.save_value(current, payload, known, now_ms), {})
+
+
 class Keeping:
     """「老帖继续查」名单的写入口（名单是什么、存在哪，见 keep.py）。
 
@@ -2751,6 +2787,8 @@ class _Deps:
     standby: Optional[Standby] = None
     # 「老帖继续查」名单的加 / 停（见 keep.py）。None = 只测渲染的用例。
     keeping: Optional[Keeping] = None
+    # 流量看板各项目的执行期（board.periods）。None = 没接登记表 / 只测渲染：看板按最近 30 天，不给改。
+    board_periods: Optional[BoardPeriods] = None
     # 品牌对外视图每天查一遍的结果（见 brand_views.Watch），只并进监控面板的卡片。
     # None = 没接登记表 / 只测渲染的用例。
     brand_views: Optional["brand_views.Watch"] = None
@@ -3056,6 +3094,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._standby_action()
         if path == "/api/keep":
             return self._keep_action()
+        if path == "/api/board/periods":
+            return self._board_periods_action()
         if path == "/api/column-order":
             return self._column_order_action()
         if path == "/api/refresh":
@@ -3489,22 +3529,62 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "search_daily": self._search_daily_view()}
 
     # —— 流量看板 / 数据大库（board.py）——
+    def _board_periods(self) -> tuple[Any, str]:
+        """(「面板设置」board.periods 那一格, 读不到的原因)。没接登记表 = 空、不说原因。"""
+        holder = self.deps.board_periods
+        return holder.raw() if holder is not None else ({}, "")
+
     def _board_state(self):
-        """(BoardQuery, 看不懂的筛选条件, Board 或 None, 读飞书的错, 读到的时刻)。和策略面板一样
-        用 _cached_view：不套「已解决」，数的是表里此刻的值。时间范围是查询串里的筛选（默认最近 30 天）。"""
+        """(BoardQuery, 看不懂的筛选条件, Board 或 None, 读飞书的错, 读到的时刻, 存着的执行期那一格,
+        读执行期的错)。和策略面板一样用 _cached_view：不套「已解决」，数的是表里此刻的值。时间范围默认
+        按各项目自己的执行期（没设的看最近 30 天），查询串里写了时间就所有项目按同一段。"""
         query, problems = board_mod.parse_board_query(parse_qs(urlparse(self.path).query))
+        raw, periods_error = self._board_periods()
         overview, error, fetched_at = self._cached_view()
         if overview is None:
-            return query, problems, None, error, fetched_at
+            return query, problems, None, error, fetched_at, raw, periods_error
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        board = board_mod.build(overview, self.deps.settings or Settings(), query, now_ms=now_ms)
-        return query, problems, board, error, fetched_at
+        board = board_mod.build(overview, self.deps.settings or Settings(), query, now_ms=now_ms,
+                                periods=board_mod.stored_periods(raw))
+        return query, problems, board, error, fetched_at, raw, periods_error
 
     def _board_page(self) -> str:
-        query, problems, board, error, fetched_at = self._board_state()
+        query, problems, board, error, fetched_at, raw, periods_error = self._board_state()
+        editable = self.deps.board_periods is not None and self.deps.board_periods.enabled
         return panel_view.board_page(
             query=query, problems=problems, board=board, error=error, fetched_at=fetched_at,
-            settings=self.deps.settings or Settings())
+            settings=self.deps.settings or Settings(),
+            periods_base=board_mod.stored_at(raw), periods_error=periods_error,
+            editable=editable,
+            csrf=csrf_token(self.deps.config, self._session_token()) if editable else "")
+
+    def _board_periods_action(self):
+        """存流量看板的执行期。**不发任何付费请求**，只写「面板设置」那一格。"""
+        holder = self.deps.board_periods
+        if holder is None:
+            return self._send_json(400, {"error": "面板没接上执行期设置"})
+        overview, error, _ = self._cached_view()
+        if overview is None:
+            return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再存"})
+        body = self._read_body()
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return self._send_json(400, {"error": "请求体不是 JSON"})
+        try:
+            value = holder.save(payload, overview)
+        except board_mod.Conflict as exc:
+            return self._send_json(409, {"error": str(exc)})
+        except (PermissionError, ValueError) as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("存执行期失败：%s", exc)
+            return self._send_json(502, {"error": f"写「面板设置」失败（{type(exc).__name__}），"
+                                                  "执行期没存上，稍后再试"})
+        return self._send_json(200, {"ok": True, "stored_at": value.get("at"),
+                                     "periods": value.get("periods", {})})
 
     def _data_query(self):
         query, problems = board_mod.parse_query(parse_qs(urlparse(self.path).query))
@@ -3524,10 +3604,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         settings = self.deps.settings or Settings()
         day = datetime.now(board_mod.SHANGHAI).strftime("%Y%m%d")
         if path in ("/api/board", BOARD_PATH + ".csv"):
-            _query, problems, board, error, fetched_at = self._board_state()
+            _query, problems, board, error, fetched_at, _raw, periods_error = self._board_state()
             if path == "/api/board":
                 return self._send_json(200, {
                     "error": error, "fetched_at": fetched_at, "problems": problems,
+                    "periods_error": periods_error,
                     **(board_mod.board_json(board, settings) if board is not None else {})})
             if board is None:
                 return self._send_json(503, {"error": error or "面板还在第一次读表，稍后再导出"})
@@ -4286,6 +4367,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  trial: Optional["trial_mod.Trial"] = None,
                  standby: Optional[Standby] = None,
                  keeping: Optional[Keeping] = None,
+                 board_periods: Optional[BoardPeriods] = None,
                  search_daily: Optional["search_daily_mod.Feed"] = None,
                  brand_views: Optional["brand_views.Watch"] = None,
                  render_login=None, render_page=None,
@@ -4295,7 +4377,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         config=config, cache=cache, settings=settings, logs=logs,
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
-        trial=trial, standby=standby, keeping=keeping,
+        trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
         search_daily=search_daily, brand_views=brand_views,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
@@ -4378,6 +4460,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),
                           keeping=keeping, search_daily=search_daily,
+                          board_periods=BoardPeriods(projects),
                           brand_views=watch)
     cache.start()
     if search_daily is not None:

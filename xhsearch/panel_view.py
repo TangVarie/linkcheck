@@ -255,6 +255,7 @@ td.which{min-width:190px;max-width:280px;color:var(--t1)}
   color:var(--t3);line-height:1.5}
 .todo-meta .persona{font-family:var(--f-num);font-variant-numeric:tabular-nums}
 .todo-meta a{font-size:var(--mi);white-space:nowrap;color:var(--t2)}
+.todo-meta .flow{color:var(--t2)}
 .todos td.acts{min-width:200px}
 .todos td.diagnosis{min-width:180px;max-width:320px}
 /* 上次看过之后新冒出来的：标题后跟一个主色的「新」 */
@@ -1071,6 +1072,25 @@ p.strat-group{margin-top:24px}
 .bd td.na{font-family:var(--f-sans);font-size:var(--mi);font-weight:400;color:var(--t3)}
 .bd tr.bd-when th,.bd tr.bd-when td{font-family:var(--f-sans);font-size:var(--mi);font-weight:400;
   color:var(--t3)}
+/* 进行中 / 已结束：表头上面一行分组，已结束那几列左边一道粗线、项目名退一档。
+ * 按各项目执行期时，项目名下面一小行写这一列数的是哪段发布时间。 */
+.bd thead tr.bd-group th{font-size:var(--mi);font-weight:600;color:var(--t2)}
+.bd thead tr.bd-group th.corner{border-top-color:transparent;border-left-color:transparent}
+.bd .ended-first{border-left:3px solid var(--border-strong)}
+.bd thead th.ended{color:var(--t2)}
+.bd thead th .rng{display:block;margin-top:2px;font-family:var(--f-num);font-size:var(--mi);font-weight:400;
+  color:var(--t3);white-space:nowrap}
+.bd-periods{margin:24px 0 0;max-width:46em}
+.bd-periods>summary{cursor:pointer;font-size:var(--sm);font-weight:600;color:var(--t1)}
+.bd-periods .muted{font-size:var(--sm)}
+.bd-periods table{width:100%;margin:12px 0 8px;border-collapse:collapse}
+.bd-periods th,.bd-periods td{padding:6px 8px;border-bottom:1px solid var(--border);font-size:var(--sm);
+  text-align:left;vertical-align:middle}
+.bd-periods thead th{font-size:var(--mi);font-weight:600;color:var(--t3)}
+.bd-periods tbody th{font-weight:600;color:var(--t1)}
+.bd-periods input[type=date]{width:100%;min-width:9em}
+.bd-periods td.st{white-space:nowrap;color:var(--t3)}
+.bd-periods .go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .bd-notes{margin:16px 0 0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.7;color:var(--t3)}
 .bd-notes li{margin:4px 0}
 .bd-notes b{color:var(--t1)}
@@ -1342,7 +1362,9 @@ _SCRIPT = r"""
   // 搜索结果那一行：当前项目里找到几条；没有的话在哪几个项目里，点一下就过去。
   function renderFindResult(terms){
     var out = document.getElementById("findResult"); if (!out) return;
-    if (!terms.length) { out.hidden = true; out.textContent = ""; return; }
+    // 搜索框空着、但「问题」「流量状态」筛了：同样说各项目里有几条（跨项目找「有负面的爆贴」）。
+    var filtering = filtersOn();
+    if (!terms.length && !filtering) { out.hidden = true; out.textContent = ""; return; }
     var current = activeTab(), here = 0, others = [], total = 0;
     panels.forEach(function(p){
       var n = countShown(p.querySelectorAll("tr[data-rec]"));
@@ -1354,12 +1376,13 @@ _SCRIPT = r"""
     if (list) list.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){ if (!tr.hidden) resolved++; });
     var name = current ? (current.dataset.project || "当前项目") : "当前项目";
     var html = here ? "「" + esc(name) + "」里找到 <b>" + here + "</b> 条" +
-      (here > 1 ? "，回车跳到第一条" : "，回车跳过去") : (total ? "「" + esc(name) + "」里没有" : "");
+      (!terms.length ? "" : (here > 1 ? "，回车跳到第一条" : "，回车跳过去")) : (total ? "「" + esc(name) + "」里没有" : "");
     if (others.length) html += (html ? "；" : "") + "在其他项目里：" + others.map(function(o){
       return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
     }).join("");
     if (resolved) html += (html ? "；" : "") + "已处理记录里有 <b>" + resolved + "</b> 条（可撤销）";
-    if (!html) html = "没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。";
+    if (!html) html = terms.length ? "没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。" :
+      "所有项目里都没有符合这几个筛选条件的待办。";
     out.innerHTML = html; out.hidden = false;
   }
   function jumpToFound(){
@@ -1689,6 +1712,7 @@ _SCRIPT = r"""
   var workbench = document.getElementById("s-work");
   var workProject = document.getElementById("workProject");
   var reasonFilter = document.getElementById("reasonFilter");
+  var flowFilter = document.getElementById("flowFilter");
   var workLive = document.getElementById("workLive");
   var workStats = [], workFilter = "all", overviewEpoch = 0, overviewBusy = false;
   var persistentWarning = "";
@@ -1709,6 +1733,40 @@ _SCRIPT = r"""
   function reasonClass(r){ return ["风控中", "已失效", "刷新失败"].indexOf(r) >= 0 ? "r" :
     (["有负面", "疑似限流", "疑似受限", "卡住了"].indexOf(r) >= 0 ? "a" : ""); }
   function reasonChip(r){ return '<span class="chip ' + reasonClass(r) + '">' + esc(r) + '</span>'; }
+  function listOf(raw){ try { var v = JSON.parse(raw || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  // 「帖子 / 素人」下面那一小截流量状态（和服务端 _flow_meta 一样：「为什么」里有的不重复）。
+  function flowMeta(t){
+    var reasons = t.reasons || [];
+    var tags = (t.traffic_tags || []).filter(function(x){ return x && reasons.indexOf(x) < 0; });
+    return tags.length ? '<span class="flow" title="流量状态">' + esc(tags.join(" · ")) + '</span>' : '';
+  }
+  // 「问题」：全部 / 紧急（红）/ 预警（黄）/ 其他，或者只看某一个原因（reason:有负面）。
+  function reasonHit(tr){
+    var wanted = reasonFilter ? reasonFilter.value : "all";
+    if (wanted === "all") return true;
+    if (wanted.indexOf("reason:") === 0) return listOf(tr.dataset.reasons).indexOf(wanted.slice(7)) >= 0;
+    var severity = rowSeverity(tr);
+    return wanted === "other" ? !severity : severity === wanted;
+  }
+  // 「流量状态」：选项的值是一串标签，这一行流量状态里有其中任何一个就算（「爆贴或大爆」「待确认」连老名字）。
+  function flowHit(tr){
+    var want = flowFilter ? listOf(flowFilter.value) : [];
+    if (!want.length) return true;
+    var have = listOf(tr.dataset.flow);
+    return want.some(function(w){ return have.indexOf(w) >= 0; });
+  }
+  function filtersOn(){ return !!((flowFilter && flowFilter.value) || (reasonFilter && reasonFilter.value !== "all")); }
+  // 同步回来筛选框里没有的流量状态选项（表里新建的选项），补在最后。
+  function ensureFlowOptions(list){
+    if (!flowFilter) return;
+    var known = {};
+    Array.prototype.forEach.call(flowFilter.options, function(o){ listOf(o.value).forEach(function(v){ known[v] = 1; }); });
+    (list || []).forEach(function(t){ (t.traffic_tags || []).forEach(function(tag){
+      if (!tag || known[tag]) return; known[tag] = 1;
+      var o = document.createElement("option"); o.value = JSON.stringify([tag]); o.textContent = tag;
+      flowFilter.appendChild(o);
+    }); });
+  }
   function rowSeverity(tr){
     var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
     var worst = "";
@@ -1786,10 +1844,8 @@ _SCRIPT = r"""
       var owner = panelOf(tr);
       if (workProject && workProject.value && owner && owner.dataset.project === projectLabel() &&
           tr.dataset.tbl !== workProject.value) hit = false;
-      var severity = rowSeverity(tr), wantedSeverity = reasonFilter ? reasonFilter.value : "all";
-      var severityHit = wantedSeverity === "all" ||
-        (wantedSeverity === "other" ? !severity : severity === wantedSeverity);
-      tr.style.display = hit && severityHit && (workFilter === "all" || state === workFilter) ? "" : "none";
+      tr.style.display = hit && reasonHit(tr) && flowHit(tr) &&
+        (workFilter === "all" || state === workFilter) ? "" : "none";
       tr.hidden = state === "resolved" || tr.dataset.obsolete === "true";
     });
     closeDrawerIfRowGone();
@@ -1807,9 +1863,7 @@ _SCRIPT = r"""
     if (resolvedList) resolvedList.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){
       var hit = (!workProject || !workProject.value || tr.dataset.tbl === workProject.value) &&
         rowMatches(tr, terms);
-      var severity = rowSeverity(tr), wantedSeverity = reasonFilter ? reasonFilter.value : "all";
-      hit = hit && (wantedSeverity === "all" ||
-        (wantedSeverity === "other" ? !severity : severity === wantedSeverity));
+      hit = hit && reasonHit(tr) && flowHit(tr);
       tr.hidden = !hit; if (hit) count++;
     });
     if (resolvedList) {
@@ -2045,12 +2099,13 @@ _SCRIPT = r"""
       (handed ? ' data-handoff="' + handed + '"' : '') +
       (executed ? ' data-exec-handoff="' + executed + '"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
-      '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
+      '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) +
+      '" data-flow="' + attr(JSON.stringify(t.traffic_tags || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
       '<td class="which" title="' + attr(t.label || t.record_id) + '"><span class="todo-title">' +
       esc((t.label || t.record_id).slice(0, 24)) + '</span><div class="todo-meta"><span class="persona">' +
       esc(t.persona || '—') + '</span><span class="post">' +
       (url ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(url) + '">查看帖子</a>' : '—') +
-      '</span></div></td>' +
+      '</span>' + flowMeta(t) + '</div></td>' +
       '<td class="reasons">' + (t.reasons || []).map(reasonChip).join('') +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (handed ? HANDOFF_CHIP : '') + (executed ? EXEC_CHIP : '') + '</td>' +
@@ -2140,6 +2195,11 @@ _SCRIPT = r"""
     if (!archived && t.key) tr.dataset.key = t.key;
     tr.dataset.checked = t.checked_at_ms == null ? "" : String(t.checked_at_ms);
     tr.dataset.reasons = JSON.stringify(t.reasons || []);
+    tr.dataset.flow = JSON.stringify(t.traffic_tags || []);
+    var meta = tr.querySelector(".todo-meta");
+    if (meta) { var oldFlow = meta.querySelector(".flow"), html = flowMeta(t);
+      if (oldFlow) oldFlow.remove();
+      if (html) meta.insertAdjacentHTML("beforeend", html); }
     // 抽屉里「继续查这一篇 / 停止继续查」看这几个（keepButton）：过了归档线、加进或停掉名单，跟着变。
     if (t.archived) tr.dataset.old = "1"; else delete tr.dataset.old;
     if (t.keep_ok) tr.dataset.keepOk = "1"; else delete tr.dataset.keepOk;
@@ -2180,6 +2240,7 @@ _SCRIPT = r"""
     if (!tr) { tr = document.createElement("tr"); list.querySelector("tbody").appendChild(tr); }
     tr.dataset.tbl = t.table_id; tr.dataset.rec = t.record_id; tr.dataset.project = t.project;
     tr.dataset.reasons = JSON.stringify(t.reasons || []); tr.dataset.checked = t.checked_at_ms || ""; tr.dataset.workState = "resolved";
+    tr.dataset.flow = JSON.stringify(t.traffic_tags || []);
     tr.dataset.find = findText(t);
     var link = safeUrl(t.record_url);
     tr.innerHTML = '<td class="nowrap">' + esc(t.project) + '</td><td class="which">' + esc(t.label || t.record_id) +
@@ -2233,6 +2294,7 @@ _SCRIPT = r"""
         (j.todos_hidden ? '（另有 <b>' + j.todos_hidden + '</b> 行因条数上限没列出来）' : '');
     }
     var live = {}, done = {};
+    ensureFlowOptions([].concat(j.todos || [], j.archived_todos || [], j.resolved || []));
     (j.todos || []).forEach(function(t){ live[t.table_id + "/" + t.record_id] = true; upsertTodo(t, false); });
     (j.archived_todos || []).forEach(function(t){ live[t.table_id + "/" + t.record_id] = true; upsertTodo(t, true); });
     (j.resolved || []).forEach(function(t){ done[t.table_id + "/" + t.record_id] = true; upsertResolved(t); });
@@ -2654,6 +2716,7 @@ _SCRIPT = r"""
       loadNotes(); renderWorkStats(); applyWorkFilter(); loadReports();
     });
     if (reasonFilter) reasonFilter.addEventListener("change", applyWorkFilter);
+    if (flowFilter) flowFilter.addEventListener("change", applyWorkFilter);
     reportDate.addEventListener("change", function(){ if (!reportDate.value) reportDate.value = dayInShanghai(); loadNotes(); loadReports(); });
     document.getElementById("reportNext").addEventListener("click", function(){
       var d = new Date(reportDate.value + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + 1);
@@ -4486,6 +4549,7 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"<tr data-rec='{_e(todo.record_id)}' data-app='{_e(todo.app_token)}' "
         f"data-tbl='{_e(todo.table_id)}'{key} data-find='{_e(_find_text(todo))}' "
         f"data-reasons='{_e(json.dumps(todo.reasons, ensure_ascii=False))}' "
+        f"data-flow='{_e(json.dumps(_flow_of(todo), ensure_ascii=False))}' "
         f"data-checked='{checked}' data-project='{_e(todo.project)}'"
         f"{' data-old=1' if todo.archived else ''} data-work-state='{_e(state)}'"
         # 详情抽屉里「继续查这一篇 / 停止继续查」看的（脚本 keepButton）。
@@ -4495,7 +4559,7 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"{pick}"
         f"<td class=which title='{_e(todo.label)}'><span class=todo-title>{_e(_clip(todo.label))}</span>"
         f"<div class=todo-meta><span class=persona>{_e(todo.persona) or '—'}</span>"
-        f"<span class=post>{_post_link(todo.post_url)}</span></div></td>"
+        f"<span class=post>{_post_link(todo.post_url)}</span>{_flow_meta(todo)}</div></td>"
         f"<td class=reasons>{_chips(todo.reasons, _REASON_CLASS)}{_scope_chip(todo) if main else ''}"
         f"{handoff_chip}</td>"
         f"<td class=diagnosis>{diagnosis}</td>"
@@ -4508,6 +4572,57 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
         f"<td class='nowrap acts'>{resolve}<a href='{_e(todo.record_url)}' "
         f"target=_blank rel='noopener noreferrer' class=act>去飞书这一行</a></td>"
         "</tr>")
+
+
+# 待办工作台「流量状态」筛选框（2026-12-10 运营加：「筛各个项目有负面评论的爆贴」）。
+# 一项 = (显示的名字, 算它的那几个标签)：一行流量状态里有其中任何一个就算。机器的几档在前
+# （Tags 的默认名），「待确认」连改名前的「链接失效」一起算，人打的两样随后；表里还有别的选项，
+# 按出现的先后跟在后面（脚本同步时看到新的也补上，见 ensureFlowOptions）。
+_FLOW_PICKS = (
+    (f"{Tags.hot}或{Tags.super_hot}", (Tags.hot, Tags.super_hot)),
+    (Tags.hot, (Tags.hot,)),
+    (Tags.super_hot, (Tags.super_hot,)),
+    (Tags.risk, (Tags.risk,)),
+    (Tags.link_dead, (Tags.link_dead, *Tags.retired_dead)),
+    (Tags.suspect, (Tags.suspect,)),
+    (Tags.throttled, (Tags.throttled,)),
+    (Tags.observing, (Tags.observing,)),
+    (Tags.evaluating, (Tags.evaluating,)),
+    (Tags.flop, (Tags.flop,)),
+    ("爆帖预备", ("爆帖预备", "爆贴预备")),
+    ("建议投流", ("建议投流",)),
+)
+# 「问题」筛选框里可以单选的具体原因（_REASON_CLASS 的顺序：红的在前）。
+_REASON_PICKS = ("风控中", "已失效", "刷新失败", "有负面", "疑似限流", "疑似受限", "卡住了",
+                 "置顶掉了")
+
+
+def _flow_of(todo) -> list:
+    """这一行「流量状态」里的选项（TodoRow.traffic_tags），空的去掉。"""
+    return [t for t in (getattr(todo, "traffic_tags", None) or []) if t]
+
+
+def _flow_meta(todo) -> str:
+    """「帖子 / 素人」那一格下面的一小截流量状态，「为什么」里已经有的（风控中、疑似受限）不重复。
+    和脚本里 flowMeta 一样。"""
+    shown = [t for t in _flow_of(todo) if t not in (todo.reasons or [])]
+    if not shown:
+        return ""
+    return f"<span class=flow title='流量状态'>{_e(' · '.join(shown))}</span>"
+
+
+def _flow_options(todos) -> str:
+    """「流量状态」筛选框的选项。值是一串标签（JSON），一行流量状态里有其中任何一个就算。"""
+    covered = {tag for _, tags in _FLOW_PICKS for tag in tags}
+    extra: list = []
+    for todo in todos:
+        for tag in _flow_of(todo):
+            if tag not in covered and tag not in extra:
+                extra.append(tag)
+    picks = list(_FLOW_PICKS) + [(tag, (tag,)) for tag in extra]
+    return "<option value=''>全部流量状态</option>" + "".join(
+        f"<option value='{_e(json.dumps(list(tags), ensure_ascii=False))}'>{_e(label)}</option>"
+        for label, tags in picks)
 
 
 def _keep_attrs(todo) -> str:
@@ -4593,6 +4708,7 @@ def _resolved_list(rows, offset_hours: float) -> str:
         f"data-project='{_e(t.project)}' data-work-state='resolved' "
         f"data-find='{_e(_find_text(t))}' "
         f"data-reasons='{_e(json.dumps(t.reasons, ensure_ascii=False))}' "
+        f"data-flow='{_e(json.dumps(_flow_of(t), ensure_ascii=False))}' "
         f"data-checked='{t.checked_at_ms if t.checked_at_ms is not None else ''}'>"
         f"<td class=nowrap>{_e(t.project)}</td>"
         f"<td class=which title='{_e(t.label)}'>{_e(_clip(t.label))}</td>"
@@ -5258,8 +5374,11 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
             "看余额本身不花钱。</p>")
 
 
-def _workbench(projects, *, resolvable: bool, reports=None) -> str:
-    """轻量项目工作区。日报异步加载，初始页面不等待历史查询。"""
+def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
+    """轻量项目工作区。日报异步加载，初始页面不等待历史查询。
+    todos = 页面上所有的待办行（含老帖折叠区、已处理记录），给「流量状态」筛选框列选项。"""
+    reason_picks = "".join(f"<option value='reason:{_e(r)}'>只看「{_e(r)}」</option>"
+                           for r in _REASON_PICKS)
     options = "".join(f"<option value='{_e(p.table_id)}'>{_e(p.label)}</option>"
                       for p in projects)
     initial = _e(json.dumps(reports or [], ensure_ascii=False))
@@ -5276,10 +5395,15 @@ def _workbench(projects, *, resolvable: bool, reports=None) -> str:
       enterkeyhint=search autocomplete=off></span>
     <label class=field-label for=workProject>项目
       <select id=workProject><option value=''>全部项目</option>{options}</select></label>
-    <label class=field-label for=reasonFilter>问题层级
+    <label class=field-label for=reasonFilter>问题
       <select id=reasonFilter>
         <option value=all>全部问题</option><option value=r>紧急 · 风控 / 失效 / 失败</option>
         <option value=a>预警 · 负面 / 限流</option><option value=other>其他待办</option>
+        <optgroup label='具体问题'>{reason_picks}</optgroup>
+      </select></label>
+    <label class=field-label for=flowFilter>流量状态
+      <select id=flowFilter title='这一行「流量状态」里有选中的那一样；和左边的「问题」一起用，比如「有负面」+「爆贴或大爆」'>
+        {_flow_options(todos)}
       </select></label>
     <span class=work-source id=workSource>正在读取</span>
     <span class=work-live id=workLive role=status aria-live=polite>正在同步处理进度…</span>
@@ -5519,7 +5643,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_outage_note(outages or [], standby)}{_streak_note(streak, standby, offset_hours)}{stale_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
 
-    {_workbench(projects, resolvable=resolvable, reports=reports)}
+    {_workbench(projects, resolvable=resolvable, reports=reports,
+                todos=[*todos, *overview.archived_todos(), *overview.resolved])}
 
     <h2 id=s-todo>要人管的行 <span class=n>{len(todos)}{'+' if todos_hidden else ''}</span></h2>
     <details class=monitor-help><summary>查看与处理说明</summary><p>按项目分开看：每个项目一行，左边的数字是这个项目还没处理完的行数
@@ -6667,6 +6792,40 @@ _BOARD_SCRIPT = r"""
       }).catch(manual);
     });
   });
+  // 「设置各项目执行期」：只把改了的那几行发过去（两头都清空 = 删掉那个项目的）。
+  // 带上读到的那一份是哪一刻写的（base）：别人刚改过就拦下，让人刷新再改。只写「面板设置」，不花钱。
+  var periodForm = document.getElementById("bdPeriods");
+  if (periodForm) periodForm.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var say = document.getElementById("bdPeriodsSay");
+    var btn = periodForm.querySelector("button[type=submit]");
+    function tell(text){ if (say) say.textContent = text; }
+    var changed = {}, n = 0;
+    Array.prototype.forEach.call(periodForm.querySelectorAll("tr[data-table]"), function(tr){
+      var from = tr.querySelector("input[data-k=from]"), to = tr.querySelector("input[data-k=to]");
+      if (from.value === (from.dataset.orig || "") && to.value === (to.dataset.orig || "")) return;
+      changed[tr.dataset.table] = {from: from.value, to: to.value};
+      n += 1;
+    });
+    if (!n) { tell("没改动。"); return; }
+    var base = periodForm.dataset.base ? Number(periodForm.dataset.base) : null;
+    btn.disabled = true;
+    tell("保存中…");
+    fetch("/api/board/periods", {
+      method: "POST", credentials: "same-origin",
+      headers: {"X-Panel-Token": document.body.dataset.csrf || "", "Content-Type": "application/json"},
+      body: JSON.stringify({base: base, periods: changed})
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, j: j}; });
+    }).then(function(res){
+      if (res.ok) { tell("存好了，正在刷新…"); location.reload(); return; }
+      btn.disabled = false;
+      tell((res.j && res.j.error) || "没存上，稍后再试。");
+    }).catch(function(){
+      btn.disabled = false;
+      tell("网络断了，没存上，稍后再试。");
+    });
+  });
 })();
 """
 
@@ -6692,28 +6851,65 @@ def _bd_cell(col: "board_mod.BoardColumn", cat: str, query: "board_mod.BoardQuer
         return "<td class=zero>0</td>"
     frozen = (f"<span class=fz title='只剩没勾「是否巡查」的行，状态停在最后一次检查'>"
               f"含 {cell.frozen} 篇没勾巡查</span>" if cell.frozen else "")
-    link = board_mod.data_link(col.table_id, query, cat)
+    link = board_mod.data_link(col.table_id, query, cat, col.time_params)
     return (f"<td><a href='{_e(link)}' title='看是哪几篇'>{cell.count}</a>{frozen}</td>")
 
 
+def _bd_first_ended(board: "board_mod.Board") -> Optional[str]:
+    """第一列「已结束」的 table_id：它左边画一道粗线，和进行中的隔开。全是已结束 / 全是进行中 = 不画。"""
+    ended = board.group_columns(board_mod.GROUP_ENDED)
+    return ended[0].table_id if ended and len(ended) < len(board.columns) else None
+
+
+def _bd_td(html: str, first_ended: bool) -> str:
+    """给 _bd_cell 拼好的 <td…> 再挂上分组那道线。"""
+    if not first_ended:
+        return html
+    if html.startswith("<td class="):
+        head, rest = html[len("<td class="):].split(">", 1)
+        return f"<td class='ended-first {head.strip(chr(39))}'>{rest}"
+    return "<td class=ended-first" + html[len("<td"):]
+
+
 def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float) -> str:
-    titles = "".join(f"<th scope=col>{_e(col.label)}</th>" for col in board.columns)
+    first = _bd_first_ended(board)
+    titles = []
+    for col in board.columns:
+        classes = " ".join(c for c in ("ended-first" if col.table_id == first else "",
+                                       "ended" if col.group == board_mod.GROUP_ENDED else "") if c)
+        attr = f" class='{classes}'" if classes else ""
+        rng = f"<span class=rng>{_e(col.range_text)}</span>" if board.uses_periods else ""
+        titles.append(f"<th scope=col{attr}>{_e(col.label)}{rng}</th>")
+    group = ""
+    if board.group_columns(board_mod.GROUP_ENDED):
+        spans = []
+        for name in (board_mod.GROUP_CURRENT, board_mod.GROUP_ENDED):
+            n = len(board.group_columns(name))
+            if n:
+                mark = " class=ended-first" if name == board_mod.GROUP_ENDED and first else ""
+                spans.append(f"<th scope=colgroup colspan={n}{mark}>"
+                             f"{_e(board_mod.GROUP_NAMES[name])}（{n} 个项目）</th>")
+        group = f"<tr class=bd-group><th class=corner></th>{''.join(spans)}</tr>"
     body = []
     for cat, label, sub in board_mod.board_rows(settings):
-        cells = "".join(_bd_cell(col, cat, board.query) for col in board.columns)
+        cells = "".join(_bd_td(_bd_cell(col, cat, board.query), col.table_id == first)
+                        for col in board.columns)
         body.append(f"<tr{' class=sub' if sub else ''}><th scope=row>{_e(label)}</th>{cells}</tr>")
-    when = "".join(f"<td>{_e(_clock(col.latest_checked_ms, board.as_of_ms, offset_hours))}</td>"
-                   for col in board.columns)
+    when = "".join(_bd_td(f"<td>{_e(_clock(col.latest_checked_ms, board.as_of_ms, offset_hours))}</td>",
+                          col.table_id == first) for col in board.columns)
     body.append(f"<tr class=bd-when><th scope=row>最近查到</th>{when}</tr>")
-    return (f"<div class=tablewrap><table class=bd><thead>"
-            f"<tr><th class=corner scope=col>{_e(board.range_text)}</th>{titles}</tr>"
+    return (f"<div class=tablewrap><table class=bd><thead>{group}"
+            f"<tr><th class=corner scope=col>{_e(board.range_text)}</th>{''.join(titles)}</tr>"
             f"</thead><tbody>{''.join(body)}</tbody></table></div>")
 
 
 def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
     tags = settings.tags
     notes = [
-        "时间范围按<b>发布时间</b>算（北京时间，含头含尾；「最近 N 天」含今天）；表里没填发布时间的按链接 ID 推。",
+        "时间范围按<b>发布时间</b>算（北京时间，含头含尾；「最近 N 天」含今天）；表里没填发布时间的按链接 ID 推。"
+        f"默认<b>每个项目按自己的执行期</b>数（在页面最下面设），没设的看最近 {board_mod.DEFAULT_DAYS} 天；"
+        "上面选了别的时间，所有项目就按同一段数。",
+        "<b>已结束</b> = 执行期的结束日期早于今天（北京时间），排在右边；没设执行期、或者没填结束日期的都算进行中。",
         "<b>同一篇只算一篇</b>：同一张表里同一篇有几行也只算一次；链接那一格空着的行不算。",
         f"「疑似受限 / 已失效 / 刷新失败」= 巡查状态是已失效或刷新失败（含旧版疑似受限），或流量状态挂着"
         f"「{_e(tags.suspect or '疑似受限')}」/「{_e(tags.link_dead)}」（算已失效）。三样都沾也只算一篇，下面三行细分按 已失效 &gt; 疑似受限 &gt; "
@@ -6744,35 +6940,80 @@ def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
 
 
 def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
-    """看板的筛选：发布时间（默认最近 30 天）和项目。普通 GET 表单，链接能收藏、能发给同事。"""
-    days = [(str(d), f"最近 {d} 天") for d in board_mod.BOARD_DAYS]
+    """看板的筛选：发布时间（默认按各项目执行期）和项目。普通 GET 表单，链接能收藏、能发给同事。"""
+    dated = bool(query.start or query.end)
+    days = [("", "按右边的日期" if dated else "各项目执行期（默认）")]
+    days += [(str(d), f"最近 {d} 天") for d in board_mod.BOARD_DAYS]
     if query.days and query.days not in board_mod.BOARD_DAYS:
         days.append((str(query.days), f"最近 {query.days} 天"))
     days.append((board_mod.ALL_TIME, "不限"))
-    if query.start or query.end:
+    if dated or query.per_project:
         chosen = ""
-        days.insert(0, ("", "按右边的日期"))
     else:
         chosen = str(query.days) if query.days else board_mod.ALL_TIME
     params = board_mod.board_params(query)
-    export = "/board.csv?" + _urlencode(params)
+    export = "/board.csv" + ("?" + _urlencode(params) if params else "")
+    back = ""
+    if not query.per_project:
+        own = "/board" + ("?" + _urlencode([("t", t) for t in query.tables]) if query.tables else "")
+        back = f"<a class=act href='{_e(own)}'>按各项目执行期</a>"
     return (
         "<form class=dl-form method=get action=/board>"
         f"<div><span class=lbl>发布时间</span>{_dl_select('days', days, chosen, '发布时间')}</div>"
-        "<div class=two-col><span class=lbl>或者按日期（填了就不看左边）</span><div class=pair>"
+        "<div class=two-col><span class=lbl>或者按日期（填了就不看左边，所有项目按这一段）</span><div class=pair>"
         f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
         f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
         f"<div class=wide><span class=lbl>项目（都不勾 = 这段时间有帖子的项目）</span>"
         f"{_dl_picks('t', [t for t, _ in board.tables], query.tables, dict(board.tables))}</div>"
-        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
-        "<a href='/board'>清空（回到最近 30 天）</a>"
+        f"<div class='wide dl-go'><button type=submit class=primary>筛选</button>{back}"
+        "<a href='/board'>清空（回到各项目执行期）</a>"
         f"<a class=act href='{_e(export)}'>导出明细 CSV</a></div></form>")
+
+
+def _bd_periods(board: "board_mod.Board", *, base: Optional[int], editable: bool, error: str) -> str:
+    """页面最下面「设置各项目执行期」：一个项目一行，开始 / 结束两个日期。只写「面板设置」，不花钱。"""
+    set_count = sum(1 for t, _ in board.tables if board.periods.get(t, board_mod.Period()).is_set)
+    summary = f"设置各项目执行期（{set_count} 个项目设了）"
+    if error:
+        return (f"<details class=bd-periods><summary>{_e(summary)}</summary>"
+                f"<p class=muted>{_e(error)}。看板先按「都没设」摆：每个项目看最近 {board_mod.DEFAULT_DAYS} 天。</p>"
+                "</details>")
+    if not editable:
+        return (f"<details class=bd-periods><summary>{_e(summary)}</summary>"
+                "<p class=muted>面板没接上登记表，执行期存不了。</p></details>")
+    rows = []
+    for table_id, label in board.tables:
+        period = board.periods.get(table_id, board_mod.Period())
+        if not period.is_set:
+            state = "没设"
+        else:
+            state = board_mod.GROUP_NAMES[board_mod.GROUP_ENDED if period.ended(board.as_of_ms)
+                                          else board_mod.GROUP_CURRENT]
+        rows.append(
+            f"<tr data-table='{_e(table_id)}'><th scope=row>{_e(label)}</th>"
+            f"<td><input type=date data-k=from value='{_e(period.start)}' data-orig='{_e(period.start)}' "
+            f"aria-label='{_e(label)} 开始'></td>"
+            f"<td><input type=date data-k=to value='{_e(period.end)}' data-orig='{_e(period.end)}' "
+            f"aria-label='{_e(label)} 结束'></td><td class=st>{_e(state)}</td></tr>")
+    return (
+        f"<details class=bd-periods id=periods><summary>{_e(summary)}</summary>"
+        "<p class=muted>看板默认按这里的日期数每个项目的帖子（按发布时间，含头含尾）。结束日期早于今天的项目"
+        "排到「已结束」。两格都清空 = 不设，看最近 "
+        f"{board_mod.DEFAULT_DAYS} 天。只存在面板设置里，不改飞书表。</p>"
+        f"<form id=bdPeriods data-base='{'' if base is None else base}'>"
+        "<table><thead><tr><th scope=col>项目</th><th scope=col>开始</th><th scope=col>结束</th>"
+        f"<th scope=col>现在</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        "<div class=go><button type=submit class=primary>保存执行期</button>"
+        "<span id=bdPeriodsSay class=muted role=status></span></div></form></details>")
 
 
 def board_page(*, query: "board_mod.BoardQuery", problems: list,
                board: Optional["board_mod.Board"], error: str, fetched_at: float,
-               settings: Optional[Settings] = None, offset_hours: float = 8.0) -> str:
-    """/board 整页。来自飞书的字一律 _e；数字链接是服务端拼的 /data 查询串。只读，不带 CSRF 令牌。"""
+               settings: Optional[Settings] = None, offset_hours: float = 8.0,
+               periods_base: Optional[int] = None, periods_error: str = "",
+               editable: bool = False, csrf: str = "") -> str:
+    """/board 整页。来自飞书的字一律 _e；数字链接是服务端拼的 /data 查询串。只读表；唯一能写的是
+    最下面的执行期（只写「面板设置」），接上了才带 CSRF 令牌。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(
@@ -6780,9 +7021,9 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
     read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     top = _bd_top("/board", "流量看板 · 只读表，不花钱")
     header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
-              "<h1>流量看板</h1><p class=lede>一列一个项目，数这段时间（按<b>发布时间</b>，默认最近 30 天）"
-              "发的帖子，<b>同一篇只算一篇</b>。直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；"
-              "点格子里的数字，看是哪几篇。</p></header>")
+              "<h1>流量看板</h1><p class=lede>一列一个项目，默认按<b>各项目自己的执行期</b>数这段时间"
+              "（按发布时间）发的帖子，<b>同一篇只算一篇</b>；进行中的项目在左、已结束的在右。"
+              "直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；点格子里的数字，看是哪几篇。</p></header>")
     problem = ""
     if error:
         problem += (f"<div class=note>{_icon('alert-triangle')}<span>上一次读飞书失败（{_e(error)}），"
@@ -6794,6 +7035,9 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
                 "<div class=two>读表不花钱。</div></div>")
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{body}</div></div>"
         return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    if periods_error:
+        problem += (f"<div class=note>{_icon('alert-triangle')}<span>{_e(periods_error)}。"
+                    f"先按「都没设」摆：每个项目看最近 {board_mod.DEFAULT_DAYS} 天。</span></div>")
     form = _bd_form(query, board)
     if board.columns:
         tsv = board_mod.board_tsv(board, settings)
@@ -6808,9 +7052,11 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
     else:
         main = (f"<div class=empty>{_icon('inbox')}这段时间一篇帖子都没有。把时间放宽，或者勾上要看的项目。</div>"
                 + _bd_notes(board, settings))
+    main += _bd_periods(board, base=periods_base, editable=editable, error=periods_error)
     inner = (f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{form}"
              f"<div class=bd-body>{main}</div></div></div>")
-    return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    return _shell("流量看板", inner, csrf=csrf if editable else "", theme_in_body=False,
+                  script=_BOARD_SCRIPT)
 
 
 _DL_DAYS = (3, 7, 14, 30)
