@@ -290,6 +290,28 @@ class TestRank(unittest.TestCase):
         self.assertEqual((group.rank, group.ranked_days), (None, 6))
         self.assertEqual(lines_of(project, ab.CARD_INDEX)[1][1], "第二期能算的天数不到 7 天，不排")
 
+    def test_surge_after_the_period_is_not_ranked(self):
+        """本期（12-01～12-07）发的帖 12-09 才起量：lift 照算，但 12-09 不在本期能排的 7 天里，不排第几
+        （不然 12-09～12-11 比本期哪天都低时会写成「7 天里第 8 高」）。"""
+        result, _ = scene(table([post(day(12, 6), A, hot=True, surge=day(12, 9))]),
+                          daily=values(m12_09=50, m12_10=50, m12_11=50),
+                          periods={"tblP2": ("2026-12-01", "2026-12-07")})
+        (project,) = result.projects
+        (group,) = project.groups
+        self.assertIsNotNone(group.lift.value)
+        self.assertTrue(group.outside)
+        self.assertEqual((group.rank, group.ranked_days), (None, None))
+        self.assertEqual(lines_of(project, ab.CARD_INDEX)[1][1], "起量日不在第二期能算的日子里，不排")
+        (entry,) = ab.as_json(result)
+        self.assertEqual((entry["groups"][0]["rank"], entry["groups"][0]["ranked_days"]), (None, None))
+
+    def test_ranked_by_day_matches_ranked(self):
+        series = series_of(values(m12_05=140))
+        by_day = ab.ranked_by_day(series, day(12, 1), day(12, 20))
+        self.assertEqual(list(by_day.values()), ab.ranked(series, day(12, 1), day(12, 20)))
+        self.assertEqual(min(by_day), day(12, 1))
+        self.assertEqual(max(by_day), day(12, 11))
+
 
 # ---------------------------------------------------------------- 投流记录
 

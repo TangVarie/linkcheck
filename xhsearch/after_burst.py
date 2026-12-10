@@ -106,6 +106,7 @@ GAP_TEXT = "缺 {k} 天的数（{days}）"
 AND_MORE = " 等"
 RANK = "{period}能算的 {n} 天里第 {k} 高"
 NO_RANK = f"{{period}}能算的天数不到 {MIN_RANK} 天，不排"
+OUTSIDE_RANK = "起量日不在{period}能算的日子里，不排"
 PRODUCT_LINE = "{label}：{k} 篇"
 NO_KINDS = "这个项目分不出产品帖"
 BOOST_LINE = "{label}：{k} 次"
@@ -206,17 +207,23 @@ def lift(series: period_check.Series, anchor: date) -> Lift:
 def ranked(series: period_check.Series, start: Optional[date], end: Optional[date]) -> list:
     """本期里每一天的 lift（能算的那几天，分数精确）：start～end（哪头空着从搜索指数第一天 / 到填到那天），
     再截到搜索指数填到那天往前 AFTER_DAYS - 1 天（再往后的后 3 天还没填满）。"""
+    return list(ranked_by_day(series, start, end).values())
+
+
+def ranked_by_day(series: period_check.Series, start: Optional[date], end: Optional[date]) -> dict:
+    """同 `ranked`，按日子：{起量日 a: lift}。一组的 a 不在这里面（比如本期发的帖期后才起量）就不排第几，
+    不然会拿本期以外的一天去和本期那几天比，排出「7 天里第 8 高」。"""
     if series.filled_to is None:
-        return []
+        return {}
     last = series.filled_to - timedelta(days=AFTER_DAYS - 1)
     if end is not None:
         last = min(last, end)
     day = start if start is not None else series.first
-    out = []
+    out: dict = {}
     while day <= last:
         value = lift(series, day).value
         if value is not None:
-            out.append(value)
+            out[day] = value
         day += timedelta(days=1)
     return out
 
@@ -242,6 +249,7 @@ class Group:
     lift: Lift
     rank: Optional[int] = None
     ranked_days: Optional[int] = None
+    outside: bool = False           # 有 lift，但起量日不在本期能排的日子里（期后才起量）：不排第几
     boosts: Optional[int] = None
     own_boosts: Optional[int] = None
     products: Optional[int] = None
@@ -328,14 +336,17 @@ def _lacks_surge(snapshot: Any, column: str) -> bool:
     return columns is not None and column not in columns
 
 
-def _group(days: tuple, posts: list, series: period_check.Series, lifts: list, *, log: Any,
+def _group(days: tuple, posts: list, series: period_check.Series, lifts: dict, *, log: Any,
            keys: dict, products: Optional[list]) -> Group:
     a = days[0]
     group = Group(days=days, posts=posts, lift=lift(series, a))
     if group.lift.value is not None:
-        group.ranked_days = len(lifts)
-        if len(lifts) >= MIN_RANK:
-            group.rank = rank_of(group.lift.value, lifts)
+        if a not in lifts:
+            group.outside = True
+        else:
+            group.ranked_days = len(lifts)
+            if len(lifts) >= MIN_RANK:
+                group.rank = rank_of(group.lift.value, list(lifts.values()))
     if log is not None:
         found = log.between(a - timedelta(days=BOOST_BEFORE), a + timedelta(days=AFTER_DAYS - 1))
         own = {p.post_key for p in posts}
@@ -374,7 +385,7 @@ def _project(line: period_check.Line, dproject: Optional[directions.Project], sn
         log, project.boost_state = _boost_log(snapshot)
         keys = _row_keys(snapshot) if log is not None else {}
         products = directions.product_posts(dproject)
-        lifts = ranked(line.series, project.start, project.end)
+        lifts = ranked_by_day(line.series, project.start, project.end)
         by_day: dict = {}
         for post in dated:
             by_day.setdefault(beijing_day(post.surge_ms), []).append(post)
@@ -488,6 +499,8 @@ def wait_text(group: Group) -> str:
 
 
 def rank_text(project: Project, group: Group) -> str:
+    if group.outside:
+        return OUTSIDE_RANK.format(period=project.name)
     if group.ranked_days is None:
         return ""
     if group.rank is None:
