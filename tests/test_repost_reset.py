@@ -19,8 +19,8 @@ R1（tests/test_repost_stamps.py）管的是能自证属于旧帖的两格（起
 * 两击之间夹一轮刷新失败：新帖的第 1 击和疑似受限留着，再查不到是第 2 击（rows._old_post_state 不看巡查状态，
   靠 runner._clear_old_post_strikes 在第一次写回时把旧帖的计数写成 0）；
 * 撤旧标签那一列没写成（重读失败、熔断、类型不对）：评论数观测时间也不写，下一轮还认得出、旧标签再撤一次；
-* 小红书行旧帖留着置顶状态、这一轮「置顶状态」没写成（通道看不到置顶、选项没建、类型不对）：评论数观测时间也不写，
-  下一轮还认得出，能看置顶的那一轮写「无置顶」/「置顶成功」（不是「置顶掉了」）；抖音行、旧帖置顶状态空着或「无置顶」的不等；
+* 小红书行旧帖留着「置顶成功」「置顶掉了」、第一次查到新帖那一轮通道看不到置顶：置顶状态不写、观测时间照写（不等），
+  诊断请人手工清那一格；能看置顶的一轮写「无置顶」/「置顶成功」（不是「置顶掉了」）；抖音行、旧帖置顶状态空着或「无置顶」的不请；
 * 读侧：第一次巡查之前，清单①、块④、流量看板、日报都不把它算爆、不进置顶掉了；清单②和块①说还没有评论数；
   ReportRow.old_post_measured 不进任何 JSON。
 """
@@ -760,115 +760,72 @@ class TestFirstCheckAfterARepost(RunnerTest):
         self.assertEqual(written[f.traffic_status], ["已复盘", "观察中"])
         self.assertEqual((written[f.comment_count], written[f.count_observed_at]), (5, 1787313720000))
 
+    # —— 通道看不到置顶：观测时间照写，旧帖的置顶状态请人手工清 ——
 
-    # —— 通道看不到置顶：评论数观测时间等着「置顶状态」那一列（Codex 意见 3）——
-
-    PIN_LATER = "；置顶状态这一轮看不到，等能看置顶的一轮按新帖写"
+    def _by_hand(self, old: str) -> str:
+        return (f"；置顶状态这一轮看不到，表里的「{old}」是旧帖的，请人工清空这一格"
+                "（不然之后新帖没置顶也会被记成「置顶掉了」）")
 
     def _run_untrusted(self, rows, responses, *, at: datetime = RUN_NOW, **kwargs):
         """固件走的通道（SocialDataX 形状）不报可信的置顶：不包 trusted_channel()，置顶判不了。"""
         return self.run_with(responses, rows, clock=lambda: at + timedelta(minutes=2), **kwargs)
 
-    def _untrusted_first_round(self):
-        """旧帖置顶成功的重发行，第一轮落在看不到置顶的通道上；返回写回以后的表和那一轮写进去的列。"""
+    def test_an_untrusted_first_round_writes_the_observed_time_and_asks_for_the_pin_by_hand(self):
+        """第一轮通道看不到置顶：置顶状态不写，评论数、上次评论数 0、撤旧标签、观测时间照写（不等置顶那一列，
+        不然新帖的评论数和档位下一轮又被当旧帖的）；诊断补半句请人手工清，不说哪一格写没写。
+        没人清的话，写回以后的表再读就不是重发行了，旧帖的「置顶成功」当新帖的读（留下的口子，见运营手册）。"""
+        f = self.settings.fields
         cells = self._big_old_post()
         report = self._run_untrusted([self._row(cells)], self._fresh(5, pinned=True), throttle_ready=True)
-        return cells, report, self._written(report, cells)
-
-    def test_an_untrusted_first_round_holds_the_observed_time_for_the_pin(self):
-        """第一轮通道看不到置顶：置顶状态和评论数观测时间都不写（评论数、上次评论数 0、撤旧标签照写），
-        诊断补半句、不说哪一格写没写；写回以后的表再读还是重发行，置顶状态照样读成空着。"""
-        f = self.settings.fields
-        cells, report, written = self._untrusted_first_round()
-        self.assertEqual(report.outcomes[0].follows, {f.count_observed_at: (f.comment_count, f.pinned_status)})
+        written = self._written(report, cells)
         self.assertNotIn(f.pinned_status, written)
-        self.assertNotIn(f.count_observed_at, written)
+        self.assertEqual(written[f.count_observed_at], 1787313720000)          # 08-21 12:02 UTC
         self.assertEqual((written[f.comment_count], written[f.previous_comment_count]), (5, 0))
         self.assertEqual(written[f.traffic_status], ["已复盘", "观察中"])
-        self.assertIn(self.NOTE + self.PIN_LATER, written[f.failure_reason])
+        self.assertIn(self.NOTE + self._by_hand("置顶成功"), written[f.failure_reason])
+        for claim in ("已记进", "已写入", "已记录", "已改记", "已清空"):
+            self.assertNotIn(claim, written[f.failure_reason])
         row = self._row({**cells, **written}, now=RUN_NOW + timedelta(hours=1))
-        self.assertTrue(row.old_post_measured)
-        self.assertEqual((row.pin_status, row.old_post_pin), ("", "置顶成功"))
-
-    def test_the_next_trusted_round_without_a_pin_writes_no_pin_not_lost(self):
-        """接上一轮：下一轮能看置顶、没有置顶 → 写「无置顶」（不是「置顶掉了」），观测时间一起写；之后不再是重发行。"""
-        f = self.settings.fields
-        cells, _, written = self._untrusted_first_round()
-        later = RUN_NOW + timedelta(hours=1)
-        table = {**cells, **written}
-        report = self._run([self._row(table, now=later)], self._fresh(7), throttle_ready=True, at=later)
-        written = self._written(report, table)
-        self.assertEqual(written[f.pinned_status], "无置顶")
-        self.assertEqual(written[f.count_observed_at], 1787317320000)          # 08-21 13:02 UTC
-        self.assertNotIn(self.PIN_LATER, written[f.failure_reason])
-        row = self._row({**table, **written}, now=later + timedelta(hours=1))
         self.assertFalse(row.old_post_measured)
-        self.assertEqual(row.pin_status, "无置顶")
+        self.assertEqual(row.pin_status, "置顶成功")
 
-    def test_the_next_trusted_round_with_a_pin_writes_pinned(self):
+    def test_an_old_pin_lost_is_named_as_it_is(self):
         f = self.settings.fields
-        cells, _, written = self._untrusted_first_round()
-        later = RUN_NOW + timedelta(hours=1)
-        table = {**cells, **written}
-        report = self._run([self._row(table, now=later)], self._fresh(7, pinned=True), throttle_ready=True,
-                           at=later)
-        written = self._written(report, table)
-        self.assertEqual(written[f.pinned_status], "置顶成功")
-        self.assertEqual(written[f.count_observed_at], 1787317320000)          # 08-21 13:02 UTC
-
-    def test_a_missing_pin_option_holds_the_observed_time_too(self):
-        """能看置顶，但「置顶状态」里还没建「无置顶」：这一列写不进，观测时间也等着。"""
-        f = self.settings.fields
-        cells = self._big_old_post()
-        report = self._run([self._row(cells)], self._fresh(5), throttle_ready=True,
-                           pin_status_options=["置顶成功", "置顶掉了"])
-        written = self._written(report, cells)
-        self.assertNotIn(f.pinned_status, written)
-        self.assertNotIn(f.count_observed_at, written)
-        self.assertNotIn(self.PIN_LATER, written[f.failure_reason])
-
-    def test_a_mistyped_pin_column_holds_back_the_observed_time_of_a_reposted_row_only(self):
-        """「置顶状态」建成了多选（写回按类型挡下）：旧帖有置顶状态的重发行，观测时间跟着不写；
-        没重发的行观测时间照旧只跟着评论数。"""
-        f = self.settings.fields
-        types = {f.pinned_status: 4}
-        cells = self._big_old_post()
-        reposted = self._run([self._row(cells)], self._fresh(5), throttle_ready=True)
-        written = self._written(reposted, cells, field_types=types, mistyped_fields=set())
-        self.assertNotIn(f.pinned_status, written)
-        self.assertNotIn(f.count_observed_at, written)
-        self.assertEqual(written[f.comment_count], 5)
-        plain_cells = {**self._plain(), F.pinned_status: "置顶成功"}
-        plain = self._run([self._row(plain_cells)], self._fresh(5), throttle_ready=True)
-        self.assertEqual(plain.outcomes[0].follows, {f.count_observed_at: (f.comment_count,)})
-        written = self._written(plain, plain_cells, field_types=types, mistyped_fields=set())
-        self.assertNotIn(f.pinned_status, written)
-        self.assertEqual(written[f.count_observed_at], 1787313720000)
-
-    def test_a_reposted_row_with_no_old_pin_writes_its_observed_time(self):
-        """旧帖的置顶状态本来就空着：没有要等的，看不到置顶的通道上观测时间也照写。"""
-        f = self.settings.fields
-        cells = self._big_old_post(**{F.pinned_status: ""})
+        cells = self._big_old_post(**{F.pinned_status: "置顶掉了"})
         report = self._run_untrusted([self._row(cells)], self._fresh(5), throttle_ready=True)
-        self.assertEqual(report.outcomes[0].follows, {f.count_observed_at: (f.comment_count,)})
         written = self._written(report, cells)
         self.assertNotIn(f.pinned_status, written)
         self.assertEqual(written[f.count_observed_at], 1787313720000)
-        self.assertNotIn(self.PIN_LATER, written[f.failure_reason])
+        self.assertIn(self.NOTE + self._by_hand("置顶掉了"), written[f.failure_reason])
 
-    def test_a_reposted_row_whose_old_pin_was_never_pinned_writes_its_observed_time(self):
-        """旧帖的置顶状态是「无置顶」：读回来也不会被写成「置顶掉了」（没置顶过），不用等，观测时间照写。"""
+    def test_a_trusted_first_round_writes_the_new_posts_pin_and_asks_nothing(self):
+        """能看置顶的一轮：按新帖写「无置顶」/「置顶成功」（不是「置顶掉了」），观测时间照写，不请人清。"""
         f = self.settings.fields
-        cells = self._big_old_post(**{F.pinned_status: "无置顶"})
-        report = self._run_untrusted([self._row(cells)], self._fresh(5), throttle_ready=True)
-        self.assertEqual(report.outcomes[0].follows, {f.count_observed_at: (f.comment_count,)})
-        written = self._written(report, cells)
-        self.assertNotIn(f.pinned_status, written)
-        self.assertEqual(written[f.count_observed_at], 1787313720000)
-        self.assertNotIn(self.PIN_LATER, written[f.failure_reason])
+        for pinned, expected in ((False, "无置顶"), (True, "置顶成功")):
+            with self.subTest(pinned=pinned):
+                cells = self._big_old_post()
+                report = self._run([self._row(cells)], self._fresh(5, pinned=pinned), throttle_ready=True)
+                written = self._written(report, cells)
+                self.assertEqual(written[f.pinned_status], expected)
+                self.assertEqual(written[f.count_observed_at], 1787313720000)
+                self.assertIn(self.NOTE, written[f.failure_reason])
+                self.assertNotIn("请人工清空", written[f.failure_reason])
 
-    def test_a_douyin_reposted_row_does_not_wait_for_its_hand_filled_pin(self):
-        """抖音行的置顶状态是人填的、机器从来不写：重发行观测时间照写，不等这一列。"""
+    def test_a_reposted_row_with_no_old_pin_asks_nothing(self):
+        """旧帖的置顶状态空着或是「无置顶」：读回来不会被写成「置顶掉了」（没置顶过），看不到置顶的通道上也不请人清。"""
+        f = self.settings.fields
+        for old in ("", "无置顶"):
+            with self.subTest(old=old):
+                cells = self._big_old_post(**{F.pinned_status: old})
+                report = self._run_untrusted([self._row(cells)], self._fresh(5), throttle_ready=True)
+                written = self._written(report, cells)
+                self.assertNotIn(f.pinned_status, written)
+                self.assertEqual(written[f.count_observed_at], 1787313720000)
+                self.assertIn(self.NOTE, written[f.failure_reason])
+                self.assertNotIn("请人工清空", written[f.failure_reason])
+
+    def test_a_douyin_reposted_row_does_not_ask_about_its_hand_filled_pin(self):
+        """抖音行的置顶状态是人填的、机器从来不写：观测时间照写，不请人清。"""
         f = self.settings.fields
         cells = {F.link: "https://www.douyin.com/video/7123456789012345678",
                  **self._big_old_post(**{F.traffic_status: ["已复盘"], F.throttle_baseline: 0})}
@@ -877,12 +834,11 @@ class TestFirstCheckAfterARepost(RunnerTest):
         self.assertEqual(row.old_post_pin, "置顶成功")
         page = {"items": [], "comment_count": 5, "points": {"cost": 10, "balance": 1}}
         report = self._run([row], [sse(page), sse({"comment_count": 5, "points": {"cost": 10, "balance": 1}})])
-        self.assertEqual(report.outcomes[0].follows, {f.count_observed_at: (f.comment_count,)})
         written = self._written(report, cells)
         self.assertNotIn(f.pinned_status, written)
         self.assertEqual(written[f.comment_count], 5)
         self.assertEqual(written[f.count_observed_at], 1787313720000)
-        self.assertNotIn(self.PIN_LATER, written[f.failure_reason])
+        self.assertNotIn("请人工清空", written[f.failure_reason])
 
 
 # ---------------------------------------------------------------- 读侧：第一次巡查之前

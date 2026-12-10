@@ -153,9 +153,9 @@ class Outcome:
     # 真正拿到评论页的一次观测，由调用方补 table_id 后写入持久留痕表。
     # 失败/跳过/只有 detail 数字的空壳没有扫描事件。
     scan_event: Optional[dict[str, Any]] = None
-    # 跟写的列 → 它跟着的那几列。写回时被跟的列有一列被挡下（表里没有 / 类型写不进 / 这一轮
-    # 本来就没算出来），跟着它的列也不写：「评论数观测时间」不能给一个没写进去的评论数盖上新时间。
-    follows: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # 跟写的列 → 它跟着的那一列。写回时被跟的列被挡下（表里没有 / 类型写不进），
+    # 跟着它的列也不写：「评论数观测时间」不能给一个没写进去的评论数盖上新时间。
+    follows: dict[str, str] = field(default_factory=dict)
     # 这一轮记了第 1 次「疑似受限」（或维持疑似受限）：2026-12-10 起巡查状态保持「正常」、
     # 标签落到「流量状态=疑似受限」，熔断与复查判断认它（不再只看 status == STATUS_SUSPECT）。
     suspect: bool = False
@@ -1732,17 +1732,6 @@ def refresh(
         if row.parsed.platform:
             fields[f.platform] = "小红书" if row.parsed.platform == "xhs" else "抖音"
 
-        # 在原行重发的小红书行，表里还留着旧帖的「置顶状态」（Row.old_post_pin，读成了空着）：评论数观测时间
-        # 要和「置顶状态」同一次写进去（最后的 Outcome.follows）。这一轮通道看不到置顶（备胎通道、空壳轮）、
-        # 选项没建、类型写不进，观测时间就先不写——不然下一轮认不出重发，把旧帖的「置顶成功」读回来，
-        # 之后能看置顶的一轮没看到置顶就写成「置顶掉了」。评论数、上次评论数 = 0、标签照写不要紧（同下面
-        # coupled 的道理）：观测时间还是重发前那个，下一轮照样认得出。只等到这一行的检查看得到置顶，一般就是
-        # 落在备胎通道上的那一轮。平台按判置顶的口径（analyze.Snapshot.supports_pinned 只认小红书）：
-        # 抖音的「置顶状态」是人填的、机器从来不写，不等。旧值是「无置顶」的也不等：读回来不会被
-        # 写成「置顶掉了」（只有置顶成功 / 置顶掉了才算置顶过，PinStatus.ever_pinned）。
-        pin_waits = (row.old_post_measured and row.parsed.platform == "xhs"
-                     and settings.pin_status.ever_pinned((row.old_post_pin or "").strip()))
-
         if snapshot is not None:
             if snapshot.comment_count is not None:
                 # 先把旧值搬到「上次评论数」，公式列才能算出增量。
@@ -1802,12 +1791,19 @@ def refresh(
                 measured = _ms_to_utc(row.count_measured_ms())
                 if measured is not None:
                     dropped = "评论数、档位、置顶状态" + ("、失效记录" if row.old_post_strikes else "")
-                    # 观测时间等着置顶那一列（pin_waits）：只说这一轮看不到，不说哪一格写没写。
-                    pin_later = ("；置顶状态这一轮看不到，等能看置顶的一轮按新帖写"
-                                 if pin_waits and not verdict.pin_checked else "")
+                    # 小红书行旧帖留着「置顶成功」「置顶掉了」（Row.old_post_pin），这一轮通道看不到置顶：置顶状态
+                    # 不写，评论数观测时间也不等它（等的话下一轮新帖的评论数、档位又被当旧帖的）。观测时间一写，下一轮
+                    # 就不当重发行了，旧帖那一格当新帖的读，新帖没置顶也会记成「置顶掉了」。表里没有能记「置顶还没按
+                    # 新帖写」的地方（写「无置顶」不中性，单选清空要写 None、写回不放），只请人手工清那一格。
+                    # 同上，不说哪一格写没写。
+                    old_pin = (row.old_post_pin or "").strip()
+                    pin_by_hand = (f"；置顶状态这一轮看不到，表里的「{old_pin}」是旧帖的，请人工清空这一格"
+                                   f"（不然之后新帖没置顶也会被记成「{settings.pin_status.pinned_lost}」）"
+                                   if row.parsed.platform == "xhs" and not verdict.pin_checked
+                                   and settings.pin_status.ever_pinned(old_pin) else "")
                     _append_note(fields, f.failure_reason,
                                  f"这一行在原行重发过：评论数是 {settings.display.minute(measured)} 量的，"
-                                 f"早于这篇发出来，这一轮按新帖算（旧帖的{dropped}不算）{pin_later}")
+                                 f"早于这篇发出来，这一轮按新帖算（旧帖的{dropped}不算）{pin_by_hand}")
             if coupled:
                 tag_plan.coupled = coupled
             if verdict.surged and row.surge_time_ms is None:
@@ -1965,8 +1961,7 @@ def refresh(
         return Outcome(row.record_id, status, fields, "；".join(log_notes)[:200],
                        credits, cost_yuan, tag_plan=tag_plan, checked_at=checked_at,
                        blue_word_plan=blue_word_plan, scan_event=scan_event,
-                       follows=({f.count_observed_at: ((f.comment_count, f.pinned_status) if pin_waits
-                                                        else (f.comment_count,))}
+                       follows=({f.count_observed_at: f.comment_count}
                                 if f.count_observed_at in fields else {}))
 
     def work(row: Row) -> Outcome:
@@ -3231,7 +3226,7 @@ def write_back(
         follows = getattr(o, "follows", None)
         if follows:
             fields = {k: v for k, v in fields.items()
-                      if k not in follows or all(lead in fields for lead in follows[k])}
+                      if k not in follows or follows[k] in fields}
         if fields:
             updates.append({"record_id": o.record_id, "fields": fields})
     return table.batch_update(updates, errors=errors) if updates else 0
