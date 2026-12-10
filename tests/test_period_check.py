@@ -1,11 +1,17 @@
-"""搜索指数（每周一贴）读格子的纯函数（period_check，2026-12 加）。全是编的数，项目代号用 DEMO / ZETA。"""
+"""搜索指数（每周一贴）读格子的纯函数和「这一期做出来没有」的判词（period_check，2026-12 加）。
+全是编的数，项目代号用 DEMO / ZETA。"""
 
 import ast
 import pathlib
+import re
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
+from types import SimpleNamespace
 
+from xhsearch import board, manual_numbers, summary
 from xhsearch import period_check as pc
+from xhsearch.config import Settings
 
 BJ = timezone(timedelta(hours=8))
 TODAY = date(2026, 12, 14)
@@ -467,21 +473,819 @@ class TestExpectedTo(unittest.TestCase):
         self.assertEqual(pc.expected_to(now), date(2026, 12, 13))
 
 
+# ---------------------------------------------------------------- 这一期做出来没有（PR-3b）
+
+NOW = ms(2026, 12, 14, 15)                   # 北京时间周一 15:00：该贴到 12-13
+NUM = re.compile(r"[0-9]{2}-[0-9]{2}|[0-9]+")
+
+# 编的金样例（不是哪个客户的数）：DEMO_phase2 执行期 11-10～12-09，三个 10 天合计 1150 / 1105 / 1060；
+# 开始前 7 天 11-03～11-09 合计 887；DEMO_phase1 执行期 09-01～10-31 每天都有，合计 9200。
+PHASE1 = [150] * 60 + [200]
+BASE7 = [127] * 6 + [125]
+PERIOD = [115] * 10 + [110] * 9 + [115] + [106] * 10
+AFTER = [120, 118, 119, 121]                 # 12-10～12-13：执行期以后，不算
+GOLDEN = "没拉起来：第二期日均 111，比开始前 7 天（127）低 13%，比第一期（151）低 27%。"
+
+
+def series_rows(start: date, values, code="DEMO", metric="品牌词合计", source=""):
+    return [row((start + timedelta(days=i)).isoformat(), str(v), code=code, metric=metric, source=source)
+            for i, v in enumerate(values)]
+
+
+def golden_rows():
+    return (series_rows(date(2026, 9, 1), PHASE1) + series_rows(date(2026, 11, 3), BASE7)
+            + series_rows(date(2026, 11, 10), PERIOD) + series_rows(date(2026, 12, 10), AFTER))
+
+
+def snapshot(rows, periods, *, state="ready", **kw):
+    raw = {"at": 1, "periods": {t: {"from": a, "to": b} for t, (a, b) in periods.items()}}
+    return manual_numbers.Snapshot(state=state, rows=tuple(rows), periods_raw=raw,
+                                   read_at=kw.pop("read_at", 1_796_000_000.5), row_count=len(rows), **kw)
+
+
+def post(n, day: date, *, tags=()):
+    return summary.ReportRow(
+        record_id=f"recP{n}", post_key=f"xhs:{n}", last_checked_ms=NOW - 3_600_000,
+        successfully_checked=True, negative_found=False, negative_digest_count=None,
+        negative_count_lower_bound=False, tags=list(tags), refresh_status="正常", platform="xhs",
+        publish_ms=ms(day.year, day.month, day.day, 12))
+
+
+def table(label, table_id, posts=(), **flags):
+    snap = summary.ProjectSnapshot(label=label, app_token="bascDEMO", table_id=table_id,
+                                   table_url=f"https://example.invalid/base/bascDEMO?table={table_id}",
+                                   report_rows=list(posts))
+    for name, value in flags.items():
+        setattr(snap, name, value)
+    return snap
+
+
+def scene(rows, periods, *, tables=(("DEMO_phase2", "tblP2"),), shown=None, vs=None, now=NOW,
+          state="ready", **kw):
+    """一个面板：tables 是面板上的表（面板顺序）；shown 是策略面板项目条上的（不给 = 全部）。"""
+    ov = summary.Overview(projects=[t if isinstance(t, summary.ProjectSnapshot) else table(*t)
+                                    for t in tables])
+    ids = shown if shown is not None else [p.table_id for p in ov.projects]
+    strip = [SimpleNamespace(table_id=p.table_id, label=p.label) for p in ov.projects if p.table_id in ids]
+    return pc.build(ov, Settings(), strip, snapshot(rows, periods, state=state, **kw), vs, now_ms=now)
+
+
+def golden(**kw):
+    return scene(golden_rows(), {"tblP1": ("2026-09-01", "2026-10-31"), "tblP2": ("2026-11-10", "2026-12-09")},
+                 tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")), shown=["tblP2"], **kw)
+
+
+def only(result, table_id="tblP2"):
+    return next(line for line in result.lines if line.table_id == table_id)
+
+
+def card_text(line) -> str:
+    return " ".join(f"{cl.main} {cl.small}" for card in pc.cards(line) for cl in card.lines)
+
+
+def brand_series(values, start=date(2026, 11, 10)):
+    rows = series_rows(start, values)
+    return pc.sheet(rows, ["DEMO"], TODAY + timedelta(days=400)).series[0]
+
+
+def part(values, start=date(2026, 11, 10), name="第二期"):
+    series = brand_series(values, start)
+    return pc.stretch(series, start, start + timedelta(days=len(values) - 1), name=name)
+
+
+CONTROL = [100] * 7
+
+
+def half_up_of(total, n):
+    return pc.half_up(Fraction(total, n))
+
+
+class TestPercentAndVerdict(unittest.TestCase):
+    def check(self, values, word, pct):
+        judged = pc.judge(part(values), part(CONTROL, date(2026, 11, 3), "开始前 7 天"))
+        self.assertIsNone(judged.gate)
+        self.assertEqual((judged.verdict, judged.pct), (word, pct), judged.ratio)
+        self.assertIn(judged.verdict, pc.WORDS)
+        return judged
+
+    def test_boundaries_against_seven_days_of_100(self):
+        self.assertEqual(self.check([110] * 10, "略有起色", "高 10%").ratio, Fraction(11, 10))
+        self.assertEqual(self.check([110] * 99 + [109], "没拉起来", "高 9%").ratio, Fraction(10999, 10000))
+        self.assertEqual(self.check([130] * 10, "拉起来了", "高 30%").ratio, Fraction(13, 10))
+        self.assertEqual(self.check([130] * 99 + [129], "略有起色", "高 29%").ratio, Fraction(12999, 10000))
+        self.assertEqual(self.check([100] * 10, "没拉起来", "持平").ratio, 1)
+        self.assertEqual(self.check([99] * 5 + [100] * 5, "没拉起来", "低 1%").ratio, Fraction(199, 200))
+        self.assertEqual(self.check([99] * 4 + [100] * 6, "没拉起来", "持平").ratio, Fraction(249, 250))
+
+    def test_pct_text_floors_the_high_side_and_rounds_the_low_side(self):
+        self.assertEqual(pc.pct_text(Fraction(23205, 26610)), "低 13%", "12.80 四舍五入是 13，截断会写 12")
+        self.assertEqual(pc.pct_text(Fraction(3315 * 61, 30 * 9200)), "低 27%", "26.73 → 27")
+        self.assertEqual(pc.pct_text(Fraction(1199, 1000)), "高 19%", "19.9 往下取整")
+        self.assertEqual(pc.pct_text(Fraction(2, 1)), "高 100%")
+        self.assertEqual(pc.pct_text(0), "低 100%")
+        self.assertEqual(pc.pct_text(Fraction(1001, 1000)), "持平")
+
+    def test_verdict_lines(self):
+        self.assertEqual(pc.verdict(Fraction(109, 100)), "没拉起来")
+        self.assertEqual(pc.verdict(Fraction(11, 10)), "略有起色")
+        self.assertEqual(pc.verdict(Fraction(13, 10)), "拉起来了")
+        self.assertEqual(pc.WORDS, ("没拉起来", "略有起色", "拉起来了"))
+
+    def test_means_are_half_up(self):
+        for value, shown in ((Fraction(221, 2), 111), (Fraction(887, 7), 127), (Fraction(9200, 61), 151),
+                             (Fraction(5, 2), 3), (Fraction(349, 100), 3), (Fraction(7, 2), 4),
+                             (Fraction(-5, 2), -3), (0, 0)):
+            self.assertEqual(pc.half_up(value), shown, value)
+        self.assertEqual(part([110, 111]).shown, 111, "110.5 → 111")
+
+    def test_censored_days_never_enter_a_mean(self):
+        piece = part([120, "-", "<100", 0, 140])
+        self.assertEqual((piece.filled, piece.numeric, piece.censored), (5, 3, 2))
+        self.assertEqual(piece.mean, Fraction(260, 3))
+        self.assertEqual((piece.lo_mean, piece.hi_mean), (Fraction(260, 5), Fraction(260 + 99 + 99, 5)))
+        self.assertTrue(piece.hi_is_99)
+        self.assertFalse(part([120, "<50"]).hi_is_99)
+
+
+class TestGolden(unittest.TestCase):
+    def test_the_golden_sentence(self):
+        result = golden()
+        line = only(result)
+        self.assertEqual(line.sentence, GOLDEN)
+        self.assertEqual(line.verdict, "没拉起来")
+        self.assertEqual(line.judgement.ratio, Fraction(3315 * 7, 887 * 30))
+        self.assertEqual([s.mean for s in pc.segments(line)], [115, 111, 106])
+        self.assertEqual(pc.segments_text(line), "第二期每 10 天：115、111、106")
+        self.assertEqual(line.notes, [])
+        self.assertEqual(line.suggestion, pc.SUGGESTION)
+
+    def test_the_ended_first_phase_is_a_comparison_not_a_block(self):
+        result = golden()
+        self.assertEqual([line.table_id for line in result.lines], ["tblP2"])
+        comp = only(result).comparisons[0]
+        self.assertEqual((comp.source, comp.table_id, comp.stretch.name, comp.stretch.shown, comp.pct,
+                          comp.in_sentence), ("table", "tblP1", "第一期", 151, "低 27%", True))
+
+    def test_the_cards(self):
+        line = only(golden())
+        index, posts = pc.cards(line)
+        self.assertEqual(index.title, "搜索指数日均")
+        self.assertEqual([(cl.main, cl.small) for cl in index.lines], [
+            ("第二期 111", "11-10～12-09 · 30 天有数"),
+            ("开始前 7 天 127", "11-03～11-09 · 第二期低 13%"),
+            ("第一期 151", "09-01～10-31 · 第二期低 27%"),
+            ("第二期每 10 天：115、111、106", ""),
+        ])
+        self.assertEqual(posts.title, "本期帖子")
+        self.assertEqual([(cl.main, cl.small) for cl in posts.lines],
+                         [("发 0 篇 · 爆 0 篇", "和流量看板这一期那一格同一个数"), ("投流记录：还没接（下一步）", "")])
+
+    def test_the_period_stops_at_its_end_even_when_filled_further(self):
+        line = only(golden())
+        self.assertEqual((line.stretch.start, line.stretch.end), (date(2026, 11, 10), date(2026, 12, 9)))
+        self.assertEqual(line.filled_to, date(2026, 12, 13))
+        self.assertTrue(line.ended)
+        self.assertIsNone(line.running_day)
+        self.assertEqual(pc.chart_span(line), (date(2026, 9, 1), date(2026, 12, 13)))
+
+    def test_day_rows_say_where_each_day_counts(self):
+        rows = {d.day: d for d in pc.day_rows(only(golden()))}
+        self.assertEqual(len(rows), 61 + 7 + 30 + 4)
+        self.assertEqual((rows[date(2026, 9, 1)].where, rows[date(2026, 9, 1)].where_name), ("comparison", "第一期"))
+        self.assertEqual((rows[date(2026, 11, 9)].where, rows[date(2026, 11, 9)].raw), ("baseline", "125"))
+        self.assertEqual(rows[date(2026, 11, 10)].where_name, "第二期")
+        self.assertEqual(rows[date(2026, 12, 10)].where, "")
+
+    def test_bands(self):
+        kinds = [(kind, piece.name) for kind, piece in pc.bands(only(golden()))]
+        self.assertEqual(kinds, [("ctl", "第一期"), ("ctl", "开始前 7 天"), ("per", "第二期")])
+
+
+def gate_line(rows, period=("2026-11-10", "2026-12-09"), **kw):
+    return only(scene(rows, {"tblP2": period}, **kw))
+
+
+def base_rows(values=BASE7, start=date(2026, 11, 3)):
+    return series_rows(start, values)
+
+
+class TestGates(unittest.TestCase):
+    def test_g1_with_a_period_only_counts_posts(self):
+        posts = [post(1, date(2026, 11, 12), tags=["爆贴"]), post(2, date(2026, 11, 20), tags=["大爆"]),
+                 post(3, date(2026, 12, 1)), post(4, date(2026, 10, 1))]
+        line = gate_line(series_rows(date(2026, 11, 10), [50] * 10, code="ZETA"),
+                         tables=(table("DEMO_phase2", "tblP2", posts), ("ZETA", "tblZ")), shown=["tblP2"])
+        self.assertEqual(line.gate, "G1")
+        self.assertEqual(line.sentence, "搜索指数没贴，只看帖：第二期 3 篇、爆 2 篇。")
+        self.assertIsNone(line.verdict)
+        self.assertEqual(line.suggestion, "")
+
+    def test_g1_without_a_period(self):
+        posts = [post(1, date(2026, 12, 1), tags=["爆贴"]), post(2, date(2026, 12, 2)), post(3, date(2026, 10, 1))]
+        result = scene([], {}, tables=(table("DEMO_phase2", "tblP2", posts),))
+        line = only(result)
+        self.assertEqual(line.sentence, "搜索指数没贴，只看帖：最近 30 天 2 篇、爆 1 篇；执行期没设。")
+        self.assertIn("最近 30 天", card_text(line))
+
+    def test_g1_unknown_tags_and_unread_tables(self):
+        posts = [post(1, date(2026, 11, 12), tags=["爆贴"])]
+        line = gate_line([], tables=(table("DEMO_phase2", "tblP2", posts, report_tags_available=False),))
+        self.assertEqual(line.sentence, "搜索指数没贴，只看帖：第二期 1 篇、爆几篇待核实。")
+        self.assertIn("发 1 篇 · 爆几篇待核实", card_text(line))
+        line = gate_line([], tables=(table("DEMO_phase2", "tblP2", posts, error="读表失败"),))
+        self.assertEqual(line.sentence, "搜索指数没贴，只看帖：第二期的帖子数待核实。")
+        self.assertIsNone(line.posts)
+
+    def test_g2_no_start_date(self):
+        rows = series_rows(date(2026, 12, 1), [100] * 13)
+        for periods in ({}, {"tblP2": ("", "2026-12-31")}):
+            with self.subTest(periods=periods):
+                line = only(scene(rows, periods))
+                self.assertEqual(line.gate, "G2")
+                self.assertEqual(line.sentence, "执行期没设开始日期，判不了：在流量看板最下面「设置各项目执行期」"
+                                                 "里填。搜索指数填到 12-13。")
+                self.assertEqual(pc.chart_span(line), (date(2026, 12, 1), date(2026, 12, 13)))
+
+    def test_g3_baseline_short(self):
+        line = gate_line(base_rows([127] * 6) + series_rows(date(2026, 11, 10), PERIOD))
+        self.assertEqual(line.gate, "G3")
+        self.assertEqual(line.sentence, "不下判断：开始前 7 天（11-03～11-09）只有 6 天有数（要 7 天）。"
+                                         "第二期日均 111，开始前 7 天那 6 天日均 127。")
+
+    def test_g3_baseline_empty(self):
+        line = gate_line(series_rows(date(2026, 11, 10), PERIOD))
+        self.assertEqual(line.sentence, "不下判断：开始前 7 天（11-03～11-09）没贴数。第二期日均 111。")
+
+    def test_g4_period_short_while_running(self):
+        rows = series_rows(date(2026, 12, 1), [127] * 7) + series_rows(date(2026, 12, 8), [111] * 6)
+        line = gate_line(rows, ("2026-12-08", ""))
+        self.assertEqual(line.gate, "G4")
+        self.assertEqual(line.running_day, 7)
+        self.assertEqual(line.sentence, "第 7 天，搜索指数填到 12-13，不下判断：第二期才 6 天有数（要 7 天）。"
+                                         "日均 111，开始前 7 天日均 127。")
+
+    def test_g5_not_robust_gives_no_verdict(self):
+        rows = (base_rows([100] * 5 + ["-", "-"])
+                + series_rows(date(2026, 11, 10), [112] * 8 + ["<100", "<100"]))
+        line = gate_line(rows, ("2026-11-10", "2026-11-19"))
+        self.assertEqual((line.gate, line.judgement.why, line.verdict), ("G5", "split", None))
+        self.assertEqual(line.sentence, "不下判断：有 4 天聚光只显示「<100」「-」，这几天按 0 算和按 99 算结论不一样。"
+                                         "第二期日均 112（没算这 2 天），开始前 7 天日均 100（没算这 2 天）。")
+        self.assertEqual(line.notes, [])
+        self.assertEqual(line.suggestion, "")
+        self.assertIn("把「<100」「-」那 4 天按 0～99 算：第二期日均 90～109，开始前 7 天日均 71～100",
+                      card_text(line))
+
+    def test_g5_with_a_bound_other_than_99_says_the_shown_bound(self):
+        # 「<50」的上限是 49：句子、卡片都写「显示的上限」，汉字连着写（不像「按 99 算」那样两边空格）。
+        rows = (base_rows([100] * 5 + ["<50", "<50"])
+                + series_rows(date(2026, 11, 10), [112] * 8 + ["<50", "<50"]))
+        line = gate_line(rows, ("2026-11-10", "2026-11-19"))
+        self.assertEqual((line.gate, line.judgement.why), ("G5", "split"))
+        self.assertEqual(line.sentence, "不下判断：有 4 天聚光只显示「<100」「-」，这几天按 0 算和按显示的上限算结论不一样。"
+                                         "第二期日均 112（没算这 2 天），开始前 7 天日均 100（没算这 2 天）。")
+        self.assertIn("把「<100」「-」那 4 天按 0 到显示的上限算：第二期日均 90～99，开始前 7 天日均 71～85",
+                      card_text(line))
+
+    def test_g5_robust_censored_days_give_a_verdict_and_the_note(self):
+        rows = base_rows(CONTROL) + series_rows(date(2026, 11, 10), [300] * 28 + ["-", "<100"])
+        line = gate_line(rows)
+        self.assertIsNone(line.gate)
+        self.assertEqual(line.sentence, "拉起来了：第二期日均 300，比开始前 7 天（100）高 200%。")
+        self.assertEqual(line.notes, ["另有 2 天聚光只显示「<100」「-」，没算进日均，日均偏高。"])
+        self.assertIn("把「<100」「-」那 2 天按 0～99 算：第二期日均 280～287", card_text(line))
+
+    def test_g5_a_stretch_with_no_number(self):
+        line = gate_line(base_rows(["-"] * 7) + series_rows(date(2026, 11, 10), PERIOD))
+        self.assertEqual((line.gate, line.judgement.why), ("G5", "zero"))
+        self.assertEqual(line.sentence, "不下判断：开始前 7 天聚光都只显示「<100」「-」，算不出日均。第二期日均 111。")
+        line = gate_line(base_rows() + series_rows(date(2026, 11, 10), ["<100"] * 30))
+        self.assertEqual(line.sentence, "不下判断：第二期聚光都只显示「<100」「-」，算不出日均。开始前 7 天日均 127。")
+
+    def test_g6_baseline_zero_does_not_divide_by_zero(self):
+        line = gate_line(base_rows([0] * 7) + series_rows(date(2026, 11, 10), [12] * 30))
+        self.assertEqual(line.gate, "G6")
+        self.assertEqual(line.sentence, "不下判断：开始前 7 天日均是 0，没法比。第二期日均 12。")
+        self.assertIsNone(line.judgement.ratio)
+
+    def test_gates_go_in_order(self):
+        # 开始前 7 天也不够、本期也不够：先说开始前 7 天（G3）。
+        line = gate_line(base_rows([127] * 3) + series_rows(date(2026, 11, 10), [111] * 3))
+        self.assertEqual(line.gate, "G3")
+        self.assertEqual(pc.judge(None, None, pasted=False).gate, "G1")
+        self.assertEqual(pc.judge(None, None).gate, "G2")
+
+
+class TestPrefixes(unittest.TestCase):
+    ROWS = series_rows(date(2026, 11, 19), [90] * 7, code="ZETA") + series_rows(date(2026, 11, 26), [108] * 18,
+                                                                               code="ZETA")
+
+    def running(self, end):
+        return only(scene(self.ROWS, {"tblZ": ("2026-11-26", end)}, tables=(("ZETA_phase3", "tblZ"),)), "tblZ")
+
+    def test_running_without_an_end(self):
+        line = self.running("")
+        self.assertEqual(line.sentence, "第 19 天，搜索指数填到 12-13，略有起色：第三期日均 108，比开始前 7 天（90）高 20%。")
+        self.assertFalse(line.ended)
+        self.assertEqual(line.running_day, 19)
+        self.assertIn("今天第 19 天", card_text(line))
+
+    def test_running_until_an_end_not_yet_reached(self):
+        for end in ("2026-12-31", "2026-12-14"):
+            with self.subTest(end=end):
+                line = self.running(end)
+                self.assertTrue(line.sentence.startswith("第 19 天，搜索指数填到 12-13，略有起色："), line.sentence)
+                self.assertIn(f"执行期到 {end[5:]}", card_text(line))
+
+    def test_ended_with_nothing_in_the_period(self):
+        line = gate_line(series_rows(date(2026, 10, 27), [127] * 10))
+        self.assertEqual(line.sentence, "已结束（12-09），搜索指数填到 11-05，先按填到的算，"
+                                         "不下判断：开始前 7 天（11-03～11-09）只有 3 天有数（要 7 天）。"
+                                         "第二期没贴数，开始前 7 天那 3 天日均 127。")
+        self.assertIn("11-10 开始 · 搜索指数填到 11-05 · 执行期到 12-09", card_text(line))
+
+    def test_ended_but_filled_short(self):
+        rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD[:26])
+        line = gate_line(rows)
+        self.assertEqual(line.sentence, "已结束（12-09），搜索指数填到 12-05，先按填到的算，"
+                                         "没拉起来：第二期日均 111，比开始前 7 天（127）低 12%。")
+
+    def test_not_started_yet(self):
+        rows = series_rows(date(2026, 12, 6), [127] * 8)
+        line = gate_line(rows, ("2026-12-20", ""))
+        self.assertIsNone(line.running_day)
+        self.assertTrue(line.sentence.startswith("12-20 才开始，不下判断："), line.sentence)
+        self.assertEqual(pc.chart_span(line)[1], date(2026, 12, 20))
+
+
+class TestComparisons(unittest.TestCase):
+    def test_the_latest_previous_table_of_the_same_code(self):
+        rows = (series_rows(date(2026, 8, 1), [80] * 31) + series_rows(date(2026, 9, 10), [140] * 52)
+                + base_rows() + series_rows(date(2026, 11, 10), PERIOD))
+        periods = {"tbl1": ("2026-08-01", "2026-08-31"), "tbl2": ("2026-09-10", "2026-10-31"),
+                   "tblX": ("2026-10-01", ""), "tbl3": ("2026-11-10", "2026-12-09")}
+        result = scene(rows, periods, tables=(("DEMO_phase1", "tbl1"), ("DEMO_phase2", "tbl2"),
+                                              ("DEMO-x", "tblX"), ("DEMO_phase3", "tbl3")),
+                       shown=["tbl3"])
+        self.assertEqual([line.table_id for line in result.lines], ["tblX", "tbl3"],
+                         "结束了、下一张已经开始的不单独摆；没填结束日期的照摆")
+        line = only(result, "tbl3")
+        self.assertEqual([(c.table_id, c.stretch.name) for c in line.comparisons], [("tbl2", "第二期")])
+        self.assertEqual(line.sentence, "没拉起来：第三期日均 111，比开始前 7 天（127）低 13%，比第二期（140）低 21%。")
+
+    def test_the_baseline_overlapping_the_previous_phase_is_its_tail(self):
+        # 第二期 09-10～11-05：09-10～11-02 每天 140，11-03～11-05 就是开始前 7 天的头 3 天（127）。
+        rows = series_rows(date(2026, 9, 10), [140] * 54) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tbl2": ("2026-09-10", "2026-11-05"), "tbl3": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase2", "tbl2"), ("DEMO_phase3", "tbl3")))
+        line = only(result, "tbl3")
+        self.assertEqual(line.tail, "第二期")
+        self.assertEqual(line.baseline.name, "开始前 7 天（第二期的尾巴）")
+        self.assertEqual(line.comparisons[0].stretch.shown, half_up_of(54 * 140 + 3 * 127, 57))
+        self.assertEqual(line.sentence, "没拉起来：第三期日均 111，比开始前 7 天（第二期的尾巴，127）低 13%，"
+                                         "比第二期（139）低 21%。")
+        short = only(scene([r for r in rows if r[pc.COL_DATE] != "2026-11-09"],
+                           {"tbl2": ("2026-09-10", "2026-11-05"), "tbl3": ("2026-11-10", "2026-12-09")},
+                           tables=(("DEMO_phase2", "tbl2"), ("DEMO_phase3", "tbl3"))), "tbl3")
+        self.assertTrue(short.sentence.startswith(
+            "不下判断：开始前 7 天（第二期的尾巴，11-03～11-09）只有 6 天有数（要 7 天）。"), short.sentence)
+
+    def test_no_tail_when_there_is_a_gap(self):
+        line = only(golden())
+        self.assertEqual((line.tail, line.baseline.name), ("", "开始前 7 天"))
+
+    def test_a_shared_boundary_day_still_names_the_tail(self):
+        # 第一期 09-01～11-10、第二期 11-10～12-09（共用 11-10 那天）：开始前 7 天整段在第一期里。
+        rows = series_rows(date(2026, 9, 1), [150] * 63) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tblP1": ("2026-09-01", "2026-11-10"), "tblP2": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")))
+        line = only(result)
+        self.assertEqual(line.baseline.name, "开始前 7 天（第一期的尾巴）")
+        self.assertTrue(line.sentence.startswith(
+            "没拉起来：第二期日均 111，比开始前 7 天（第一期的尾巴，127）低 13%"), line.sentence)
+
+    def test_screenshot_days_are_counted_once_when_stretches_overlap(self):
+        # 第二期 09-10～11-05 和开始前 7 天（11-03～11-09）重叠 3 天，两段全是截图读数：61 天，不是 57 + 7。
+        rows = (series_rows(date(2026, 9, 10), [140] * 54, source="截图读数")
+                + series_rows(date(2026, 11, 3), BASE7, source="截图读数")
+                + series_rows(date(2026, 11, 10), PERIOD))
+        result = scene(rows, {"tbl2": ("2026-09-10", "2026-11-05"), "tbl3": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase2", "tbl2"), ("DEMO_phase3", "tbl3")))
+        line = only(result, "tbl3")
+        self.assertTrue(line.comparisons[0].in_sentence)
+        self.assertEqual(line.notes, ["其中 61 天是截图读数，误差可能不小。"])
+
+    def test_a_censored_comparison_moves_to_the_card(self):
+        old = [150] * 45 + ["<100"] * 5
+        rows = series_rows(date(2026, 9, 1), old) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tblP1": ("2026-09-01", "2026-10-20"), "tblP2": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")))
+        line = only(result)
+        self.assertEqual(line.sentence, "没拉起来：第二期日均 111，比开始前 7 天（127）低 13%。")
+        self.assertFalse(line.comparisons[0].in_sentence)
+        self.assertIn("第一期 09-01～10-20：50 天里 5 天聚光只显示「<100」「-」，日均算不准，不比", card_text(line))
+
+    def test_a_short_comparison_moves_to_the_card(self):
+        rows = series_rows(date(2026, 10, 1), [150] * 4) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tblP1": ("2026-10-01", "2026-10-31"), "tblP2": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")))
+        self.assertIn("第一期 10-01～10-31：只有 4 天有数，不比", card_text(only(result)))
+        self.assertNotIn("第一期", only(result).sentence)
+
+    def test_comparisons_give_numbers_but_never_a_word_under_a_gate(self):
+        rows = series_rows(date(2026, 9, 1), PHASE1) + base_rows([127] * 6) + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tblP1": ("2026-09-01", "2026-10-31"), "tblP2": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2")))
+        line = only(result)
+        self.assertEqual(line.gate, "G3")
+        self.assertNotIn("第一期", line.sentence)
+        self.assertEqual(line.comparisons[0].pct, "低 27%", "数照算（/api 里有）")
+        self.assertIn(("第一期 151", "09-01～10-31"),
+                      [(cl.main, cl.small) for cl in pc.cards(line)[0].lines], "卡片上只给数，不比")
+
+
+class TestVs(unittest.TestCase):
+    PERIODS = {"tblP2": ("2026-11-10", "2026-12-09")}
+
+    def run_vs(self, values, **kw):
+        rows = series_rows(date(2026, 9, 1), PHASE1) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        return scene(rows, self.PERIODS, vs={"vs": list(values)}, **kw)
+
+    def test_a_valid_entry_with_a_name(self):
+        result = self.run_vs(["tblP2:2026-10-01:2026-10-30:十月"])
+        self.assertEqual(result.vs_problems, [])
+        line = only(result)
+        comp = line.comparisons[0]
+        self.assertEqual((comp.source, comp.table_id, comp.stretch.name, comp.in_sentence),
+                         ("url", "tblP2", "十月", True))
+        self.assertEqual(line.sentence, "没拉起来：第二期日均 111，比开始前 7 天（127）低 13%，比十月（150）低 26%。")
+        self.assertEqual(result.vs[0].text, "tblP2:2026-10-01:2026-10-30:十月")
+
+    def test_a_valid_entry_without_a_name(self):
+        line = only(self.run_vs(["tblP2：2026-10-01：2026-10-30"]))
+        self.assertEqual(line.comparisons[0].stretch.name, "10-01～10-30")
+        self.assertTrue(line.sentence.endswith("，比 10-01～10-30（150）低 26%。"), line.sentence)
+
+    def test_entries_that_cannot_be_used(self):
+        cases = {
+            "tblP2:2026-10-01": "要写成 表ID:开始:结束[:名字]",
+            "tblP2:2026-13-01:2026-10-30": "日期要写成 YYYY-MM-DD",
+            "tblP2:2026-10-30:2026-10-01": "开始晚于结束",
+            "tblP2:2026-11-20:2026-11-25": "和本期重叠",
+            "tblP2:2026-12-01:2026-12-20": "和本期重叠",
+            "tblNONE:2026-10-01:2026-10-30": "这一块没有这张表",
+            "tblP2:2026-10-01:2026-10-30:一二三四五六七八九": "名字最多 8 个字",
+        }
+        for value, why in cases.items():
+            with self.subTest(value=value):
+                result = self.run_vs([value])
+                self.assertEqual(result.vs_problems, [f"网址里的对照段用不了（第 1 段：{why}），没算"])
+                self.assertEqual(only(result).comparisons, [])
+
+    def test_at_most_three(self):
+        values = [f"tblP2:2026-10-0{d}:2026-10-2{d}" for d in range(1, 5)]
+        result = self.run_vs(values)
+        self.assertEqual(len(only(result).comparisons), 3)
+        self.assertEqual(result.vs_problems, ["网址里的对照段用不了（第 4 段：最多 3 段），没算"])
+        self.assertEqual(pc.vs_links(result, only(result)), [], "3 段满了不再给「加」")
+
+    def test_a_repeat_is_listed(self):
+        result = self.run_vs(["tblP2:2026-10-01:2026-10-30", "tblP2:2026-10-01:2026-10-30:又一段"])
+        self.assertEqual(result.vs_problems, ["网址里的对照段用不了（第 2 段：和前面一段重复），没算"])
+
+    def test_another_tables_entry_does_not_leak(self):
+        rows = (series_rows(date(2026, 9, 1), PHASE1) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+                + series_rows(date(2026, 10, 1), [60] * 70, code="ZETA"))
+        result = scene(rows, {"tblP2": ("2026-11-10", "2026-12-09"), "tblZ": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase2", "tblP2"), ("ZETA", "tblZ")),
+                       vs={"vs": ["tblZ:2026-10-01:2026-10-30:十月"]})
+        self.assertEqual(only(result).comparisons, [])
+        self.assertEqual([c.stretch.name for c in only(result, "tblZ").comparisons], ["十月"])
+
+    def test_parse_vs_takes_a_list_too(self):
+        found, problems = pc.parse_vs(["tblA:2026-10-01:2026-10-30", " "], ["tblA"])
+        self.assertEqual(problems, [])
+        self.assertEqual([(e.start, e.end, e.index) for e in found["tblA"]],
+                         [(date(2026, 10, 1), date(2026, 10, 30), 1)])
+        self.assertEqual(pc.parse_vs(None, ["tblA"]), ({}, []))
+
+    def test_the_add_links_keep_what_is_there(self):
+        result = golden()
+        self.assertEqual(pc.vs_links(result, only(result)), [
+            ("加：开始前 30 天", "/strategy?vs=tblP2%3A2026-10-11%3A2026-11-09%3A%E5%BC%80%E5%A7%8B%E5%89%8D+30+%E5%A4%A9")])
+        result = self.run_vs(["tblP2:2026-10-01:2026-10-30:十月"],
+                             tables=(("DEMO_phase2", "tblP2"),))
+        links = pc.vs_links(result, only(result))
+        self.assertEqual(len(links), 1)
+        self.assertTrue(links[0][1].startswith("/strategy?vs=tblP2%3A2026-10-01%3A2026-10-30%3A%E5%8D%81%E6%9C%88&vs="),
+                        links[0][1])
+
+    def test_no_same_length_link_when_it_is_the_baseline(self):
+        # 本期 7 天：「开始前同样长 7 天」就是开始前 7 天，不给；手敲进网址的也不重复比。
+        rows = series_rows(date(2026, 11, 1), [100] * 9) + series_rows(date(2026, 11, 10), [120] * 7)
+        result = scene(rows, {"tblP2": ("2026-11-10", "2026-11-16")})
+        self.assertEqual([text for text, _href in pc.vs_links(result, only(result))], ["加：开始前 30 天"])
+        typed = scene(rows, {"tblP2": ("2026-11-10", "2026-11-16")},
+                      vs={"vs": ["tblP2:2026-11-03:2026-11-09:开始前 7 天"]})
+        self.assertEqual(only(typed).comparisons, [])
+        self.assertEqual(only(typed).sentence.count("开始前 7 天"), 1, only(typed).sentence)
+
+    def test_the_same_length_link(self):
+        rows = series_rows(date(2026, 11, 1), [100] * 9) + series_rows(date(2026, 11, 10), [120] * 20)
+        result = scene(rows, {"tblP2": ("2026-11-10", "2026-11-29")})
+        texts = [text for text, _href in pc.vs_links(result, only(result))]
+        self.assertEqual(texts, ["加：开始前 30 天", "加：开始前同样长 20 天"])
+        added = scene(rows, {"tblP2": ("2026-11-10", "2026-11-29")},
+                      vs={"vs": ["tblP2:2026-10-21:2026-11-09:开始前 20 天"]})
+        self.assertEqual(only(added).comparisons[0].stretch.name, "开始前 20 天")
+
+
+class TestPosts(unittest.TestCase):
+    def overview(self, posts, **flags):
+        return summary.Overview(projects=[table("DEMO_phase2", "tblP2", posts, **flags)])
+
+    def test_posts_are_the_board_cells_for_that_period(self):
+        posts = [post(1, date(2026, 11, 12), tags=["爆贴"]), post(2, date(2026, 11, 20), tags=["大爆", "爆贴"]),
+                 post(3, date(2026, 12, 1), tags=["风控中"]), post(4, date(2026, 12, 9)),
+                 post(5, date(2026, 12, 10), tags=["爆贴"])]
+        periods = {"tblP2": ("2026-11-10", "2026-12-09")}
+        ov = self.overview(posts)
+        result = pc.build(ov, Settings(), ov.projects, snapshot([], periods), now_ms=NOW)
+        cells = board.build(ov, Settings(), board.BoardQuery(per_project=True), now_ms=NOW,
+                            periods=board.stored_periods(snapshot([], periods).periods_raw)).columns[0].cells
+        line = only(result)
+        self.assertEqual(line.posts, cells[board.CAT_ALL].count)
+        self.assertEqual(line.hot, cells[board.CAT_HOT].count + cells[board.CAT_SUPER].count)
+        self.assertEqual((line.posts, line.hot), (4, 2))
+
+    def test_not_the_default_last_30_days(self):
+        """BoardQuery() 是统一的最近 30 天：执行期以前发的帖也会算进来。这里只算执行期里的。"""
+        start = date(2026, 12, 1)
+        posts = [post(1, start - timedelta(days=40)), post(2, date(2026, 11, 20), tags=["爆贴"]),
+                 post(3, date(2026, 12, 5), tags=["爆贴"])]
+        ov = self.overview(posts)
+        periods = {"tblP2": ("2026-12-01", "2026-12-13")}
+        line = only(pc.build(ov, Settings(), ov.projects, snapshot([], periods), now_ms=NOW))
+        self.assertEqual((line.posts, line.hot), (1, 1))
+        default = board.build(ov, Settings(), board.BoardQuery(), now_ms=NOW).columns[0].cells
+        self.assertEqual((default[board.CAT_ALL].count, default[board.CAT_HOT].count), (2, 2),
+                         "最近 30 天会把执行期以前那篇也数进去")
+
+    def test_an_unknown_tags_column_is_to_be_checked(self):
+        ov = self.overview([post(1, date(2026, 12, 2), tags=["爆贴"])], report_tags_available=False)
+        line = only(pc.build(ov, Settings(), ov.projects, snapshot([], {"tblP2": ("2026-12-01", "")}),
+                             now_ms=NOW))
+        self.assertEqual((line.posts, line.hot), (1, None))
+        self.assertEqual(pc.cards(line)[-1].lines[0].main, "发 1 篇 · 爆几篇待核实")
+
+
+class TestWhichTables(unittest.TestCase):
+    def test_strip_projects_plus_pasted_tables_with_a_period_in_panel_order(self):
+        rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        periods = {"tblP2": ("2026-11-10", "2026-12-09"), "tblQ": ("2026-11-01", "")}
+        result = scene(rows, periods, tables=(("ZETA", "tblZ"), ("QQ_phase1", "tblQ"),
+                                              ("DEMO_phase2", "tblP2"), ("ZETA_old", "tblZ2")),
+                       shown=["tblZ"])
+        self.assertEqual([line.table_id for line in result.lines], ["tblZ", "tblP2"],
+                         "项目条上的照摆；不在项目条上的，要贴了品牌词合计又设了执行期")
+        self.assertEqual(only(result, "tblZ").gate, "G1")
+
+    def test_a_successor_not_started_yet_does_not_hide_the_ended_phase(self):
+        rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        result = scene(rows, {"tblP2": ("2026-11-10", "2026-12-09"), "tblP3": ("2026-12-20", "")},
+                       tables=(("DEMO_phase2", "tblP2"), ("DEMO_phase3", "tblP3")))
+        self.assertEqual([line.table_id for line in result.lines], ["tblP2", "tblP3"])
+
+
+class TestEndedRecently(unittest.TestCase):
+    def strip(self, *pairs):
+        return [SimpleNamespace(table_id=t, label=l) for t, l in pairs]
+
+    def periods(self, **ends):
+        return {t: board.Period(start="2026-10-01", end=e) for t, e in ends.items()}
+
+    def test_the_window_is_today_minus_14_to_yesterday(self):
+        strip = self.strip(("tA", "DEMO_phase2"), ("tB", "ZETA"), ("tC", "QQ"), ("tD", "XX"), ("tE", "YY"))
+        periods = self.periods(tA="2026-12-13", tB="2026-11-30", tC="2026-11-29", tD="2026-12-14", tE="")
+        self.assertEqual(pc.ended_recently(strip, periods, NOW),
+                         [("DEMO_phase2", date(2026, 12, 13)), ("ZETA", date(2026, 11, 30))])
+        self.assertEqual(pc.ended_recently(strip, None, NOW), [])
+
+    def test_a_started_successor_means_it_was_decided(self):
+        strip = self.strip(("tA", "DEMO_phase2"))
+        periods = {"tA": board.Period("2026-11-10", "2026-12-09"), "tB": board.Period("2026-12-11", "")}
+        self.assertEqual(pc.ended_recently(strip, periods, NOW, tables=[("tA", "DEMO_phase2"), ("tB", "DEMO_phase3")]),
+                         [])
+        periods["tB"] = board.Period("2026-12-20", "")
+        self.assertEqual(pc.ended_recently(strip, periods, NOW, tables=[("tA", "DEMO_phase2"), ("tB", "DEMO_phase3")]),
+                         [("DEMO_phase2", date(2026, 12, 9))])
+
+
+class TestStates(unittest.TestCase):
+    def test_no_feed_is_none(self):
+        self.assertIsNone(pc.build(None, Settings(), [], None, now_ms=NOW))
+        self.assertIsNone(pc.as_json(None))
+        self.assertEqual(pc.NOTICES["none"], "没开：要先配 FEISHU_REGISTRY。")
+
+    def test_each_state_is_one_sentence(self):
+        expected = {
+            "missing": "搜索指数表还没建：监控投流在监控面板「搜索指数（每周一贴）」点「建表」。",
+            "loading": "搜索指数在读，几秒后刷新。",
+            "error": "搜索指数这一趟没读到（FeishuError），1 分钟后再读。",
+            "deleted": "搜索指数表在飞书里找不到了：监控投流在监控面板「搜索指数（每周一贴）」点「重新建一张」。",
+            "broken": "搜索指数表的位置那一格读不懂：监控面板「搜索指数（每周一贴）」那一块有说明。",
+        }
+        for state, text in expected.items():
+            with self.subTest(state=state):
+                result = scene([], {"tblP2": ("2026-11-10", "")}, state=state, error="FeishuError")
+                self.assertEqual((result.notice, result.lines), (text, []))
+                self.assertEqual(pc.as_json(result)["table"], state)
+                self.assertNotIn("href", text)
+
+    def test_a_missing_column(self):
+        result = scene([], {}, missing=("原值",))
+        self.assertEqual(result.notice, "搜索指数表里找不到「原值」这一列，这一块先不算：监控面板「搜索指数（每周一贴）」那一块有说明。")
+        self.assertEqual(result.lines, [])
+
+    def test_ready_with_nothing_pasted(self):
+        result = scene([], {"tblP2": ("2026-11-10", "")})
+        self.assertEqual((result.notice, result.heads), ("", []))
+        self.assertEqual(only(result).gate, "G1")
+
+
+class TestHeads(unittest.TestCase):
+    def test_one_code(self):
+        result = golden()
+        self.assertEqual(result.heads, [pc.Head("DEMO", date(2026, 12, 13), 0, False)])
+        self.assertEqual(result.expected, date(2026, 12, 13))
+        self.assertTrue(result.monday)
+
+    def test_late_and_screenshots(self):
+        rows = (series_rows(date(2026, 11, 3), [127] * 7, source="截图读数")
+                + series_rows(date(2026, 11, 10), [111] * 27)
+                + series_rows(date(2026, 12, 1), [40] * 13, code="ZETA"))
+        result = scene(rows, {"tblP2": ("2026-11-10", ""), "tblZ": ("2026-12-01", "")},
+                       tables=(("DEMO_phase2", "tblP2"), ("ZETA", "tblZ")))
+        self.assertEqual(result.heads, [pc.Head("DEMO", date(2026, 12, 6), 7, True),
+                                        pc.Head("ZETA", date(2026, 12, 13), 0, False)])
+        line = only(result)
+        self.assertEqual(line.notes, ["其中 7 天是截图读数，误差可能不小。"])
+        self.assertIn("其中 7 天截图读数", card_text(line))
+
+
+class TestCategoryWords(unittest.TestCase):
+    def test_words_give_numbers_or_not_enough_never_a_word(self):
+        rows = (base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+                + series_rows(date(2026, 11, 3), [70] * 7 + [60] * 30, metric="品类：词甲")
+                + series_rows(date(2026, 11, 7), [30] * 33, metric="品类：词乙"))
+        line = gate_line(rows)
+        self.assertEqual([c.text() for c in line.category],
+                         ["词甲：第二期 60 / 开始前 7 天 70（低 14%）", "词乙：数不够"])
+        words = pc.cards(line)[-1]
+        self.assertEqual(words.title, "品类对照词")
+        for cl in words.lines:
+            for word in pc.WORDS:
+                self.assertNotIn(word, cl.main)
+
+    def test_at_most_five_words(self):
+        rows = base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+        for i in range(1, 8):
+            rows += series_rows(date(2026, 11, 3), [50 + i] * 37, metric=f"品类：词{i}")
+        self.assertEqual(len(gate_line(rows).category), pc.MAX_WORDS)
+
+
+class TestJson(unittest.TestCase):
+    def test_the_shape(self):
+        data = pc.as_json(golden())
+        self.assertEqual(set(data), {"rules", "table", "read_at", "read_error", "rows", "problems", "filled_to",
+                                     "vs_problems", "projects"})
+        self.assertEqual((data["rules"], data["table"], data["read_at"], data["problems"]),
+                         ("1", "ready", 1_796_000_000_500, 0))
+        self.assertEqual(data["filled_to"], {"DEMO": {"品牌词合计": "2026-12-13"}})
+        project = data["projects"][0]
+        self.assertEqual(set(project), {
+            "table_id", "label", "code", "name", "period", "ended", "running_day", "stretch", "baseline",
+            "comparisons", "verdict", "gate", "ratio", "pct_text", "sentence", "notes", "segments", "posts",
+            "hot", "boost", "category", "days"})
+        self.assertEqual(set(project["stretch"]),
+                         {"from", "to", "filled", "numeric", "censored", "screenshot", "mean"})
+        self.assertEqual(set(project["baseline"]), set(project["stretch"]) | {"name"})
+        self.assertEqual(set(project["comparisons"][0]), {"name", "source", "from", "to", "filled", "numeric",
+                                                          "censored", "mean", "pct_text", "in_sentence"})
+        self.assertEqual(set(project["days"][0]), {"date", "raw", "value", "kind", "screenshot", "in"})
+        self.assertEqual((project["verdict"], project["gate"], project["ratio"], project["pct_text"]),
+                         ("没拉起来", None, "0.8720", "低 13%"))
+        self.assertEqual(project["sentence"], GOLDEN)
+        self.assertEqual(project["segments"], [115, 111, 106])
+        self.assertEqual(project["period"], {"from": "2026-11-10", "to": "2026-12-09"})
+        self.assertEqual(project["stretch"]["mean"], 111)
+        self.assertEqual(project["baseline"]["mean"], 127)
+        self.assertIsNone(project["boost"])
+
+    def test_a_gate_and_the_category_shape(self):
+        rows = base_rows([127] * 6) + series_rows(date(2026, 11, 3), [70] * 37, metric="品类：词甲")
+        project = pc.as_json(scene(rows, {"tblP2": ("2026-11-10", "")}))["projects"][0]
+        self.assertEqual((project["verdict"], project["gate"], project["ratio"], project["pct_text"]),
+                         (None, "G3", None, None))
+        self.assertEqual(set(project["category"][0]),
+                         {"word", "period_mean", "baseline_mean", "pct_text", "enough"})
+
+
+def every_line():
+    """各种情况的行：金样例、每一道闸、两种句首、对照进卡片、网址里的对照段。"""
+    out = [only(golden())]
+    out += [only(TestVs().run_vs(["tblP2:2026-10-01:2026-10-30:十月"]))]
+    out += [gate_line(base_rows([127] * 6) + series_rows(date(2026, 11, 10), PERIOD)),
+            gate_line(series_rows(date(2026, 11, 10), PERIOD)),
+            gate_line(series_rows(date(2026, 12, 1), [127] * 7) + series_rows(date(2026, 12, 8), [111] * 6),
+                      ("2026-12-08", "")),
+            gate_line(base_rows([100] * 5 + ["-", "-"]) + series_rows(date(2026, 11, 10), [112] * 8 + ["<100"] * 2),
+                      ("2026-11-10", "2026-11-19")),
+            gate_line(base_rows(CONTROL) + series_rows(date(2026, 11, 10), [300] * 28 + ["-", "<100"])),
+            gate_line(base_rows(["-"] * 7) + series_rows(date(2026, 11, 10), PERIOD)),
+            gate_line(base_rows([0] * 7) + series_rows(date(2026, 11, 10), [12] * 30)),
+            gate_line(base_rows() + series_rows(date(2026, 11, 10), PERIOD[:26])),
+            gate_line(series_rows(date(2026, 12, 6), [127] * 8), ("2026-12-20", "")),
+            gate_line(base_rows(CONTROL) + series_rows(date(2026, 11, 10), [100] * 30)),
+            gate_line([], tables=(table("DEMO_phase2", "tblP2", [post(1, date(2026, 11, 12), tags=["爆贴"])]),)),
+            only(scene([], {}, tables=(table("DEMO_phase2", "tblP2", [post(1, date(2026, 12, 2))]),))),
+            only(scene(series_rows(date(2026, 12, 1), [100] * 13), {}))]
+    out += [TestPrefixes().running(""), TestPrefixes().running("2026-12-31"),
+            gate_line(series_rows(date(2026, 10, 27), [127] * 10)),
+            only(TestVs().run_vs(["tblP2:2026-10-01:2026-10-30"]))]
+    tail = series_rows(date(2026, 9, 10), [140] * 54) + base_rows() + series_rows(date(2026, 11, 10), PERIOD)
+    tail_periods = {"tbl2": ("2026-09-10", "2026-11-05"), "tbl3": ("2026-11-10", "2026-12-09")}
+    tables = (("DEMO_phase2", "tbl2"), ("DEMO_phase3", "tbl3"))
+    out += [only(scene(tail, tail_periods, tables=tables), "tbl3"),
+            only(scene([r for r in tail if r[pc.COL_DATE] != "2026-11-09"], tail_periods, tables=tables), "tbl3")]
+    old = (series_rows(date(2026, 9, 1), [150] * 45 + ["<100"] * 5) + base_rows()
+           + series_rows(date(2026, 11, 10), PERIOD))
+    out += [only(scene(old, {"tblP1": ("2026-09-01", "2026-10-20"), "tblP2": ("2026-11-10", "2026-12-09")},
+                       tables=(("DEMO_phase1", "tblP1"), ("DEMO_phase2", "tblP2"))))]
+    return out
+
+
+class TestSentenceRules(unittest.TestCase):
+    def test_every_number_in_the_sentence_is_on_a_card(self):
+        for line in every_line():
+            with self.subTest(sentence=line.sentence):
+                have = set(NUM.findall(card_text(line)))
+                for token in NUM.findall(line.sentence):
+                    self.assertIn(token, have, card_text(line))
+
+    def test_no_causal_words_and_only_the_fixed_verdict_words(self):
+        seen = set()
+        for line in every_line():
+            texts = [line.sentence, line.suggestion, *line.notes, card_text(line)]
+            for text in texts:
+                for word in pc.CAUSAL:
+                    self.assertNotIn(word, text, text)
+            if line.verdict is None:
+                for word in pc.WORDS:
+                    self.assertNotIn(word, line.sentence, "过不了闸就不给判词")
+            else:
+                self.assertIn(line.verdict, pc.WORDS)
+                self.assertTrue(line.sentence.split("：", 1)[0].endswith(line.verdict))
+                seen.add(line.verdict)
+        self.assertEqual(seen, set(pc.WORDS), "三个判词都有用例")
+        self.assertEqual({line.gate for line in every_line()} - {None}, {"G1", "G2", "G3", "G4", "G5", "G6"})
+
+    def test_the_flat_sentence_says_he(self):
+        line = gate_line(base_rows(CONTROL) + series_rows(date(2026, 11, 10), [100] * 30))
+        self.assertEqual(line.sentence, "没拉起来：第二期日均 100，和开始前 7 天（100）持平。")
+
+
 class TestPurity(unittest.TestCase):
-    def test_no_io_imports(self):
-        """读格子的那一层不碰飞书、面板、供应商，也不碰搜索可见那三个模块。"""
-        path = pathlib.Path(pc.__file__)
-        names = set()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    def imports(self):
+        tree = ast.parse(pathlib.Path(pc.__file__).read_text(encoding="utf-8"))
+        names, local, modules = set(), set(), set()
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names.update(a.name.split(".")[-1] for a in node.names)
+                modules.update(a.name for a in node.names)
             elif isinstance(node, ast.ImportFrom):
                 names.update(a.name for a in node.names)
                 if node.module:
                     names.add(node.module.split(".")[-1])
+                if node.level:
+                    local.update([node.module] if node.module else [a.name for a in node.names])
+                else:
+                    modules.add(node.module)
+        return names, local, modules
+
+    def test_no_io_imports(self):
+        """读格子、下判词的那一层不碰飞书、面板、供应商，也不碰搜索可见那三个模块和读表的那一层。"""
+        names, _local, _modules = self.imports()
         for banned in ("feishu", "transport", "panel", "panel_view", "providers", "search_daily",
-                       "trial", "visibility", "manual_numbers", "panel_settings"):
+                       "trial", "visibility", "manual_numbers", "panel_settings", "period_view", "strategy",
+                       "summary", "runner", "requests", "request", "socket", "threading", "time"):
             self.assertNotIn(banned, names)
+
+    def test_only_board_and_config_from_the_package(self):
+        _names, local, modules = self.imports()
+        self.assertEqual(local, {"board", "config"})
+        self.assertLessEqual(modules, {"__future__", "math", "re", "unicodedata", "dataclasses", "datetime",
+                                       "decimal", "fractions", "typing", "urllib.parse"})
 
 
 if __name__ == "__main__":

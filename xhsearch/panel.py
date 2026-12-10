@@ -60,7 +60,7 @@ from urllib.parse import parse_qs, urlparse
 from . import balance as balance_mod
 from . import board as board_mod
 from . import brand_views
-from . import manual_numbers, period_view
+from . import manual_numbers, period_check, period_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -91,8 +91,10 @@ MIN_SECRET_LENGTH = 32
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
 # 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书；
-# 只有最下面「搜索可见（每天一次）」那一块要读一格「面板设置」（search_daily.Feed）：有人打开、
-# 离上次读超过 5 分钟时在后台重读，打开页面不等它。
+# 有两块要读「面板设置」，都在后台读、打开页面不等它们：
+# 「这一期做出来没有」用 manual_numbers.Feed（manual.numbers、board.periods 两格和那张「搜索指数」表，
+# 离上次读超过 1 分钟才读，和监控面板「搜索指数（每周一贴）」同一份）；
+# 「搜索可见（每天一次）」用 search_daily.Feed（离上次读超过 5 分钟才读）。
 STRATEGY_PATH = "/strategy"
 # 流量看板（/board）、数据大库（/data）、素人发帖（/people），见 board.py / people.py。全是只读的
 # GET 筛选：和主页同一道口令、同一份缓存，不另读飞书、什么都不写。
@@ -2793,9 +2795,10 @@ class _Deps:
     # 品牌对外视图每天查一遍的结果（见 brand_views.Watch），只并进监控面板的卡片。
     # None = 没接登记表 / 只测渲染的用例。
     brand_views: Optional["brand_views.Watch"] = None
-    # 监控面板「搜索指数（每周一贴）」那一块读的那张人工填的表（manual_numbers.Feed）：后台读
-    # （带筛选条件读「面板设置」两格、再读那张表），有人看、离上次读超过 1 分钟才读，打开页面不等它。
-    # 表只有人在那一块点了「建表」才建（POST /api/projects/manual_table）。None = 没接登记表。
+    # 监控面板「搜索指数（每周一贴）」那一块和策略面板「这一期做出来没有」读的那张人工填的表
+    # （manual_numbers.Feed）：后台读（带筛选条件读「面板设置」两格、再读那张表），有人看、离上次读
+    # 超过 1 分钟才读，打开页面不等它。表只有人在监控面板那一块点了「建表」才建
+    # （POST /api/projects/manual_table）。None = 没接登记表。
     manual: Optional["manual_numbers.Feed"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
@@ -3514,10 +3517,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
         不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。
         项目条「比上次结算新出现」用 PeriodCloses 内存里那份上一次结算的名单（get_flags 只看内存，
-        不为它等飞书）；面板没接结算记录（没配登记表）就不传，页面写待核实。"""
+        不为它等飞书）；面板没接结算记录（没配登记表）就不传，页面写待核实。
+        回 (board, 读飞书的错, 读到的时刻, overview)：overview 是同一份缓存，「这一期做出来没有」拿它现算发帖数。"""
         overview, error, fetched_at = self._cached_view()
         if overview is None:
-            return None, error, fetched_at
+            return None, error, fetched_at, None
         from . import daily_report
         now = datetime.now(timezone.utc)
         now_ms = int(now.timestamp() * 1000)
@@ -3531,15 +3535,48 @@ class PanelHandler(BaseHTTPRequestHandler):
                 settling=closes.settling(at, now_ms))
         board = strategy_mod.build(overview, self.deps.settings or Settings(), now=now,
                                    last_close=last)
-        return board, error, fetched_at
+        return board, error, fetched_at, overview
+
+    def _this_period(self, board, overview):
+        """「这一期做出来没有」：(period_check.Result 或 None, 出错时的类名)。只拿 Feed 内存里那一份
+        （manual_numbers.Feed.view()：执行期、表里的行都是后台读的，打开页面不等飞书），网址里的 `vs`
+        照页面那样解析（加了不存）。没接登记表 = (None, "")；出错只记类名，不带值。"""
+        feed = getattr(self.deps, "manual", None)
+        if feed is None or board is None:
+            return None, ""
+        try:
+            vs = parse_qs(urlparse(self.path).query)
+            result = period_check.build(overview, self.deps.settings or Settings(), board.projects,
+                                        feed.view(), vs, now_ms=board.as_of_ms)
+            return result, ""
+        except Exception as exc:                                # noqa: BLE001
+            name = type(exc).__name__
+            self.log_message("「这一期做出来没有」算不出来：%s", name)
+            return None, name
 
     def _strategy_page(self) -> str:
         # 不带 CSRF 令牌：这一页只看不改，脚本不发请求；「退出」是普通表单，不要这个头。
-        board, error, fetched_at = self._strategy_board()
+        board, error, fetched_at, overview = self._strategy_board()
+        # 「这一期做出来没有」那一块、页头「搜索指数填到 …」、第一句里「执行期 … 结束了」：流量看板读出来以后才有。
+        period_html, period_head, ended = "", "", ()
+        if board is not None:
+            result, failed = self._this_period(board, overview)
+            if failed:
+                period_html = period_view.failed(failed)
+            else:
+                period_html = period_view.section(result)
+                period_head = period_view.head_bit(result)
+            if result is not None:
+                try:
+                    ended = period_check.ended_recently(board.projects, result.periods,
+                                                        board.as_of_ms, tables=overview.projects)
+                except Exception as exc:                        # noqa: BLE001
+                    self.log_message("执行期刚结束的项目算不出来：%s", type(exc).__name__)
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
             settings=self.deps.settings or Settings(),
-            search_daily_html=search_daily_view.section(self._search_daily_view()))
+            search_daily_html=search_daily_view.section(self._search_daily_view()),
+            period_html=period_html, period_head=period_head, ended=ended)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
@@ -3547,7 +3584,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         return feed.view() if feed is not None else None
 
     def _strategy_payload(self) -> dict:
-        board, error, fetched_at = self._strategy_board()
+        board, error, fetched_at, overview = self._strategy_board()
         payload = strategy_mod.board_json(board) if board is not None else {
             "as_of_ms": None, "close_ms": None, "close_settling": False, "projects": [],
             "others": [], "quiet": [], "live": [], "archived": [],
@@ -3555,7 +3592,23 @@ class PanelHandler(BaseHTTPRequestHandler):
             "comments": [], "comment_archived": 0, "comment_gaps": [], "dropped": [],
             "dropped_archived": [], "drop_gaps": [], "drop_preview": strategy_mod.DROP_PREVIEW}
         return {"error": error, "fetched_at": fetched_at, **payload,
-                "search_daily": self._search_daily_view()}
+                "search_daily": self._search_daily_view(),
+                "this_period": self._this_period_json(board, overview)}
+
+    def _this_period_json(self, board, overview) -> Optional[dict]:
+        """/api/strategy 的 `this_period`（键见 period_check.as_json）。没接登记表、流量看板还没读出来 = null；
+        算不出来时 table 写 "failed"、read_error 写类名，别的键照摆（空）。"""
+        result, failed = self._this_period(board, overview)
+        if failed:
+            now_ms = board.as_of_ms
+            result = period_check.Result(state="failed", now_ms=now_ms,
+                                         today=period_check.beijing_today(now_ms),
+                                         expected=period_check.expected_to(now_ms), read_error=failed)
+        try:
+            return period_check.as_json(result)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("/api/strategy this_period 拼不出来：%s", type(exc).__name__)
+            return None
 
     # —— 流量看板 / 数据大库（board.py）——
     def _board_periods(self) -> tuple[Any, str]:
