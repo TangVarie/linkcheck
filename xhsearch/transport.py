@@ -128,7 +128,7 @@ def post_bytes(url: str, headers: dict[str, str], data: bytes, timeout: float = 
 def get_bytes(url: str, headers: dict[str, str], *, timeout: float = 30.0,
               limit: int = MAX_BODY_BYTES) -> tuple[int, bytes, str]:
     """下载一个文件（飞书附件，运营面板「重新交给后台」用）：(HTTP 状态, 内容, Content-Type)。
-    **永远不抛**：网络错误是 (0, b"", "")；内容超过 `limit` 字节也是 (0, b"", "")——不把半截文件交出去。
+    **永远不抛**：网络错误是 (0, b"", "")；内容超过 `limit` 字节、收到的比 Content-Length 少也是 (0, b"", "")——不把半截文件交出去。
     不解压、不按字符集解码（要的是原样的字节）。非 2xx 的回包（飞书的 JSON 报错）照样交回内容，由调用方看。"""
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
@@ -136,6 +136,8 @@ def get_bytes(url: str, headers: dict[str, str], *, timeout: float = 30.0,
             data, over = _read_capped(resp, limit)
             status = getattr(resp, "status", None) or getattr(resp, "code", 0) or 0
             kind = resp.headers.get("Content-Type", "") or ""
+            if not over and _short(resp.headers, data):
+                return 0, b"", ""                       # 连接中途断了: 收到的比回包头说的少, 半截文件不交出去
     except urllib.error.HTTPError as exc:
         try:
             data, over = _read_capped(exc, limit)
@@ -148,6 +150,16 @@ def get_bytes(url: str, headers: dict[str, str], *, timeout: float = 30.0,
     if over:
         return 0, b"", ""
     return status, data, kind
+
+
+def _short(headers: Any, data: bytes) -> bool:
+    """回包头写了 Content-Length、实际收到的字节比它少（Codex 复审 12-11）。urllib 分块 read 时连接提前断了不报错，
+    只交回前半截；没写 Content-Length（分块传输）或写得不像个数时不判。"""
+    try:
+        want = int(str(headers.get("Content-Length") or "").strip())
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return 0 <= len(data) < want
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

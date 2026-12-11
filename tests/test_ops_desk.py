@@ -281,11 +281,13 @@ class TestFeishuMedia(unittest.TestCase):
 
 
 class FakeResp(io.BytesIO):
-    def __init__(self, data, status=200, kind="application/octet-stream"):
+    def __init__(self, data, status=200, kind="application/octet-stream", length=None):
         super().__init__(data)
         self.status = status
         self.headers = email.message.Message()
         self.headers["Content-Type"] = kind
+        if length is not None:
+            self.headers["Content-Length"] = str(length)
 
     def __enter__(self):
         return self
@@ -314,6 +316,26 @@ class TestTransportBytes(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", http_error):
             self.assertEqual(transport.get_bytes("https://x.feishu.cn/a", {}),
                              (403, b'{"code":1}', "application/json"))
+
+    def test_get_bytes_rejects_a_download_shorter_than_content_length(self):
+        """连接中途断了: 回包头说 100 字节、只收到 10 个, 不把半截文件交出去(Codex 复审 12-11)。"""
+        cases = ((b"%PDF-short", 100, (0, b"", "")),
+                 (b"%PDF-short", 10, (200, b"%PDF-short", "application/pdf")),
+                 (b"%PDF-short", "不是数", (200, b"%PDF-short", "application/pdf")))
+        for body, length, want in cases:
+            with self.subTest(length=length), mock.patch(
+                    "urllib.request.urlopen", lambda req, timeout: FakeResp(body, kind="application/pdf", length=length)):
+                self.assertEqual(transport.get_bytes("https://x.feishu.cn/a", {}), want)
+
+    def test_gaps_only_from_a_list_and_capped(self):
+        for raw, want in ((["一", "", 2, "三"], ("一", "2", "三")), ("一串字", ()), (None, ())):
+            with self.subTest(raw=raw):
+                status = ops_desk.parse_status({"ok": True, "projects": [{"name": "DEMO_x", "card": {
+                    "status": "ready", "gaps": raw}}]})
+                self.assertEqual(status.projects[0].card.gaps, want)
+        many = ops_desk.parse_status({"ok": True, "projects": [{"name": "DEMO_x", "card": {
+            "status": "ready", "gaps": [f"缺{i}" for i in range(40)]}}]})
+        self.assertEqual(len(many.projects[0].card.gaps), ops_desk.GAPS_MAX)
 
     def test_post_bytes_sends_the_bytes_as_they_are(self):
         seen = []

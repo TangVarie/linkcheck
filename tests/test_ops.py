@@ -615,7 +615,7 @@ class TestDeskStatuses(OpsCase):
 
 
 CARD = ops_desk.Card(status="ready", version=3, at="2026-12-12T10:09:00+08:00",
-                     show="第一行 <script>alert(1)</script>\n第二行 & 第三段")
+                     show="第一行 <script>alert(1)</script>\n第二行 & 第三段", gaps=("示例缺口<i>", "上市日期"))
 READY = ops_desk.DeskStatus(ok=True, in_brief=False, projects=(
     ops_desk.DeskProject(name="DEMO_示例项目<b>", card=CARD,
                          history=((3, "ready", "2026-12-12T10:09:00+08:00"), (2, "retired", "2026-12-10T09:00:00+08:00"))),
@@ -711,6 +711,9 @@ class TestPage(unittest.TestCase):
         self.assertIn(ops_view.IN_BRIEF_OFF, html)
         self.assertIn(ops_view.IN_BRIEF_ON, html)
         self.assertIn(ops_view.NO_DESK_PROJECT, html)
+        self.assertIn(f"<p class='mn-line'>{ops_view.CARD_GAPS}示例缺口&lt;i&gt;；上市日期</p>", html,
+                      "后台说还缺的资料照实列出来（转义）")
+        self.assertEqual(html.count(ops_view.CARD_GAPS), 1, "没缺口的卡不出这一行")
 
     def test_everything_from_the_table_is_escaped(self):
         rows = [row("recE1", "2026-12-12", "DEMO", "节点", "<img src=x onerror=alert(1)>"),

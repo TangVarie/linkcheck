@@ -30,6 +30,7 @@ MAX_REQUEST_BYTES = 15 * 1024 * 1024
 PATH = "/ops/context"
 CARD_STATES = ("none", "pending", "building", "ready", "failed", "invalid", "unavailable")
 HISTORY_MAX = 5
+GAPS_MAX = 12
 
 QUEUED, NO_PROJECT, REJECTED, FAILED = "queued", "no_project", "rejected", "failed"
 
@@ -180,7 +181,8 @@ def parse_status(payload: Any) -> Optional[DeskStatus]:
         state = _str(raw.get("status")) or "none"
         card = Card(status=state if state in CARD_STATES else "unavailable",
                     version=_int(raw.get("version")), at=_str(raw.get("at")), show=_str(raw.get("show")),
-                    gaps=tuple(_str(g) for g in raw.get("gaps") or () if _str(g)))
+                    gaps=tuple(_str(g) for g in (raw.get("gaps") if isinstance(raw.get("gaps"), list) else [])
+                               if _str(g))[:GAPS_MAX])
         history = tuple((_int(h.get("version")), _str(h.get("status")), _str(h.get("at")))
                         for h in (item.get("history") or ())[:HISTORY_MAX] if isinstance(h, dict))
         projects.append(DeskProject(name=_str(item.get("name")), card=card, history=history))

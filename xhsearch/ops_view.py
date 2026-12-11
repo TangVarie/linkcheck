@@ -41,6 +41,7 @@ IN_BRIEF_ON = "写手简报里带不带卡：已带上。"
 IN_BRIEF_OFF = "写手简报里带不带卡：还没带上：owner 过目首批以后打开。"
 NO_DESK_PROJECT = "这个代号还没对上在写的写作台项目。"
 CARD_TITLE = "写手会拿到的背景卡"
+CARD_GAPS = "后台说还缺的资料："
 RESEND = "重新交给后台"
 
 STATE_TEXT = {"pending": "整理中", "building": "整理中", "ready": "整理好了", "failed": "没整理成",
@@ -227,7 +228,10 @@ def _desk(code: str, status: Optional["ops_desk.DeskStatus"]) -> str:
         if card.show:
             show = (f"<details><summary>{_e(CARD_TITLE)}</summary>"
                     f"<div class=out>{_e(card.show)}</div></details>")
-        items.append(f"<li><b>{_e(project.name or '（没有名字）')}</b> · {_card_state(card)}{show}"
+        gaps = ""
+        if card.gaps:                                   # 后台整理时说还缺的资料: 运营照着补(Codex 复审 12-11)
+            gaps = f"<p class='mn-line'>{_e(CARD_GAPS)}{'；'.join(_e(g) for g in card.gaps)}</p>"
+        items.append(f"<li><b>{_e(project.name or '（没有名字）')}</b> · {_card_state(card)}{show}{gaps}"
                      f"{_history(project)}</li>")
     if items:
         parts.append(f"<ul class=mn-list>{''.join(items)}</ul>")
