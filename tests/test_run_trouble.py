@@ -390,6 +390,17 @@ class TestRunTrouble(unittest.TestCase):
         whole = channels.run_trouble([both])
         self.assertEqual((whole.channel, [t.channel for t in whole.also]), ("tikhub", ["socialdatax"]))
 
+    def test_platforms_inside_one_group_clear_one_by_one(self):
+        """Codex #158 第七轮：两个平台都没 Key 并成一组，后来只给小红书配上了——抖音还要说。"""
+        dy_none = "[auth/no_channel] douyin 没有可用的数据通道了（key 没配，或本轮全部失效）"
+        both = _run(_table({"xhs": NO_CHANNEL, "douyin": dy_none}), started=100.0, exit_code=1)
+        self.assertEqual(channels.run_cause(both).platforms, ("douyin", "xhs"))
+        xhs_ok = _run(_table(counts={"正常": 2}, answered={"xhs": 2}), started=200.0)
+        left = channels.run_trouble([xhs_ok, both])
+        self.assertEqual((left.cause, left.platforms, left.also), (channels.CAUSE_AUTH, ("douyin",), ()))
+        dy_ok = _run(_table(counts={"正常": 1}, answered={"douyin": 1}), started=300.0)
+        self.assertIsNone(channels.run_trouble([dy_ok, xhs_ok, both]))
+
     def test_an_older_unrecovered_failure_is_still_found(self):
         """Codex #158 第六轮：小红书 TikHub 没钱 → 抖音 Key 坏 → 抖音好了：小红书那件还要说。"""
         sdx = "[auth/1401] 无效的 API Key"

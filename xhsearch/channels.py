@@ -644,8 +644,17 @@ def _key(trouble: Trouble) -> tuple:
 def _still_open(trouble: Trouble, fine_runs: list) -> Optional[Trouble]:
     """比它新的没事的轮里，每一组**各自**看自己的平台有没有拿到回答；好了的那组拿掉，剩下的照旧说。
     小红书 TikHub 没钱、抖音 SocialDataX Key 坏了，后来只有小红书刷成了：抖音那组还在。"""
-    groups = [t for t in (trouble, *trouble.also)
-              if not any(_answered(run, _scope(t)) > 0 for run in fine_runs)]
+    groups = []
+    for t in (trouble, *trouble.also):
+        if not t.platforms:          # 说不出平台的：哪儿拿到回答都算过去了
+            if not any(_answered(run) > 0 for run in fine_runs):
+                groups.append(t)
+            continue
+        # 一组里几个平台也各看各的：小红书配上 Key 刷成了，抖音还没 Key，这组留着、只剩抖音。
+        left = tuple(p for p in t.platforms
+                     if not any(_answered(run, frozenset({p})) > 0 for run in fine_runs))
+        if left:
+            groups.append(t if left == t.platforms else replace(t, platforms=left))
     if not groups:
         return None
     if groups[0] is trouble and len(groups) == 1 + len(trouble.also):
