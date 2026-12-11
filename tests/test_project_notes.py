@@ -252,6 +252,49 @@ class TestQueries(unittest.TestCase):
         self.assertEqual([n.row for n in pn.recent(notes, "DEMO", TODAY, kinds=("知识",))], [3])
 
 
+class TestNearNodesLine(unittest.TestCase):
+    """「复制汇报」里每个项目那一行（飞轮更新第 8 步）：7 天内要到的节点，只有日子和事项，最多 5 条。"""
+
+    def test_the_window_is_today_to_day_seven_both_ends(self):
+        notes = [note(TODAY - timedelta(days=1), n=1, text="过去的"), note(TODAY, n=2, text="今天的"),
+                 note(TODAY + timedelta(days=7), n=3, text="第七天"), note(TODAY + timedelta(days=8), n=4, text="第八天"),
+                 note(TODAY + timedelta(days=3), n=5, text="阶段汇报")]
+        self.assertEqual(pn.near_nodes_line(notes, "DEMO", TODAY),
+                         "7 天内要到的节点：12-11 今天的；12-14 阶段汇报；12-18 第七天")
+
+    def test_at_most_five_in_day_order(self):
+        notes = [note(TODAY + timedelta(days=d), n=10 - d, text=f"节点{d}") for d in range(6, -1, -1)]
+        line = pn.near_nodes_line(notes, "DEMO", TODAY)
+        self.assertEqual(line, "7 天内要到的节点：12-11 节点0；12-12 节点1；12-13 节点2；12-14 节点3；12-15 节点4")
+        self.assertEqual(pn.NEAR_MAX, 5)
+
+    def test_other_kinds_other_codes_and_the_past_are_left_out(self):
+        notes = [note(TODAY + timedelta(days=2), "指标", n=1, text="爆贴", target=10),
+                 note(TODAY - timedelta(days=1), "方向", n=2), note(TODAY, "知识", n=3), note(TODAY, "发现", n=4),
+                 note(TODAY + timedelta(days=2), code="DEMO2", n=5, text="别的项目"),
+                 note(TODAY - timedelta(days=2), n=6, text="过了的节点")]
+        self.assertEqual(pn.near_nodes_line(notes, "DEMO", TODAY), "")
+        self.assertEqual(pn.near_nodes_line(notes, "demo2", TODAY), "7 天内要到的节点：12-13 别的项目",
+                         "代号照表里的认法（大小写不算）")
+
+    def test_no_target_no_number_only_day_and_text(self):
+        notes = [note(TODAY + timedelta(days=1), n=1, text="交付", target=10)]
+        self.assertEqual(pn.near_nodes_line(notes, "DEMO", TODAY), "7 天内要到的节点：12-12 交付")
+
+    def test_long_text_is_cut_at_sixteen_and_blanks_are_squeezed(self):
+        long = "示例" * 10                                     # 20 个字
+        notes = [note(TODAY + timedelta(days=1), n=1, text=long),
+                 note(TODAY + timedelta(days=2), n=2, text="  阶段\n汇报   第一轮 "),
+                 note(TODAY + timedelta(days=3), n=3, text="一二三四五六七八九十一二三四五六")]
+        self.assertEqual(pn.near_nodes_line(notes, "DEMO", TODAY),
+                         f"7 天内要到的节点：12-12 {long[:16]}…；12-13 阶段 汇报 第一轮；12-14 一二三四五六七八九十一二三四五六",
+                         "正好 16 个字不截")
+
+    def test_nothing_within_seven_days_is_an_empty_line(self):
+        self.assertEqual(pn.near_nodes_line([], "DEMO", TODAY), "")
+        self.assertEqual(pn.near_nodes_line([note(TODAY + timedelta(days=8), n=1)], "DEMO", TODAY), "")
+
+
 class TestPurity(unittest.TestCase):
     def test_no_feishu_or_panel_imports(self):
         tree = ast.parse(pathlib.Path(pn.__file__).read_text(encoding="utf-8"))

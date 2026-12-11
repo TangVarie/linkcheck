@@ -10,6 +10,7 @@
 * `comment_lines`：清单③「评论区要动的」标题下面，每个写过方向的项目一句「DEMO 本周方向（12-08）：…」。
 * `summary_lines`：「复制小结」里「今天要你定的」后面那两句（纯文本）。
 
+「内容」长的只摆一句（第一行、截到 60 字，全文放 title；`_said`），复制小结里那句是纯文本，几行并成一行截到 60 字。
 表没建、没接登记表：全是空的，页面和第 2 步一字不差。**不加新样式**：红字借 `.bad`，上一条借 `.pc-s`，
 一句借 `.pc-do`、`.strat-dy`，标签借 `.chip`，折叠借 `_strat_fold`，折叠里的单子借「其他项目」那一块的 `ul.strat-others`。
 「内容」是人填的：一律转义；链接只放行 http(s)。
@@ -39,8 +40,13 @@ MORE = "还有 {n} 条"
 
 
 def _said(text: str) -> str:
-    """表里的一句：空白并成一个空格，转义。"""
-    return _e(" ".join(str(text or "").split()))
+    """表里的一句（方向、知识、发现的「内容」），照 milestones_view._text 的样子：取第一行非空、空白并成一个空格，
+    超过 60 字截断加「…」（direction_notes.brief），转义；截了的（或者后面还有别的行）全文放 title（最多 300 字，
+    direction_notes.whole）。短的一句和以前一字不差。"""
+    short, full = dn.brief(text), dn.whole(text)
+    if full == short:
+        return _e(short)
+    return f"<span title='{_e(full)}'>{_e(short)}</span>"
 
 
 def _open(link: str) -> str:
@@ -125,10 +131,10 @@ def comment_lines(result: Optional["dn.Result"]) -> str:
 
 
 def direction_sentence(result: Optional["dn.Result"]) -> str:
-    """「本周方向：DEMO 示例方向甲；DEMO2 示例方向乙（10 天前）」：每个写过方向的项目最近那一条，超过 7 天的写几天前；
-    一个都没写过是「本周方向：没写过」。"""
+    """「本周方向：DEMO 示例方向甲；DEMO2 示例方向乙（10 天前）」：每个写过方向的项目最近那一条（纯文本，几行并成一行、
+    截到 60 字加「…」），超过 7 天的写几天前；一个都没写过是「本周方向：没写过」。"""
     steer = result.steer if result is not None else {}
-    items = "；".join(f"{code} {' '.join(s.latest.text.split())}" + (f"（{s.days} 天前）" if s.stale else "")
+    items = "；".join(f"{code} {dn.whole(s.latest.text, dn.BRIEF_MAX)}" + (f"（{s.days} 天前）" if s.stale else "")
                      for code, s in steer.items())
     return f"{THIS_WEEK}：{items or NEVER}"
 

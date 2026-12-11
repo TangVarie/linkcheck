@@ -339,6 +339,88 @@ class TestSummary(unittest.TestCase):
         self.assertNotIn("天前", dnv.direction_sentence(both([direction(1, -7)])[1]))
 
 
+# ---------- 长的「内容」：只摆一句（显示上限）----------
+
+LONG = "示例纪要" * 20                                          # 80 个字
+MINUTES = "\n\n  第一段 示例方向甲   主推  \n" + "示例纪要正文" * 60 + "\n停 示例方向乙"
+
+
+class TestLongContent(unittest.TestCase):
+    def test_brief_and_whole(self):
+        self.assertEqual(dn.brief(LONG), LONG[:60] + "…")
+        self.assertEqual(dn.brief("示" * 60), "示" * 60, "正好 60 字不截")
+        self.assertEqual(dn.brief(MINUTES), "第一段 示例方向甲 主推", "第一行非空的那一行，空白并成一个")
+        self.assertEqual(dn.brief(""), "")
+        self.assertEqual(dn.brief(" \n \n"), "")
+        self.assertEqual(dn.whole(LONG), LONG)
+        full = dn.whole(MINUTES)
+        self.assertEqual(len(full), 301)
+        self.assertTrue(full.startswith("第一段 示例方向甲 主推 示例纪要正文") and full.endswith("…"))
+        self.assertEqual(dn.whole("示" * 300), "示" * 300, "正好 300 字不截")
+        self.assertEqual(dn.whole(MINUTES, dn.BRIEF_MAX), full[:60] + "…")
+
+    def test_short_one_liners_are_as_before(self):
+        self.assertEqual(dnv._said("  主推  示例方向甲 "), "主推 示例方向甲")
+
+    def test_cut_at_sixty_full_text_in_the_title(self):
+        html = dnv._said(LONG)
+        self.assertEqual(html, f"<span title='{LONG}'>{LONG[:60]}…</span>")
+        html = dnv._said(MINUTES)
+        title = re.search(r"title='([^']*)'", html).group(1)
+        self.assertEqual(title, dn.whole(MINUTES))
+        self.assertLessEqual(len(title) - 1, 300, "title 最多 300 字（加一个「…」）")
+        self.assertTrue(html.endswith(">第一段 示例方向甲 主推</span>"))
+
+    def test_the_title_is_escaped(self):
+        html = dnv._said("<b>示例</b>\n'第二行'<script>")
+        self.assertNotIn("<b>", html)
+        self.assertNotIn("<script>", html)
+        self.assertEqual(html, "<span title='&lt;b&gt;示例&lt;/b&gt; &#x27;第二行&#x27;&lt;script&gt;'>"
+                               "&lt;b&gt;示例&lt;/b&gt;</span>")
+
+    def test_every_place_on_the_page_shows_one_line(self):
+        rows = [direction(1, -1, MINUTES, link="https://demo.example.cn/a"), direction(2, -3, LONG),
+                finding(3, -1, LONG), knowledge(4, -2, MINUTES)]
+        found, result = both(rows)
+        steer = result.steer["DEMO"]
+        short_title = f"<span title='{e(dn.whole(MINUTES))}'>第一段 示例方向甲 主推</span>"
+        long_title = f"<span title='{LONG}'>{LONG[:60]}…</span>"
+        self.assertEqual(dnv.block_line(steer),
+                         f"<p class=pc-do>本周方向（{mmdd(-1)}）：{short_title} · <a href='https://demo.example.cn/a' "
+                         f"target=_blank rel='noopener noreferrer'>打开</a>"
+                         f"<span class=pc-s>上一条（{mmdd(-3)}）：{long_title}</span></p>")
+        self.assertEqual(dnv.comment_lines(result),
+                         f"<p class=strat-dy><b>DEMO</b> 本周方向（{mmdd(-1)}）：{short_title}</p>")
+        fold = dnv.recent_fold(result)
+        self.assertIn(f"<li>{mmdd(-1)} · DEMO · 发现 · {long_title}</li>", fold)
+        self.assertIn(f"<li>{mmdd(-2)} · DEMO · 知识 · {short_title}</li>", fold)
+        self.assertNotIn("示例纪要正文", re.sub(r"title='[^']*'", "", block(block_project(), steer) + fold))
+
+    def test_the_copied_summary_is_cut_at_sixty(self):
+        found, result = both([direction(1, -1, MINUTES), direction(2, -1, "主推 示例方向丙", code="DEMO2")])
+        self.assertEqual(dnv.direction_sentence(result),
+                         f"本周方向：DEMO {dn.whole(MINUTES)[:60]}…；DEMO2 主推 示例方向丙")
+        self.assertEqual(dnv.summary_lines(found, result)[1], dnv.direction_sentence(result))
+
+    def test_picked_compares_the_short_line_not_the_whole_text(self):
+        self.assertFalse(dn.picked("示例方向乙", MINUTES), "只在全文后面出现的不算")
+        self.assertTrue(dn.picked("示例方向甲", MINUTES))
+        self.assertFalse(dn.picked(dt.A, "示" * 59 + dt.A), "截掉的那一段里的不算")
+        steer = steer_of(f"主推 {dt.A}\n" + "示例纪要正文" * 20 + f"\n停 {dt.C}")
+        html = block(block_project(), steer)
+        self.assertIn(f"<td>{dt.A} <span class=chip>本周定的</span></td>", html)
+        self.assertIn(f"<td>{dt.C}</td>", html, "第二行以后的不标")
+
+    def test_the_json_keeps_the_whole_text(self):
+        result = both([direction(1, -1, MINUTES), finding(2, -1, LONG)])[1]
+        self.assertEqual(dn.directions_json(result)[0]["direction"]["text"], MINUTES.strip())
+        self.assertEqual(dn.recent_json(result)["items"][0]["text"], LONG)
+
+
+def e(text: str) -> str:
+    return panel_view._e(text)
+
+
 # ---------- 转义、链接 ----------
 
 

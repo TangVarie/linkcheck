@@ -303,6 +303,29 @@ def upcoming(notes: Iterable[Note], code: str, today: date, days: int = UPCOMING
     return sorted((n for n in of(notes, code, (NODE,)) if today <= n.day <= end), key=_order)
 
 
+# 「复制汇报」里每个项目那一行（飞轮更新第 8 步）：几天内要到的节点（今天和第 7 天都算）、最多列几条、事项最多几个字。
+NEAR_DAYS = 7
+NEAR_MAX = 5
+NEAR_TEXT = 16
+NEAR_LINE = f"{NEAR_DAYS} 天内要到的节点："
+
+
+def near_nodes_line(notes: Iterable[Note], code: str, today: date) -> str:
+    """「复制汇报」里这个代号正文末尾那一行：「7 天内要到的节点：12-14 阶段汇报；12-16 交付」。**纯函数。**
+    就是 `upcoming` 的前 5 条（今天到今天 + 7 天，两头都算，按日子排）；只写日子（mm-dd）和事项（内容去多余空白，
+    超过 16 字截断加「…」），不写目标、不写数。7 天内一个节点都没有是空串（整行不出）。"""
+    found = upcoming(notes, code, today, NEAR_DAYS)[:NEAR_MAX]
+    if not found:
+        return ""
+    items = []
+    for note in found:
+        text = " ".join(note.text.split())
+        if len(text) > NEAR_TEXT:
+            text = text[:NEAR_TEXT] + "…"
+        items.append(f"{period_check.mmdd(note.day)} {text}")
+    return NEAR_LINE + "；".join(items)
+
+
 def metrics(notes: Iterable[Note], code: str) -> list:
     """这个代号的指标（每一条都有目标、有截止日），按截止日排。同一个指标（内容一样，空白、英文大小写不算）
     写了几行的只留表里最后一行：甲方改了目标或截止日就加一行，后加的算数。"""

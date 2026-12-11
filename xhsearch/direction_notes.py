@@ -30,16 +30,39 @@ RECENT_MAX = 10
 RECENT_KINDS = (pn.FINDING, pn.KNOWLEDGE)
 
 
+# 「内容」在策略页上的显示上限：运营面板上线后这一格只放一句话，但飞书表还能直接改，有人贴整篇纪要进来时不把策略页撑爆
+# （块④上面的方向、清单③、发现 / 知识折叠、复制小结各出现一遍）。/api/strategy 里还是全文。
+BRIEF_MAX = 60
+TITLE_MAX = 300
+
+
+def brief(text: Any) -> str:
+    """策略页上摆的那一句：第一行非空的那一行，空白并成一个空格，超过 60 字截断加「…」。全空是空串。"""
+    for line in str(text or "").splitlines():
+        line = " ".join(line.split())
+        if line:
+            return line if len(line) <= BRIEF_MAX else line[:BRIEF_MAX] + "…"
+    return ""
+
+
+def whole(text: Any, limit: int = TITLE_MAX) -> str:
+    """全文（几行并成一行，空白并成一个空格），超过 `limit` 字截断加「…」。默认 300 字：鼠标停在那一句上看的
+    （页面放进 title）；「复制小结」那句是纯文本、没有 title，就用它截到 60 字（BRIEF_MAX）。"""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def stale(days: Optional[int], kind: str) -> bool:
     """这一类最近一行是 `days` 天前：从没写过（None），或者超过线（方向 7 天、知识 30 天，正好那天不算），页面标红。"""
     return days is None or days > pn.STALE_DAYS[kind]
 
 
 def picked(value: Any, text: str) -> bool:
-    """块④里的一个方向值，算不算「本周定的」：值去掉前后空白以后，在最近那条方向原文里原样出现（一字不差，
-    大小写、全角半角不一样就不算）。空的、方向空着那一行（「（空）」）不算。不猜近似的。"""
+    """块④里的一个方向值，算不算「本周定的」：值去掉前后空白以后，在最近那条方向页面上摆的那一句（`brief`：第一行、
+    截到 60 字；不拿全文，贴了整篇纪要也不会把一堆方向都标上）里原样出现（一字不差，大小写、全角半角不一样就不算）。
+    空的、方向空着那一行（「（空）」）不算。不猜近似的。"""
     value = str(value or "").strip()
-    return bool(value) and value != board.BLANK_DIRECTION and value in (text or "")
+    return bool(value) and value != board.BLANK_DIRECTION and value in brief(text)
 
 
 @dataclass(frozen=True)

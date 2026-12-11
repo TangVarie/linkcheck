@@ -1,6 +1,8 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
-* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。
+* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一句
+  「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（`paste_note`，飞轮更新第 9 步）：策略页块③那一份里
+  起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
 * 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
   共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
   「以后在运营面板上填」和链接（`NOTES_OPS`），别的照旧。按钮「建「项目要事」表」走
@@ -31,7 +33,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Optional
 
-from . import index_marks, manual_numbers, period_check, project_notes, summary
+from . import after_burst, index_marks, manual_numbers, period_check, project_notes, summary
 from .panel_view import _clock, _e, _icon, _safe_href, _strat_fold, _strat_how
 
 TITLE = "搜索指数（每周一贴）"
@@ -269,21 +271,22 @@ def _ready(snapshot: "manual_numbers.Snapshot", sheet: Optional["period_check.Sh
 
 def monitor_section(snapshot: Optional["manual_numbers.Snapshot"],
                     sheet: Optional["period_check.Sheet"], labels, *, feishu_base: str,
-                    now_ms: int, offset_hours: float = 8.0, closed=()) -> tuple[str, str]:
+                    now_ms: int, offset_hours: float = 8.0, closed=(), paste: str = "") -> tuple[str, str]:
     """整块 HTML + 侧栏上的数（要改的处数，没有就是空串）。`snapshot` 是 manual_numbers.Feed.view()；
     None = 面板没接登记表。`sheet` 不给就按 `snapshot.rows`、`labels`（面板上的项目名，面板顺序）和
-    `closed`（停用了的表的名字：只属于它们的代号的行不算要改）现算。"""
+    `closed`（停用了的表的名字：只属于它们的代号的行不算要改）现算。`paste` 是 `paste_note` 拼好的那一句
+    （起量后要补贴哪几天的指数），摆在标题和说明下面；空串就不摆。"""
     try:
         return _monitor(snapshot, sheet, labels, feishu_base=feishu_base, now_ms=now_ms,
-                        offset_hours=offset_hours, closed=closed)
+                        offset_hours=offset_hours, closed=closed, paste=paste)
     except Exception as exc:                                    # noqa: BLE001
         return (f"{HEAD}<p class=sub>{_e(SUB)}</p>"
                 f"{_note(_e(FAILED.format(name=type(exc).__name__)))}"), ""
 
 
 def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
-             offset_hours: float, closed=()) -> tuple[str, str]:
-    head = f"{HEAD}<p class=sub>{_e(SUB)}</p>"
+             offset_hours: float, closed=(), paste: str = "") -> tuple[str, str]:
+    head = f"{HEAD}<p class=sub>{_e(SUB)}</p>{paste}"
     if snapshot is None:
         return head + _empty(_e(NO_REGISTRY)), ""
     codes = period_check.codes_of(labels)
@@ -311,6 +314,29 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
                         offset_hours=offset_hours)
     count = sheet.problem_count if (state == "ready" and sheet is not None) else 0
     return "".join(parts), (str(count) if count else "")
+
+
+# ---------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）----------
+
+PASTE = "监控投流：{items}"
+PASTE_ITEM = "{code} {due} 中午后补贴 {start}～{end} 的指数"
+
+
+def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
+    """「搜索指数（每周一贴）」标题下面那一句：「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」。
+    `result` 是策略页块③那一份（after_burst.build），要补的是 after_burst.paste_due 挑出来的（起量组 a～a+2 里
+    还有没贴的日子；补上了就不在里面）。用现有的提示样式（`.note`），字都转义。没有要补的、`result` 是 None、
+    出任何错都是空串（这一块照旧）。"""
+    try:
+        due = after_burst.paste_due(result, today)
+        if not due:
+            return ""
+        mmdd = period_check.mmdd
+        items = "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
+                         for code, start, end, when in due)
+        return _note(_e(PASTE.format(items=items)))
+    except Exception:                                           # noqa: BLE001
+        return ""
 
 
 # ---------- 监控面板「项目要事」（2026-12-11 加，飞轮更新第 1 步）----------
