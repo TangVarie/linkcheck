@@ -1,6 +1,10 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
 * 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。
+* 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：策略记的那张表建了没有、
+  共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。按钮「建「项目要事」表」走
+  POST /api/projects/notes_table（manual_numbers.create_notes，脚本认 `data-notes-create`）；搜索指数那个 base
+  还没有时按钮不能点，写「先建搜索指数表」。策略面板这一步一个字不变。
 * 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
   一个项目一句判断或「数摆在这」、灰字注、建议、最多三张卡、一张逐日的图（`chart_svg`，服务端画的 SVG），
   折起来的「再比一段」（普通链接）、「逐日明细」，整块最后一个「怎么算的」。句子、卡片上的字全是
@@ -23,7 +27,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Optional
 
-from . import manual_numbers, period_check, summary
+from . import manual_numbers, period_check, project_notes, summary
 from .panel_view import _clock, _e, _icon, _safe_href, _strat_fold, _strat_how
 
 TITLE = "搜索指数（每周一贴）"
@@ -303,6 +307,155 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
                         offset_hours=offset_hours)
     count = sheet.problem_count if (state == "ready" and sheet is not None) else 0
     return "".join(parts), (str(count) if count else "")
+
+
+# ---------- 监控面板「项目要事」（2026-12-11 加，飞轮更新第 1 步）----------
+#
+# 接在「搜索指数（每周一贴）」那一块后面，同一个 base、同一趟后台读（manual_numbers.Feed.notes_view()）。
+# 只说表建了没有、共几行、哪几行要改；策略页这一步不读它。
+
+NOTES_TITLE = project_notes.TABLE_NAME
+# 不加新样式（样式表是几个页面共用的，加一条策略页的字节就变了）：借「加表 / 改配置」框里发丝线隔开的小节
+# （.share）和那个框的小标题（.addbox-t），不用显示字体（「事」不在 BW Display 子集里）。
+NOTES_OPEN = "<div class=share id=s-notes>"
+NOTES_HEAD = f"<p class=addbox-t>{NOTES_TITLE}</p>"
+NOTES_SUB = ("策略记的节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
+             "不写金额，不开对外视图。现在只在这里点名读不懂的行，策略页还没用上。")
+NOTES_NOT_CREATED = ("表还没建。点下面的按钮建一张：建在搜索指数表那个 base 里，"
+                     "权限跟着那个 base，不另开，群里不会收到通知。")
+NOTES_NEED_BASE = "表还没建。先建搜索指数表：这张表要建在同一个 base 里。"
+NOTES_WAIT_BASE = "表还没建。搜索指数表那一块还没读到，读到以后才能建。"
+NOTES_BUTTON = "建「项目要事」表"
+NOTES_DELETED = ("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
+                 "之前记的要重记。")
+NOTES_EMPTY = "表建好了，还没填。策略先把每个在跑项目的节点、指标各记一行。"
+NOTES_CREATED = "建好了：{link}。权限跟着搜索指数表那个 base，这次没再开、没发通知。"
+NOTES_LINK_TEXT = f"{manual_numbers.BASE_NAME} › {project_notes.TABLE_NAME}"
+NOTES_PROBLEMS = "有 {n} 行要改"
+NOTES_ROW = "第 {row} 行"
+NOTES_MORE = "还有 {n} 条"
+# 「有 N 行要改」最多列几行，多的只说还有几条。
+NOTES_SHOWN = 10
+NOTES_MODE_AGAIN = "again"
+
+
+def _notes_button(label: str, mode: str = "", *, enabled: bool = True) -> str:
+    if not enabled:
+        return f"<p class=mn-line><button type=button class=sm disabled>{_e(label)}</button></p>"
+    attr = f"data-notes-create={_e(mode)}" if mode else "data-notes-create"
+    return (f"<p class=mn-line><button type=button class=sm {attr}>{_e(label)}</button></p>"
+            "<div class=out id=notesOut role=status aria-live=polite></div>")
+
+
+def _notes_link(location: Optional[dict]) -> str:
+    url = _safe_href((location or {}).get("url") or "")
+    if not url:
+        return _e(NOTES_LINK_TEXT)
+    return f"<a href='{_e(url)}' target=_blank rel='noopener noreferrer'>{_e(NOTES_LINK_TEXT)}</a>"
+
+
+def _notes_problem(problem: "project_notes.RowProblem", feishu_base: str, location: Optional[dict]) -> str:
+    """一行要改的：第几行 · 哪天（读得懂才写）· 哪几处不对 · 去飞书这一行。不照抄「内容」。"""
+    parts = [_e(NOTES_ROW.format(row=problem.row))]
+    if problem.day is not None:
+        parts.append(_e(period_check.mmdd(problem.day)))
+    parts.append(_e("；".join(problem.texts)))
+    link = _record_link(feishu_base, location, problem.record_id)
+    if link:
+        parts.append(link)
+    return f"<li>{' · '.join(parts)}</li>"
+
+
+def _notes_problems(found: "project_notes.Sheet", feishu_base: str, location: Optional[dict]) -> str:
+    if not found.problems:
+        return ""
+    items = "".join(_notes_problem(p, feishu_base, location) for p in found.problems[:NOTES_SHOWN])
+    left = len(found.problems) - NOTES_SHOWN
+    if left > 0:
+        items += f"<li class=muted>{_e(NOTES_MORE.format(n=left))}</li>"
+    n = f"<b>{len(found.problems)}</b>"
+    return ("<details class=fold><summary>"
+            f"{_icon('alert-triangle')}<span class=fold-t>{NOTES_PROBLEMS.format(n=n)}</span>"
+            "<span class=fold-hint><span class=fold-open>点开看</span>"
+            "<span class=fold-close>收起</span></span></summary>"
+            f"<ul class=mn-list>{items}</ul></details>")
+
+
+def _notes_ready(notes: "manual_numbers.NotesSnapshot", labels, *, feishu_base: str, now_ms: int,
+                 offset_hours: float, closed) -> list:
+    parts: list = []
+    location = notes.location
+    read_ms = int(notes.read_at * 1000) if notes.read_at else None
+    at = _clock(read_ms, now_ms, offset_hours) if read_ms else ""
+    if notes.error:
+        parts.append(_note(_e(READ_ERROR.format(name=notes.error, at=at))))
+    for column in notes.missing:
+        parts.append(_note(_e(MISSING_COLUMN.format(column=column)), icon="alert-circle", cls="problem"))
+    link = _notes_link(location)
+    if at:
+        line = LINK_LINE.format(link=link, at=_e(at))
+        if not notes.missing:
+            line += ROW_COUNT.format(n=notes.row_count)
+        parts.append(_line(line))
+        if notes.refreshing and not notes.error:
+            parts.append(_line(_e(REFRESHING.format(at=at))))
+    else:
+        parts.append(_line(f"表在这里：{link}"))
+    if notes.missing:
+        return parts
+    found = project_notes.sheet(notes.rows, labels, period_check.beijing_today(now_ms), closed=closed)
+    if found.rows == found.blank:
+        parts.append(_empty(_e(NOTES_EMPTY)))
+        return parts
+    parts.append(_notes_problems(found, feishu_base, location))
+    return parts
+
+
+def notes_section(snapshot: Optional["manual_numbers.Snapshot"],
+                  notes: Optional["manual_numbers.NotesSnapshot"], labels, *, feishu_base: str,
+                  now_ms: int, offset_hours: float = 8.0, closed=()) -> str:
+    """「项目要事」那一小块 HTML。`snapshot` 是搜索指数那一份（看那个 base 有没有），`notes` 是
+    manual_numbers.Feed.notes_view()；`notes` 为 None（没接登记表、只测渲染）就不摆。出错只这一块说一句。"""
+    if notes is None:
+        return ""
+    try:
+        return _notes(snapshot, notes, labels, feishu_base=feishu_base, now_ms=now_ms,
+                      offset_hours=offset_hours, closed=closed)
+    except Exception as exc:                                    # noqa: BLE001
+        return (f"{NOTES_OPEN}{NOTES_HEAD}<p class=sub>{_e(NOTES_SUB)}</p>"
+                f"{_note(_e(FAILED.format(name=type(exc).__name__)))}</div>")
+
+
+def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hours: float,
+           closed) -> str:
+    parts = [NOTES_OPEN, NOTES_HEAD, f"<p class=sub>{_e(NOTES_SUB)}</p>"]
+    created = notes.created
+    if created and notes.row_count == 0:
+        link = _notes_link({"url": created.get("url")} if created.get("url") else notes.location)
+        parts.append(_line(NOTES_CREATED.format(link=link)))
+    state = notes.state
+    if state == "missing":
+        base = snapshot is not None and bool((snapshot.location or {}).get("app_token"))
+        if base:
+            parts += [_empty(_e(NOTES_NOT_CREATED)), _notes_button(NOTES_BUTTON)]
+        else:
+            waiting = snapshot is None or snapshot.state in ("loading", "error", "broken")
+            parts += [_empty(_e(NOTES_WAIT_BASE if waiting else NOTES_NEED_BASE)),
+                      _notes_button(NOTES_BUTTON, enabled=False)]
+    elif state == "broken":
+        parts.append(_note(_e(manual_numbers.NOTES_BROKEN), icon="alert-circle", cls="problem"))
+    elif state == "deleted":
+        parts += [_note(_e(NOTES_DELETED), icon="alert-circle", cls="problem"),
+                  _notes_button(BUTTON_AGAIN, NOTES_MODE_AGAIN)]
+    elif state == "loading":
+        parts.append(_empty(_e(LOADING)))
+    elif state == "error":
+        parts.append(_note(_e(READ_ERROR_FIRST.format(name=notes.error or "?"))))
+    else:
+        parts += _notes_ready(notes, labels, feishu_base=feishu_base, now_ms=now_ms,
+                              offset_hours=offset_hours, closed=closed)
+    parts.append("</div>")
+    return "".join(parts)
 
 
 # ---------- 策略面板「这一期做出来没有」（2026-12 第二步加）----------

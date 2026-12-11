@@ -771,7 +771,8 @@ class TestFeed(FeedCase):
 
 
 class TestFeedReadsSettingsOneKeyAtATime(unittest.TestCase):
-    """读「面板设置」只带筛选条件读那两格，不把整张设置表拉回来。"""
+    """读「面板设置」只带筛选条件读那两格，不把整张设置表拉回来。「项目要事」位置那一格（2026-12-11 加）
+    只在第一趟多读一次：读到「没有」就记着，之后每一趟还是那两格。"""
 
     def test_only_filtered_reads(self):
         searches = []
@@ -793,13 +794,19 @@ class TestFeedReadsSettingsOneKeyAtATime(unittest.TestCase):
         workspace = FakeWorkspace()
         workspace.tables["bascnDEMO1"] = [{"name": "搜索指数", "table_id": "tblIDX1"}]
         jobs = []
-        feed = mn.Feed(lambda: store, lambda: workspace, spawn=jobs.append, log=quiet)
+        clock = Clock()
+        feed = mn.Feed(lambda: store, lambda: workspace, clock=clock, spawn=jobs.append, log=quiet)
         feed.view()
         jobs.pop()()
         self.assertEqual(feed.view().state, "ready")
-        self.assertEqual(len(searches), 2)
+        self.assertEqual(feed.notes_view().state, "missing")
+        self.assertEqual(len(searches), 3, "搜索指数两格 + 项目要事那一格")
         self.assertTrue(all("filter_spec" in kwargs for kwargs in searches))
         self.assertIsNone(store._rows, "没走整张表的缓存读")
+        clock.now += mn.FEED_TTL + 1
+        feed.view()
+        jobs.pop()()
+        self.assertEqual(len(searches), 5, "之后每一趟还是那两格：项目要事没建，一个请求都不多发")
 
 
 if __name__ == "__main__":

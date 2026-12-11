@@ -40,6 +40,22 @@
 手里只留原样的格子；怎么算（今天是哪天、该贴到哪天）都在出页面那一刻用 period_check 算。
 点过按钮（`Feed.created`）以后，点之前就开始的那一趟读完不往上盖：它读到的是建表以前的样子。
 
+## 「项目要事」表（2026-12-11 加，飞轮更新第 1 步）
+
+策略记节点、指标、方向、知识、发现的那张表（列和读格子的纯函数在 project_notes.py，怎么填见 docs/表结构.md §八）。
+照「搜索指数」这一套，只差三处：
+
+* **只建在搜索指数那个 base 里**（`create_notes`，监控面板「建「项目要事」表」，POST /api/projects/notes_table，
+  同一把模块锁）：那个 base 还没有就不建（ValueError，面板翻成 400；页面上那一块本来就说「先建搜索指数表」）。
+  不建 base、不开权限（权限是 base 级的，那个 base 开过）、不发通知、从不删表；同名的表已经在了就认它。
+  位置记在「面板设置」新的一格 `manual.project_notes`：`{"app_token", "table_id", "url", "at"}`，也用 `update_json` 写。
+* **和搜索指数同一趟读**（`Feed`），一趟只多发一个请求：带着 6 个列名把行读回来（`read_notes`，每页 500 行），
+  不先读列。读挂了先看一眼表还在不在（`list_tables`），在的话再看是不是缺了列（`fields_meta`），缺了就点名。
+* **位置那一格不是每一趟都读**：面板启动后第一趟、点「重新取数」以后那一趟、那一格读不懂的时候才读；
+  点了按钮的直接用回执里的位置。表还没建的时候，每一趟一个请求都不多发、日志里一句不多打。
+
+两张表各读各的：一张没读成不影响另一张，页面上各说各的（`Feed.view()` 是搜索指数，`Feed.notes_view()` 是项目要事）。
+
 日志里只打类名，不打表里的值。不 import 搜索可见那三个模块（search_daily、trial、visibility）。
 """
 
@@ -52,7 +68,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from . import board, feishu, panel_settings, period_check, provision
+from . import board, feishu, panel_settings, period_check, project_notes, provision
 
 BASE_NAME = "linkcheck · 人工填的数"
 TABLE_NAME = "搜索指数"
@@ -86,6 +102,13 @@ BROKEN = ("表的位置那一格（登记表 base「面板设置」里的 manual
           "改回原样就行")
 
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+# 「项目要事」表（见模块说明）。
+NOTES_KEY = panel_settings.KEY_NOTES
+NOTES_TABLE = project_notes.TABLE_NAME
+NOTES_BROKEN = ("「项目要事」表的位置那一格（登记表 base「面板设置」里的 manual.project_notes）读不懂，"
+                "可能被人手改过：改回原样，再点「重新取数」")
+NEED_BASE = "先建搜索指数表：「项目要事」表建在搜索指数表那个 base 里，那个 base 还没有。"
 
 
 class BrokenLocation(ValueError):
@@ -237,6 +260,68 @@ def _receipt(state: str, loc: dict, granted: list, failures: list, shared_now: b
             "location": dict(loc)}
 
 
+# ---------- 建「项目要事」表（只有人点按钮才走到这里）----------
+
+
+def notes_location(text: Optional[str]) -> Optional[dict]:
+    """「项目要事」位置那一格的原文 → `{"app_token", "table_id", "url", "at"}` 或 None（没有这一行 / 空着）。
+    读不懂抛 BrokenLocation（话是 NOTES_BROKEN）。规矩和 `location` 一样。"""
+    try:
+        loc = location(text)
+    except BrokenLocation as exc:
+        raise BrokenLocation(NOTES_BROKEN) from exc
+    if loc is None:
+        return None
+    loc.pop("shared", None)
+    return loc
+
+
+def create_notes(workspace: feishu.Workspace, store: Any, *,
+                 log: Callable[[str], None] = print) -> dict:
+    """在搜索指数那个 base 里建「项目要事」表（已经有了就什么都不做），返回给页面的回执：
+    `{"state": "created" | "recreated" | "exists", "url", "location"}`。
+
+    搜索指数那个 base 还没有就抛 ValueError（NEED_BASE，面板翻成 400）；两格位置读不懂抛 BrokenLocation
+    （也是 ValueError）；读不到「面板设置」、飞书报错照原样抛。**不建 base、不开权限、不发通知、从不删表。**
+    同名的表已经在了（上一次其实建上了、记位置那一步没成）就认它，不再建一张同名的。"""
+    with _LOCK:
+        base = location(store.read_one(KEY))
+        if base is None:
+            raise ValueError(NEED_BASE)
+        app_token = base["app_token"]
+        before = notes_location(store.read_one(NOTES_KEY))
+        tables = workspace.list_tables(app_token)
+        ids = {str(t.get("table_id") or "") for t in tables}
+        if (before is not None and before["app_token"] == app_token
+                and before["table_id"] and before["table_id"] in ids):
+            return {"state": "exists", "url": before["url"], "location": dict(before)}
+        same = next((str(t.get("table_id") or "") for t in tables
+                     if t.get("name") == NOTES_TABLE and t.get("table_id")), "")
+        table_id = same or _create_notes_table(workspace, app_token)
+        loc = {"app_token": app_token, "table_id": table_id,
+               "url": provision._table_url(base["url"], app_token, table_id), "at": _now_ms()}
+        _save_notes(store, loc)
+        log(f"🧱 [{app_token[-6:]}] 「{NOTES_TABLE}」表"
+            + ("认回了同名的那一张" if same else "建在搜索指数那个 base 里（监控面板上有人点了建表）"))
+        return {"state": "created" if before is None else "recreated", "url": loc["url"],
+                "location": dict(loc)}
+
+
+def _create_notes_table(workspace, app_token: str) -> str:
+    table_id = workspace.create_table(app_token, NOTES_TABLE, project_notes.FIELDS,
+                                      default_view_name=VIEW_NAME)
+    if not table_id or not _TOKEN.match(str(table_id)):
+        raise feishu.FeishuError(-1, f"建「{NOTES_TABLE}」表失败：飞书没返回 table_id")
+    return str(table_id)
+
+
+def _save_notes(store, loc: dict) -> None:
+    # 和 _save 一样用 update_json：日志里只打字数，不打 app_token 和链接。
+    value = {"app_token": loc["app_token"], "table_id": loc["table_id"], "url": loc["url"],
+             "at": loc.get("at") or _now_ms()}
+    store.update_json(NOTES_KEY, lambda _current: value, {})
+
+
 # ---------- 读表 ----------
 
 
@@ -280,6 +365,28 @@ def read(bitable: feishu.Bitable) -> dict:
     return {"rows": rows, "missing": []}
 
 
+def read_notes(bitable: feishu.Bitable) -> list:
+    """读「项目要事」表：`[{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接}]`。**只发读行那一个请求**
+    （每页 500 行），不先读列：列不全飞书会报错，由 Feed 再去看缺了哪一列（`notes_missing`）。读不到抛 FeishuError。"""
+    rows = []
+    for record in bitable.search(list(project_notes.COLUMNS), page_size=PAGE_SIZE):
+        cells = record.get("fields") or {}
+        row = {"record_id": str(record.get("record_id") or "")}
+        for name in project_notes.COLUMNS:
+            value = cells.get(name)
+            row[name] = _date_cell(value) if name == project_notes.COL_DATE else _cell(value)
+        rows.append(row)
+    return rows
+
+
+def notes_missing(bitable: feishu.Bitable) -> list:
+    """「项目要事」表缺了哪几列（读挂了以后才看）。读不到列 = 不知道，当没缺（照原来的错报）。"""
+    meta = bitable.fields_meta()
+    if meta is None:
+        return []
+    return [name for name in project_notes.COLUMNS if name not in meta]
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """监控面板那一块要的东西（读的时候拿的那一份，原样的格子）。
@@ -301,12 +408,31 @@ class Snapshot:
     refreshing: bool = False
 
 
+@dataclass(frozen=True)
+class NotesSnapshot:
+    """监控面板「项目要事」那一小块要的东西（读的时候拿的那一份，原样的格子）。
+
+    state 和 Snapshot 一样：loading / error / missing / broken / deleted / ready（`missing` 里是缺的列，那时不读行）。
+    `created` 是刚点过按钮的回执（24 小时内），`refreshing` = 后台正在重读。"""
+
+    state: str
+    location: Optional[dict] = None
+    rows: tuple = ()
+    read_at: Optional[float] = None
+    error: str = ""
+    row_count: int = 0
+    missing: tuple = ()
+    created: Optional[dict] = None
+    refreshing: bool = False
+
+
 def _spawn(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="panel-manual-numbers", daemon=True).start()
 
 
 class Feed:
-    """监控面板读「搜索指数」表：在后台读，页面只拿内存里那一份（见模块说明）。只读，从不建表。"""
+    """监控面板读「搜索指数」表，同一趟顺带读「项目要事」表：在后台读，页面只拿内存里那一份（见模块说明）。
+    只读，从不建表。两张表的状态各记各的：一张没读成不影响另一张。"""
 
     def __init__(self, store_getter: Callable[[], Any], workspace_getter: Callable[[], Any], *,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
@@ -333,12 +459,26 @@ class Feed:
         self._next = 0.0                   # 单调钟：到了这一刻才再读
         # 刚点过按钮（created）就加一。在那以前开始的那一趟读到的是建表以前的样子，读完不往上盖。
         self._gen = 0
+        # 「项目要事」那一份（notes_view）。位置那一格读过一次就记着（读到「没有」也算），
+        # 点「重新取数」（prime(force=True)）以后那一趟再读一次；读不懂的那一格每一趟都再读，改回来就跟上。
+        self._notes_state = "loading"
+        self._notes_location: Optional[dict] = None
+        self._notes_rows: tuple = ()
+        self._notes_missing: tuple = ()
+        self._notes_read_at: Optional[float] = None
+        self._notes_error = ""
+        self._notes_created: Optional[dict] = None
+        self._notes_known = False
+        self._notes_recheck = False
+        self._notes_gen = 0                # 点过「建「项目要事」表」就加一，道理同 _gen
 
     # ---------- 什么时候读 ----------
 
     def prime(self, force: bool = False) -> None:
         """到点了（或 `force`）就在后台读一次，不等。"""
         with self._lock:
+            if force:
+                self._notes_recheck = True
             if self._running:
                 self._again = self._again or force
                 return
@@ -356,15 +496,38 @@ class Feed:
 
     def _refresh(self) -> None:
         with self._lock:
-            gen = self._gen
+            gen, notes_gen = self._gen, self._notes_gen
+            notes_loc = self._notes_location
+            recheck = self._notes_recheck or not self._notes_known
+            self._notes_recheck = False
         found, error = None, ""
+        store = None
         try:
-            found = self._read()
+            store = self._store_getter()
+            found = self._read(store)
         except Exception as exc:                                # noqa: BLE001
             # 只打类名：异常的话里可能带着表里的值或链接。
             error = type(exc).__name__
             self._log(f"⚠ 搜索指数表这一趟没读到（{error}），1 分钟后再读")
+        # 「项目要事」：同一趟接着读，搜索指数那张没读成也照读（各记各的）；连「面板设置」都没拿到的这一趟不读。
+        notes, notes_error = None, error
+        if store is not None:
+            notes_error = ""
+            try:
+                notes = self._read_notes(store, notes_loc, recheck)
+            except Exception as exc:                            # noqa: BLE001
+                notes_error = type(exc).__name__
+                self._log(f"⚠ 项目要事表这一趟没读到（{notes_error}），1 分钟后再读")
         with self._lock:
+            if notes_gen == self._notes_gen:
+                if notes is not None:
+                    (self._notes_state, self._notes_location, self._notes_rows,
+                     self._notes_missing) = notes
+                    self._notes_known = self._notes_state != "broken"
+                    self._notes_read_at = self._wall()
+                elif self._notes_read_at is None and self._notes_state == "loading":
+                    self._notes_state = "error"
+                self._notes_error = notes_error
             # 这一趟开始以后有人点过按钮：读到的（或没读成）是点以前的样子，不盖掉刚记的新位置。
             # created 已经要了立刻再读一遍（_again），下一趟读的才算。
             if gen == self._gen:
@@ -387,8 +550,7 @@ class Feed:
             self._workspace = self._workspace_getter()
         return self._workspace
 
-    def _read(self) -> tuple:
-        store = self._store_getter()
+    def _read(self, store: Any) -> tuple:
         try:
             loc = location(store.read_one(KEY))
         except BrokenLocation:
@@ -406,6 +568,30 @@ class Feed:
                 return "deleted", loc, (), periods, ()
             raise
         return "ready", loc, tuple(found["rows"]), periods, tuple(found["missing"])
+
+    def _read_notes(self, store: Any, loc: Optional[dict], recheck: bool) -> tuple:
+        """「项目要事」这一趟：(state, location, rows, missing)。位置那一格只在 `recheck` 时读（见 __init__）；
+        表还没建就什么请求都不发。读挂了先看表还在不在，在的话再看缺没缺列，都不是就照原样抛。"""
+        if recheck:
+            try:
+                loc = notes_location(store.read_one(NOTES_KEY))
+            except BrokenLocation:
+                return "broken", None, (), ()
+        if loc is None or not loc["table_id"]:
+            return "missing", loc, (), ()
+        workspace = self._ws()
+        table = workspace.table(loc["app_token"], loc["table_id"])
+        try:
+            rows = read_notes(table)
+        except feishu.FeishuError:
+            ids = {str(t.get("table_id") or "") for t in workspace.list_tables(loc["app_token"])}
+            if loc["table_id"] not in ids:
+                return "deleted", loc, (), ()
+            missing = notes_missing(table)
+            if missing:
+                return "ready", loc, (), tuple(missing)
+            raise
+        return "ready", loc, tuple(rows), ()
 
     # ---------- 页面拿的那一份 ----------
 
@@ -449,4 +635,38 @@ class Feed:
                 self._error = ""
                 if self._state == "error":
                     self._state = "loading"        # 一遍都还没读成过：页面说正在读
+        self.prime(force=True)
+
+    # ---------- 「项目要事」那一份 ----------
+
+    def notes_view(self) -> NotesSnapshot:
+        """「项目要事」内存里那一份。和 `view` 一样**从不抛、从不等飞书**：到点了顺手在后台重读（两张表同一趟）。"""
+        try:
+            self.prime()
+        except Exception as exc:                                # noqa: BLE001
+            self._log(f"⚠ 项目要事表没能开始重读（{type(exc).__name__}）")
+        with self._lock:
+            created = self._notes_created
+            if created is not None and self._wall() - created["at"] > CREATED_SHOWN_SECONDS:
+                created = self._notes_created = None
+            return NotesSnapshot(state=self._notes_state,
+                                 location=dict(self._notes_location) if self._notes_location else None,
+                                 rows=self._notes_rows, read_at=self._notes_read_at,
+                                 error=self._notes_error, row_count=len(self._notes_rows),
+                                 missing=self._notes_missing,
+                                 created=dict(created) if created else None, refreshing=self._running)
+
+    def notes_created(self, result: dict) -> None:
+        """刚点过「建「项目要事」表」：建了（或重建、认回了同名的）就记下回执（页面上说一句建好了），位置换成新的，
+        点之前就在读的那一趟读完不往上盖；什么都没做的 `exists` 不记。都立刻重读。"""
+        loc = result.get("location")
+        if isinstance(loc, dict) and result.get("state") in ("created", "recreated"):
+            with self._lock:
+                self._notes_created = {"state": result.get("state"),
+                                       "url": str(result.get("url") or ""), "at": self._wall()}
+                self._notes_location = dict(loc)
+                self._notes_known = True
+                self._notes_state, self._notes_rows, self._notes_missing = "ready", (), ()
+                self._notes_gen += 1
+                self._notes_error = ""
         self.prime(force=True)
