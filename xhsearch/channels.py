@@ -663,25 +663,33 @@ def run_trouble(runs: Any) -> Optional[Trouble]:
       没真问到数据通道，证明不了通道好了，所以通道那几类照样往前数；但程序自己出的错
       （飞书读不了之类）在那之后已经正常跑完一轮，算过去了。
     * 「备用通道顶上了」（covered）和「卡住了」算两回事：开了备用通道以后从那一轮起重新数。
+    * 最近一次出的事已经过去了，不等于更早那件也过去了：小红书 TikHub 没钱 → 抖音 Key 坏 →
+      抖音好了，小红书照样没人回答过，还要说。
     """
     found: Optional[Trouble] = None
     count = rows = 0
     since: Optional[float] = None
-    newer_fine: list = []      # 比这一串新、没事的轮
+    newer: list = []           # 比这一串新的轮（没事的、已经过去了的）：拿来看各组好没好
     for run in runs or []:
         if getattr(run, "ended_at", None) is None:
             continue
         cause = run_cause(run)
         if found is None:
             if cause is None:
-                newer_fine.append(run)
+                newer.append(run)
                 continue
-            if newer_fine:
+            if newer:
                 if cause.cause not in CHANNEL_CAUSES:
-                    return None
-                cause = _still_open(cause, newer_fine)
-                if cause is None:
-                    return None
+                    # 程序自己出的错：之后正常跑完过一轮就算过去了。再往前可能还有没好的通道问题，接着看。
+                    if any(run_cause(r) is None for r in newer):
+                        newer.append(run)
+                        continue
+                else:
+                    cause = _still_open(cause, newer)
+                    if cause is None:
+                        # 这一轮的几组都好了；更早的轮可能还有别的平台没好，接着往前看。
+                        newer.append(run)
+                        continue
             found = cause
         elif cause is None:
             if _answered(run, _scope(found)) > 0:

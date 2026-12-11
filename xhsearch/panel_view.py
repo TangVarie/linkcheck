@@ -5089,6 +5089,9 @@ def _run_row(run, offset_hours: float) -> str:
         detail = "\n".join(g.detail for g in groups if g.detail)
         badge = (f"<span class='chip {'a' if mild else 'r'}' title='{_e(detail)}'>"
                  f"{_e(cause.summary)}</span>")
+        if run.breaker_tripped:
+            # 熔断作废了一批结论：不能被「备用通道顶上了」这种黄字盖掉。
+            badge += " <span class='chip r'>已熔断</span>"
     elif run.error:
         badge = f"<span class='chip r'>{_e(run.error)}</span>"
     elif run.breaker_tripped:

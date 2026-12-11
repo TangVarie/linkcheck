@@ -390,6 +390,24 @@ class TestRunTrouble(unittest.TestCase):
         whole = channels.run_trouble([both])
         self.assertEqual((whole.channel, [t.channel for t in whole.also]), ("tikhub", ["socialdatax"]))
 
+    def test_an_older_unrecovered_failure_is_still_found(self):
+        """Codex #158 第六轮：小红书 TikHub 没钱 → 抖音 Key 坏 → 抖音好了：小红书那件还要说。"""
+        sdx = "[auth/1401] 无效的 API Key"
+        xhs_down = _run(_table({"xhs": QUOTA_402}, {"tikhub": QUOTA_402}), started=100.0, exit_code=1)
+        dy_down = _run(_table({"douyin": sdx}, {"socialdatax": sdx}), started=200.0, exit_code=1)
+        dy_ok = _run(_table(counts={"正常": 2}, answered={"douyin": 2}), started=300.0)
+        left = channels.run_trouble([dy_ok, dy_down, xhs_down])
+        self.assertEqual((left.cause, left.channel, left.platforms, left.since),
+                         (channels.CAUSE_QUOTA, "tikhub", ("xhs",), 100.0))
+        # 抖音那一轮里小红书刷成了，就都过去了
+        dy_down_xhs_ok = _run(_table({"douyin": sdx}, {"socialdatax": sdx}, answered={"xhs": 1}),
+                              started=200.0, exit_code=1)
+        self.assertIsNone(channels.run_trouble([dy_ok, dy_down_xhs_ok, xhs_down]))
+        # 程序出错过去了，更早的通道问题照样找得到
+        feishu = _run(error="FeishuError", exit_code=1, started=200.0)
+        left = channels.run_trouble([_run(started=300.0), feishu, xhs_down])
+        self.assertEqual((left.cause, left.platforms), (channels.CAUSE_QUOTA, ("xhs",)))
+
     def test_standby_covering_is_its_own_note(self):
         """开了备用通道以后：巡查没停，但 TikHub 还是没钱——不消失，改说「由 SocialDataX 顶上」。"""
         covered = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 6},
@@ -479,6 +497,15 @@ class TestBanner(unittest.TestCase):
         run = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 1}, answered={"xhs": 1},
                           served={"socialdatax": 2}))
         self.assertIn("chip a", panel_view._run_row(run, 8.0))
+
+    def test_breaker_is_not_hidden_by_the_cause_chip(self):
+        """Codex #158 第六轮：熔断了的轮，历史里「已熔断」和原因并排，不被黄字盖掉。"""
+        run = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 1, "刷新失败": 9},
+                          answered={"xhs": 1}, served={"socialdatax": 10}))
+        run.tables[0].breaker_tripped = True
+        row = panel_view._run_row(run, 8.0)
+        self.assertIn("TikHub 余额不足，这一轮由 SocialDataX 顶上", row)
+        self.assertIn("<span class='chip r'>已熔断</span>", row)
 
     def test_nothing_to_say(self):
         self.assertEqual(panel_view._trouble_note(None, [], _view(False)), "")
