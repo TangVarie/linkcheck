@@ -10,6 +10,9 @@
   折起来的「再比一段」（普通链接）、「逐日明细」，整块最后一个「怎么算的」。句子、卡片上的字全是
   period_check 拼好的纯文本，这里只排版、转义。图上投流记录的竖线、块③爆帖起量组的小三角（第 4 步 4c 加）
   也是算好的数：竖线是 period_check.boost_days，小三角是 panel 传进来的块③那一份（after_burst.surges_by_table）。
+  图上搜索指数异动的记号（飞轮更新第 7 步，`index_marks`）：高点那天在线上的点外面一个圈，走低那 7 天在横轴上面
+  一道细横线，图例多一行；页头「搜索指数填到 …」下面一句「指数异动：…」（`index_head`），只摆数。一个异动都没有时
+  这一块、页头和加它以前一字不差。
 
 单独一个模块，和 search_daily_view 一个做法：`panel_view` 的两个页面函数只多几个参数、一处拼接。
 表里来的每个字（项目名、代号、指标、原值、日期原文）都过 `panel_view._e`，外链只放行 http(s)
@@ -27,7 +30,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Optional
 
-from . import manual_numbers, period_check, project_notes, summary
+from . import index_marks, manual_numbers, period_check, project_notes, summary
 from .panel_view import _clock, _e, _icon, _safe_href, _strat_fold, _strat_how
 
 TITLE = "搜索指数（每周一贴）"
@@ -526,6 +529,12 @@ SURGE_TITLE = "{label} 组爆帖起量（{n} 篇）"
 MARKS_LEGEND = "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组"
 SURGE_TOP = PLOT_TOP + 2          # 小三角的尖：图顶往里一点，不碰顶上两行段名
 SURGE_H, SURGE_HALF = 6, 4
+# 搜索指数异动（飞轮更新第 7 步，index_marks）：高点那天在线上的点外面一个圈（半径 RING_R，用逐日那条线的样式
+# .pc-line：不填色、主色描边）；走低那 7 天在横轴上面一道细横线、两头往上翘 DROP_TICK（用「-」「<N」那一小竖的样式
+# .pc-low，灰色）。都不加新类、不写颜色，各带一个 <title>；字（title、图例）都是 index_marks 拼好的。
+RING_R = 5
+DROP_Y = PLOT_BOTTOM - 3
+DROP_TICK = 4
 # 纵轴最大值取「好看」的整数：1、1.2、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里，不小于最大那天的第一个。
 _NICE = (10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100)
 
@@ -604,11 +613,25 @@ def _details(line: "period_check.Line") -> str:
 
 
 def _legend(line: "period_check.Line", boosts, surges) -> str:
-    """图下面那一行灰字图例：图上画了至少一个记号（竖线或小三角）才有。"""
+    """图下面的灰字图例：图上画了至少一个竖线或小三角，有 MARKS_LEGEND 那一行（一字不变）；图上画了搜索指数异动的圈
+    或横线（第 7 步），再跟一行 index_marks.LEGEND。一个记号都没画 = 空串。"""
     span = period_check.chart_span(line)
-    if span is None or not (_inside(span, boosts) or _inside(span, surges)):
+    if span is None:
         return ""
-    return f"<p class=foot-note>{_e(MARKS_LEGEND)}</p>"
+    out = ""
+    if _inside(span, boosts) or _inside(span, surges):
+        out += f"<p class=foot-note>{_e(MARKS_LEGEND)}</p>"
+    if _index_marks(line).any:
+        out += f"<p class=foot-note>{_e(index_marks.LEGEND)}</p>"
+    return out
+
+
+def _index_marks(line: "period_check.Line") -> "index_marks.Marks":
+    """这张图的搜索指数异动（第 7 步）。算出错就当一个都没有：块②别的东西照画，不跟着整块出错。"""
+    try:
+        return index_marks.of_line(line)
+    except Exception:                                           # noqa: BLE001
+        return index_marks.Marks(table_id=line.table_id, code=line.code)
 
 
 def _project(result: "period_check.Result", line: "period_check.Line", surges: Optional[dict] = None) -> str:
@@ -712,6 +735,18 @@ def _head_bit(result: Optional["period_check.Result"]) -> str:
     return HEAD_FILLED_SEVERAL.format(days=days) + problems
 
 
+def index_head(result: Optional["period_check.Result"], surges: Optional[dict] = None) -> str:
+    """页头「搜索指数填到 …」那一行下面的一句（飞轮更新第 7 步）：<p class=eb>指数异动：…</p>，只摆数
+    （index_marks.head_text：最近 7 天的高点、前后 1 天起量几组、投流记录几次；近 7 天走低低多少）。
+    `surges` 是块③那一份（after_burst.surges_by_table），None = 块③没算出来。一个异动都没有、没接登记表 = 空串；
+    出错也是空串（块②自己会说）。不进「复制小结」。"""
+    try:
+        text = index_marks.head_text(result, surges)
+    except Exception:                                           # noqa: BLE001
+        return ""
+    return f"<p class=eb>{_e(text)}</p>" if text else ""
+
+
 # ---------- 图 ----------
 
 
@@ -757,6 +792,8 @@ def chart_svg(line: "period_check.Line", boosts=(), surges=()) -> str:
 
     boosts = [(日子, 条数)]（period_check.boost_days）：一天一条竖虚线，画在底色上面、线和点下面；
     surges = [(起点, 组名, 几篇)]（块③那一份）：起点那天在图顶上一个小三角，画在最上面。图外的日子不画。
+    搜索指数异动（第 7 步，index_marks.of_line，只在图上那几天里找）：走低那 7 天一道细横线、高点那天一个圈，
+    画在逐日的线上面、小三角下面；没有异动一样都不画。
 
     颜色、字号全在 CSS（.pc-*，只用 token）；这里没有 style、没有颜色值、没有脚本。没贴的 = 空串。"""
     span = period_check.chart_span(line)
@@ -881,6 +918,19 @@ def chart_svg(line: "period_check.Line", boosts=(), surges=()) -> str:
         if len(run) == 1:
             x, y = run[0]
             out.append(f"<circle class=pc-dot cx='{_num(x)}' cy='{_num(y)}' r='2.5'/>")
+
+    # 搜索指数异动（第 7 步）：走低那 7 天，横轴上面一道细横线、两头往上翘一点；高点那天，线上的点外面一个圈。
+    found = _index_marks(line)
+    if found.drop is not None:
+        x0, x1 = _num(x_of(found.drop.start)), _num(x_of(found.drop.end))
+        tip = DROP_Y - DROP_TICK
+        out.append(f"<g class=pc-low><title>{_e(found.drop.title)}</title>"
+                   f"<line x1='{x0}' y1='{tip}' x2='{x0}' y2='{DROP_Y}'/>"
+                   f"<line x1='{x0}' y1='{DROP_Y}' x2='{x1}' y2='{DROP_Y}'/>"
+                   f"<line x1='{x1}' y1='{DROP_Y}' x2='{x1}' y2='{tip}'/></g>")
+    for spike in found.spikes:
+        out.append(f"<circle class=pc-line cx='{_num(x_of(spike.day))}' cy='{_num(y_of(spike.value))}' "
+                   f"r='{RING_R}'><title>{_e(spike.title)}</title></circle>")
 
     # 纵轴两个数、横轴日期（每段开头和最后一天；离别的不到 40 的不写）。
     out.append(f"<text class=pc-t x='{PLOT_LEFT - 6}' y='{PLOT_BOTTOM + 4}' text-anchor=end>0</text>")

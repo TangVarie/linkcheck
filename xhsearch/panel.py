@@ -61,7 +61,7 @@ from . import balance as balance_mod
 from . import board as board_mod
 from . import boosts as boosts_mod
 from . import brand_views
-from . import directions, directions_view, manual_numbers, period_check, period_view
+from . import directions, directions_view, index_marks, manual_numbers, period_check, period_view
 from . import rising, rising_view
 from . import after_burst, after_burst_view
 from . import milestones, milestones_view
@@ -3675,6 +3675,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         rising_html, after_html, summary_blocks = "", "", []
         notes_head, notes_note, notes_rows = "", "", None
         notes_fold, notes_comment, notes_summary = "", "", []
+        index_head = ""
         if board is not None:
             result, period_failed = self._this_period(board, overview)
             if not period_failed:
@@ -3694,6 +3695,11 @@ class PanelHandler(BaseHTTPRequestHandler):
                           else after_burst_view.section(after))
             period_html = (period_view.failed(period_failed) if period_failed
                            else period_view.section(result, surges=after_burst.surges_by_table(after)))
+            # 页头「指数异动：…」（飞轮更新第 7 步）：块②那一份、块③那几组（块③没算出来 = None，写「起量组待核实」）。
+            # 块②没算出来就不说；一个异动都没有是空串，页头一字不变。
+            if not period_failed:
+                index_head = period_view.index_head(
+                    result, surges=None if after_failed else after_burst.surges_by_table(after))
             direction_html = (directions_view.failed(direction_failed) if direction_failed
                               else directions_view.section(by_direction, after_burst.products_by_table(after),
                                                            steer.steer if steer is not None else None))
@@ -3723,7 +3729,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             direction_html=direction_html, rising_html=rising_html, after_html=after_html,
             summary_blocks=summary_blocks, notes_head=notes_head, notes_note=notes_note,
             notes_rows=notes_rows, notes_fold=notes_fold, notes_comment=notes_comment,
-            notes_summary=notes_summary)
+            notes_summary=notes_summary, index_head=index_head)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
@@ -3751,7 +3757,23 @@ class PanelHandler(BaseHTTPRequestHandler):
                "rising": self._rising_json(board, by_direction[0], periods),
                "after_burst": self._after_burst_json(board, overview, period[0], by_direction[0])}
         self._notes_json(out, board, overview, periods)
+        self._index_marks_json(out, period)
         return out
+
+    def _index_marks_json(self, out: dict, period) -> None:
+        """/api/strategy 的 `index_marks`（飞轮更新第 7 步，键见 index_marks.as_json）：块②那一份里至少一张表有搜索指数
+        异动才加这个键，{table_id: {spikes, drop}}，只有日子和数。没有异动、块②没算出来、拼不出来（日志只记类名）都不加，
+        回包和加它以前一字不差。`period` 是已经算好的 _this_period 那一对。"""
+        result, failed = period
+        if failed or result is None:
+            return
+        try:
+            marks = index_marks.as_json(result)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("/api/strategy index_marks 拼不出来：%s", type(exc).__name__)
+            return
+        if marks:
+            out["index_marks"] = marks
 
     def _notes_json(self, out: dict, board, overview, periods) -> None:
         """「项目要事」：表建了才加键——`notes_head`、项目条每个项目一个 `progress`（这一行下面没摆进度是 null；
