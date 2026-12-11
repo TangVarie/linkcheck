@@ -6964,7 +6964,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   ended=(), periods: Optional[dict] = None, direction_html: str = "",
                   rising_html: str = "", after_html: str = "", summary_blocks=(),
                   notes_head: str = "", notes_note: str = "", notes_rows: Optional[dict] = None,
-                  notes_fold: str = "", notes_comment: str = "", notes_summary=()) -> str:
+                  notes_fold: str = "", notes_comment: str = "", notes_summary=(), index_head: str = "") -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
@@ -6989,7 +6989,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     （{table_id: <tr>}；第 3 步起同一格里再起一行「方向 N 天前 · 知识 N 天前」）。三样都空着时整页和加它们以前一字不差。
     `notes_fold` / `notes_comment` / `notes_summary`：「项目要事」的方向、知识、发现（飞轮更新第 3 步，direction_notes_view
     拼好的）：块④下面那个折叠「最近 14 天的发现和知识」、清单③标题下面每个项目一句本周方向、「复制小结」里「今天要你定的」
-    后面那两句（纯文本几行）。块④上面那几句方向在 `direction_html` 里（directions_view 拼）。都空着时和第 2 步一字不差。"""
+    后面那两句（纯文本几行）。块④上面那几句方向在 `direction_html` 里（directions_view 拼）。都空着时和第 2 步一字不差。
+    `index_head`：页头一句「指数异动：…」（飞轮更新第 7 步，period_view.index_head 拼好的 <p class=eb>），只摆数，
+    放在小标那一行（时刻 · 「搜索指数填到 …」· 复制小结）紧下面、「策略面板」大标题上面，读起来接着「搜索指数填到 …」；
+    不进「复制小结」，只在读到流量看板以后放。空着时整页和加它以前一字不差。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -7030,7 +7033,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                      f"「{_e(settings.fields.queued)}」，每行约 <span class=num>¥0.07</span> 起"
                      "（手机上没有这个链接，办法见名单下面的小字）。")
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
-    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1>策略面板</h1>{answer}"
+    index_line = index_head if board is not None else ""
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{index_line}{copy}<h1>策略面板</h1>{answer}"
               + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""
     if error:

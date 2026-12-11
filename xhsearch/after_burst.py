@@ -434,6 +434,15 @@ def surges_by_table(result: Optional[Result]) -> dict:
             for p in result.projects if p.groups}
 
 
+def grouped_tables(result: Optional[Result]) -> set:
+    """块③知道起量组有几组的表（飞轮更新第 7 步页头那句要的）：分了组的、本期 0 篇爆帖的。帖子没读全、表里没有
+    「起量时间」、爆帖都没有起量时间的不在里面——这几种 `surges_by_table` 里也没有它，但不是 0 组，是不知道。
+    这一块没算出来（None）= 空集。"""
+    if result is None:
+        return set()
+    return {p.table_id for p in result.projects if p.mode in (MODE_GROUPED, MODE_NO_BURSTS)}
+
+
 # ---------- 句子 ----------
 
 
