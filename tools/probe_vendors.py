@@ -29,7 +29,7 @@
 没设环境变量的那几家照样发，请求头里带一个占位值。JustOneAPI 的 Key 在网址里，代理换不了，
 **只有设了 JUSTONEAPI_TOKEN 才测它**（在自己电脑上跑）。
 
-存下来的东西（`--out`，默认 ./vendor_probe/）：每次调用一份脱敏后的原始返回（`<厂商>/<帖子>__<调用>.json`），
+存下来的东西（`--out`，默认 ./vendor_probe/）：每次调用一份脱敏后的原始返回（`<厂商>/<平台>_<帖子>__<调用>.json`），
 一份字段清单（同名 `.fields.txt`：每个 JSON 路径、类型、第一个例子），和一份 `summary.json`。
 脱敏：环境变量里的 Key 原样抹掉；另外凡是 40 位以上的 base64 一类的串都抹掉——TikHub 的 401
 会把**代理换进去的真 Key** 原样回显，脚本不知道它长什么样，只能按形状挡（xsec_token 之类会被一起挡掉，
@@ -411,8 +411,11 @@ def _flags(payload: Any) -> dict[str, Any]:
     只看键在不在会把「没拿到」当成「有」。"""
     pinned = author = author_null = ip = ip_null = 0
     for node in _walk(payload):
-        tags = node.get("show_tags") or node.get("show_tags_v2") or node.get("comment_tags") or []
-        types = [t.get("type") if isinstance(t, dict) else t for t in tags if isinstance(t, (dict, str))]
+        # 几个数组都收（和 xhsearch/providers.py 的 _tag_types 一样）：只取第一个非空的，
+        # show_tags 里有作者、置顶在 show_tags_v2 里时会把置顶漏掉。
+        tags = [t for key in ("show_tags", "show_tags_v2", "comment_tags")
+                for t in (node.get(key) or []) if isinstance(t, (dict, str))]
+        types = [t.get("type") if isinstance(t, dict) else t for t in tags]
         if "user_top" in types or node.get("is_pinned") is True or node.get("pinned") is True \
                 or node.get("stick_position") == 1 or node.get("is_top") is True:
             pinned += 1
@@ -489,7 +492,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--only", default=",".join(VENDORS), help="只测这几家，逗号分隔")
     ap.add_argument("--what", default="comments,detail",
                     help=f"测哪几种调用，逗号分隔（{', '.join(WHATS)}）")
-    ap.add_argument("--latest-on", default="", help="只在这几篇（名字，逗号分隔）上加测「最新」排序")
+    ap.add_argument("--latest-on", default="",
+                    help="只在这几篇（名字，逗号分隔）上加测「最新」排序（会自动加上 comments_latest）")
     ap.add_argument("--out", default="vendor_probe", help="原始返回存到哪")
     ap.add_argument("--yes", action="store_true", help="真的发（会扣费）；不带只打计划")
     args = ap.parse_args(argv)
@@ -499,10 +503,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     if unknown:
         raise SystemExit(f"不认识的厂商：{unknown}，可选 {VENDORS}")
     whats = [w.strip() for w in args.what.split(",") if w.strip()]
+    # 拼错的调用种类（比如 detial）不能放过去：plan() 认不出的会落到评论那一支，
+    # 付了钱测的是评论，存下来却叫 detial，对比的证据就乱了。
+    bad = [w for w in whats if w not in WHATS]
+    if bad:
+        raise SystemExit(f"不认识的调用种类：{bad}，可选 {WHATS}")
     latest_on = {x.strip() for x in args.latest_on.split(",") if x.strip()}
+    if latest_on and "comments_latest" not in whats:
+        whats.append("comments_latest")
     posts = [parse_post("xhs", s) for s in args.xhs] + [parse_post("douyin", s) for s in args.douyin]
     if not posts:
         raise SystemExit("至少给一篇：--xhs 名字=链接")
+    # 同一平台两篇同名：存原始返回时会互相覆盖（文件名带平台，跨平台同名不冲突）。
+    seen: set[tuple[str, str]] = set()
+    for p in posts:
+        if (p.platform, p.label) in seen:
+            raise SystemExit(f"--{p.platform} 里有两篇都叫 {p.label!r}，换个名字")
+        seen.add((p.platform, p.label))
+    unknown_latest = latest_on - {p.label for p in posts}
+    if unknown_latest:
+        raise SystemExit(f"--latest-on 里这几篇没给链接：{sorted(unknown_latest)}")
 
     for p in posts:
         print(f"· {p.platform} {p.label}: id={p.post_id or '认不出'}{'（短链）' if p.short else ''}")
@@ -534,13 +554,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         d = digest(result)
         folder = out_dir / c.vendor
         folder.mkdir(parents=True, exist_ok=True)
-        stem = f"{c.post.label}__{c.what}"
+        stem = f"{c.post.platform}_{c.post.label}__{c.what}"
         body = (json.dumps(result.payload, ensure_ascii=False, indent=1)
                 if result.payload is not None else result.text)
         (folder / f"{stem}.json").write_text(body, encoding="utf-8")
         if result.payload is not None:
             (folder / f"{stem}.fields.txt").write_text("\n".join(outline(result.payload)), encoding="utf-8")
-        row = {"厂商": c.vendor, "帖子": c.post.label, "调用": c.what, **d}
+        row = {"厂商": c.vendor, "平台": c.post.platform, "帖子": c.post.label, "调用": c.what, **d}
         summary.append(row)
         print(json.dumps(row, ensure_ascii=False))
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
