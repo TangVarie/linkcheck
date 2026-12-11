@@ -184,9 +184,11 @@ def _around(day: date) -> list:
     return [day + timedelta(days=i) for i in range(-AROUND, AROUND + 1)]
 
 
-def _groups(line: period_check.Line, day: date, surges: Optional[dict]) -> str:
-    """前后 1 天起量的有几组：块③那一份里这张表的组，起点落在 d−1…d+1 的。surges 是 None = 块③没算出来。"""
-    if surges is None:
+def _groups(line: period_check.Line, day: date, surges: Optional[dict], known: Optional[set] = None) -> str:
+    """前后 1 天起量的有几组：块③那一份里这张表的组，起点落在 d−1…d+1 的。surges 是 None = 块③没算出来；
+    known 是块③知道有几组的表（after_burst.grouped_tables），给了而这张表不在里面（帖子没读全、没有起量时间）
+    也写「起量组待核实」，不写 0 组。"""
+    if surges is None or (known is not None and line.table_id not in known):
         return GROUPS_UNKNOWN
     days = set(_around(day))
     return GROUPS.format(g=sum(1 for start, *_rest in surges.get(line.table_id, ()) if start in days))
@@ -209,7 +211,8 @@ def recent_spike(marks: Marks, filled_to: Optional[date]) -> Optional[Spike]:
     return shown[-1] if shown else None
 
 
-def head_items(result: Optional[period_check.Result], surges: Optional[dict] = None) -> list:
+def head_items(result: Optional[period_check.Result], surges: Optional[dict] = None,
+               known: Optional[set] = None) -> list:
     """页头那一句里一个项目一段（纯文本）。块②摆的表、面板顺序；同一个代号几张表共用一组数，只说第一张
     （和页头「搜索指数填到 …」一个取法）。没贴的、没有异动的不说。"""
     if result is None:
@@ -223,7 +226,7 @@ def head_items(result: Optional[period_check.Result], surges: Optional[dict] = N
         parts = []
         spike = recent_spike(marks, line.filled_to)
         if spike is not None:
-            parts.append(HEAD_SPIKE.format(code=line.code, title=spike.title, groups=_groups(line, spike.day, surges),
+            parts.append(HEAD_SPIKE.format(code=line.code, title=spike.title, groups=_groups(line, spike.day, surges, known),
                                            boosts=_boosts(line, spike.day)))
         if marks.drop is not None:
             parts.append(HEAD_DROP.format(code=line.code, title=marks.drop.title))
@@ -232,10 +235,12 @@ def head_items(result: Optional[period_check.Result], surges: Optional[dict] = N
     return out
 
 
-def head_text(result: Optional[period_check.Result], surges: Optional[dict] = None) -> str:
+def head_text(result: Optional[period_check.Result], surges: Optional[dict] = None,
+              known: Optional[set] = None) -> str:
     """页头「指数异动：…」那一句（纯文本，页面转义）；一个都没有 = 空串。`surges` 是块③那一份
-    （after_burst.surges_by_table），None = 块③没算出来（写「起量组待核实」）。"""
-    items = head_items(result, surges)
+    （after_burst.surges_by_table），None = 块③没算出来（写「起量组待核实」）；`known` 是块③知道有几组的表
+    （after_burst.grouped_tables），不在里面的也写「起量组待核实」。"""
+    items = head_items(result, surges, known)
     return HEAD.format(items="；".join(items)) if items else ""
 
 

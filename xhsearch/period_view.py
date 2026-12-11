@@ -735,13 +735,15 @@ def _head_bit(result: Optional["period_check.Result"]) -> str:
     return HEAD_FILLED_SEVERAL.format(days=days) + problems
 
 
-def index_head(result: Optional["period_check.Result"], surges: Optional[dict] = None) -> str:
+def index_head(result: Optional["period_check.Result"], surges: Optional[dict] = None,
+               known: Optional[set] = None) -> str:
     """页头「搜索指数填到 …」那一行下面的一句（飞轮更新第 7 步）：<p class=eb>指数异动：…</p>，只摆数
     （index_marks.head_text：最近 7 天的高点、前后 1 天起量几组、投流记录几次；近 7 天走低低多少）。
-    `surges` 是块③那一份（after_burst.surges_by_table），None = 块③没算出来。一个异动都没有、没接登记表 = 空串；
+    `surges` 是块③那一份（after_burst.surges_by_table），None = 块③没算出来；`known` 是块③知道有几组的表
+    （after_burst.grouped_tables），不在里面的写「起量组待核实」。一个异动都没有、没接登记表 = 空串；
     出错也是空串（块②自己会说）。不进「复制小结」。"""
     try:
-        text = index_marks.head_text(result, surges)
+        text = index_marks.head_text(result, surges, known)
     except Exception:                                           # noqa: BLE001
         return ""
     return f"<p class=eb>{_e(text)}</p>" if text else ""

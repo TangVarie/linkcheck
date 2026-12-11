@@ -323,6 +323,23 @@ class TestHead(unittest.TestCase):
         line.boosts_missing = True
         self.assertTrue(im.head_text(result, {}).endswith("前后 1 天起量 0 组、表里没有投流列"))
 
+    def test_groups_unknown_when_block3_cannot_group_this_table(self):
+        # 块③这张表帖子没读全、表里没有起量时间、爆帖都没有起量时间：surges_by_table 里没有它，但不是 0 组。
+        result = scene(demo_values(m12_12=200))
+        self.assertTrue(im.head_text(result, {}, set()).endswith("前后 1 天起量组待核实、投流记录待核实"))
+        self.assertTrue(im.head_text(result, {}, {"tblOTHER"}).endswith("前后 1 天起量组待核实、投流记录待核实"))
+        self.assertTrue(im.head_text(result, {}, {"tblP2"}).endswith("前后 1 天起量 0 组、投流记录待核实"))
+        self.assertTrue(im.head_text(result, None, {"tblP2"}).endswith("前后 1 天起量组待核实、投流记录待核实"),
+                        "块③没算出来照旧待核实")
+
+    def test_grouped_tables_only_has_tables_whose_group_count_is_known(self):
+        from xhsearch import after_burst as ab
+        result = ab.Result(projects=[ab.Project(table_id=t, label="", name="", mode=m) for t, m in (
+            ("tG", ab.MODE_GROUPED), ("tN", ab.MODE_NO_BURSTS), ("tU", ab.MODE_UNREAD),
+            ("tC", ab.MODE_NO_SURGE_COLUMN), ("tS", ab.MODE_NO_SURGE))])
+        self.assertEqual(ab.grouped_tables(result), {"tG", "tN"})
+        self.assertEqual(ab.grouped_tables(None), set())
+
     def test_only_a_spike_in_the_last_seven_days(self):
         # 填到 12-15，最近 7 天是 12-09～12-15：12-08 的高点不说（图上照画）；12-09 说；最近 7 天里有两个，
         # 说最近的那个。
@@ -477,6 +494,16 @@ class TestRoute(unittest.TestCase):
                 api, api_off = self.both("/api/strategy")
                 self.assertEqual(json.dumps(api, ensure_ascii=False), json.dumps(api_off, ensure_ascii=False))
                 self.assertNotIn("index_marks", api)
+
+    def test_head_says_unknown_when_block3_cannot_group_the_table(self):
+        # 面板把块③知道有几组的表（grouped_tables）一起给页头：这张表不在里面就写「起量组待核实」，不写 0 组。
+        self.use(feed(route_values(m11_30=150, m12_1=150, m12_2=150, m12_3=40, m12_4=40, m12_5=40, m12_6=40,
+                                   m12_7=40)))
+        with mock.patch.object(panel.after_burst, "grouped_tables", return_value=set()):
+            page, _ = self.both("/strategy")
+        head = re.search(r"<p class=eb>(指数异动：[^<]*)</p>", page).group(1)
+        self.assertIn("前后 1 天起量组待核实、投流记录 0 次", head)
+        self.assertNotIn("起量 0 组", head)
 
     def test_with_anomalies_only_the_new_bits_are_added(self):
         self.use(feed(route_values(m11_30=150, m12_1=150, m12_2=150, m12_3=40, m12_4=40, m12_5=40, m12_6=40,

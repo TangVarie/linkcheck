@@ -3695,11 +3695,13 @@ class PanelHandler(BaseHTTPRequestHandler):
                           else after_burst_view.section(after))
             period_html = (period_view.failed(period_failed) if period_failed
                            else period_view.section(result, surges=after_burst.surges_by_table(after)))
-            # 页头「指数异动：…」（飞轮更新第 7 步）：块②那一份、块③那几组（块③没算出来 = None，写「起量组待核实」）。
+            # 页头「指数异动：…」（飞轮更新第 7 步）：块②那一份、块③那几组（块③没算出来 = None，写「起量组待核实」；
+            # 块③那张表帖子没读全、没有起量时间的也写「待核实」，不写 0 组，所以连 grouped_tables 一起给）。
             # 块②没算出来就不说；一个异动都没有是空串，页头一字不变。
             if not period_failed:
                 index_head = period_view.index_head(
-                    result, surges=None if after_failed else after_burst.surges_by_table(after))
+                    result, surges=None if after_failed else after_burst.surges_by_table(after),
+                    known=None if after_failed else after_burst.grouped_tables(after))
             direction_html = (directions_view.failed(direction_failed) if direction_failed
                               else directions_view.section(by_direction, after_burst.products_by_table(after),
                                                            steer.steer if steer is not None else None))
