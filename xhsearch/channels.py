@@ -558,10 +558,16 @@ def run_cause(run: Any) -> Optional[Trouble]:
     if code:
         return Trouble(cause=CAUSE_EXIT, detail=f"退出码 {code}")
     if disabled:
-        # 有一家本轮因为钱 / Key 停了，可没有平台停下：另一家（备用通道）顶上了。
+        # 有一家本轮因为钱 / Key 停了，可没有平台停下：多半是另一家（备用通道）在接。
+        # 「顶上了」要有证据：另一家这一轮真回答过（used_providers 记的是收了钱的回答），
+        # 而且有行真拿到了回答。另一家也超时、全是刷新失败的，照样是卡住了。
         name, why = sorted(disabled.items(), key=lambda kv: (kv[0] != providers.TIKHUB, kv[0]))[0]
         cause = {"quota": CAUSE_QUOTA, "auth": CAUSE_AUTH}.get(_kind_of(why)[0], CAUSE_CHANNEL)
-        return Trouble(cause=cause, channel=name, detail=why[:300], covered=True)
+        other = providers.SOCIALDATAX if name == providers.TIKHUB else providers.TIKHUB
+        served = sum(_as_int((getattr(t, "used_providers", None) or {}).get(other)) for t in tables)
+        covered = served > 0 and _answered(run) > 0
+        return Trouble(cause=cause, channel=name, detail=why[:300], covered=covered,
+                       rows=_deferred(tables))
     return None
 
 

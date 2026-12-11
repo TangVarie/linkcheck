@@ -17,7 +17,7 @@ from unittest import mock
 import cli
 from xhsearch import channels, panel_view, railway, runner, standby, transport
 
-from tests.test_failover import FailoverTest, tikhub_err, xhs_row
+from tests.test_failover import FailoverTest, KEYS, sdx_ok_comments, sdx_ok_detail, tikhub_err, xhs_row
 
 QUOTA_402 = ("[quota/402] 免费额度以及余额不足，此路由需要付费，可接受免费额度，前往充值或获取免费额度："
              "https://user.tikhub.io/users/add_credit（request_id=r-1）")
@@ -141,6 +141,38 @@ class TestTheRealReasonCarriesOver(FailoverTest):
         self.assertEqual(channels._answered(parsed, frozenset({"douyin"})), 1)
         self.assertEqual(channels._answered(parsed), 1)
 
+    def test_standby_that_also_failed_is_not_covering(self):
+        """Codex #158 第四轮：TikHub 402、SocialDataX 又超时——全是刷新失败，不能说「SocialDataX 顶上」。"""
+        report = self.run_with(on_get=lambda i: _402(),
+                               on_post=lambda i: transport.Response(0, "", "网络错误：timed out"),
+                               keys=KEYS)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_FAILED])
+        self.assertEqual(report.dead_platforms, {})
+        self.assertEqual(list(report.disabled_channels), ["tikhub"])
+        trouble = channels.run_cause(self._parsed(report))
+        self.assertEqual((trouble.cause, trouble.channel, trouble.covered),
+                         (channels.CAUSE_QUOTA, "tikhub", False))
+        self.assertEqual(trouble.title, "TikHub 余额不足")
+        self.assertTrue(cli._stuck_line([report], None).startswith("❌ 本轮卡住了：TikHub 余额不足"))
+
+    def test_standby_that_answered_is_covering(self):
+        def post(i):
+            return sdx_ok_comments() if "comment" in self.post_calls[i] else sdx_ok_detail()
+        report = self.run_with(on_get=lambda i: _402(), on_post=post, keys=KEYS)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_OK])
+        self.assertGreater(report.used_providers.get("socialdatax", 0), 0)
+        trouble = channels.run_cause(self._parsed(report))
+        self.assertEqual((trouble.cause, trouble.channel, trouble.covered),
+                         (channels.CAUSE_QUOTA, "tikhub", True))
+        self.assertTrue(cli._stuck_line([report], None).startswith("⚠ TikHub 余额不足，这一轮由 SocialDataX 顶上"))
+
+    @staticmethod
+    def _parsed(report):
+        events = []
+        runner.emit_run_events(report, events.append, table="t", mode="queue")
+        table = [e for e in events if e["event"] == runner.EVENT_TABLE][0]
+        return railway.build_runs([railway.LogLine(event={**table, "run_id": "r5", "ts": 1.0})])[0]
+
     def test_a_real_answer_counts(self):
         report = self.run_with(on_get=lambda i: _402(), on_post=lambda i: self.fail("没配备胎"),
                                keys=TIKHUB_ONLY)
@@ -149,9 +181,10 @@ class TestTheRealReasonCarriesOver(FailoverTest):
                          {runner.STATUS_OK, runner.STATUS_SUSPECT, runner.STATUS_GONE})
 
 
-def _table(dead=None, disabled=None, counts=None, failed=None, limited=0, answered=None):
+def _table(dead=None, disabled=None, counts=None, failed=None, limited=0, answered=None, served=None):
     counts = counts or {}
     return railway.TableRun(label="t", rows=sum(counts.values()), counts=counts,
+                            used_providers=served or {},
                             dead_platforms=dead or {}, disabled_channels=disabled or {},
                             failed_kinds=failed or {}, rate_limited_rows=limited,
                             answered_rows=None if answered is None else sum(answered.values()),
@@ -339,7 +372,7 @@ class TestRunTrouble(unittest.TestCase):
     def test_standby_covering_is_its_own_note(self):
         """开了备用通道以后：巡查没停，但 TikHub 还是没钱——不消失，改说「由 SocialDataX 顶上」。"""
         covered = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 6},
-                              answered={"xhs": 6}), started=300.0)
+                              answered={"xhs": 6}, served={"socialdatax": 12}), started=300.0)
         trouble = channels.run_trouble([covered, _quota_run(200.0)])
         self.assertTrue(trouble.covered)
         self.assertEqual((trouble.cause, trouble.channel, trouble.runs), (channels.CAUSE_QUOTA, "tikhub", 1))
@@ -422,7 +455,8 @@ class TestBanner(unittest.TestCase):
         self.assertIn("TikHub 余额不足，这一轮由 SocialDataX 顶上", page)
         self.assertIn("data-standby=off", page)
         self.assertNotIn("data-standby=on", page)
-        run = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 1}, answered={"xhs": 1}))
+        run = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 1}, answered={"xhs": 1},
+                          served={"socialdatax": 2}))
         self.assertIn("chip a", panel_view._run_row(run, 8.0))
 
     def test_nothing_to_say(self):
@@ -473,6 +507,7 @@ class TestLogLine(unittest.TestCase):
 
     def test_covered_is_a_warning_not_a_stop(self):
         report = self.report({}, {"tikhub": QUOTA_402}, 0)
+        report.used_providers = {"socialdatax": 2}
         ok = runner.Outcome("r1", runner.STATUS_OK, {}, "", 0)
         ok.platform = "xhs"
         report.outcomes.append(ok)
