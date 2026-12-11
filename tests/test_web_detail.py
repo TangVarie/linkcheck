@@ -17,7 +17,9 @@ import unittest
 from xhsearch import links, providers, rows, runner, transport
 from xhsearch.protocol import Failure
 
-from tests.test_failover import KEYS, NOW, note_id, sdx_ok_detail, tikhub_err, tikhub_ok_detail
+from tests.test_failover import (
+    KEYS, NOW, note_id, sdx_ok_comments, sdx_ok_detail, tikhub_err, tikhub_ok_detail,
+)
 from tests.test_visibility_check import (
     FIRST_STRIKE, TIKHUB_ONLY, TIKHUB_XHS, VisibilityTest, tikhub_one_author_comment,
 )
@@ -188,6 +190,73 @@ class TestOrder(WebDetailTest):
         self.assertEqual(self.paths(), ["comments", "detail", "web"])
         self.assertEqual(len(posts), 1)
         self.assertFalse(outcome.suspect)
+
+
+class TestContractWatch(WebDetailTest):
+    """网页接口改版（收了钱、回的东西认不出来）也要让看门狗数到（Codex 审查 PR 163）。
+
+    app_v2 那一次是 400、不扣钱，看门狗原本只看它，数不到网页那一次的扣费失败；
+    备胎开着的部署就会每行付两家的钱，一直停不下来。
+    """
+
+    def drift(self) -> transport.Response:
+        return transport.Response(200, "application/json", json.dumps({
+            "code": 200, "request_id": "th-web",
+            "data": {"code": 0, "success": True, "data": {"items": []}}}), "th-web")
+
+    def run_rows(self, count, *, keys):
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return tikhub_one_author_comment()
+            if "web_v3/fetch_note_detail" in url:
+                return self.drift()
+            return tikhub_err(400, "请求失败，请重试")
+
+        def backup(i):
+            return sdx_ok_comments() if "comment" in self.post_calls[i] else sdx_ok_detail()
+
+        return self.run_with(on_get=answer, on_post=backup, keys=keys,
+                             rows=[token_row(f"rec{n}") for n in range(1, count + 1)])
+
+    def test_billed_web_drift_trips_the_watchdog_when_the_backup_is_on(self):
+        """同平台的评论接口每行都好好的，也不能把网页详情的连续失败清零。"""
+        limit = self.settings.safety.contract_failures_before_disable
+        report = self.run_rows(limit + 2, keys=KEYS)
+        self.assertEqual(report.contract_trips, [(providers.TIKHUB, runner.WEB_DETAIL_WATCH)])
+        # 够数以后只停网页这一步：评论、app_v2 详情照旧走 TikHub，详情没查成直接备胎。
+        self.assertEqual(self.paths(),
+                         ["comments", "detail", "web"] * limit + ["comments", "detail"] * 2)
+        self.assertEqual(len(self.post_calls), limit + 2)
+        self.assertTrue(all("detail" in url for url in self.post_calls))
+        self.assertIn(f"tikhub 的{runner.WEB_DETAIL_WATCH}接口连续返回认不出的响应",
+                      report.summary())
+        self.assertTrue(all(o.status == runner.STATUS_OK for o in report.outcomes))
+
+    def test_without_a_backup_it_keeps_trying(self):
+        """没有备胎就不停（停了这一平台就没数据了），和 app_v2 自己改版时一样。"""
+        limit = self.settings.safety.contract_failures_before_disable
+        report = self.run_rows(limit + 1, keys=TIKHUB_ONLY)
+        self.assertEqual(report.contract_trips, [])
+        self.assertEqual(sum("web" == p for p in self.paths()), limit + 1)
+
+    def test_a_good_web_answer_resets_the_count(self):
+        limit = self.settings.safety.contract_failures_before_disable
+        replies = iter([self.drift] * (limit - 1) + [web_ok] + [self.drift] * (limit - 1))
+
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return tikhub_one_author_comment()
+            if "web_v3/fetch_note_detail" in url:
+                return next(replies)()
+            return tikhub_err(400, "请求失败，请重试")
+
+        report = self.run_with(
+            on_get=answer, on_post=lambda i: sdx_ok_detail(), keys=KEYS,
+            rows=[token_row(f"rec{n}") for n in range(1, 2 * limit)])
+        self.assertEqual(report.contract_trips, [])
+        self.assertEqual(sum("web" == p for p in self.paths()), 2 * limit - 1)
 
 
 class TestWhenNotToSwitch(WebDetailTest):

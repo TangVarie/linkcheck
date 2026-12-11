@@ -286,6 +286,11 @@ class RunReport:
             line += (f"\n⏳ {self.unanswered} 次请求发出去后没拿到回答（超时/断开），"
                      "这家失败也收费，已按扣费记账")
         for name, platform in self.contract_trips:
+            if platform == WEB_DETAIL_WATCH:
+                line += (f"\n🧯 {name} 的{platform}接口连续返回认不出的响应（照样扣费），"
+                         "本轮剩下的行主接口没查成就直接走备胎、不再试它——多半是上游改版，"
+                         "查一下 providers.py")
+                continue
             line += (f"\n🧯 {name} 在 {platform} 上连续返回认不出的响应（照样扣费），"
                      f"本轮剩下的 {platform} 行直接走备胎——多半是上游改版，查一下 providers.py")
         for platform, reason in sorted(self.dead_platforms.items()):
@@ -895,8 +900,24 @@ def _call(
             return result
 
         if _web_detail_applies(name, call, result, billed, unanswered):
-            result = _web_detail(name, keys[name], call, result, price, spend,
-                                 deadline=deadline, timeout=timeout)
+            web_off = providers.scoped(name, WEB_DETAIL_WATCH)
+            if web_off in disabled:
+                result = replace(result, also_tried=WEB_DETAIL_OFF)
+            else:
+                result, web, web_billed = _web_detail(name, keys[name], call, result, price,
+                                                      spend, deadline=deadline, timeout=timeout)
+                if watch is not None and web is not None:
+                    # 网页那一次自己记账：收了钱却回认不出来的东西，记一笔契约失败（下面那一段
+                    # 看的是 app_v2 那一次，400 没扣钱，数不到它）。单独数、只停网页这一步：
+                    # 同一平台的评论接口每行都正常，和它共用一个计数就永远数不到门槛；停整个
+                    # 平台又会把好好的评论也推到少字段的备胎上。不停的话，网页接口改版时开着
+                    # 备胎的部署每行都付两家的钱（Codex 审查）。
+                    if isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE:
+                        watch.clear(name, WEB_DETAIL_WATCH)
+                    elif web_billed and web.code in providers.CONTRACT_CODES:
+                        if watch.strike(name, WEB_DETAIL_WATCH) and index < len(order) - 1:
+                            disabled.add(web_off)
+                            watch.trip(name, WEB_DETAIL_WATCH)
             if isinstance(result, protocol.Ok):
                 return result
             if result.kind is protocol.Failure.GONE:
@@ -932,6 +953,12 @@ def _call(
 # 限流、Key / 余额（换同一家的另一个端点一样撞墙）、「没了」（那是回答，不是没查成）都不换。
 _WEB_DETAIL_KINDS = frozenset({protocol.Failure.TRANSPORT, protocol.Failure.UNKNOWN})
 
+# 契约看门狗给网页详情单独记的那一格（ContractWatch 的「平台」位、disabled 里的
+# providers.scoped(通道, 它)）。和平台名不同，停它不会停掉同平台的评论 / app_v2 详情。
+WEB_DETAIL_WATCH = "xhs 网页详情"
+WEB_DETAIL_OFF = ("网页详情接口本轮已停用（前面连续几次收了钱、回的东西却认不出来，"
+                  "多半是上游改版）")
+
 
 def _web_detail_applies(name: str, call: ToolCall, result: protocol.Result,
                         billed: bool, unanswered: int) -> bool:
@@ -948,7 +975,8 @@ def _web_detail_applies(name: str, call: ToolCall, result: protocol.Result,
 
 
 def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, price: float,
-                spend: _Spend, *, deadline: Optional[float], timeout: float) -> protocol.Result:
+                spend: _Spend, *, deadline: Optional[float], timeout: float,
+                ) -> tuple[protocol.Result, Optional[protocol.Result], bool]:
     """app_v2 详情没查成：换网页那一代（providers.DETAIL_WEB）补发一次。
 
     运营定的顺序（2026-12-11）：app_v2 → web_v3 → 两个都不行，才提示要不要开 SocialDataX
@@ -957,17 +985,22 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
     链接凑不出网页详情要的参数（裸 ID、不带 xsec_token 的长链）：不发，原来那个失败
     带一句为什么换不了。两个都没查成：回 app_v2 那个失败（类别不变，后面照常降备胎 / 判没查成），
     消息里接上网页详情的原话，also_tried 记下「网页接口也试过」给可见性诊断用。
+
+    返回（给调用方往下走的结果, 网页那一次的原始结果（没发是 None）, 网页那一次扣没扣钱）。
+    后两个给 _call 的契约看门狗用：往下走的结果是 app_v2 那个失败时，网页那一次的
+    「收了钱、回的认不出来」不能跟着丢掉。
     """
     web_call = replace(call, purpose=providers.DETAIL_WEB)
     provider = providers.get_provider(name)
     if not provider.can_handle(web_call.platform, web_call.purpose, web_call.arguments):
         return replace(first, also_tried=(
             "表里这条链接既不是分享短链、也不带 xsec_token，换不了网页详情接口"
-            "（换成 App 里「复制链接」得到的那条就行）"))
+            "（换成 App 里「复制链接」得到的那条就行）")), None, False
     result, attempts, unanswered = _call_once(name, api_key, web_call,
                                               deadline=deadline, timeout=timeout)
     spend.requests += attempts
-    if isinstance(result, protocol.Ok) or _was_billed(name, result):
+    billed = isinstance(result, protocol.Ok) or _was_billed(name, result)
+    if billed:
         spend.provider = name
         spend.yuan += price
         spend.tally[name] = spend.tally.get(name, 0) + 1
@@ -975,14 +1008,15 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
         spend.yuan += unanswered * price
         spend.unanswered += unanswered
     if isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE:
-        return result
+        return result, result, billed
     if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
                        protocol.Failure.RATE_LIMIT):
         # Key / 余额 / 限流是这一家的事，后面要按它处置（停掉这家、等一等），不能被 400 盖住。
-        return replace(result, also_tried=f"详情主接口先没查成（{first.kind.value}/{first.code}）")
+        return (replace(result, also_tried=f"详情主接口先没查成（{first.kind.value}/{first.code}）"),
+                result, billed)
     return replace(first, also_tried=(
         f"网页详情接口也没查成（{result.kind.value}/{result.code}）："
-        f"{result.message[:120]}"))
+        f"{result.message[:120]}")), result, billed
 
 
 def _worth_expanding(call: ToolCall, keys: dict[str, str], settings: Settings,
