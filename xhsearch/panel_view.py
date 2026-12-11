@@ -6558,8 +6558,10 @@ def _comment_tally(board: "strategy_mod.Board", column: str, what: str, n: int) 
 
 
 def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
-                     offset_hours: float) -> str:
-    """清单③「评论区要动的」。本周方向等策略版本页做出来再显示，这里不写占位的话（12-10 改版删掉了那一句）。"""
+                     offset_hours: float, directions: str = "") -> str:
+    """清单③「评论区要动的」。`directions`：标题那段话下面每个项目一句本周方向（「项目要事」表里最近一条方向，
+    飞轮更新第 3 步，direction_notes_view.comment_lines 拼好的；超过 7 天的写「N 天前，可能过期」）。
+    就放在 12-10 改版删掉的那句占位话原来的位置；表没建、没人写过方向是空串，这一块和以前一字不差。"""
     rows = board.comments
     f = settings.fields
     dead = sum(r.dead for r in rows)
@@ -6574,7 +6576,7 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
             f"（{tally}，一篇可以两样都有）。小红书和抖音都在"
             "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；已失效的排最后。"
-            "不设行数上限。</p>")
+            f"不设行数上限。</p>{directions}")
     gaps = "；".join(x for x in (_failed_note(board, "帖子"), _gaps_note(board.comment_gaps)) if x)
     if not rows:
         body = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到有负面或评论没显示的帖子，"
@@ -6841,8 +6843,10 @@ def _plain(text_html: str) -> str:
     return " ".join(html.unescape(text).split())
 
 
-def _strat_summary(read_at: str, period_head: str, decide: str, blocks) -> str:
+def _strat_summary(read_at: str, period_head: str, decide: str, blocks, notes=()) -> str:
     """「复制小结」那段字，一行一句：页头那一行（时刻，加上 period_head 那一小段「搜索指数填到 …」，整段照抄）→ 第一句「今天要你定的」→
+    「项目要事」那两句（`notes`，飞轮更新第 3 步：「14 天内要到的：…」「本周方向：…」，表空着、读挂了、算挂了是页面上
+    那一句灰字；direction_notes_view.summary_lines 给的纯文本，表没建是空的，小结一字不多）→
     块①～④里页面上有的，每块一行问题、一个项目一行「项目名：那一句」。
 
     `blocks` = [(这一块的问题, [(项目名, 那一句)] 或 None)]，照页面顺序；None = 页面上这一块是「没算出来」那一句，
@@ -6850,7 +6854,7 @@ def _strat_summary(read_at: str, period_head: str, decide: str, blocks) -> str:
     名单、搜索可见、卡片、链接都不进来：只有页面上已经有的句子。"""
     head = _plain(period_head)
     lines = [f"策略面板小结（内部，勿外发）· 面板 {read_at} 读的飞书" + (f" {head}" if head else ""),
-             _plain(decide)]
+             _plain(decide), *notes]
     for question, said in blocks:
         if said is None:
             lines += [question, SUMMARY_FAILED]
@@ -6959,7 +6963,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
                   ended=(), periods: Optional[dict] = None, direction_html: str = "",
                   rising_html: str = "", after_html: str = "", summary_blocks=(),
-                  notes_head: str = "", notes_note: str = "", notes_rows: Optional[dict] = None) -> str:
+                  notes_head: str = "", notes_note: str = "", notes_rows: Optional[dict] = None,
+                  notes_fold: str = "", notes_comment: str = "", notes_summary=()) -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
@@ -6971,7 +6976,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     没有」后面、「搜索可见」前面，也只在读到流量看板以后放。
     `rising_html`：块①「近 3 天有没有冒头的帖？」，rising_view.section 拼好的（只看），放在所有块的最前面：
     该查没查的浅红块、读飞书失败那句之后，清单②那个折叠、「这一期做出来没有」之前；空着时整页和加它以前一字不差。
-    整页顺序（PR-5a）：页头 → 该查没查的浅红块 → 读飞书失败那句 → 块① → 清单②（折叠）→ 块② → 块③ → 块④ →
+    整页顺序（PR-5a）：页头 → 该查没查的浅红块 → 读飞书失败那句 → 块① → 清单②（折叠）→ 块② → 块③ → 块④
+    （第 3 步起块④下面跟着 `notes_fold`）→
     搜索可见 → 自己查 → 项目条 → 交给执行的（折叠）→ 什么都没挂着的项目那一行。
     `after_html`：块③「爆帖之后搜索动没动？」，after_burst_view.section 拼好的（只看），放在「这一期做出来没有」后面、
     块④前面，也只在读到流量看板以后放；空着时整页和加它以前一字不差。
@@ -6980,7 +6986,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     按钮和它复制的那段字只在读到流量看板以后放。
     `notes_head` / `notes_note` / `notes_rows`：「项目要事」的节点和指标（飞轮更新第 2 步，milestones_view 拼好的）：
     第一句「今天要你定的」下面那一句「14 天内要到的」、项目条上面那句灰字（表还空着）、项目条每个项目下面多的那一行
-    （{table_id: <tr>}）。三样都空着时整页和加它们以前一字不差；「复制小结」不带它们。"""
+    （{table_id: <tr>}；第 3 步起同一格里再起一行「方向 N 天前 · 知识 N 天前」）。三样都空着时整页和加它们以前一字不差。
+    `notes_fold` / `notes_comment` / `notes_summary`：「项目要事」的方向、知识、发现（飞轮更新第 3 步，direction_notes_view
+    拼好的）：块④下面那个折叠「最近 14 天的发现和知识」、清单③标题下面每个项目一句本周方向、「复制小结」里「今天要你定的」
+    后面那两句（纯文本几行）。块④上面那几句方向在 `direction_html` 里（directions_view 拼）。都空着时和第 2 步一字不差。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -7007,7 +7016,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         eyebrow += f" <button type=button class=sm data-copy={SUMMARY_ID}>复制小结</button>"
         copy = (f"<label class=sr-only for={SUMMARY_ID}>策略面板小结</label>"
                 f"<textarea id={SUMMARY_ID} class=daily-text readonly hidden>"
-                f"{_e(_strat_summary(read_at, period_head, decide, summary_blocks))}</textarea>")
+                f"{_e(_strat_summary(read_at, period_head, decide, summary_blocks, notes_summary))}</textarea>")
     # 「交给执行的」那一块开头的话（12-10 改版前在第一屏）：名单空着时不指着不存在的行和链接说话。
     # 「表里这一行」在手机卡片上不放，所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
     if board is None:
@@ -7076,7 +7085,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
             f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
             "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
             f"{douyin}{live}{archived}{_strat_notes(settings)}"
-            f"{_comment_section(board, settings, now_ms, offset_hours)}"
+            f"{_comment_section(board, settings, now_ms, offset_hours, notes_comment)}"
             f"{_drop_section(board, settings, now_ms, offset_hours)}"
             f"{others}")
     quiet = ""
@@ -7098,6 +7107,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{period_html}"
         f"{after_html}"
         f"{direction_html}"
+        f"{notes_fold}"
         f"{search_daily_html}"
         f"{_self_section(board, periods, settings)}"
         f"<h2 id=s-proj>项目 <span class=n>{len(board.projects)}</span></h2>"

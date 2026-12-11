@@ -8,13 +8,17 @@
 卡片上的方向名是去数据大库的普通链接（这张表 + 本期 + dir=方向名，directions.data_params 拼的查询串），
 只放行 `/data?` 开头的本站地址。这一块只看：没有按钮、表单、脚本，不发请求、不另读飞书；每次刷新都跟着面板
 缓存重算。出任何错都只这一块说一句（只有类名），不让整个策略页出错。
+
+「项目要事」表的方向（飞轮更新第 3 步，`section` 的 `notes`）：每个项目在建议下面、卡片上面多一句最近一条方向
+（上一条小一号灰字，direction_notes_view.block_line），卡片和明细里在那条方向原文里原样出现的方向值后面挂一个
+「本周定的」（direction_notes.picked，不猜近似的）。不给 `notes` 就和以前一字不差。
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from . import board, directions, period_check
+from . import board, direction_notes_view, directions, period_check
 from .panel_view import _e, _strat_fold, _strat_how, _urlencode
 
 BLOCK_TITLE = "各方向这一期怎么样？"
@@ -66,35 +70,39 @@ def _when(project: "directions.Project", read: bool) -> str:
     return text
 
 
-def _main(line: "directions.CardLine") -> str:
+def _main(line: "directions.CardLine", picked=frozenset()) -> str:
+    """卡片上一行的大字。`picked`：本周定的那几个方向名；这一行说的就是其中一个（开头是「方向名」）就挂「本周定的」。"""
     if not line.main:
         return ""
     text = _e(line.main)
+    tag = ""
     if line.link:
         lead, params = line.link
         href = _local_href(LOCAL_PREFIX + _urlencode(params))
         if href and line.main.startswith(lead):
             text = f"<a href='{_e(href)}'>{_e(lead)}</a>{_e(line.main[len(lead):])}"
-    return f"<span class=pc-m>{text}</span>"
+        if lead in {f"「{name}」" for name in picked}:
+            tag = direction_notes_view.TAG
+    return f"<span class=pc-m>{text}{tag}</span>"
 
 
-def _cards(project: "directions.Project", after_burst: Optional[int] = None) -> str:
+def _cards(project: "directions.Project", after_burst: Optional[int] = None, picked=frozenset()) -> str:
     out = []
     for card in directions.cards(project, after_burst):
         items = "".join(
-            f"<li>{_main(cl)}" + (f"<span class=pc-s>{_e(cl.small)}</span>" if cl.small else "") + "</li>"
+            f"<li>{_main(cl, picked)}" + (f"<span class=pc-s>{_e(cl.small)}</span>" if cl.small else "") + "</li>"
             for cl in card.lines)
         out.append(f"<div class=pc-card><p class=pc-ct>{_e(card.title)}</p><ul>{items}</ul></div>")
     return f"<div class=pc-cards>{''.join(out)}</div>" if out else ""
 
 
-def _detail(project: "directions.Project") -> str:
+def _detail(project: "directions.Project", picked=frozenset()) -> str:
     rows = directions.detail(project)
     if not rows:
         return ""
     head = "<th>方向</th>" + "".join(f"<th>{_e(h)}</th>" for h in directions.detail_heads(project))
     body = "".join(
-        f"<tr><td>{_e(row.name)}</td>"
+        f"<tr><td>{_e(row.name)}{direction_notes_view.TAG if row.name in picked else ''}</td>"
         + "".join(f"<td class=nowrap>{_e(cell)}</td>" for cell in row.cells)
         + f"<td class=nowrap>{_e(row.total)}</td></tr>"
         for row in rows)
@@ -103,12 +111,19 @@ def _detail(project: "directions.Project") -> str:
     return _strat_fold(_e(DETAIL_TITLE.format(n=len(rows))), f"<p class=fold-why>{_e(DETAIL_WHY)}</p>{table}")
 
 
-def _project(project: "directions.Project", read: bool, after_burst: Optional[int] = None) -> str:
+def _project(project: "directions.Project", read: bool, after_burst: Optional[int] = None,
+             steer=None) -> str:
+    """一个项目一小段。`steer`：这个项目代号在「项目要事」表里最近一条方向（direction_notes.Steer；没写过、
+    表没建是 None）：建议下面多一句，卡片和明细里对得上的方向值挂「本周定的」。"""
     parts = [f"<p class=pc-h><b>{_e(project.label)}</b> · {_e(_when(project, read))}</p>",
              f"<p class=pc-say>{_e(project.sentence)}</p>"]
     if project.suggestion:
         parts.append(f"<p class=pc-do>{_e(project.suggestion)}</p>")
-    parts += [_cards(project, after_burst), _detail(project)]
+    picked = frozenset()
+    if steer is not None:
+        parts.append(direction_notes_view.block_line(steer))
+        picked = frozenset(t.name for t in project.tallies if steer.picked(t.name))
+    parts += [_cards(project, after_burst, picked), _detail(project, picked)]
     return f"<div class=pc>{''.join(parts)}</div>"
 
 
@@ -117,13 +132,16 @@ def failed(name: str) -> str:
     return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
 
 
-def section(result: Optional["directions.Result"], after: Optional[dict] = None) -> str:
+def section(result: Optional["directions.Result"], after: Optional[dict] = None,
+            notes: Optional[dict] = None) -> str:
     """策略面板块④整块。`result` 是 directions.build 的结果；None 或项目条上没有项目 = 空串（和「自己查」一样，
     项目条那里已经说了）。`after` = 块③算出来的 {table_id: 发在爆帖起量后 2 天内的产品帖篇数}
     （after_burst.products_by_table；没有的项目产品方向那张卡不多那一行）。
+    `notes` = 「项目要事」表里每个代号最近一条方向 {代号: direction_notes.Steer}（飞轮更新第 3 步；
+    direction_notes.Result.steer）；不给、空着 = 和以前一字不差。
     出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
     try:
-        return _section(result, after or {})
+        return _section(result, after or {}, notes or {})
     except Exception as exc:                                    # noqa: BLE001
         return failed(type(exc).__name__)
 
@@ -136,14 +154,15 @@ def summary_lines(result: Optional["directions.Result"]) -> list:
     return [(project.label, project.sentence) for project in result.projects]
 
 
-def _section(result: Optional["directions.Result"], after: dict) -> str:
+def _section(result: Optional["directions.Result"], after: dict, notes: dict) -> str:
     if result is None or not result.projects:
         return ""
     sub = BLOCK_SUB
     if not result.periods_read:
         sub += NOT_READ.format(days=board.DEFAULT_DAYS)
     parts = [BLOCK_HEAD, f"<p class=sub>{_e(sub)}</p>"]
-    parts += [_project(project, result.periods_read, after.get(project.table_id))
+    parts += [_project(project, result.periods_read, after.get(project.table_id),
+                       notes.get(period_check.project_code(project.label)))
               for project in result.projects]
     parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))
     return "".join(parts)

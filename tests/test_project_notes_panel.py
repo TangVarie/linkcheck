@@ -1,6 +1,7 @@
 """「项目要事」表接进面板服务（飞轮更新第 1 步）：建表那条路（POST /api/projects/notes_table）、监控面板
-「搜索指数」那一块下面的那一小块；第 2 步起策略面板读它：表没建时 /strategy、/api/strategy 和加它以前逐字节一样，
-填了只多页头那一句、项目条下面那一行和两个 JSON 键，空着、读挂了、算挂了各只多一句灰字。
+「搜索指数」那一块下面的那一小块；第 2、3 步起策略面板读它：表没建时 /strategy、/api/strategy 和加它以前逐字节一样，
+填了只多页头那一句、项目条下面那一格（进度、方向和知识几天前）、块④上面的方向、块④下面的折叠、清单③的本周方向、
+「复制小结」那两句和几个 JSON 键；空着、读挂了、算挂了各只多一句灰字（页面上一句、小结里一句）。
 
 和 tests/test_manual_panel.py 一个做法：真起一个本机 HTTP 服务，Projects 用真的那个类，只把飞书换成假的；
 transport._perform 换成一调就报错的，哪一步漏了假的就在这里炸，不会真去连飞书。
@@ -208,29 +209,58 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertEqual((page, api), self._before_notes(cookie), "/strategy、/api/strategy 逐字节一样")
         self.assertNotIn("项目要事", page[1])
         self.assertNotIn("14 天内要到的", page[1])
-        self.assertNotIn("notes_head", json.loads(api[1]))
+        self.assertNotIn("本周方向", page[1])
+        self.assertNotIn("最近 14 天的发现和知识", page[1])
+        out = json.loads(api[1])
+        for key in ("notes_head", "notes_directions", "notes_recent"):
+            self.assertNotIn(key, out)
 
-    def test_rows_add_the_head_line_and_two_json_keys_only(self):
+    def test_rows_add_the_lines_and_json_keys_only(self):
         headers = self._login()
         cookie = {"Cookie": headers["Cookie"]}
         self._with_rows(headers, [
             row(1), row(2, 类别="指标", 内容="爆贴", 目标="10", 日期="12-31"),
-            row(3, 类别="方向", 内容="示例方向甲", 日期="12-08"), row(4, 类别=None)])
-        self.assertEqual(self.feed.notes_view().row_count, 4)
+            row(3, 类别="方向", 内容="示例方向甲", 日期="12-08"), row(4, 类别=None),
+            row(5, 类别="发现", 内容="示例发现一", 日期="12-07", 链接="https://demo.example.cn/a")])
+        self.assertEqual(self.feed.notes_view().row_count, 5)
         (status, html), (_, body) = self._strategy(cookie)
         (_, before_html), (_, before_body) = self._before_notes(cookie)
         self.assertEqual(status, 200)
+        # 「复制小结」：「今天要你定的」后面紧跟两句（这一刻是北京时间 12-08）。
+        summary_text = "\n14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
         head = "<p class=strat-answer>14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天</p>"
-        self.assertEqual(html.count(head), 1, "复制小结里不带")
-        # 项目条 DEMO_phase1 那一行下面多一行进度：假的登记表里没设执行期，只说一句、不写 0。
-        progress = "<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了</td></tr>"
-        self.assertEqual(html.count(progress), 1)
-        self.assertEqual(html.replace(head, "").replace(progress, ""), before_html, "除了这两处，页面一个字不变")
+        # 项目条 DEMO_phase1 那一行下面多一格：进度（假的登记表里没设执行期，只说一句、不写 0），再起一行方向、知识。
+        progress = ("<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了"
+                    "<br>方向 今天 · <span class=bad>知识 没写过</span></td></tr>")
+        block = "<p class=pc-do>本周方向（12-08）：示例方向甲</p>"
+        comment = "<p class=strat-dy><b>DEMO</b> 本周方向（12-08）：示例方向甲</p>"
+        for piece in (summary_text, head, progress, block, comment):
+            self.assertEqual(html.count(piece), 1, piece)
+        self.assertLess(html.index("<h2 id=s-direction>"), html.index(block))
+        self.assertLess(html.index("<h2 id=s-cmt>"), html.index(comment))
+        title = "<span class=fold-t>最近 14 天的发现和知识 <b>1</b> 条</span>"
+        start = html.rindex("<details class=fold>", 0, html.index(title))
+        end = html.index("</details>", start) + len("</details>")
+        fold = html[start:end]
+        self.assertIn("<li>12-07 · DEMO · 发现 · 示例发现一 · <a href='https://demo.example.cn/a' target=_blank "
+                      "rel='noopener noreferrer'>打开</a></li>", fold)
+        self.assertLess(html.index("<h2 id=s-direction>"), start)
+        self.assertLess(end, html.index("<h2 id=s-self>"))
+        rest = html[:start] + html[end:]
+        for piece in (summary_text, head, progress, block, comment):
+            rest = rest.replace(piece, "")
+        self.assertEqual(rest, before_html, "除了这几处，页面一个字不变")
         out, before = json.loads(body), json.loads(before_body)
         notes_head = out.pop("notes_head")
         self.assertEqual((notes_head["state"], notes_head["days"]), ("ready", 14))
         self.assertEqual([(i["code"], i["date"], i["kind"], i["days_left"]) for i in notes_head["items"]],
                          [("DEMO", "2026-12-20", "node", 12)])
+        self.assertEqual(out.pop("notes_directions"), [
+            {"code": "DEMO", "direction": {"date": "2026-12-08", "text": "示例方向甲", "link": ""}, "previous": None,
+             "direction_days": 0, "direction_stale": False, "knowledge_days": None, "knowledge_stale": True}])
+        self.assertEqual(out.pop("notes_recent"), {"days": 14, "items": [
+            {"date": "2026-12-07", "code": "DEMO", "kind": "发现", "text": "示例发现一",
+             "link": "https://demo.example.cn/a"}]})
         for line in out["projects"]:
             self.assertIn("progress", line)
             line.pop("progress")
@@ -242,11 +272,15 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self._with_rows(headers, [])
         (_, html), (_, body) = self._strategy(cookie)
         (_, before_html), _ = self._before_notes(cookie)
-        self.assertEqual(html.count("项目要事"), 1)
+        self.assertEqual(html.count("项目要事"), 2, "页面上一句，「复制小结」里一句")
         self.assertNotIn("14 天内要到的", html)
-        self.assertEqual(json.loads(body)["notes_head"], {"state": "empty", "days": 14, "items": []})
+        self.assertNotIn("没写过", html, "表空着不逐个项目标红")
+        out = json.loads(body)
+        self.assertEqual(out["notes_head"], {"state": "empty", "days": 14, "items": []})
+        self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
         self.assertIn("<p class=sub>项目要事表还空着</p><div class='tablewrap strat-wrap'>", html, "项目条正上面")
-        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", ""), before_html)
+        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", ""),
+                         before_html)
 
     def test_a_read_error_is_one_grey_line(self):
         headers = self._login()
@@ -260,9 +294,12 @@ class TestNotesTableOverHttp(unittest.TestCase):
         (_, html), (_, body) = self._strategy(cookie)
         (_, before_html), _ = self._before_notes(cookie)
         grey = "<p class=strat-answer><span class=muted>项目要事这次没读到</span></p>"
-        self.assertEqual(html.replace(grey, ""), before_html)
+        self.assertEqual(html.replace(grey, "").replace("\n项目要事这次没读到", ""), before_html,
+                         "页面上一句灰字，「复制小结」里同一句")
         self.assertNotIn("示例节点一", html, "读挂了不摆上一趟的行")
-        self.assertEqual(json.loads(body)["notes_head"], {"state": "error", "days": 14, "items": []})
+        out = json.loads(body)
+        self.assertEqual(out["notes_head"], {"state": "error", "days": 14, "items": []})
+        self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
 
     def test_a_failure_logs_only_the_class_name(self):
         headers = self._login()
@@ -274,7 +311,10 @@ class TestNotesTableOverHttp(unittest.TestCase):
                 mock.patch.object(milestones, "build", side_effect=ValueError("示例节点一")):
             (_, html), (_, body) = self._strategy(cookie)
         self.assertIn("<p class=strat-answer><span class=muted>项目要事这次没算出来</span></p>", html)
-        self.assertEqual(json.loads(body)["notes_head"], {"state": "failed", "days": 14, "items": []})
+        self.assertIn("\n项目要事这次没算出来\n", html, "「复制小结」里同一句")
+        out = json.loads(body)
+        self.assertEqual(out["notes_head"], {"state": "failed", "days": 14, "items": []})
+        self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
         notes_logs = [line for line in logged if "项目要事" in line]
         self.assertEqual(len(notes_logs), 2, logged)
         self.assertTrue(all(line.endswith("ValueError") for line in notes_logs), notes_logs)

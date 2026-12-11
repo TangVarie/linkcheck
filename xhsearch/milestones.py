@@ -119,12 +119,19 @@ class Progress:
 
 @dataclass
 class Result:
-    """整页要的：状态、页头那几条（排好了）、项目条上哪一行下面摆哪一份进度（{项目条那一行的 table_id: Progress}）。"""
+    """整页要的：状态、页头那几条（排好了）、项目条上哪一行下面摆哪一份进度（{项目条那一行的 table_id: Progress}）。
+
+    第 3 步（direction_notes：方向、知识、发现）接着用的三样，只有 READY 有：`notes` 是表里读得懂的行
+    （project_notes.Note，表里的先后）；`codes` 是面板上没停用的表的代号（面板顺序）；`placed` 是项目条上每个代号
+    那一行摆在哪：{代号: 项目条那一行的 table_id}（和进度那一行同一个位置，见 `_placed`）。"""
 
     state: str
     today: Optional[date] = None
     head: list = field(default_factory=list)
     progress: dict = field(default_factory=dict)
+    notes: tuple = ()
+    codes: list = field(default_factory=list)
+    placed: dict = field(default_factory=dict)
 
 
 # ---------- 几个小判断 ----------
@@ -258,7 +265,9 @@ def build(snapshot: Any, overview: Any, settings: Optional[Settings], strip, per
                           _metrics(notes, code, today, period, problem,
                                    numbers.get(chosen[0], {}) if chosen else {}))
     result.head = _head(notes, codes, order, tables, periods, per_code, today)
-    result.progress = _progress(notes, codes, strip, per_code, today)
+    result.placed = _placed(codes, strip, per_code)
+    result.progress = _progress(notes, codes, result.placed, per_code, today)
+    result.notes, result.codes = notes, codes
     return result
 
 
@@ -337,20 +346,29 @@ def _next(notes, code: str, today: date, period: Optional[board.Period]) -> Opti
     return min(found, key=lambda item: item.order) if found else None
 
 
-def _progress(notes, codes: list, strip, per_code: dict, today: date) -> dict:
-    """项目条上的进度：{项目条那一行的 table_id: Progress}。一个代号只摆一行：摆在当前那张表那一行下面；
-    当前那张不在项目条上（比如新开的表还没发帖），摆在这个代号在项目条上的第一行下面（页面上写明是哪张表的）。
-    这个代号在「项目要事」表里一行都没有的，不摆。"""
+def _placed(codes: list, strip, per_code: dict) -> dict:
+    """项目条上每个代号那一行摆在哪：{代号: 项目条那一行的 table_id}。一个代号只摆一处：当前那张表那一行下面；
+    当前那张不在项目条上（比如新开的表还没发帖），摆在这个代号在项目条上的第一行下面。项目条上没有这个代号的不在里面。
+    进度那一行（第 2 步）和「方向 N 天前 · 知识 N 天前」（第 3 步）都摆在这里。"""
     rows = period_check.pairs(strip)
     out: dict = {}
     for code in codes:
-        if not pn.of(notes, code):
+        chosen = per_code[code][0]
+        mine = [table_id for table_id, label in rows if period_check.project_code(label) == code]
+        if chosen is not None and mine:
+            out[code] = chosen[0] if chosen[0] in mine else mine[0]
+    return out
+
+
+def _progress(notes, codes: list, placed: dict, per_code: dict, today: date) -> dict:
+    """项目条上的进度：{项目条那一行的 table_id: Progress}，摆在 `_placed` 定的那一行下面（不是当前那张表那一行时，
+    页面上写明是哪张表的）。这个代号在「项目要事」表里一行都没有的，不摆。"""
+    out: dict = {}
+    for code in codes:
+        if not pn.of(notes, code) or code not in placed:
             continue
         chosen, period, problem, metrics = per_code[code]
-        mine = [table_id for table_id, label in rows if period_check.project_code(label) == code]
-        if chosen is None or not mine:
-            continue
-        where = chosen[0] if chosen[0] in mine else mine[0]
+        where = placed[code]
         shown = tuple(m for m in metrics if (m.day - today).days >= -OVERDUE_DAYS)
         share = None
         if not problem:
