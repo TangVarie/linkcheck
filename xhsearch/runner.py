@@ -147,6 +147,9 @@ class Outcome:
     # 「刷新失败」那一种（取不到内容、又不是确认没了）是哪一类错：transport / rate_limit / unknown…
     # 表级事件按它数（failed_kinds），面板「连着几轮全部刷新失败」那条据此说是连不上还是别的。
     failure_kind: str = ""
+    # 这一行本轮一个回答都没拿到（取不到内容那一支）。状态不一定是「刷新失败」：旧版疑似受限的行
+    # 会保住「疑似受限」。面板认「数据通道好了」只认真拿到回答的行（answered_rows），靠它把这种行剔掉。
+    no_answer: bool = False
     # 真正写进「最近检查时间」的那个时刻（UTC）。None = 这一行本轮不推进时间戳
     # （顺延、冷却、熔断作废）。日志逐行打印的就是它——日志和表对得上，
     # 全靠这里和 fields[last_updated] 是同一个值。
@@ -331,6 +334,15 @@ def failed_kinds(report: "RunReport") -> dict:
         if outcome.failure_kind:
             kinds[outcome.failure_kind] = kinds.get(outcome.failure_kind, 0) + 1
     return kinds
+
+
+# 拿到了回答才会落成的几种状态。冷却跳过、留待下一轮、跳过、同篇未刷到、刷新失败都不算。
+ANSWERED_STATUSES = frozenset({STATUS_OK, STATUS_SUSPECT, STATUS_GONE})
+
+
+def answered_rows(report: "RunReport") -> int:
+    """这张表本轮真问到数据通道、拿到回答的行数（面板据此认「通道好了」，channels.run_trouble）。"""
+    return sum(1 for o in report.outcomes if o.status in ANSWERED_STATUSES and not o.no_answer)
 
 
 def disabled_reasons(disabled: Optional[set]) -> dict:
@@ -2322,6 +2334,7 @@ def refresh(
             if was_suspect:
                 outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
             outcome.failure_kind = error.kind.value if error else ""
+            outcome.no_answer = True
             if stop_archived:
                 outcome.fields[f.consecutive_failures] = 0
             # ⚠️ 刻意不涨「连续失败次数」（上面已归档的那条只清零）：超时、5xx、限流这类失败对
@@ -2625,6 +2638,7 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "dead_platforms": dict(report.dead_platforms),
         "disabled_channels": dict(report.disabled_channels),
         "failed_kinds": failed_kinds(report),
+        "answered_rows": answered_rows(report),
         "aborted_reason": report.aborted_reason,
         "fatal": report.fatal,
         "points_balance": report.points_balance,

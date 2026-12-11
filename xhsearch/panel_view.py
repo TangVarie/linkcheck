@@ -5081,11 +5081,13 @@ def _run_row(run, offset_hours: float) -> str:
     if not run.finished:
         badge = "<span class='chip r'>没跑完</span>"
     elif cause is not None and cause.cause in channels_mod.CHANNEL_CAUSES:
-        # 平台停了：直接写是哪一家、什么原因（「TikHub 余额不足」），不写「退出码 1」。
-        where = f"（{_e(cause.where)}）" if cause.where else ""
-        tone = "a" if cause.cause == channels_mod.CAUSE_RATE else "r"   # 限流多半自己会好
-        badge = (f"<span class='chip {tone}' title='{_e(cause.detail)}'>"
-                 f"{_e(cause.title)}{where}</span>")
+        # 平台停了：直接写是哪一家、什么原因（「TikHub 余额不足（小红书）」），不写「退出码 1」；
+        # 几个平台停在不同原因上的，用「；」并排写。
+        groups = (cause, *cause.also)
+        rate_only = all(g.cause == channels_mod.CAUSE_RATE for g in groups)   # 限流多半自己会好
+        detail = "\n".join(g.detail for g in groups if g.detail)
+        badge = (f"<span class='chip {'a' if rate_only else 'r'}' title='{_e(detail)}'>"
+                 f"{_e(cause.summary)}</span>")
     elif run.error:
         badge = f"<span class='chip r'>{_e(run.error)}</span>"
     elif run.breaker_tripped:
@@ -5421,7 +5423,7 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
     """
     if trouble is None:
         return ""
-    if trouble.cause == channels_mod.CAUSE_QUOTA and any(
+    if not trouble.also and trouble.cause == channels_mod.CAUSE_QUOTA and any(
             o.channel == trouble.channel and o.role == "primary" for o in (outages or [])):
         return ""
     bits = []
@@ -5434,7 +5436,11 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
         bits.append(f"{trouble.rows} 行没刷、留到下一轮")
     head = f"<b>巡查卡住了：{_e(trouble.title)}</b>（{'，'.join(bits)}）。"
     act = f"<div style='margin-top:6px'>{_e(trouble.advice)}</div>"
-    if (trouble.standby_helps and standby is not None and standby.relevant):
+    for other in trouble.also:
+        # 同一轮别的平台停在别的原因上：各说各的，不并进上面那句。
+        act += (f"<div style='margin-top:6px'>另外：<b>{_e(other.label)}</b>。"
+                f"{_e(other.advice)}</div>")
+    if (trouble.any_standby_helps and standby is not None and standby.relevant):
         if not standby.state.enabled:
             button = _standby_button(standby, enabled=True, primary=False)
             act += ("<div style='margin-top:6px'>SocialDataX 备用通道现在关着。"
@@ -5443,8 +5449,8 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
         else:
             act += ("<div style='margin-top:6px'>SocialDataX 备用通道<b>已经开着</b>，还是停了："
                     "它也没顶上，看下面余额区它那一家报的是什么。</div>")
-    said = (f"<div class=muted style='margin-top:6px'>原话：{_e(trouble.detail)}</div>"
-            if trouble.detail else "")
+    said = "".join(f"<div class=muted style='margin-top:6px'>原话：{_e(t.detail)}</div>"
+                   for t in (trouble, *trouble.also) if t.detail)
     return (f"<div class=problem>{_icon('alert-circle')}<span>{head}{act}{said}</span></div>")
 
 

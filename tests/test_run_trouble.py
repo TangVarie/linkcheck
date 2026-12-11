@@ -102,6 +102,34 @@ class TestTheRealReasonCarriesOver(FailoverTest):
         # cli 拿 RunReport 直接用（counts 在那上面是方法）
         self.assertIn("数据通道在限流", cli._stuck_line([report], None))
 
+    def test_a_legacy_suspect_row_that_got_nothing_is_not_an_answer(self):
+        """Codex #158 第二轮：旧版疑似受限的行没取到也保住「疑似受限」，不能当成通道好了。"""
+        from dataclasses import replace as _replace
+        row = _replace(xhs_row(), refresh_status=runner.STATUS_SUSPECT)
+        report = self.run_with(on_get=lambda i: transport.Response(0, "", "网络错误：timed out"),
+                               on_post=lambda i: self.fail("没配备胎"), rows=[row], keys=TIKHUB_ONLY)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_SUSPECT)
+        self.assertTrue(report.outcomes[0].no_answer)
+        self.assertEqual(runner.answered_rows(report), 0)
+        events = []
+        runner.emit_run_events(report, events.append, table="t", mode="queue")
+        table = [e for e in events if e["event"] == runner.EVENT_TABLE][0]
+        self.assertEqual(table["answered_rows"], 0)
+        line = railway.LogLine(event={**table, "run_id": "r2", "ts": 300.0})
+        failed_run = railway.build_runs([line])[0]
+        self.assertEqual(failed_run.tables[0].answered_rows, 0)
+        self.assertEqual(channels._answered(failed_run), 0)
+        failed_run.ended_at = failed_run.ended_at or 360.0
+        trouble = channels.run_trouble([failed_run, _quota_run(200.0)])
+        self.assertEqual(trouble.cause, channels.CAUSE_QUOTA)
+
+    def test_a_real_answer_counts(self):
+        report = self.run_with(on_get=lambda i: _402(), on_post=lambda i: self.fail("没配备胎"),
+                               keys=TIKHUB_ONLY)
+        self.assertEqual(runner.answered_rows(report), 0)
+        self.assertEqual(runner.ANSWERED_STATUSES,
+                         {runner.STATUS_OK, runner.STATUS_SUSPECT, runner.STATUS_GONE})
+
 
 def _table(dead=None, disabled=None, counts=None, failed=None, limited=0):
     counts = counts or {}
@@ -191,6 +219,43 @@ class TestRunCause(unittest.TestCase):
         # 原话对不上一字不差时，错误码也能分开
         self.assertEqual(channels.run_cause(_run(_table({"xhs": "[quota/402] 别的说法"}, both),
                                                  exit_code=1)).channel, "tikhub")
+
+    def test_platforms_stopped_for_different_reasons_stay_apart(self):
+        """Codex #158 第二轮：小红书 TikHub 没钱、抖音 SocialDataX Key 坏了，不能并成一句。"""
+        tikhub = "[quota/402] 余额不足"
+        sdx = "[auth/1401] 无效的 API Key"
+        run = _run(_table({"xhs": tikhub, "douyin": sdx}, {"tikhub": tikhub, "socialdatax": sdx},
+                          counts={"留待下一轮": 7}), exit_code=1)
+        trouble = channels.run_cause(run)
+        self.assertEqual((trouble.cause, trouble.channel, trouble.platforms, trouble.rows),
+                         (channels.CAUSE_QUOTA, "tikhub", ("xhs",), 7))
+        self.assertEqual(len(trouble.also), 1)
+        other = trouble.also[0]
+        self.assertEqual((other.cause, other.channel, other.platforms),
+                         (channels.CAUSE_AUTH, "socialdatax", ("douyin",)))
+        self.assertEqual(trouble.summary,
+                         "TikHub 余额不足（小红书）；SocialDataX 的 Key 失效或没配（抖音）")
+        self.assertTrue(trouble.any_standby_helps)
+        # 页面、历史、日志三处都两样都说
+        page = panel_view._trouble_note(trouble, standby=_view(enabled=False))
+        self.assertIn("TikHub 余额不足", page)
+        self.assertIn("另外：<b>SocialDataX 的 Key 失效或没配（抖音）</b>", page)
+        self.assertIn("SOCIALDATAX_API_KEY", page)
+        self.assertIn("1401", page)
+        chip = panel_view._run_row(run, 8.0)
+        self.assertIn("TikHub 余额不足（小红书）；SocialDataX 的 Key 失效或没配（抖音）", chip)
+        report = runner.RunReport()
+        report.dead_platforms = {"xhs": tikhub, "douyin": sdx}
+        report.disabled_channels = {"tikhub": tikhub, "socialdatax": sdx}
+        line = cli._stuck_line([report], None)
+        self.assertIn("TikHub 余额不足", line)
+        self.assertIn("另外：SocialDataX 的 Key 失效或没配（抖音）", line)
+
+    def test_same_house_same_reason_is_one_group(self):
+        both = channels.run_cause(_run(_table({"xhs": QUOTA_402, "douyin": QUOTA_402},
+                                              {"tikhub": QUOTA_402}), exit_code=1))
+        self.assertEqual((both.platforms, both.also), (("douyin", "xhs"), ()))
+        self.assertEqual(both.label, "TikHub 余额不足（抖音、小红书）")
 
     def test_the_note_runner_appends_is_the_one_the_panel_strips(self):
         self.assertIs(runner.protocol.EARLIER_OFF_NOTE, channels.protocol.EARLIER_OFF_NOTE)
