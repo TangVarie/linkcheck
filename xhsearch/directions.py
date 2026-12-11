@@ -10,7 +10,7 @@
 * 本期 = 流量看板存着的这张表的执行期（`periods`，和块②「这一期做出来没有」、「自己查（数据大库）」同一份，
   后台读表那一趟顺手读的）；没设的看最近 30 天（`board.DEFAULT_DAYS`）。
 * 帖子 = `board.build(…, BoardQuery(per_project=True, tables=…), periods=…)` 那一列的 posts：和流量看板这一期
-  那一格同一批，一篇只算一次（同一篇的几行在 board.posts_of 里已经合成一篇）。爆 = 爆贴或大爆，按此刻档位
+  那一格同一批（没填执行期的是看板选「最近 30 天」那一格：看板默认把它们摆成已结束、不限时间，这里不跟），一篇只算一次（同一篇的几行在 board.posts_of 里已经合成一篇）。爆 = 爆贴或大爆，按此刻档位
   （`Post.hot or Post.super_hot`）；风控·失效 = 风控中或失效类（`Post.risk or Post.dead`，一篇只算一次）。
 * 上期 = 同一个项目代号的上一张表（`period_check.previous_table`：执行期两头都填了、结束早于本期开始、
   结束最晚的那张），按它自己的执行期数，同一次 board.build 里一起数；没有就不比。本期没设开始日期的也不比

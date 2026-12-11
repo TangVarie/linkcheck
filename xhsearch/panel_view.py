@@ -7252,9 +7252,10 @@ def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
     tags = settings.tags
     notes = [
         "时间范围按<b>发布时间</b>算（北京时间，含头含尾；「最近 N 天」含今天）；表里没填发布时间的按链接 ID 推。"
-        f"默认<b>每个项目按自己的执行期</b>数（在页面最下面设），没设的看最近 {board_mod.DEFAULT_DAYS} 天；"
+        f"默认<b>每个项目按自己的执行期</b>数（在页面最下面填），没填的<b>不限时间</b>（全部帖子）；"
         "上面选了别的时间，所有项目就按同一段数。",
-        "<b>已结束</b> = 执行期的结束日期早于今天（北京时间），排在右边；没设执行期、或者没填结束日期的都算进行中。",
+        "<b>填了执行期 = 进行中</b>，排在左边；<b>没填 = 已结束</b>，排在右边（有补发、跨度长的项目结束了要看全部帖子）。"
+        "项目结束了，在页面最下面把它的执行期清空就行。",
         "<b>同一篇只算一篇</b>：同一张表里同一篇有几行也只算一次；链接那一格空着的行不算。",
         f"「疑似受限 / 已失效 / 刷新失败」= 巡查状态是已失效或刷新失败（含旧版疑似受限），或流量状态挂着"
         f"「{_e(tags.suspect or '疑似受限')}」/「{_e(tags.link_dead)}」（算已失效）。三样都沾也只算一篇，下面三行细分按 已失效 &gt; 疑似受限 &gt; "
@@ -7318,10 +7319,10 @@ def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
 def _bd_periods(board: "board_mod.Board", *, base: Optional[int], editable: bool, error: str) -> str:
     """页面最下面「设置各项目执行期」：一个项目一行，开始 / 结束两个日期。只写「面板设置」，不花钱。"""
     set_count = sum(1 for t, _ in board.tables if board.periods.get(t, board_mod.Period()).is_set)
-    summary = f"设置各项目执行期（{set_count} 个项目设了）"
+    summary = f"设置各项目执行期（{set_count} 个项目填了）"
     if error:
         return (f"<details class=bd-periods><summary>{_e(summary)}</summary>"
-                f"<p class=muted>{_e(error)}。看板先按「都没设」摆：每个项目看最近 {board_mod.DEFAULT_DAYS} 天。</p>"
+                f"<p class=muted>{_e(error)}。看板先按「都没填」摆：全部算已结束、不限时间。</p>"
                 "</details>")
     if not editable:
         return (f"<details class=bd-periods><summary>{_e(summary)}</summary>"
@@ -7329,11 +7330,8 @@ def _bd_periods(board: "board_mod.Board", *, base: Optional[int], editable: bool
     rows = []
     for table_id, label in board.tables:
         period = board.periods.get(table_id, board_mod.Period())
-        if not period.is_set:
-            state = "没设"
-        else:
-            state = board_mod.GROUP_NAMES[board_mod.GROUP_ENDED if period.ended(board.as_of_ms)
-                                          else board_mod.GROUP_CURRENT]
+        state = (board_mod.GROUP_NAMES[board_mod.GROUP_CURRENT] if period.is_set
+                 else f"没填（{board_mod.GROUP_NAMES[board_mod.GROUP_ENDED]}）")
         rows.append(
             f"<tr data-table='{_e(table_id)}'><th scope=row>{_e(label)}</th>"
             f"<td><input type=date data-k=from value='{_e(period.start)}' data-orig='{_e(period.start)}' "
@@ -7342,9 +7340,9 @@ def _bd_periods(board: "board_mod.Board", *, base: Optional[int], editable: bool
             f"aria-label='{_e(label)} 结束'></td><td class=st>{_e(state)}</td></tr>")
     return (
         f"<details class=bd-periods id=periods><summary>{_e(summary)}</summary>"
-        "<p class=muted>看板默认按这里的日期数每个项目的帖子（按发布时间，含头含尾）。结束日期早于今天的项目"
-        "排到「已结束」。两格都清空 = 不设，看最近 "
-        f"{board_mod.DEFAULT_DAYS} 天。只存在面板设置里，不改飞书表。</p>"
+        "<p class=muted>填了的项目是<b>进行中</b>，看板默认按这里的日期数它的帖子（按发布时间，含头含尾）。"
+        "<b>没填 = 已结束</b>：排到最右边、不限时间（全部帖子）。项目结束了就把两格清空、保存。"
+        "只存在面板设置里，不改飞书表。</p>"
         f"<form id=bdPeriods data-base='{'' if base is None else base}'>"
         "<table><thead><tr><th scope=col>项目</th><th scope=col>开始</th><th scope=col>结束</th>"
         f"<th scope=col>现在</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
@@ -7367,7 +7365,8 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
     top = _bd_top("/board", "流量看板 · 只读表，不花钱")
     header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
               "<h1>流量看板</h1><p class=lede>一列一个项目，默认按<b>各项目自己的执行期</b>数这段时间"
-              "（按发布时间）发的帖子，<b>同一篇只算一篇</b>；进行中的项目在左、已结束的在右。"
+              "（按发布时间）发的帖子，<b>同一篇只算一篇</b>。填了执行期的是进行中，在左边；"
+              "没填的算已结束，数全部帖子，在最右边。"
               "直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；点格子里的数字，看是哪几篇。</p></header>")
     problem = ""
     if error:
@@ -7382,7 +7381,7 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
         return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     if periods_error:
         problem += (f"<div class=note>{_icon('alert-triangle')}<span>{_e(periods_error)}。"
-                    f"先按「都没设」摆：每个项目看最近 {board_mod.DEFAULT_DAYS} 天。</span></div>")
+                    "先按「都没填」摆：全部算已结束、不限时间。</span></div>")
     form = _bd_form(query, board)
     if board.columns:
         tsv = board_mod.board_tsv(board, settings)
