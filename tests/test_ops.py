@@ -934,10 +934,10 @@ READY = ops_desk.DeskStatus(ok=True, in_brief=False, projects=(
 ))
 
 
-def page(rows=ROWS, *, desk=None, labels=LABELS, base=True, **snap_kw):
+def page(rows=ROWS, *, desk=None, labels=LABELS, base=True, ai_on=False, **snap_kw):
     feed = FakeFeed(snap(rows, **snap_kw), base=base)
     return ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=labels, closed=[], now_ms=NOW_MS,
-                         desk=desk, csrf="tok")
+                         desk=desk, csrf="tok", ai_on=ai_on)
 
 
 class TestPage(unittest.TestCase):
@@ -983,7 +983,8 @@ class TestPage(unittest.TestCase):
 
     def test_metrics_files_findings(self):
         html = page()
-        self.assertIn("<td>爆贴</td><td>10篇</td><td>2026-12-31</td>", html, "目标照人写的原话摆")
+        self.assertIn("<td>爆贴 <span class=muted>· 系统自己数：爆贴</span></td><td>10篇</td><td>2026-12-31</td>", html,
+                      "目标照人写的原话摆；名字后面说系统自己数哪一样")
         self.assertIn("href='/ops/file?record=recF1&amp;i=0'", html)
         self.assertIn(">周会纪要.docx</a>", html)
         self.assertEqual(html.count("data-ops-resend="), 2, "只有带原文件的两行有「重新交给后台」")
@@ -1178,9 +1179,10 @@ class TestDeskLinkPage(unittest.TestCase):
         rows = [row("recM1", "2026-12-31", "DEMO", "指标", "爆贴", target="180-200"),
                 row("recM2", "2026-12-31", "DEMO", "指标", "示例搜索排名", target="进入搜索前三")]
         html = page(rows)
-        self.assertIn("<td>爆贴</td><td>180-200</td>", html)
-        self.assertIn("<td>示例搜索排名</td><td>进入搜索前三 <span class=muted>· 自己核</span></td>", html)
+        self.assertIn("<td>爆贴 <span class=muted>· 系统自己数：爆贴</span></td><td>180-200</td>", html)
+        self.assertIn("<td>示例搜索排名 <span class=muted>· 自己核</span></td><td>进入搜索前三</td>", html)
         self.assertIn(f"<p class='mn-line muted'>{ops_view.TARGET_HELP}</p>", html)
+        self.assertIn(f"<p class='mn-line muted'>{ops_view.NAME_HELP}</p>", html)
         self.assertIn("placeholder='目标，比如 10、180-200'", html)
 
 

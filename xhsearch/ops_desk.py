@@ -1,7 +1,9 @@
 """运营面板 → 写作台（2026-12-11 加，ops.py 用）：把方向、知识文件交给写作台的后台 AI 整理，读回整理结果。
 
-三件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）、`status`（GET `{OPS_DESK_URL}/ops/context?code=…`）、
-`codes`（GET `{OPS_DESK_URL}/ops/codes`，写作台的代号表，12-11 晚加），约定见 docs/面板.md「运营面板」。
+四件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）、`status`（GET `{OPS_DESK_URL}/ops/context?code=…`）、
+`codes`（GET `{OPS_DESK_URL}/ops/codes`，写作台的代号表，12-11 晚加）、`extract`（POST `{OPS_DESK_URL}/ops/extract`，
+把一份 PDF 读成字，给运营面板的「AI 找节点和指标」用，12-11 晚加：面板服务只有标准库，读不了 PDF），
+约定见 docs/面板.md「运营面板」。
 服务对服务，请求头 `Authorization: Bearer <OPS_DESK_TOKEN>`，钥匙不进浏览器。
 
 这里的 `code` 一律是**写作台代号**（`[A-Z0-9]{1,32}`，`DESK_CODE`）：面板上的项目代号先在 ops.py 换成写作台代号
@@ -14,7 +16,10 @@
   `submit` 交成功以后清掉这个代号的缓存，刷新页面就能看到「整理中」。
 * `codes` 读成了记 5 分钟，读挂了（404 = 写作台还没上这个接口、别的非 200、回包读不懂）记 60 秒、回 None；
   `fresh=True`（运营面板上点「对上」时）不看缓存现读一遍。
-* **日志只打写作台代号、字节数、状态、个数**：文件内容、文件名、一句话说明、面板上的项目名、写作台的项目名一个字都不打。
+* `extract` 不缓存、不存东西：写作台回 `{"chars","text","truncated"}`（前 4 万字）；422 `no_text` = 读不出字
+  （扫描件、图片）；别的都算这次没读成。
+* **日志只打写作台代号、字节数、状态、个数**：文件内容、文件名、一句话说明、面板上的项目名、写作台的项目名一个字都不打
+  （`extract` 只打字节数、字数和 HTTP 状态）。
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ PATH = "/ops/context"
 CODES_PATH = "/ops/codes"
 CODES_SECONDS = 300.0            # 代号表读成了记 5 分钟
 CODES_FAIL_SECONDS = 60.0        # 读挂了记 60 秒
+EXTRACT_PATH = "/ops/extract"
+EXTRACT_TIMEOUT = 30.0
 # 写作台认的代号：大写字母、数字，1～32 个（`DEMO`、`DEMO2`、`X9`）。
 DESK_CODE = re.compile(r"[A-Z0-9]{1,32}")
 CARD_STATES = ("none", "pending", "building", "ready", "failed", "invalid", "unavailable")
@@ -45,6 +52,8 @@ HISTORY_MAX = 5
 GAPS_MAX = 12
 
 QUEUED, NO_PROJECT, REJECTED, FAILED = "queued", "no_project", "rejected", "failed"
+# `extract` 的结果（FAILED 共用）。
+READ, NO_TEXT = "read", "no_text"
 DUPLICATE, PARTIAL = "duplicate", "partial"
 # 写作台回 200 时认的几种：交上了、代号没对上、这份之前传过（没重复整理）、只存上一部分。都把写作台那句话原样给人看。
 ANSWERED = (QUEUED, NO_PROJECT, DUPLICATE, PARTIAL)
@@ -96,6 +105,18 @@ class DeskCode:
     code: str
     projects: tuple = ()
     inactive: int = 0
+
+
+@dataclass(frozen=True)
+class Extracted:
+    """`extract` 的结果。`outcome`：read（读出字了，`text` 是前 4 万字，`truncated` = 后面还有）/
+    no_text（写作台回 422 no_text：扫描件、图片这种读不出字）/ failed（超时、别的状态、回包读不懂）。"""
+
+    outcome: str
+    text: str = ""
+    chars: int = 0
+    truncated: bool = False
+    http: int = 0
 
 
 class Desk:
@@ -190,6 +211,34 @@ class Desk:
         with self._lock:
             self._codes = (now, found)
         return None if found is None else list(found)
+
+    def extract(self, filename: str, data_bytes: bytes) -> Extracted:
+        """POST 一个文件让写作台读成字（不缓存、写作台那边也不存）。永远不抛；日志一行，只打字节数、字数、HTTP 状态。"""
+        body = json.dumps({"filename": filename, "content_b64": base64.b64encode(data_bytes).decode("ascii")},
+                          ensure_ascii=False)
+        if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
+            self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节，超过请求上限，没发")
+            return Extracted(FAILED)
+        status = 0
+        payload: Any = None
+        try:
+            resp = self._send("POST", self.base + EXTRACT_PATH, self._headers(), body, timeout=EXTRACT_TIMEOUT)
+            status = int(getattr(resp, "status", 0) or 0)
+            payload = _json(resp)
+        except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读成
+            status = 0
+        if status == 200 and isinstance(payload, dict) and isinstance(payload.get("text"), str):
+            text = payload["text"]
+            chars = _int(payload.get("chars"))
+            self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节 → {len(text)} 字"
+                      f"{'（截断）' if payload.get('truncated') is True else ''}")
+            return Extracted(READ, text, chars if chars is not None else len(text),
+                             payload.get("truncated") is True, status)
+        if status == 422 and isinstance(payload, dict) and payload.get("error") == NO_TEXT:
+            self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节 → 读不出字")
+            return Extracted(NO_TEXT, http=status)
+        self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节 → 没读成（HTTP {status}）")
+        return Extracted(FAILED, http=status)
 
     def forget(self, code: str) -> None:
         """清掉这个代号的缓存（上传、重新交成功以后）。"""

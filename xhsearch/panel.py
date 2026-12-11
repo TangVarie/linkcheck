@@ -67,7 +67,7 @@ from . import after_burst, after_burst_view
 from . import milestones, milestones_view
 from . import direction_notes, direction_notes_view
 from . import project_notes
-from . import ops as ops_mod, ops_desk, ops_view
+from . import ops as ops_mod, ops_ai, ops_desk, ops_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -4102,7 +4102,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                              now_ms=int(time.time() * 1000), desk=view.statuses if view is not None else None,
                              links=view.links if view is not None else None,
                              desk_codes=view.codes if view is not None else None,
-                             csrf=csrf_token(self.deps.config, self._session_token()))
+                             csrf=csrf_token(self.deps.config, self._session_token()),
+                             ai_on=self.deps.ops is not None and self.deps.ops.ai is not None)
 
     def _ops_file(self):
         """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""
@@ -4131,8 +4132,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         return None
 
     def _ops_action(self, action: str):
-        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code）。
-        登录和 CSRF 在 do_POST 里已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。"""
+        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many）。
+        登录和 CSRF 在 do_POST 里已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。
+        `draft`（AI 找节点和指标）AI 那边没成也是 200 + `{status, message}`，从不 500；`add_many` 有几条不对时 400 的回包
+        另带每一条的结果（`results`）。"""
         ops = self.deps.ops
         if ops is None:
             return self._send_json(400, {"error": "运营面板没开：要先配 FEISHU_REGISTRY"})
@@ -4150,7 +4153,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._send_json(200, ops.act(action, payload, labels=labels, closed=closed,
                                                 now_ms=int(time.time() * 1000)))
         except ops_mod.Invalid as exc:
-            return self._send_json(400, {"error": str(exc)})
+            refused = {"error": str(exc)}
+            if exc.results is not None:
+                refused["results"] = exc.results
+            return self._send_json(400, refused)
         except ops_mod.Failed as exc:
             return self._send_json(502, {"error": str(exc)})
         except Exception as exc:                                # noqa: BLE001 —— 只打类名，不打表里的字
@@ -4991,7 +4997,10 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
               if projects.enabled else None)
     # 运营面板（/ops）：写「项目要事」表；写作台两个环境变量都可选，缺一个就是没接上（文件照存）。
     desk = ops_desk.from_env()
-    ops = ops_mod.Ops(manual, projects._workspace, desk) if manual is not None else None
+    # 运营面板的「AI 找节点和指标」：和日报草稿同一把 DEEPSEEK_API_KEY，没配就没有那个按钮。
+    ops_drafts = ops_ai.Drafts(config.deepseek_api_key) if config.deepseek_api_key else None
+    ops = (ops_mod.Ops(manual, projects._workspace, desk, ai=ops_drafts)
+           if manual is not None else None)
     server = build_server(config, cache, logs=logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
@@ -5048,7 +5057,10 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     print("搜索指数（每周一贴）：" + ("监控面板后台读「linkcheck · 人工填的数」那张表；表要人在那一块点「建表」才建"
           if manual is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("运营面板（/ops）：" + (("写「项目要事」表；写作台" + ("已接上" if desk is not None
-                                                          else "没接上（OPS_DESK_URL、OPS_DESK_TOKEN 没配齐，文件照存）"))
+                                                          else "没接上（OPS_DESK_URL、OPS_DESK_TOKEN 没配齐，文件照存）")
+                                  + "；AI 找节点和指标" + ("已接上（人点了才调，每天最多 "
+                                                           f"{ops_ai.DAILY_CAP} 次）" if ops_drafts is not None
+                                                           else "没开（没配 DEEPSEEK_API_KEY）"))
                                  if ops is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)

@@ -306,6 +306,50 @@ def ok(data):
     return transport.Response(200, "application/json", json.dumps({"code": 0, "data": data}))
 
 
+class TestExtract(unittest.TestCase):
+    """「AI 找节点和指标」读 PDF：POST /ops/extract，写作台读成字回来。永远不抛，日志不打文件名和字。"""
+
+    def test_read(self):
+        send = FakeSend((200, {"chars": 52000, "text": "示例正文" * 3, "truncated": True}))
+        logs = []
+        got = desk(send, logs=logs).extract("示例资料.pdf", b"%PDF-demo")
+        call = send.calls[0]
+        self.assertEqual((call["method"], call["url"], call["timeout"]), ("POST", URL + "/ops/extract", 30.0))
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {TOKEN}")
+        body = json.loads(call["body"])
+        self.assertEqual(set(body), {"filename", "content_b64"})
+        self.assertEqual((body["filename"], base64.b64decode(body["content_b64"])), ("示例资料.pdf", b"%PDF-demo"))
+        self.assertEqual(got, ops_desk.Extracted(ops_desk.READ, "示例正文" * 3, 52000, True, 200))
+        self.assertEqual(logs, ["[运营面板] 写作台读字：9 字节 → 12 字（截断）"])
+
+    def test_no_text_is_its_own_outcome(self):
+        send = FakeSend((422, {"error": "no_text", "message": "读不出字"}))
+        logs = []
+        got = desk(send, logs=logs).extract("示例资料.pdf", b"%PDF-demo")
+        self.assertEqual((got.outcome, got.text, got.http), (ops_desk.NO_TEXT, "", 422))
+        self.assertEqual(logs, ["[运营面板] 写作台读字：9 字节 → 读不出字"])
+
+    def test_everything_else_failed_never_raises(self):
+        class Boom:
+            def __call__(self, *a, **k):
+                raise OSError("down")
+
+        cases = {"404": FakeSend((404, {"error": "not_found"})), "422 别的": FakeSend((422, {"error": "too_big"})),
+                 "200 没有字": FakeSend((200, {"chars": 1})), "200 不是 JSON": FakeSend((200, "<html>")),
+                 "连不上": Boom()}
+        for what, send in cases.items():
+            with self.subTest(what=what):
+                logs = []
+                got = desk(send, logs=logs).extract("示例资料.pdf", b"%PDF-demo")
+                self.assertEqual(got.outcome, ops_desk.FAILED)
+                self.assertNotIn("示例资料", logs[0])
+
+    def test_too_big_is_not_sent(self):
+        send = FakeSend((200, {"text": "x"}))
+        got = desk(send).extract("a.pdf", b"x" * ops_desk.MAX_REQUEST_BYTES)
+        self.assertEqual((got.outcome, send.calls), (ops_desk.FAILED, []))
+
+
 class TestFeishuMedia(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(feishu.Bitable, "token", return_value="t-demo")

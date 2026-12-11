@@ -560,6 +560,12 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .addbox-t{margin:0 0 12px;font-size:var(--body);font-weight:700;color:var(--t1)}
 .out{margin-top:12px;font-size:var(--sm);white-space:pre-wrap;color:var(--t2)}
 .out:empty{margin-top:0}
+/* 运营面板「AI 找节点和指标」的草稿（ops_view.draft_templates）：格子下面一行小字是文件原话、一行是没存上的原因；
+ * 要填没填的格子（多半是文件里没写截止日的指标）标红底。 */
+.ops-draft td .muted,.ops-draft-err{display:block;margin-top:4px}
+.ops-draft td .muted:empty,.ops-draft-err:empty{display:none}
+.ops-draft-err{font-size:var(--mi);color:var(--danger-deep)}
+.ops-draft [aria-invalid=true]{background-color:var(--tint-danger);color:var(--danger-deep)}
 /* 搜索指数（每周一贴，period_view.monitor_section）。标题里「指数每周一贴」几个字不在 BW Display 子集里，
  * 整句换系统黑体（和策略页标题一样），免得一句标题两种字；重出子集（tools/build_panel_fonts.py）后删掉这一条。 */
 .content>h2#s-index{font-family:var(--f-sans)}
