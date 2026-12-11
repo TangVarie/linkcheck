@@ -3,7 +3,7 @@
 
 全部离线，飞书全是假的（tests/test_manual_numbers.py 那几个）。表里的字都是编的（DEMO、「示例节点一」这种）。
 钉的是：每种写法怎么读、每种读不懂怎么点名（从不照抄「内容」）、给策略页的几个小查询的边界；
-建表只在搜索指数那个 base 里、正好 6 列 5 个选项、不建 base、不开权限、从不删表；
+建表只在搜索指数那个 base 里、正好 7 列（6 列 + 附件）5 个选项、不建 base、不开权限、从不删表；
 表没建时后台一个请求都不多发；读挂了、缺列、被删了各说各的，不连累搜索指数那一份。
 """
 
@@ -184,13 +184,16 @@ class TestSheet(unittest.TestCase):
 
 
 class TestFields(unittest.TestCase):
-    def test_six_columns_and_one_single_select_with_the_five_options(self):
+    def test_seven_columns_one_single_select_with_the_five_options_and_one_attachment(self):
         self.assertEqual([f["field_name"] for f in pn.FIELDS], list(pn.COLUMNS))
-        self.assertEqual(pn.COLUMNS, ("日期", "项目代号", "类别", "内容", "目标", "链接"))
+        self.assertEqual(pn.COLUMNS, ("日期", "项目代号", "类别", "内容", "目标", "链接", "附件"))
+        self.assertEqual(pn.TEXT_COLUMNS, pn.COLUMNS[:6])
         kinds = [f for f in pn.FIELDS if f["field_name"] == "类别"][0]
         self.assertEqual(kinds["type"], 3)
         self.assertEqual([o["name"] for o in kinds["property"]["options"]], ["节点", "指标", "方向", "知识", "发现"])
-        self.assertTrue(all(f["type"] == 1 for f in pn.FIELDS if f["field_name"] != "类别"))
+        files = [f for f in pn.FIELDS if f["field_name"] == "附件"][0]
+        self.assertEqual(files, {"field_name": "附件", "type": 17})
+        self.assertTrue(all(f["type"] == 1 for f in pn.FIELDS if f["field_name"] not in ("类别", "附件")))
 
 
 # ---------- 给策略页的几个小查询 ----------
@@ -326,7 +329,7 @@ class TestCreateNotes(CreateNotesCase):
         later = self.events[before:]
         self.assertEqual([e[0] for e in later], ["list_tables", "create_table", "save"])
         self.assertEqual(later[1], ("create_table", app, "项目要事",
-                                    ("日期", "项目代号", "类别", "内容", "目标", "链接"), "全部"))
+                                    ("日期", "项目代号", "类别", "内容", "目标", "链接", "附件"), "全部"))
         fields = self.workspace.fields[result["location"]["table_id"]]
         self.assertEqual(fields, pn.FIELDS)
         kinds = [f for f in fields if f["field_name"] == "类别"][0]
@@ -493,7 +496,7 @@ class TestNotesFeed(NotesFeedCase):
         self.assertEqual(snap.row_count, 1)
         self.assertEqual(snap.rows[0], {"record_id": "recA", "日期": 1797696000000, "项目代号": "DEMO",
                                         "类别": "指标", "内容": "爆贴", "目标": "10",
-                                        "链接": "https://demo.example.cn/doc"})
+                                        "链接": "https://demo.example.cn/doc", "附件": ()})
         self.assertEqual(snap.location, NOTES_LOC)
         self.assertEqual(self.notes.searches, [(list(pn.COLUMNS), {"page_size": 500})])
         self.tick()
@@ -557,6 +560,42 @@ class TestNotesFeed(NotesFeedCase):
         self.run_jobs()
         snap = self.feed.notes_view()
         self.assertEqual((snap.state, snap.missing, snap.rows, snap.error), ("ready", ("类别",), (), ""))
+
+    def test_an_old_table_without_the_files_column_still_reads(self):
+        """「附件」（12-12 加，运营面板传文件用）缺了不算错：只带前 6 列再读，之后每一趟直接这样读，
+        运营面板补上这一列（notes_reload(files=True)）以后再带着它读。"""
+        self.store.values[mn.NOTES_KEY] = json.dumps(NOTES_LOC)
+        table = MissingFieldTable(rows=[row(1)], meta={name: {"type": 1} for name in pn.TEXT_COLUMNS})
+        self.workspace.bitables[("bascnDEMO1", "tblNOTES")] = table
+        self.feed.view()
+        self.run_jobs()
+        snap = self.feed.notes_view()
+        self.assertEqual((snap.state, snap.missing, snap.files_missing, snap.row_count, snap.error),
+                         ("ready", (), True, 1, ""))
+        self.assertEqual([names for names, _ in table.searches], [list(pn.COLUMNS), list(pn.TEXT_COLUMNS)])
+        self.tick()
+        self.assertEqual([names for names, _ in table.searches][2:], [list(pn.TEXT_COLUMNS)],
+                         "之后每一趟就读行那一个请求")
+        table.meta["附件"] = {"type": 17}
+        table.rows[0]["附件"] = [{"file_token": "boxDEMO1", "name": "示例.md", "tmp_url": ""}]
+        self.feed.notes_reload(files=True)
+        snap = self.feed.notes_view()
+        self.assertFalse(snap.files_missing)
+        self.assertEqual(table.searches[-1][0], list(pn.COLUMNS))
+        self.assertEqual(snap.rows[0]["附件"], (pn.Attachment("示例.md", "boxDEMO1"),))
+
+    def test_notes_reload_reads_now_and_keeps_the_last_rows_when_it_fails(self):
+        self.with_table([row(1)])
+        self.feed.view()
+        self.run_jobs()
+        self.notes.rows.append(row(2, 内容="示例节点二"))
+        self.feed.view()                         # 还没到点：不读
+        self.feed.notes_reload()
+        self.assertEqual(self.feed.notes_view().row_count, 2, "写完当场重读，不等后台")
+        self.notes.fail = feishu.FeishuError(1255001, "InternalError")
+        self.feed.notes_reload()
+        snap = self.feed.notes_view()
+        self.assertEqual((snap.row_count, snap.error), (2, "FeishuError"), "读挂了留着上一份，只记类名")
 
     def test_a_broken_location_reads_as_broken_and_is_read_again(self):
         self.store.values[mn.NOTES_KEY] = "{坏了"

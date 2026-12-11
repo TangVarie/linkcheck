@@ -1,8 +1,9 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
 * 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。
-* 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：策略记的那张表建了没有、
-  共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。按钮「建「项目要事」表」走
+* 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
+  共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
+  「以后在运营面板上填」和链接（`NOTES_OPS`），别的照旧。按钮「建「项目要事」表」走
   POST /api/projects/notes_table（manual_numbers.create_notes，脚本认 `data-notes-create`）；搜索指数那个 base
   还没有时按钮不能点，写「先建搜索指数表」。策略面板这一步一个字不变。
 * 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
@@ -322,7 +323,7 @@ NOTES_TITLE = project_notes.TABLE_NAME
 # （.share）和那个框的小标题（.addbox-t），不用显示字体（「事」不在 BW Display 子集里）。
 NOTES_OPEN = "<div class=share id=s-notes>"
 NOTES_HEAD = f"<p class=addbox-t>{NOTES_TITLE}</p>"
-NOTES_SUB = ("策略记的节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
+NOTES_SUB = ("节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
              "不写金额，不开对外视图。现在只在这里点名读不懂的行，策略页还没用上。")
 NOTES_NOT_CREATED = ("表还没建。点下面的按钮建一张：建在搜索指数表那个 base 里，"
                      "权限跟着那个 base，不另开，群里不会收到通知。")
@@ -331,7 +332,9 @@ NOTES_WAIT_BASE = "表还没建。搜索指数表那一块还没读到，读到�
 NOTES_BUTTON = "建「项目要事」表"
 NOTES_DELETED = ("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
                  "之前记的要重记。")
-NOTES_EMPTY = "表建好了，还没填。策略先把每个在跑项目的节点、指标各记一行。"
+NOTES_EMPTY = "表建好了，还没填。运营在运营面板上把每个在跑项目的节点、指标各记一行。"
+# 运营面板（/ops，2026-12-11 加）：这张表以后在那一页上填。
+NOTES_OPS = "以后在<a href='/ops'>运营面板</a>上填，不用打开这张表。"
 NOTES_CREATED = "建好了：{link}。权限跟着搜索指数表那个 base，这次没再开、没发通知。"
 NOTES_LINK_TEXT = f"{manual_numbers.BASE_NAME} › {project_notes.TABLE_NAME}"
 NOTES_PROBLEMS = "有 {n} 行要改"
@@ -431,7 +434,7 @@ def notes_section(snapshot: Optional["manual_numbers.Snapshot"],
 
 def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hours: float,
            closed) -> str:
-    parts = [NOTES_OPEN, NOTES_HEAD, f"<p class=sub>{_e(NOTES_SUB)}</p>"]
+    parts = [NOTES_OPEN, NOTES_HEAD, f"<p class=sub>{_e(NOTES_SUB)}</p>", _line(NOTES_OPS)]
     created = notes.created
     if created and notes.row_count == 0:
         link = _notes_link({"url": created.get("url")} if created.get("url") else notes.location)

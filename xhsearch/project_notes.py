@@ -1,7 +1,10 @@
-"""「项目要事」表：策略记的节点、指标、方向、知识、发现，读成一条条记录（2026-12-11 加，飞轮更新第 1 步）。
+"""「项目要事」表：节点、指标、方向、知识、发现，读成一条条记录（2026-12-11 加，飞轮更新第 1 步）。
+
+12-11 起运营在运营面板（/ops，ops.py）上填，不用打开这张表；方向、知识那一行的「内容」是一句话说明，
+原文件放在「附件」那一格（`COL_FILES`，飞书附件列）。
 
 **纯函数，不读飞书、不写任何东西、不看钟。** 表和「搜索指数」放在同一个 base「linkcheck · 人工填的数」里，
-一行记一件事；只有人在监控面板点「建「项目要事」表」才建，面板后台和搜索指数同一趟读（建表、读表在
+一行记一件事；只有人在监控面板（或运营面板）点「建「项目要事」表」才建，面板后台和搜索指数同一趟读（建表、读表在
 manual_numbers.py，每一列怎么填见 docs/表结构.md §八）。这里只管两件事：
 
 * 一行一行读（`sheet`）：日期、项目代号、类别、内容、目标、链接 → `Note`。读不懂的行记一笔（`RowProblem`），
@@ -28,7 +31,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Iterable, NamedTuple, Optional, Union
 
 from . import period_check
 
@@ -41,15 +44,20 @@ COL_KIND = "类别"
 COL_TEXT = "内容"
 COL_TARGET = "目标"
 COL_LINK = "链接"
-COLUMNS = (COL_DATE, COL_CODE, COL_KIND, COL_TEXT, COL_TARGET, COL_LINK)
+# 「附件」（12-11 加，飞书附件列）：方向、知识的原文件，运营面板上传时放进去。读表时这一列缺了不算错
+# （老表、手建的表），只有运营面板上传文件时才要它（manual_numbers 读表时先带着它读，缺了再只读前六列）。
+COL_FILES = "附件"
+TEXT_COLUMNS = (COL_DATE, COL_CODE, COL_KIND, COL_TEXT, COL_TARGET, COL_LINK)
+COLUMNS = TEXT_COLUMNS + (COL_FILES,)
 
 NODE, METRIC, DIRECTION, KNOWLEDGE, FINDING = "节点", "指标", "方向", "知识", "发现"
 KINDS = (NODE, METRIC, DIRECTION, KNOWLEDGE, FINDING)
 # 这三类的日期是记下的那天（不会在今天以后）；节点、指标的日期是要到的那天（截止日）。
 LOGGED = (DIRECTION, KNOWLEDGE, FINDING)
 
-# 建表时一次带上的列：类别是单选（正好这 5 个选项），其余是文本列（类型 1）。
+# 建表时一次带上的列：类别是单选（正好这 5 个选项），附件是附件列（类型 17），其余是文本列（类型 1）。
 # 目标也是文本列：把「10 篇」贴进数字列飞书会悄悄清空那一格，看着就像没填（和搜索指数表一个道理）。
+FILES_FIELD = {"field_name": COL_FILES, "type": 17}
 FIELDS = [
     {"field_name": COL_DATE, "type": 1},
     {"field_name": COL_CODE, "type": 1},
@@ -57,6 +65,7 @@ FIELDS = [
     {"field_name": COL_TEXT, "type": 1},
     {"field_name": COL_TARGET, "type": 1},
     {"field_name": COL_LINK, "type": 1},
+    dict(FILES_FIELD),
 ]
 
 # 策略页要的几条线（第 2、3 步用）：页头列多少天内要到的节点、块④下面折几天内的发现和知识、
@@ -82,9 +91,19 @@ _TARGET = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(万)?(?:篇|
 _SAME = re.compile(r"\s+")
 
 
+class Attachment(NamedTuple):
+    """「附件」那一格里的一个文件：文件名（人起的，显示前要转义）、飞书的 file_token、
+    飞书读回来时顺手给的临时下载地址接口（`tmp_url`，带着它自己拼好的权限参数；没给就是空）。"""
+
+    name: str
+    token: str
+    tmp_url: str = ""
+
+
 @dataclass(frozen=True)
 class Note:
-    """读得懂的一行。`row` 是表里第几行（读回来的先后，从 1 数，空行也算）；`target` 只有指标行才有。"""
+    """读得懂的一行。`row` 是表里第几行（读回来的先后，从 1 数，空行也算）；`target` 只有指标行才有；
+    `files` 是「附件」那一格里的文件（表里没有这一列、没传过文件都是空的）。"""
 
     row: int
     record_id: str
@@ -94,6 +113,7 @@ class Note:
     text: str
     target: Optional[Union[int, float]] = None
     link: str = ""
+    files: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -191,6 +211,19 @@ def parse_target(cell: Any) -> Optional[Union[int, float]]:
     return int(number) if number == number.to_integral_value() else float(number)
 
 
+def attachments(cell: Any) -> tuple:
+    """「附件」那一格 → (Attachment, …)。认飞书读回来的样子（`[{"file_token", "name", …}]`）和
+    manual_numbers 已经认好的 Attachment；没有 file_token 的、认不出的都不算。"""
+    found = []
+    for item in cell if isinstance(cell, (list, tuple)) else ():
+        if isinstance(item, Attachment):
+            found.append(item)
+        elif isinstance(item, dict) and item.get("file_token"):
+            found.append(Attachment(name=_text(item.get("name")).strip(), token=_text(item.get("file_token")),
+                                    tmp_url=_text(item.get("tmp_url")).strip()))
+    return tuple(found)
+
+
 def _same_text(text: str) -> str:
     """两条指标算不算同一个：空白不算、英文字母不分大小写。"""
     return _SAME.sub("", period_check._nfkc(text)).casefold()
@@ -200,7 +233,7 @@ def _same_text(text: str) -> str:
 
 
 def sheet(rows, labels, today: date, closed=()) -> Sheet:
-    """表里读回来的行（`{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接}`）+ 面板上的项目名 + 今天（北京时间）
+    """表里读回来的行（`{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接, 附件}`）+ 面板上的项目名 + 今天（北京时间）
     → Sheet。**纯函数。** `closed` 是停用了（结案）的表的名字：只属于它们的代号照样读，不算对不上（那是对的历史）。
 
     一行按 日期 → 项目代号 → 类别 → 内容 → 目标 查，哪几处不对都记下（一行一条，页面上一次看全）；
@@ -210,8 +243,9 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
     notes, problems = [], []
     blank = 0
     for index, row in enumerate(rows or (), start=1):
-        cells = {name: row.get(name) for name in COLUMNS}
-        if all(not _text(value).strip() for value in cells.values()):
+        cells = {name: row.get(name) for name in TEXT_COLUMNS}
+        files = attachments(row.get(COL_FILES))
+        if all(not _text(value).strip() for value in cells.values()) and not files:
             blank += 1
             continue
         record_id = _text(row.get("record_id"))
@@ -245,7 +279,7 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
                                        keys=tuple(k for k, _ in found), texts=tuple(t for _, t in found)))
             continue
         notes.append(Note(row=index, record_id=record_id, day=day, code=code, kind=kind, text=text,
-                          target=target, link=_text(cells[COL_LINK]).strip()))
+                          target=target, link=_text(cells[COL_LINK]).strip(), files=files))
     return Sheet(notes=tuple(notes), problems=tuple(problems), rows=len(rows or ()), blank=blank)
 
 

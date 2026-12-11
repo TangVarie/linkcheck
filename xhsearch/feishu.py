@@ -1303,7 +1303,7 @@ class Bitable:
         return len(ids)
 
     def delete_record(self, record_id: str) -> None:
-        """删一行。**只给注册表用**（「不再监控这张表」），业务表永远不删行。"""
+        """删一行。**只给注册表（「不再监控这张表」）和「项目要事」表（运营面板上点「删」）用**，业务表永远不删行。"""
         resp = transport.request_with_retry(
             "DELETE",
             self._url(f"records/{urllib.parse.quote(record_id, safe='')}"),
@@ -1312,6 +1312,75 @@ class Bitable:
             should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
         )
         _check(resp)
+
+    # ---------- 附件（运营面板传方向、知识的原文件用，ops.py） ----------
+    #
+    # 多维表格的附件不在 bitable 接口里，在云文档的「素材」接口里：先传上去拿 file_token，
+    # 再把 [{"file_token": …}] 写进附件列那一格。下载也走素材接口。开了高级权限的表要多带一个
+    # `extra`（哪张表、哪一列、哪一行的附件），见 `media_extra`。
+
+    def media_extra(self, field_id: str, record_id: str, file_token: str) -> str:
+        """下载附件时带的 `extra`（飞书素材接口的格式；表没开高级权限时不带也行）。"""
+        return json.dumps({"bitablePerm": {"tableId": self.table_id,
+                                           "attachments": {field_id: {record_id: [file_token]}}}},
+                          ensure_ascii=False, separators=(",", ":"))
+
+    def upload_media(self, name: str, data: bytes, *, timeout: float = 60.0) -> str:
+        """把一个文件传进这个 base（`drive/v1/medias/upload_all`，parent_type=bitable_file），返回 file_token。
+        **不重试**：超时了不知道传没传上，再传一遍就是两份；调用方按「原文件没存进飞书」处理。
+        文件名只用来起名字，进 multipart 前去掉引号和换行。"""
+        boundary = f"linkcheck-{uuid.uuid4().hex}"
+        safe = re.sub(r'["\\\r\n]', "_", name) or "file"
+        parts = []
+        for key, value in (("file_name", safe), ("parent_type", "bitable_file"),
+                           ("parent_node", self.app_token), ("size", str(len(data)))):
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
+                         f"{value}\r\n".encode("utf-8"))
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{safe}"\r\n'
+                     f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8"))
+        body = b"".join(parts) + data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        headers = {"Authorization": f"Bearer {self.token()}",
+                   "Content-Type": f"multipart/form-data; boundary={boundary}"}
+        resp = transport.post_bytes(f"{BASE}/drive/v1/medias/upload_all", headers, body, timeout=timeout)
+        data_ = _check(resp)
+        token = str(data_.get("file_token") or "")
+        if not token:
+            raise FeishuError(-1, "传附件的回包里没有 file_token")
+        return token
+
+    def media_download_url(self, file_token: str, extra: str = "") -> str:
+        """附件的临时下载地址（`drive/v1/medias/batch_get_tmp_download_url`，飞书说 24 小时内有效）。"""
+        query = {"file_tokens": file_token}
+        if extra:
+            query["extra"] = extra
+        data = self._read(lambda: transport.request_with_retry(
+            "GET", f"{BASE}/drive/v1/medias/batch_get_tmp_download_url?{urllib.parse.urlencode(query)}",
+            self._headers(), "", timeout=self.timeout,
+            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429))
+        for item in data.get("tmp_download_urls") or ():
+            if isinstance(item, dict) and item.get("file_token") == file_token and item.get("tmp_download_url"):
+                return str(item["tmp_download_url"])
+        raise FeishuError(-1, "临时下载地址的回包里没有这个文件")
+
+    def download_media(self, file_token: str, extra: str = "", *, limit: int) -> bytes:
+        """把一个附件原样下载回来（`drive/v1/medias/:file_token/download`）。超过 `limit` 字节、
+        网络断了、飞书报错都抛 FeishuError——不把半截文件交出去。"""
+        url = f"{BASE}/drive/v1/medias/{urllib.parse.quote(file_token, safe='')}/download"
+        if extra:
+            url += "?" + urllib.parse.urlencode({"extra": extra})
+        status, body, kind = transport.get_bytes(
+            url, {"Authorization": f"Bearer {self.token()}"}, timeout=max(self.timeout, 60.0), limit=limit)
+        if status == 200 and "json" not in kind.lower():
+            return body
+        if status == 0:
+            raise FeishuError(-1, "下载附件失败：网络断了、超时，或文件比上限大")
+        try:
+            payload = json.loads(body.decode("utf-8", "replace"))
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and payload.get("code") not in (0, None):
+            raise FeishuError(parse_code(payload.get("code")), str(payload.get("msg") or ""))
+        raise FeishuError(-1, f"下载附件失败：HTTP {status}")
 
     def field_names(self) -> Optional[set[str]]:
         """这张表实际存在的全部列名；读不到返回 None（= 不过滤，宁可试着写）。

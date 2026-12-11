@@ -118,6 +118,38 @@ def get(url: str, headers: dict[str, str], timeout: float = 30.0) -> Response:
     return _perform(request, timeout)
 
 
+def post_bytes(url: str, headers: dict[str, str], data: bytes, timeout: float = 30.0) -> Response:
+    """发一个请求体是字节的 POST（飞书传附件的 multipart，运营面板用）。语义与 post() 一致：永远返回 Response。
+    **不重试**：传文件不是幂等的，超时了再发一遍就是两份。"""
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    return _perform(request, timeout)
+
+
+def get_bytes(url: str, headers: dict[str, str], *, timeout: float = 30.0,
+              limit: int = MAX_BODY_BYTES) -> tuple[int, bytes, str]:
+    """下载一个文件（飞书附件，运营面板「重新交给后台」用）：(HTTP 状态, 内容, Content-Type)。
+    **永远不抛**：网络错误是 (0, b"", "")；内容超过 `limit` 字节也是 (0, b"", "")——不把半截文件交出去。
+    不解压、不按字符集解码（要的是原样的字节）。非 2xx 的回包（飞书的 JSON 报错）照样交回内容，由调用方看。"""
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            data, over = _read_capped(resp, limit)
+            status = getattr(resp, "status", None) or getattr(resp, "code", 0) or 0
+            kind = resp.headers.get("Content-Type", "") or ""
+    except urllib.error.HTTPError as exc:
+        try:
+            data, over = _read_capped(exc, limit)
+            kind = exc.headers.get("Content-Type", "") or ""
+        except Exception:                                       # noqa: BLE001
+            return getattr(exc, "code", 0) or 0, b"", ""
+        status = getattr(exc, "code", 0) or 0
+    except Exception:                                           # noqa: BLE001 —— 同 _perform：一次网络毛刺不该炸穿
+        return 0, b"", ""
+    if over:
+        return 0, b"", ""
+    return status, data, kind
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """让 urlopen 把 3xx 当成一个普通响应交回来，而不是自己跟过去。
 

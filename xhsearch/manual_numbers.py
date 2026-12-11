@@ -42,15 +42,19 @@
 
 ## 「项目要事」表（2026-12-11 加，飞轮更新第 1 步）
 
-策略记节点、指标、方向、知识、发现的那张表（列和读格子的纯函数在 project_notes.py，怎么填见 docs/表结构.md §八）。
-照「搜索指数」这一套，只差三处：
+记节点、指标、方向、知识、发现的那张表（列和读格子的纯函数在 project_notes.py，怎么填见 docs/表结构.md §八）。
+12-11 起运营在运营面板（/ops，ops.py）上填，不用打开这张表。照「搜索指数」这一套，只差三处：
 
 * **只建在搜索指数那个 base 里**（`create_notes`，监控面板「建「项目要事」表」，POST /api/projects/notes_table，
   同一把模块锁）：那个 base 还没有就不建（ValueError，面板翻成 400；页面上那一块本来就说「先建搜索指数表」）。
   不建 base、不开权限（权限是 base 级的，那个 base 开过）、不发通知、从不删表；同名的表已经在了就认它。
   位置记在「面板设置」新的一格 `manual.project_notes`：`{"app_token", "table_id", "url", "at"}`，也用 `update_json` 写。
-* **和搜索指数同一趟读**（`Feed`），一趟只多发一个请求：带着 6 个列名把行读回来（`read_notes`，每页 500 行），
+* **和搜索指数同一趟读**（`Feed`），一趟只多发一个请求：带着 7 个列名把行读回来（`read_notes`，每页 500 行），
   不先读列。读挂了先看一眼表还在不在（`list_tables`），在的话再看是不是缺了列（`fields_meta`），缺了就点名。
+  只缺「附件」（12-11 加的那一列，老表、手建的表没有）不算错：当场只带前 6 列再读一遍，记下「缺附件列」
+  （`NotesSnapshot.files_missing`，运营面板上说一句、给「补列」按钮），之后每一趟直接只读前 6 列，
+  点「重新取数」或补了列以后再带着它试。
+* 运营面板写完一行当场重读这一张（`Feed.notes_reload`，同步，只读行那一个请求），整页刷新出来就是刚写的样子。
 * **位置那一格不是每一趟都读**：面板启动后第一趟、点「重新取数」以后那一趟、那一格读不懂的时候才读；
   点了按钮的直接用回执里的位置。表还没建的时候，每一趟一个请求都不多发、日志里一句不多打。
 
@@ -365,22 +369,26 @@ def read(bitable: feishu.Bitable) -> dict:
     return {"rows": rows, "missing": []}
 
 
-def read_notes(bitable: feishu.Bitable) -> list:
-    """读「项目要事」表：`[{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接}]`。**只发读行那一个请求**
+def read_notes(bitable: feishu.Bitable, columns=project_notes.COLUMNS) -> list:
+    """读「项目要事」表：`[{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接, 附件}]`（「附件」是
+    (project_notes.Attachment, …)；`columns` 里没有它就没有这个键）。**只发读行那一个请求**
     （每页 500 行），不先读列：列不全飞书会报错，由 Feed 再去看缺了哪一列（`notes_missing`）。读不到抛 FeishuError。"""
     rows = []
-    for record in bitable.search(list(project_notes.COLUMNS), page_size=PAGE_SIZE):
+    for record in bitable.search(list(columns), page_size=PAGE_SIZE):
         cells = record.get("fields") or {}
         row = {"record_id": str(record.get("record_id") or "")}
-        for name in project_notes.COLUMNS:
+        for name in columns:
             value = cells.get(name)
-            row[name] = _date_cell(value) if name == project_notes.COL_DATE else _cell(value)
+            if name == project_notes.COL_FILES:
+                row[name] = project_notes.attachments(value)
+            else:
+                row[name] = _date_cell(value) if name == project_notes.COL_DATE else _cell(value)
         rows.append(row)
     return rows
 
 
 def notes_missing(bitable: feishu.Bitable) -> list:
-    """「项目要事」表缺了哪几列（读挂了以后才看）。读不到列 = 不知道，当没缺（照原来的错报）。"""
+    """「项目要事」表缺了哪几列（读挂了以后才看，含「附件」）。读不到列 = 不知道，当没缺（照原来的错报）。"""
     meta = bitable.fields_meta()
     if meta is None:
         return []
@@ -412,7 +420,8 @@ class Snapshot:
 class NotesSnapshot:
     """监控面板「项目要事」那一小块要的东西（读的时候拿的那一份，原样的格子）。
 
-    state 和 Snapshot 一样：loading / error / missing / broken / deleted / ready（`missing` 里是缺的列，那时不读行）。
+    state 和 Snapshot 一样：loading / error / missing / broken / deleted / ready（`missing` 里是缺的列，那时不读行；
+    「附件」不在里面）。`files_missing` = 表里没有「附件」列（老表、手建的表；行照读，只是运营面板传不了文件）。
     `created` 是刚点过按钮的回执（24 小时内），`refreshing` = 后台正在重读。"""
 
     state: str
@@ -424,6 +433,7 @@ class NotesSnapshot:
     missing: tuple = ()
     created: Optional[dict] = None
     refreshing: bool = False
+    files_missing: bool = False
 
 
 def _spawn(work: Callable[[], None]) -> None:
@@ -471,6 +481,7 @@ class Feed:
         self._notes_known = False
         self._notes_recheck = False
         self._notes_gen = 0                # 点过「建「项目要事」表」就加一，道理同 _gen
+        self._notes_no_files = False       # 上一趟看过：表里没有「附件」列（之后只读前 6 列，重新取数再试）
 
     # ---------- 什么时候读 ----------
 
@@ -479,6 +490,7 @@ class Feed:
         with self._lock:
             if force:
                 self._notes_recheck = True
+                self._notes_no_files = False
             if self._running:
                 self._again = self._again or force
                 return
@@ -520,14 +532,7 @@ class Feed:
                 self._log(f"⚠ 项目要事表这一趟没读到（{notes_error}），1 分钟后再读")
         with self._lock:
             if notes_gen == self._notes_gen:
-                if notes is not None:
-                    (self._notes_state, self._notes_location, self._notes_rows,
-                     self._notes_missing) = notes
-                    self._notes_known = self._notes_state != "broken"
-                    self._notes_read_at = self._wall()
-                elif self._notes_read_at is None and self._notes_state == "loading":
-                    self._notes_state = "error"
-                self._notes_error = notes_error
+                self._put_notes(notes, notes_error)
             # 这一趟开始以后有人点过按钮：读到的（或没读成）是点以前的样子，不盖掉刚记的新位置。
             # created 已经要了立刻再读一遍（_again），下一趟读的才算。
             if gen == self._gen:
@@ -569,29 +574,69 @@ class Feed:
             raise
         return "ready", loc, tuple(found["rows"]), periods, tuple(found["missing"])
 
+    def _put_notes(self, notes: Optional[tuple], error: str) -> None:
+        """（拿着锁）把这一趟读到的「项目要事」记下；没读成（None）就留着上一份，只记类名。"""
+        if notes is not None:
+            (self._notes_state, self._notes_location, self._notes_rows,
+             self._notes_missing, self._notes_no_files) = notes
+            self._notes_known = self._notes_state != "broken"
+            self._notes_read_at = self._wall()
+        elif self._notes_read_at is None and self._notes_state == "loading":
+            self._notes_state = "error"
+        self._notes_error = error
+
     def _read_notes(self, store: Any, loc: Optional[dict], recheck: bool) -> tuple:
-        """「项目要事」这一趟：(state, location, rows, missing)。位置那一格只在 `recheck` 时读（见 __init__）；
-        表还没建就什么请求都不发。读挂了先看表还在不在，在的话再看缺没缺列，都不是就照原样抛。"""
+        """「项目要事」这一趟：(state, location, rows, missing, 缺不缺「附件」列)。位置那一格只在 `recheck` 时读
+        （见 __init__）；表还没建就什么请求都不发。读挂了先看表还在不在，在的话再看缺没缺列：只缺「附件」就只带
+        前 6 列再读一遍（之后每一趟直接这样读），缺别的就点名，都不是就照原样抛。"""
         if recheck:
             try:
                 loc = notes_location(store.read_one(NOTES_KEY))
             except BrokenLocation:
-                return "broken", None, (), ()
+                return "broken", None, (), (), False
         if loc is None or not loc["table_id"]:
-            return "missing", loc, (), ()
+            return "missing", loc, (), (), False
         workspace = self._ws()
         table = workspace.table(loc["app_token"], loc["table_id"])
+        short = self._notes_no_files
         try:
-            rows = read_notes(table)
+            rows = read_notes(table, project_notes.TEXT_COLUMNS if short else project_notes.COLUMNS)
         except feishu.FeishuError:
             ids = {str(t.get("table_id") or "") for t in workspace.list_tables(loc["app_token"])}
             if loc["table_id"] not in ids:
-                return "deleted", loc, (), ()
+                return "deleted", loc, (), (), False
             missing = notes_missing(table)
+            no_files = project_notes.COL_FILES in missing
+            missing = [name for name in missing if name != project_notes.COL_FILES]
             if missing:
-                return "ready", loc, (), tuple(missing)
-            raise
-        return "ready", loc, tuple(rows), ()
+                return "ready", loc, (), tuple(missing), no_files
+            if short or not no_files:
+                raise
+            self._notes_no_files = True
+            return "ready", loc, tuple(read_notes(table, project_notes.TEXT_COLUMNS)), (), True
+        return "ready", loc, tuple(rows), (), short
+
+    def notes_reload(self, *, files: bool = False) -> None:
+        """运营面板写完一行以后：当场把「项目要事」表重读一遍（只这一张、同步、等它读完），整页刷新出来就是刚写的样子。
+        `files`：刚补了「附件」列，这一次带着它读。点这之前就在后台读的那一趟读完不往上盖（读到的是写以前的样子）。
+        读不成留着上一份、记类名（日志里只打类名），下一趟后台照常读。从不抛。"""
+        with self._lock:
+            self._notes_gen += 1
+            gen = self._notes_gen
+            loc = self._notes_location
+            recheck = not self._notes_known
+            if files:
+                self._notes_no_files = False
+        notes, error = None, ""
+        try:
+            store = self._store_getter() if recheck else None
+            notes = self._read_notes(store, loc, recheck)
+        except Exception as exc:                                # noqa: BLE001
+            error = type(exc).__name__
+            self._log(f"⚠ 项目要事表写完重读没成（{error}），1 分钟内后台再读")
+        with self._lock:
+            if gen == self._notes_gen:
+                self._put_notes(notes, error)
 
     # ---------- 页面拿的那一份 ----------
 
@@ -654,7 +699,8 @@ class Feed:
                                  rows=self._notes_rows, read_at=self._notes_read_at,
                                  error=self._notes_error, row_count=len(self._notes_rows),
                                  missing=self._notes_missing,
-                                 created=dict(created) if created else None, refreshing=self._running)
+                                 created=dict(created) if created else None, refreshing=self._running,
+                                 files_missing=self._notes_no_files)
 
     def notes_created(self, result: dict) -> None:
         """刚点过「建「项目要事」表」：建了（或重建、认回了同名的）就记下回执（页面上说一句建好了），位置换成新的，
@@ -667,6 +713,7 @@ class Feed:
                 self._notes_location = dict(loc)
                 self._notes_known = True
                 self._notes_state, self._notes_rows, self._notes_missing = "ready", (), ()
+                self._notes_no_files = False
                 self._notes_gen += 1
                 self._notes_error = ""
         self.prime(force=True)
