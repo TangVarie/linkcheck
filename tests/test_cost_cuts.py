@@ -21,7 +21,8 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import cli
-from xhsearch import analyze, links, panel, provision, rows, runner, schema, summary, transport
+from xhsearch import (analyze, links, panel, providers, provision, rows, runner, schema, summary,
+                      transport)
 from xhsearch.config import Budget, Settings
 from xhsearch.rows import Row
 
@@ -354,7 +355,7 @@ class TestContractBreak(SharingTest):
         self.assertEqual(len(self.get_calls), 3)
         self.assertEqual(len(self.post_calls), 5)
         self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_OK] * 5)
-        self.assertEqual(report.contract_trips, [("tikhub", "xhs")])
+        self.assertEqual(report.contract_trips, [("tikhub", "xhs", "comments")])
         self.assertAlmostEqual(report.cost_yuan, 3 * 0.072 + 5 * 0.10)
 
     def test_without_a_backup_nothing_is_switched_off(self):
@@ -392,6 +393,31 @@ class TestContractBreak(SharingTest):
         self.assertEqual(sum("douyin" in u for u in self.get_calls), 2)
         self.assertTrue(rows.is_disabled("tikhub", "xhs", {"tikhub:xhs"}))
         self.assertFalse(rows.is_disabled("tikhub", "douyin", {"tikhub:xhs"}))
+
+    def test_a_trip_stops_one_kind_of_call_only(self):
+        """一个端点一格（runner.ContractWatch）：小红书详情停了，评论还在；按平台问，这家还在。
+        端到端的回放见 tests/test_web_detail.py 的 TestOneEndpointDrifts。"""
+        off = {providers.scoped("tikhub", "xhs", "detail")}
+        self.assertTrue(providers.is_disabled("tikhub", "xhs", off, "detail"))
+        self.assertFalse(providers.is_disabled("tikhub", "xhs", off, "comments"))
+        self.assertFalse(providers.is_disabled("tikhub", "xhs", off))
+        self.assertFalse(providers.is_disabled("tikhub", "douyin", off, "detail"))
+        # 整平台停的老写法照样认。
+        self.assertTrue(providers.is_disabled("tikhub", "xhs", {"tikhub:xhs"}, "detail"))
+        self.assertEqual(providers.skip_tripped(["tikhub", "socialdatax"], "xhs", "detail", off),
+                         ["socialdatax"])
+        self.assertEqual(providers.skip_tripped(["tikhub", "socialdatax"], "xhs", "comments", off),
+                         ["tikhub", "socialdatax"])
+        # 没别家能接了（备胎后来停了、或者接不了这种链接）：照旧打它。
+        self.assertEqual(providers.skip_tripped(["tikhub"], "xhs", "detail", off), ["tikhub"])
+
+    def test_the_streak_is_counted_per_kind_of_call(self):
+        watch = runner.ContractWatch(3)
+        self.assertFalse(watch.strike("tikhub", "xhs", "detail"))
+        self.assertFalse(watch.strike("tikhub", "xhs", "detail"))
+        watch.clear("tikhub", "xhs", "comments")     # 同一行的评论成功了
+        self.assertTrue(watch.strike("tikhub", "xhs", "detail"))
+        self.assertFalse(watch.strike("tikhub", "xhs", "comments"))
 
 
 # ---------------------------------------------------------------- 5. 发出去了没回答

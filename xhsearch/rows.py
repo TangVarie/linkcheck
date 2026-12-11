@@ -23,7 +23,7 @@ from .config import Settings
 from .links import ParsedLink, id_timestamp, parse, xhs_share_url
 # 直接导名字并写成一行（理由同 providers.py 顶部的历史说明）。
 from .providers import (  # noqa: F401
-    DETAIL_WEB, SHARE_URL, TIKHUB, get_provider, is_disabled,
+    DETAIL_WEB, SHARE_URL, TIKHUB, get_provider, is_disabled, skip_tripped,
 )
 
 # 「巡查状态」那一列的取值。放在这里而不是 runner 里，是因为**选行**也要认它
@@ -1105,7 +1105,7 @@ def _call_price(call: ToolCall, settings: Settings, keys: Optional[dict[str, str
     那一笔），和限流退避之后重打的那一次。真撞上时，这一行会比预留多记至多
     一次主通道的单价，settle 照实入账，后面的行按真实余量放行。
     """
-    prices: list[tuple[float, bool]] = []
+    able: dict[str, tuple[float, bool]] = {}
     for name in settings.channels.for_platform(call.platform):
         if keys is not None and not keys.get(name):
             continue
@@ -1117,10 +1117,12 @@ def _call_price(call: ToolCall, settings: Settings, keys: Optional[dict[str, str
             continue
         if any(provider.can_handle(call.platform, call.purpose, form)
                for form in _argument_forms(call)):
-            prices.append((provider.yuan_per_call(call.platform, call.purpose),
-                           bool(provider.bills_failed_lookups)))
-            if not worst_case:
-                break
+            able[name] = (provider.yuan_per_call(call.platform, call.purpose),
+                          bool(provider.bills_failed_lookups))
+    # 契约看门狗只停了这一种调用的那家（比如 TikHub 的小红书详情）：后面还有人接就不算它，
+    # 和 runner._call 实际走的顺序一样（providers.skip_tripped）。不跟着拿掉的话，
+    # 详情早就直接走备胎了，每行还按「主通道收一次 + 备胎再收一次」预留，白白压住吞吐。
+    prices = [able[n] for n in skip_tripped(list(able), call.platform, call.purpose, dead)]
     if not prices:
         return 0.0
     if not worst_case:

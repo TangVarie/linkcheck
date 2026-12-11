@@ -1430,24 +1430,55 @@ def credentials(api_key: Any) -> dict[str, str]:
     return {SOCIALDATAX: key} if key else {}
 
 
-def scoped(name: str, platform: str) -> str:
-    """「这一家**只在这个平台上**本轮不可用」在 disabled 集合里的写法。
+def scoped(name: str, platform: str, purpose: str = "") -> str:
+    """「这一家**只在这个平台上**本轮不可用」在 disabled 集合里的写法；给了 purpose
+    就是「**只在这个平台的这一种调用上**」。
 
     Key 失效、余额耗尽是整家的事（直接放名字）；契约坏了是**某个端点**的事——
     TikHub 的小红书端点改版，抖音端点照样好好的，整家停掉会把抖音推到贵 14 倍的
-    备胎上。所以那种情况只停这一个平台。
+    备胎上。同一个平台里也是一个端点一个端点坏的：小红书详情回认不出的东西，同平台的
+    评论接口每行都照常回答；停整个平台会把好好的评论也推到备胎上，丢掉置顶 / 作者 / IP
+    这些只有主通道给的字段。所以契约看门狗按（平台, 用途）停——用途和端点一一对应
+    （TIKHUB_PATHS 的键），见 runner.ContractWatch。只写平台的那种照样认（is_disabled）。
     """
-    return f"{name}:{platform}"
+    return f"{name}:{platform}:{purpose}" if purpose else f"{name}:{platform}"
 
 
-def is_disabled(name: str, platform: str, disabled: Optional[set[str]]) -> bool:
+def is_disabled(name: str, platform: str, disabled: Optional[set[str]],
+                purpose: str = "") -> bool:
+    """这一家本轮在这个平台上停没停；给了 purpose，再看这一种调用单独停没停。
+
+    不给 purpose 时，只停了某一种调用的（scoped(名字, 平台, 用途)）**不算停**：那问的是
+    「这家还接不接这个平台」（预留几次调用、要不要先展开短链……），它别的接口还接着。
+    单独停了某一种调用的那家，什么时候真的让位见 skip_tripped。
+    """
     dead = disabled or set()
-    return name in dead or scoped(name, platform) in dead
+    return (name in dead or scoped(name, platform) in dead
+            or bool(purpose) and scoped(name, platform, purpose) in dead)
+
+
+def skip_tripped(names: list[str], platform: str, purpose: str,
+                 disabled: Optional[set[str]]) -> list[str]:
+    """一次具体调用的通道顺序里，拿掉契约看门狗**只停了这一种调用**的那几家——
+    拿掉之后还剩别家能接才拿。
+
+    names：已经按「有 Key、本轮没整家 / 整平台停、吃这种参数形态」筛过的顺序。
+
+    看门狗只在后面还有一家能接时才停（runner._call），可本轮后来备胎自己也会停掉
+    （Key 失效、余额耗尽），某一行的参数形态备胎也可能接不了。那时还躲着它，这一步
+    就一家都不剩、白白报成「没有通道 / 不支持这种链接」；和「没有备胎就不停」同一个道理，
+    照旧打它。runner._call、降级的基准和预算预留（rows._call_price）都走这一条，三处对得上。
+    """
+    kept = [n for n in names if not is_disabled(n, platform, disabled, purpose)]
+    return kept or list(names)
 
 
 def usable_order(channels: Any, platform: str, keys: dict[str, str],
                  disabled: Optional[set[str]] = None) -> list[str]:
     """这个平台此刻真正可用的供应商顺序：有 key、且本轮没被判死。
+
+    按平台问，不分用途：契约看门狗只停了某一种调用的那家还在里面（它别的接口照常接）。
+    要的是某一次调用实际怎么走，再过一遍 skip_tripped（runner._order）。
 
     channels 是 config.Channels；这里刻意用 Any 接住，好让 providers 不反过来
     依赖 config——依赖保持单向，模块图不成环。
