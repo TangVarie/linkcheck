@@ -5083,7 +5083,8 @@ def _run_row(run, offset_hours: float) -> str:
     elif cause is not None and cause.cause in channels_mod.CHANNEL_CAUSES:
         # 平台停了：直接写是哪一家、什么原因（「TikHub 余额不足」），不写「退出码 1」。
         where = f"（{_e(cause.where)}）" if cause.where else ""
-        badge = (f"<span class='chip r' title='{_e(cause.detail)}'>"
+        tone = "a" if cause.cause == channels_mod.CAUSE_RATE else "r"   # 限流多半自己会好
+        badge = (f"<span class='chip {tone}' title='{_e(cause.detail)}'>"
                  f"{_e(cause.title)}{where}</span>")
     elif run.error:
         badge = f"<span class='chip r'>{_e(run.error)}</span>"

@@ -837,7 +837,7 @@ def _call(
         if cause is not None:
             # 本轮早些时候某家已经因为 Key / 余额停了：原样沿用那次的原话（类别、错误码、
             # request_id 都不变），不再笼统说成「key 没配」。
-            return replace(cause, message=f"{cause.message}（这一家本轮早些时候已停用，没再发请求）",
+            return replace(cause, message=f"{cause.message}{protocol.EARLIER_OFF_NOTE}",
                            definitive=True)
         return protocol.Err(
             protocol.Failure.AUTH, "no_channel",

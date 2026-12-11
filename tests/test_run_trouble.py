@@ -82,12 +82,32 @@ class TestTheRealReasonCarriesOver(FailoverTest):
         self.assertEqual(list(parsed.disabled_channels), ["tikhub"])
         self.assertIn("[quota/", parsed.dead_platforms["xhs"])
 
+    def test_a_run_that_only_hit_rate_limits_is_stuck_too(self):
+        """Codex #158：一直 429、一分钱没花的行留到下一轮，退出码 0、没停平台——以前判成「没事」。"""
+        report = self.run_with(on_get=lambda i: tikhub_err(429, "请求过于频繁"),
+                               on_post=lambda i: self.fail("没配备胎"), keys=TIKHUB_ONLY)
+        self.assertEqual([o.status for o in report.outcomes], [runner.STATUS_DEFERRED])
+        self.assertEqual(report.rate_limited_rows, 1)
+        self.assertEqual(report.dead_platforms, {})
+        events = []
+        runner.emit_run_events(report, events.append, table="t", mode="queue")
+        table = [e for e in events if e["event"] == runner.EVENT_TABLE][0]
+        line = railway.LogLine(event={**table, "run_id": "r1", "ts": 100.0})
+        parsed = railway.build_runs([line])[0]
+        self.assertEqual(parsed.tables[0].rate_limited_rows, 1)
+        trouble = channels.run_cause(parsed)
+        self.assertEqual((trouble.cause, trouble.rows), (channels.CAUSE_RATE, 1))
+        self.assertEqual(trouble.title, "数据通道在限流")
+        self.assertFalse(trouble.standby_helps)
+        # cli 拿 RunReport 直接用（counts 在那上面是方法）
+        self.assertIn("数据通道在限流", cli._stuck_line([report], None))
 
-def _table(dead=None, disabled=None, counts=None, failed=None):
+
+def _table(dead=None, disabled=None, counts=None, failed=None, limited=0):
     counts = counts or {}
     return railway.TableRun(label="t", rows=sum(counts.values()), counts=counts,
                             dead_platforms=dead or {}, disabled_channels=disabled or {},
-                            failed_kinds=failed or {})
+                            failed_kinds=failed or {}, rate_limited_rows=limited)
 
 
 def _run(*tables, started=100.0, ended=True, exit_code=0, error=""):
@@ -147,6 +167,40 @@ class TestRunCause(unittest.TestCase):
     def test_a_fine_run_is_none(self):
         self.assertIsNone(channels.run_cause(_run(_table(counts={"正常": 3}))))
 
+    def test_rate_limited_and_nothing_answered(self):
+        trouble = channels.run_cause(_run(_table(counts={"留待下一轮": 5}, limited=5)))
+        self.assertEqual((trouble.cause, trouble.channel, trouble.rows), (channels.CAUSE_RATE, "", 5))
+        self.assertIn("不用开备用通道", trouble.advice)
+
+    def test_some_rate_limits_while_other_rows_went_through_is_fine(self):
+        self.assertIsNone(channels.run_cause(_run(
+            _table(counts={"留待下一轮": 2, "正常": 6}, limited=2))))
+
+    def test_both_channels_out_of_money_names_the_one_that_said_it(self):
+        """Codex #158：两家都是余额不足时，按原话认是哪一家，不按字母挑。"""
+        tikhub = "[quota/402] 余额不足（request_id=t-1）"
+        sdx = "[quota/1004] 积分不足"
+        both = {"socialdatax": sdx, "tikhub": tikhub}
+        first = channels.run_cause(_run(_table({"xhs": tikhub}, both), exit_code=1))
+        self.assertEqual(first.channel, "tikhub")
+        later = ("[quota/402] 余额不足" + channels.protocol.EARLIER_OFF_NOTE + "（request_id=t-1）")
+        self.assertEqual(channels.run_cause(_run(_table({"xhs": later}, both), exit_code=1)).channel,
+                         "tikhub")
+        self.assertEqual(channels.run_cause(_run(_table({"xhs": sdx}, both), exit_code=1)).channel,
+                         "socialdatax")
+        # 原话对不上一字不差时，错误码也能分开
+        self.assertEqual(channels.run_cause(_run(_table({"xhs": "[quota/402] 别的说法"}, both),
+                                                 exit_code=1)).channel, "tikhub")
+
+    def test_the_note_runner_appends_is_the_one_the_panel_strips(self):
+        self.assertIs(runner.protocol.EARLIER_OFF_NOTE, channels.protocol.EARLIER_OFF_NOTE)
+
+    def test_answered_statuses_match_the_row_statuses(self):
+        from xhsearch import rows
+        self.assertEqual(channels._ANSWERED,
+                         {rows.STATUS_OK, rows.STATUS_SUSPECT, rows.STATUS_GONE})
+        self.assertEqual(channels._DEFERRED, rows.STATUS_DEFERRED)
+
 
 class TestRunTrouble(unittest.TestCase):
     def test_a_streak_of_the_same_cause(self):
@@ -175,6 +229,18 @@ class TestRunTrouble(unittest.TestCase):
     def test_but_an_empty_run_does_not_prove_the_money_is_back(self):
         trouble = channels.run_trouble([_run(started=300.0), _quota_run(200.0)])
         self.assertEqual(trouble.cause, channels.CAUSE_QUOTA)
+
+    def test_rows_that_never_reached_a_channel_do_not_prove_it_either(self):
+        """Codex #158：只有冷却跳过 / 留待下一轮 / 刷新失败的行、退出码 0 的一轮，不算通道好了。"""
+        for counts in ({"冷却跳过": 1}, {"留待下一轮": 2}, {"跳过": 3, "同篇未刷到": 1}, {"刷新失败": 2}):
+            with self.subTest(counts=counts):
+                trouble = channels.run_trouble([_run(_table(counts=counts), started=300.0),
+                                                _quota_run(200.0)])
+                self.assertEqual(trouble.cause, channels.CAUSE_QUOTA)
+        for counts in ({"疑似受限": 1}, {"已失效": 1}):
+            with self.subTest(counts=counts):
+                self.assertIsNone(channels.run_trouble([_run(_table(counts=counts), started=300.0),
+                                                        _quota_run(200.0)]))
 
     def test_nothing(self):
         self.assertIsNone(channels.run_trouble([]))

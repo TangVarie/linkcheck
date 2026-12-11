@@ -416,6 +416,8 @@ class TableRun:
     disabled_channels: dict = field(default_factory=dict)
     # 「刷新失败」的行按错误类别数（transport / rate_limit / unknown…）。
     failed_kinds: dict = field(default_factory=dict)
+    # 被限流、一分钱没花、留到下一轮的行（runner.RunReport.rate_limited_rows）。
+    rate_limited_rows: int = 0
     # 这张表刷完时 SocialDataX 还剩多少积分。runner 是在**表级**事件里发它的，
     # 收尾事件里没有——只从 run_end 读会永远读成 None（踩过）。
     points_balance: Optional[int] = None
@@ -510,6 +512,7 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
                 dead_platforms=_str_dict(event.get("dead_platforms")),
                 disabled_channels=_str_dict(event.get("disabled_channels")),
                 failed_kinds={k: _as_int(v) for k, v in _str_dict(event.get("failed_kinds")).items()},
+                rate_limited_rows=_as_int(event.get("rate_limited_rows")),
             ))
         elif kind == "run_end":
             run.mode = str(event.get("mode") or run.mode)
