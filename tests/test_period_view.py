@@ -141,7 +141,8 @@ class TestStates(unittest.TestCase):
 
     def test_empty_table(self):
         html, count = section(snap())
-        self.assertIn(e("表建好了，还没贴数。第一次（12-14）从 2026-09-01 贴到 12-13，"
+        self.assertIn(e("表建好了，还没贴数。第一次（12-14）从 2026-09-01 贴到 12-13：聚光一次最多拉 90 天，"
+                        "分两次拉（2026-09-01～11-29、11-30～12-13），贴进同一张表；"
                         "品牌词那一组之外再贴 3～5 个不带品牌的品类词。"), html)
         self.assertIn("表在这里：<a href='https://demo.example.cn/base/bascnDEMO1?table=tblIDX1'", html)
         self.assertIn(e("项目代号写：") + "DEMO（DEMO_phase1、DEMO_phase2 共用）、ZETA", html)

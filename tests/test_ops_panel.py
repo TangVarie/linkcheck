@@ -169,6 +169,26 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("FEISHU_REGISTRY", body["error"])
 
+    def test_desk_code_route_needs_a_session_and_csrf_and_is_remembered(self):
+        payload = {"code": "DEMO2", "desk_code": "DEMO"}
+        self.assertEqual(self._post("desk_code", payload, {"Content-Type": "application/json"})[0], 401)
+        _, _, headers = self._login()
+        no_csrf = dict(headers)
+        no_csrf.pop(panel.CSRF_HEADER)
+        self.assertEqual(self._post("desk_code", payload, no_csrf)[0], 403)
+        self.assertEqual(self.feed.settings.writes, [])
+        status, body = self._post("desk_code", {"code": "DEMO2", "desk_code": "NOPE"}, headers)
+        self.assertEqual(status, 400)
+        self.assertIn("写作台的代号表里没有「NOPE」", body["error"])
+        status, body = self._post("desk_code", payload, headers)
+        self.assertEqual((status, body), (200, {"ok": True, "message": "对上了：DEMO"}))
+        self.assertEqual(self.feed.settings.value, {"DEMO2": "DEMO"})
+        status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
+        self.assertEqual(status, 200)
+        demo2 = html[html.index("<h2 id='p-DEMO2'>"):]
+        self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", demo2)
+        self.assertIn(">解除</button>", demo2)
+
     def test_desk_token_is_a_secret(self):
         found = panel._secrets({"OPS_DESK_TOKEN": "desk-token-demo-0000000000000000"})
         self.assertIn("desk-token-demo-0000000000000000", found)

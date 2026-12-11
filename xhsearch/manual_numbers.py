@@ -483,6 +483,10 @@ class Feed:
         self._notes_gen = 0                # 点过「建「项目要事」表」就加一，道理同 _gen
         self._notes_no_files = False       # 上一趟看过：表里没有「附件」列（之后只读前 6 列，重新取数再试）
 
+    def store(self) -> Any:
+        """「面板设置」那张表（后台读表用的同一个 SettingsStore）。运营面板记「写作台代号」那一格用（ops.py）。"""
+        return self._store_getter()
+
     # ---------- 什么时候读 ----------
 
     def prime(self, force: bool = False) -> None:

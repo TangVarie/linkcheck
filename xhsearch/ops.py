@@ -3,7 +3,7 @@
 页面在 ops_view.py，路由在 panel.py，交给写作台的那一步在 ops_desk.py。这里是两样东西：
 
 * **表单校验的纯函数**（`check_*`、`parse_add`、`parse_edit`、`parse_upload`）：日期认得出、类别对、代号是面板上的、
-  目标是一个数、字数不超。错了抛 `Invalid`（面板回 400 和这一句）。
+  目标写了、字数不超。错了抛 `Invalid`（面板回 400 和这一句）。
 * **`Ops`**：真去写「项目要事」表（batch_create / batch_update / delete_record），上传时把原文件传进飞书当附件、
   再交给写作台；写成功以后当场重读这张表（`manual_numbers.Feed.notes_reload`），整页刷新就是新的样子。
   飞书那一步失败抛 `Failed`（面板回 502 和这一句）。
@@ -11,7 +11,17 @@
 上传按顺序走五步（每一步失败都有一句看得懂的话）：核文件 → 原文件传进飞书拿 file_token（失败不挡）→
 在表里建一行（失败就整个算失败，不交给写作台）→ 交给写作台 → 回写作台那句话。
 
-**日志只打代号、字节数、状态**：文件内容、文件名、一句话说明、表里的字一个都不打。
+## 写作台代号（12-11 晚加）
+
+面板上的项目代号是项目名第一个 `_ - 空格 ·` 前面那一段（period_check.project_code），项目名没有分隔符的（全中文、
+「DEMOX第一期」）代号就是整个名字；写作台只认 `[A-Z0-9]{1,32}` 的代号。所以每个面板代号另有一个**写作台代号**
+（`link_of`）：① 人在运营面板上对上的（存在「面板设置」`ops.desk_codes`：{面板代号: 写作台代号}，`link` 写）；
+② 没对上过、面板代号本身就是大写字母和数字的，就用它；③ 都不是 = 还没对上。交文件、「重新交给后台」、读整理结果
+都按写作台代号问写作台；还没对上的根本不问（文件照存，说一句先对上）。几个面板代号对上同一个写作台代号的，读整理结果
+只问一次。没对上的给一个建议（`suggest_desk_code`，只建议、从不自己存）。「项目要事」表、策略面板照旧用面板代号。
+
+**日志只打写作台那种代号（大写字母、数字）、字节数、状态**：文件内容、文件名、一句话说明、表里的字一个都不打；
+面板代号是中文项目名的也不打（`_log_code`）。
 """
 
 from __future__ import annotations
@@ -19,12 +29,13 @@ from __future__ import annotations
 import base64
 import binascii
 import concurrent.futures
+import re
 import urllib.parse
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Optional
 
-from . import feishu, ops_desk, period_check, project_notes as pn
+from . import feishu, ops_desk, panel_settings, period_check, project_notes as pn
 
 MAX_TEXT = 200                       # 节点事项、指标名称、发现
 MAX_NOTE = 100                       # 方向、知识的一句话说明
@@ -56,6 +67,22 @@ NO_TABLE = "「项目要事」表还没建：先点「建「项目要事」表�
 NO_ROW = "这一行找不到了（可能刚被删了）：刷新页面再试"
 NO_PROJECTS = "面板还没读到项目列表，过几秒刷新再试"
 DESK_NOT_CONNECTED = "后台 AI 整理还没接上：文件已存，接上以后要重新上传一次"
+# 写作台代号（见模块说明）。
+DESK_CODES_KEY = panel_settings.KEY_DESK_CODES
+DESK_CODE = ops_desk.DESK_CODE
+NOT_LINKED = "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给后台」。"
+NOT_LINKED_NO_FILE = ("这一行记下了，但原文件没存进飞书；这个项目也还没对上写作台代号："
+                      "在这一块上面选好代号，再重新上传一次。")
+CODES_UNREAD = "这次没读到写作台的代号表：过一会儿刷新再选"
+CODE_NOT_LISTED = "写作台的代号表里没有「{code}」：从下拉里选一个"
+CODE_BAD = "写作台代号只有大写字母和数字：从下拉里选一个"
+LINK_NO_DESK = "后台 AI 整理还没接上，没法对写作台代号"
+LINKED = "对上了：{code}"
+UNLINKED = "解除了"
+LINK_FAILED = "没存上（飞书报错 {code}）：过一会儿再试"
+# 建议时比项目名、写作台项目名前面一样的那一段：去掉这几样再比，至少 2 个字才算。
+_FOLD_DROP = re.compile(r"[_\-·\s]")
+SUGGEST_MIN = 2
 
 
 class Invalid(ValueError):
@@ -74,6 +101,88 @@ class Upload:
     note: str
     filename: str
     data: bytes
+
+
+@dataclass(frozen=True)
+class Link:
+    """一个面板代号对上的写作台代号。`desk_code` 空 = 还没对上；`explicit` = 人在运营面板上对上的（存在「面板设置」，
+    能「解除」），False 而 `desk_code` 不空 = 面板代号本身就是写作台那种代号，自动认的。"""
+
+    desk_code: str = ""
+    explicit: bool = False
+
+
+@dataclass(frozen=True)
+class DeskView:
+    """运营面板一页要的写作台那一份（`Ops.desk_view`）：每个面板代号对上的（{面板代号: Link}）、写作台的代号表
+    （[ops_desk.DeskCode, …]，None = 这次没读到）、整理结果（{面板代号: DeskStatus}，只有对上了的）。"""
+
+    links: dict
+    codes: Optional[list]
+    statuses: dict
+
+
+# ---------- 写作台代号（纯函数）----------
+
+
+def clean_links(raw: Any) -> dict:
+    """「面板设置」`ops.desk_codes` 那一格 → {面板代号: 写作台代号}。形状不对的条目不要（被人手改坏了也不抛）。"""
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, value in raw.items()
+            if isinstance(key, str) and key and isinstance(value, str) and DESK_CODE.fullmatch(value)}
+
+
+def link_of(code: str, mapping: dict) -> Link:
+    """面板代号 → 写作台代号：人对上的 > 面板代号本身就是大写字母和数字的 > 还没对上。人对上的那个写作台这次没列出来
+    也照用（交上去写作台自己说对不对）。"""
+    if code in mapping:
+        return Link(mapping[code], True)
+    if DESK_CODE.fullmatch(code or ""):
+        return Link(code, False)
+    return Link()
+
+
+def _fold(text: Any) -> str:
+    return _FOLD_DROP.sub("", period_check._nfkc(text)).casefold()
+
+
+def _common(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def suggest_desk_code(code: str, labels, desk_codes) -> Optional["ops_desk.DeskCode"]:
+    """还没对上的面板代号，建议对上写作台哪个代号（最多一个，没有像的回 None）。**纯函数**，只建议、从不自己存。
+
+    ① 面板代号或它的哪个项目名以写作台代号开头（全角半角、大小写不算）：最像，写作台代号长的在前；
+    ② 不然比项目名和这个写作台代号下的写作台项目名开头一样的那一段（全角半角、大小写不算，去掉 `_ - · 空格`），
+       至少 2 个字，长的在前。同样像的，写作台项目少的在前，再按写作台给的先后。"""
+    heads = [period_check._nfkc(code).strip().casefold()]
+    heads += [period_check._nfkc(label).strip().casefold() for label in labels or ()]
+    folded = [_fold(label) for label in labels or ()]
+    best, best_key = None, None
+    for index, entry in enumerate(desk_codes or ()):
+        mark = entry.code.casefold()
+        if any(head.startswith(mark) for head in heads):
+            key = (2, len(mark), -len(entry.projects), -index)
+        else:
+            longest = max((_common(label, _fold(name)) for label in folded for name in entry.projects), default=0)
+            if longest < SUGGEST_MIN:
+                continue
+            key = (1, longest, -len(entry.projects), -index)
+        if best_key is None or key > best_key:
+            best, best_key = entry, key
+    return best
+
+
+def _log_code(code: str) -> str:
+    """日志里的代号：大写字母、数字的照打（写作台那种代号），中文项目名一个字不打（那就是项目的真名）。"""
+    return code if DESK_CODE.fullmatch(code or "") else "（中文代号）"
 
 
 # ---------- 校验（纯函数）----------
@@ -129,11 +238,13 @@ def check_text(raw: Any, limit: int, what: str, *, required: bool = True) -> str
 
 
 def check_target(raw: Any) -> str:
+    """指标的目标：照人写的存（一个数、`180-200`、「180 以上」、读不出数的「进入搜索前三」都收，读不出数的进度自己核，
+    见 project_notes.parse_target）。只拦空着的和超过 MAX_TARGET 个字的。"""
     text = raw.strip() if isinstance(raw, str) else ""
     if not text:
         raise Invalid(pn.REASONS["target_empty"])
-    if len(text) > MAX_TARGET or pn.parse_target(text) is None:
-        raise Invalid(pn.REASONS["target_bad"])
+    if len(text) > MAX_TARGET:
+        raise Invalid(f"目标最多 {MAX_TARGET} 个字，现在 {len(text)} 个")
     return text
 
 
@@ -327,6 +438,8 @@ class Ops:
             return self.resend(payload, labels, closed, today)
         if action == "files_column":
             return self.files_column()
+        if action == "desk_code":
+            return self.link(payload, labels)
         raise Invalid("不认识的操作")
 
     def add(self, payload: dict, labels, today: date) -> dict:
@@ -338,9 +451,9 @@ class Ops:
         try:
             table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
         except feishu.FeishuError as exc:
-            self._log(f"[运营面板] 加一条：{fields[pn.COL_CODE]} {fields[pn.COL_KIND]} → 飞书报错 {exc.code}")
+            self._log(f"[运营面板] 加一条：{_log_code(fields[pn.COL_CODE])} {fields[pn.COL_KIND]} → 飞书报错 {exc.code}")
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
-        self._log(f"[运营面板] 加一条：{fields[pn.COL_CODE]} {fields[pn.COL_KIND]} → 记下了")
+        self._log(f"[运营面板] 加一条：{_log_code(fields[pn.COL_CODE])} {fields[pn.COL_KIND]} → 记下了")
         self.feed.notes_reload()
         return {"ok": True, "message": "记下了"}
 
@@ -356,9 +469,9 @@ class Ops:
         try:
             table.batch_update([{"record_id": rid, "fields": fields}])
         except feishu.FeishuError as exc:
-            self._log(f"[运营面板] 改：{note.code} {note.kind} → 飞书报错 {exc.code}")
+            self._log(f"[运营面板] 改：{_log_code(note.code)} {note.kind} → 飞书报错 {exc.code}")
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
-        self._log(f"[运营面板] 改：{note.code} {note.kind} → 改好了")
+        self._log(f"[运营面板] 改：{_log_code(note.code)} {note.kind} → 改好了")
         self.feed.notes_reload()
         return {"ok": True, "message": "改好了"}
 
@@ -367,7 +480,7 @@ class Ops:
         snapshot = self._snapshot()
         table = self._table(snapshot)
         row = self._raw_row(snapshot, rid)
-        code = period_check.normalize_code(row.get(pn.COL_CODE))[:12]
+        code = _log_code(period_check.normalize_code(row.get(pn.COL_CODE)))
         try:
             table.delete_record(rid)
         except feishu.FeishuError as exc:
@@ -408,7 +521,8 @@ class Ops:
             try:                                                # ② 原文件传进飞书（失败不挡）
                 token = table.upload_media(up.filename, up.data)
             except Exception as exc:                            # noqa: BLE001 —— 不挡后面，只记类名
-                self._log(f"[运营面板] 上传：{up.code} {len(up.data)} 字节 → 附件没存上（{type(exc).__name__}）")
+                self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 附件没存上"
+                          f"（{type(exc).__name__}）")
                 notes.append(FILE_NOT_STORED)
         fields = {pn.COL_DATE: up.day.isoformat(), pn.COL_CODE: up.code, pn.COL_KIND: up.kind,
                   pn.COL_TEXT: up.note or up.filename}
@@ -417,20 +531,23 @@ class Ops:
         try:                                                    # ③ 表里建一行（失败就整个算失败）
             table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
         except feishu.FeishuError as exc:
-            self._log(f"[运营面板] 上传：{up.code} {len(up.data)} 字节 → 行没建上（飞书报错 {exc.code}）")
+            self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 行没建上（飞书报错 {exc.code}）")
             raise Failed(ROW_FAILED.format(code=exc.code)) from exc
         self.feed.notes_reload()
-        message = self._submit(up.code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token))
-        self._log(f"[运营面板] 上传：{up.code} {up.kind} {len(up.data)} 字节 → 行已建，"
+        desk_code = self._desk_code(up.code) if self.desk is not None else ""
+        message = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token))
+        self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → 行已建，"
                   f"附件{'存上了' if token else '没存'}")
         return {"ok": True, "message": "；".join([*notes, message])}
 
-    def _submit(self, code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
+    def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
                 stored: bool) -> str:
-        """④⑤ 交给写作台，回页面上那句话。"""
+        """④⑤ 按写作台代号交给写作台，回页面上那句话。写作台没接上、这个项目还没对上写作台代号：不交，说一句。"""
         if self.desk is None:
             return DESK_OFF
-        sub = self.desk.submit(code, kind, day.isoformat(), note, filename, data)
+        if not desk_code:
+            return NOT_LINKED if stored else NOT_LINKED_NO_FILE
+        sub = self.desk.submit(desk_code, kind, day.isoformat(), note, filename, data)
         if sub.outcome in ops_desk.ANSWERED:
             return sub.message or DESK_DONE
         if sub.outcome == ops_desk.REJECTED:
@@ -449,14 +566,17 @@ class Ops:
             raise Invalid("这一行没有原文件：重新上传一次")
         if self.desk is None:
             raise Invalid(DESK_NOT_CONNECTED)
+        desk_code = self._desk_code(note.code)
+        if not desk_code:
+            raise Invalid(NOT_LINKED)
         att = note.files[0]
         try:
             data = self._download(table, rid, att)
         except feishu.FeishuError as exc:
-            self._log(f"[运营面板] 重新交给后台：{note.code} → 原文件没取回来（飞书报错 {exc.code}）")
+            self._log(f"[运营面板] 重新交给后台：{desk_code} → 原文件没取回来（飞书报错 {exc.code}）")
             raise Failed(DOWNLOAD_FAILED.format(code=exc.code)) from exc
         text = "" if att.name and note.text == att.name else note.text
-        message = self._submit(note.code, note.kind, note.day, text, att.name or paste_name(note.day), data,
+        message = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day), data,
                                stored=True)
         return {"ok": True, "message": message}
 
@@ -514,18 +634,97 @@ class Ops:
         self._log("[运营面板] 下载原文件 → 没拿到临时地址")
         return ""
 
+    # —— 写作台代号 ——
+
+    def desk_links(self) -> dict:
+        """人对上的写作台代号 {面板代号: 写作台代号}（「面板设置」那一格，走那张表的缓存）。读不到当谁都没对上，
+        日志只打类名。"""
+        try:
+            return clean_links(self.feed.store().get_json(DESK_CODES_KEY, {}))
+        except Exception as exc:                                # noqa: BLE001 —— 读不到不挡页面、不挡上传
+            self._log(f"[运营面板] 写作台代号这次没读到（{type(exc).__name__}）")
+            return {}
+
+    def _desk_code(self, code: str) -> str:
+        return link_of(code, self.desk_links()).desk_code
+
+    def _codes(self, *, fresh: bool = False) -> Optional[list]:
+        try:
+            return self.desk.codes(fresh=fresh)
+        except Exception:                                       # noqa: BLE001 —— 算这次没读到
+            return None
+
+    def link(self, payload: dict, labels) -> dict:
+        """`POST /api/ops/desk_code` `{code, desk_code}`：把面板代号对上写作台代号（`desk_code` 空 = 解除）。
+        对上的那个要在写作台这一刻的代号表里（现读一遍，不看缓存）。日志只打写作台代号和 linked / unlinked。"""
+        codes = codes_on_panel(labels)
+        if not codes:
+            raise Invalid(NO_PROJECTS)
+        code = check_code(payload.get("code"), codes)
+        wanted = period_check.normalize_code(_str(payload, "desk_code"))
+        if wanted:
+            if not DESK_CODE.fullmatch(wanted):
+                raise Invalid(CODE_BAD)
+            if self.desk is None:
+                raise Invalid(LINK_NO_DESK)
+            listed = self._codes(fresh=True)
+            if listed is None:
+                raise Invalid(CODES_UNREAD)
+            if wanted not in {entry.code for entry in listed}:
+                raise Invalid(CODE_NOT_LISTED.format(code=wanted))
+        before: list = []
+
+        def change(current: Any) -> dict:
+            mapping = dict(current) if isinstance(current, dict) else {}
+            before.append(mapping.get(code))
+            if wanted:
+                mapping[code] = wanted
+            else:
+                mapping.pop(code, None)
+            return mapping
+
+        try:
+            self.feed.store().update_json(DESK_CODES_KEY, change, {})
+        except feishu.FeishuError as exc:
+            self._log(f"[运营面板] 写作台代号：{wanted or '-'} → 没存上（飞书报错 {exc.code}）")
+            raise Failed(LINK_FAILED.format(code=exc.code)) from exc
+        if wanted:
+            self._log(f"[运营面板] 写作台代号：{wanted} → linked")
+            return {"ok": True, "message": LINKED.format(code=wanted)}
+        old = before[-1] if before and isinstance(before[-1], str) and DESK_CODE.fullmatch(before[-1]) else "-"
+        self._log(f"[运营面板] 写作台代号：{old} → unlinked")
+        return {"ok": True, "message": UNLINKED}
+
     # —— 写作台整理结果 ——
 
-    def desk_statuses(self, codes) -> Optional[dict]:
-        """每个代号的整理结果 {code: ops_desk.DeskStatus}；没接上回 None。几个代号一起问（每个最多等 5 秒）。"""
+    def desk_view(self, labels) -> Optional[DeskView]:
+        """运营面板一页要的写作台那一份：每个面板代号对上了谁（「面板设置」那一格只读这一次）、写作台的代号表
+        （5 分钟缓存）、整理结果（每个写作台代号 60 秒内只问一次，几个一起问）。写作台没接上回 None。"""
         if self.desk is None:
             return None
-        codes = list(codes)
-        if not codes:
+        codes = codes_on_panel(labels)
+        mapping = self.desk_links()
+        links = {code: link_of(code, mapping) for code in codes}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            listed = pool.submit(self._codes)
+            statuses = self.desk_statuses(codes, mapping) or {}
+            found = listed.result()
+        return DeskView(links=links, codes=found, statuses=statuses)
+
+    def desk_statuses(self, codes, mapping: Optional[dict] = None) -> Optional[dict]:
+        """每个面板代号的整理结果 {面板代号: ops_desk.DeskStatus}；没接上回 None。只问写作台代号、一个代号只问一次
+        （两个面板代号对上同一个写作台代号也只问一次），再按面板代号摆回去；还没对上的不问、不在里面。
+        几个代号一起问（每个最多等 5 秒）。`mapping` 是人对上的那几个（不给就现读「面板设置」那一格）。"""
+        if self.desk is None:
+            return None
+        mapping = self.desk_links() if mapping is None else mapping
+        desk_of = {code: link_of(code, mapping).desk_code for code in codes}
+        wanted = list(dict.fromkeys(d for d in desk_of.values() if d))
+        if not wanted:
             return {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(codes))) as pool:
-            found = dict(zip(codes, pool.map(self._status, codes)))
-        return found
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
+            got = dict(zip(wanted, pool.map(self._status, wanted)))
+        return {code: got[d] for code, d in desk_of.items() if d}
 
     def _status(self, code: str) -> ops_desk.DeskStatus:
         try:

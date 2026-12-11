@@ -368,6 +368,25 @@ class TestSheet(unittest.TestCase):
         self.assertEqual(pc.screenshot_text(brand), f"{len(present)} 天里 {len(present) - 7} 天")
         self.assertEqual(pc.screenshot_text(word), "没有")
 
+    def test_the_first_paste_in_two_pulls_reads_as_one_stretch(self):
+        """聚光一次最多拉 90 天：第一次 2026-09-01～12-13（104 天）分两次拉（09-01～11-29、11-30～12-13），
+        贴进同一张表。就是多几行：哪一次先贴都一样，填到 12-13、一天不缺、没有要改的。两次拉重了一天
+        （同一个数）也只是提醒，不算要改。"""
+        first = [row(d.isoformat(), "95") for d in days(date(2026, 9, 1), 90)]
+        second = [row(d.isoformat(), "95") for d in days(date(2026, 11, 30), 14)]
+        self.assertEqual((first[-1][pc.COL_DATE], second[0][pc.COL_DATE]), ("2026-11-29", "2026-11-30"))
+        for rows in (first + second, second + first):
+            sheet = pc.sheet(rows, LABELS, TODAY)
+            brand = sheet.series[0]
+            self.assertEqual(sheet.problems, [])
+            self.assertEqual((brand.first, brand.filled_to, len(brand.days)),
+                             (date(2026, 9, 1), date(2026, 12, 13), 104))
+            self.assertEqual(brand.gaps(), [])
+        again = [row("2026-11-29", "95", rid="recAGAIN")]
+        sheet = pc.sheet(first + again + second, LABELS, TODAY)
+        self.assertEqual((sheet.problems, len(sheet.series[0].days)), ([], 104))
+        self.assertEqual([i.key for i in sheet.infos], ["dup_same"])
+
     def test_three_ranges_are_not_cut(self):
         rows = [row(d.isoformat(), "95") for d in days(date(2026, 12, 1), 13)
                 if d.day not in (3, 6, 7)]
