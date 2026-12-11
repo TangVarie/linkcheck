@@ -75,6 +75,7 @@ from typing import Any, Callable, Optional
 # 扁平单文件粘进扣子，模块前缀在那种命名空间里会 NameError；打包路径已
 # 退役，写法保留——零成本，还省了模块前缀噪音）。
 from . import transport
+from .links import is_xhs_url, xhs_id_in_url, xhs_token_in_url
 from .protocol import Err, Failure, Ok, Result, build_body, endpoint, headers, parse_response  # noqa: E501
 
 SOCIALDATAX = "socialdatax"
@@ -167,6 +168,14 @@ TIKHUB_PATHS = {
     # 图文接口对视频笔记同样返回完整互动数据（只是没有播放地址，我们不需要），
     # 所以两种笔记共用一个端点，不必先判类型再选接口。实测已确认。
     ("xhs", "detail"): "/api/v1/xiaohongshu/app_v2/get_image_note_detail",
+    # 详情的「网页那一代」：只在上面那个 app_v2 详情没查成、又没扣钱时，runner._call 拿它补一次
+    # （运营定的顺序：app_v2 → web_v3 → 都不行再提示要不要开 SocialDataX 备用通道）。
+    # 同价 $0.010，但 allow_free_credit=0（不能吃每日免费额度）。2026-12-11 实测：
+    # app_v2 详情对所有帖都回 HTTP 400 的那天它是好的；公开 / 私密 / 删除三种分得开
+    # （code 0 / -510001「当前内容无法展示」/ -510000「笔记不存在」，见 docs/供应商对比.md 8.4）。
+    # 光给笔记 ID 不行：要么 note_id + xsec_token，要么分享链接（share_text），
+    # 不然回 300031「未传 xsec_token」照扣钱——所以 can_handle 先挡。
+    ("xhs", "detail_web"): "/api/v1/xiaohongshu/web_v3/fetch_note_detail",
     # 楼中楼：某条一级评论下面的回复（第一页）。和评论接口同价（$0.010、
     # allow_discount=0），对方文档同样写着「传错评论 ID 也正常计费」。
     # 只在 Settings.reply_pages_per_post 开了的表上用，要展开哪几条见 runner。
@@ -185,6 +194,12 @@ TIKHUB_PATHS = {
 
 # 抽象的用途名（rows.PURPOSE_REPLIES 是同一个字符串；providers 不反过来 import rows）。
 REPLIES = "replies"
+# 小红书详情的网页那一代（见 TIKHUB_PATHS）。rows 从不排它，只有 runner._call 在 app_v2
+# 详情没查成时临时换成它发一次。
+DETAIL_WEB = "detail_web"
+# 小红书调用参数里给网页详情用的那条链接（分享短链或带 xsec_token 的长链，links.xhs_share_url）。
+# 只有网页详情读它；别的端点、别的厂商都不用，指纹（rows.share_key）也不算它。
+SHARE_URL = "share_url"
 # TikHub 小红书评论接口回空壳（无作者、无排序策略、无评论）时的错误码：启发式死讯。
 # runner._confirm_gone 认这个码，当场拿 detail 确认。
 EMPTY_SHELL = "empty_shell"
@@ -290,7 +305,7 @@ def _sdx_can_handle(platform: str, purpose: str, arguments: dict[str, Any]) -> b
     """SocialDataX 不接楼中楼：它那边一次真实调用都还没发过（docs/供应商对比.md），
     楼中楼的字段更没人见过。降到它那一轮就不展开，由 runner 说一声。
     搜索也不接：它有搜索端点，但我们一次都没调过，这家也还没过验收。"""
-    return purpose not in (REPLIES, SEARCH)
+    return purpose not in (REPLIES, SEARCH, DETAIL_WEB)
 
 
 def _tikhub_can_handle(platform: str, purpose: str, arguments: dict[str, Any]) -> bool:
@@ -309,6 +324,8 @@ def _tikhub_can_handle(platform: str, purpose: str, arguments: dict[str, Any]) -
     """
     if (platform, purpose) not in TIKHUB_PATHS:
         return False
+    if purpose == DETAIL_WEB:
+        return _web_detail_params(arguments) is not None
     if purpose == SEARCH:
         return bool(str(arguments.get("keyword") or "").strip())
     if platform == "douyin" and not arguments.get("aweme_id"):
@@ -343,6 +360,7 @@ class Provider:
 
 def _sdx_build(api_key: str, platform: str, purpose: str, arguments: dict[str, Any]) -> Request:
     args = dict(arguments)
+    args.pop(SHARE_URL, None)   # 只给 TikHub 网页详情用，不往 SocialDataX 的请求体里塞
     # 抽象参数 → SocialDataX 的参数名
     if platform == "xhs" and purpose == "comments":
         sort = args.pop("sort", "default")
@@ -428,6 +446,28 @@ def _sdx_parse(platform: str, purpose: str, http_status: int, content_type: str,
 # =============================================================================
 
 
+def _web_detail_params(arguments: dict[str, Any]) -> Optional[dict[str, str]]:
+    """网页详情（web_v3/fetch_note_detail）的参数；凑不出能用的返回 None。
+
+    * 有笔记 ID、分享链接是带 xsec_token 的长链 → note_id + xsec_token（实测最稳）；
+    * 分享链接是短链（或者长链却拿不到 ID）→ share_text，让它自己跟那一跳；
+    * 只有笔记 ID → None：不带 token 它回 300031「未传 xsec_token」照扣钱，不发。
+    """
+    share = str(arguments.get(SHARE_URL) or "").strip()
+    note_id = str(arguments.get("note_id") or "").strip()
+    token = xhs_token_in_url(share) if share else None
+    if share and token:
+        note_id = note_id or (xhs_id_in_url(share) or "")
+        if note_id:
+            return {"note_id": note_id, "xsec_token": token}
+    if share:
+        return {"share_text": share}
+    url = str(arguments.get("url") or "").strip()
+    if url and is_xhs_url(url if "://" in url else "https://" + url):
+        return {"share_text": url}
+    return None
+
+
 def _tikhub_build(api_key: str, platform: str, purpose: str, arguments: dict[str, Any]) -> Request:
     path = TIKHUB_PATHS.get((platform, purpose))
     if path is None:
@@ -447,6 +487,8 @@ def _tikhub_build(api_key: str, platform: str, purpose: str, arguments: dict[str
         for name in ("search_id", "search_session_id"):
             if args.get(name):
                 params[name] = args[name]
+    elif platform == "xhs" and purpose == DETAIL_WEB:
+        params.update(_web_detail_params(args) or {})
     elif platform == "xhs":
         if args.get("note_id"):
             params["note_id"] = args["note_id"]
@@ -1046,6 +1088,73 @@ def _tikhub_refused(inner: dict[str, Any]) -> bool:
                 and inner.get("code") not in (None, 0, 200, "0", "200")))
 
 
+# 网页详情（web_v3/fetch_note_detail）里层 code 的实测含义（2026-12-11，真 Key）。
+# 两个「看不到」都是死讯，和 app_v2 详情 `data: []` 那一支同一个归类（GONE、definitive）：
+# app_v2 对私密和删除本来就是同一句「该笔记已被用户删除或隐藏」，下游按两击定罪走。
+WEB_DETAIL_GONE = {
+    -510000: ("no_note", "网页详情接口说笔记不存在（已删除）"),
+    -510001: ("not_visible", "网页详情接口说当前内容无法展示（私密 / 仅自己可见，或被平台限制）"),
+}
+# 没带 xsec_token（或 token 不认）：这一次没查成，不是笔记的事。
+WEB_DETAIL_NO_TOKEN = 300031
+
+
+def _int_text(value: Any) -> Optional[int]:
+    """网页详情的互动数是字符串（"164"）；也可能是「1万+」这种，认不出就 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _tikhub_web_detail(inner: dict[str, Any], http_status: int, request_id: str,
+                       api_key: str) -> Result:
+    """网页详情的里层信封：`{ok, success, code, msg, data}`。
+
+    * code 0 + success：`data.items[0].note_card` 是笔记本体，互动数在 `interact_info`；
+    * -510000 / -510001：看不到（WEB_DETAIL_GONE）；
+    * 300031：没带 / 不认 xsec_token —— UNKNOWN，不算失效；
+    * 别的里层错误：UNKNOWN（行级、这一轮没查成）；形状不认识：TRANSPORT（协议漂移，
+      和 app_v2 那一支的 unexpected_shape 同一个归类）。
+    """
+    code = inner.get("code")
+    try:
+        code_number = int(code)
+    except (TypeError, ValueError):
+        code_number = None
+    if code_number in WEB_DETAIL_GONE:
+        short, text = WEB_DETAIL_GONE[code_number]
+        return Err(Failure.GONE, short, f"{text}（{inner.get('msg') or code}）",
+                   http_status=http_status, request_id=request_id, definitive=True)
+    if code_number == WEB_DETAIL_NO_TOKEN:
+        return Err(Failure.UNKNOWN, "no_xsec_token",
+                   "网页详情接口要分享链接里的 xsec_token，这条链接的不认："
+                   + str(inner.get("msg") or "")[:120],
+                   http_status=http_status, request_id=request_id)
+    if _tikhub_refused(inner):
+        return Err(Failure.UNKNOWN, "inner_error",
+                   "网页详情接口回了 HTTP 200，但里层报错，这一轮没取到（不算失效）："
+                   + _redact(json.dumps(inner, ensure_ascii=False), api_key)[:200],
+                   http_status=http_status, request_id=request_id)
+    core = inner.get("data") if isinstance(inner.get("data"), dict) else {}
+    items = core.get("items") if isinstance(core.get("items"), list) else []
+    card = items[0].get("note_card") if items and isinstance(items[0], dict) else None
+    if not isinstance(card, dict) or not isinstance(card.get("interact_info"), dict):
+        return Err(Failure.TRANSPORT, "unexpected_shape",
+                   _redact(json.dumps(inner, ensure_ascii=False), api_key)[:300],
+                   http_status=http_status, request_id=request_id)
+    counts = card["interact_info"]
+    return Ok({
+        "like_count": _int_text(counts.get("liked_count")),
+        "collect_count": _int_text(counts.get("collected_count")),
+        "share_count": _int_text(counts.get("share_count")),
+        "comment_count": _int_text(counts.get("comment_count")),
+    }, request_id=request_id)
+
+
 def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
                       http_status: int, request_id: str, api_key: str) -> Result:
     inner = payload.get("data")
@@ -1059,6 +1168,9 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
 
     if platform == "xhs" and purpose == SEARCH:
         return _tikhub_search(inner, http_status, request_id, api_key, payload)
+
+    if platform == "xhs" and purpose == DETAIL_WEB:
+        return _tikhub_web_detail(inner, http_status, request_id, api_key)
 
     if platform == "xhs" and purpose in ("comments", "detail") and _tikhub_refused(inner):
         # HTTP 200、里层说没成功：这一次没查成，不是笔记没了。不管带没带一个空的

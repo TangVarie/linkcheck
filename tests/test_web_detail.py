@@ -1,0 +1,329 @@
+"""小红书详情：app_v2 没查成时换网页那一代（web_v3/fetch_note_detail）补一次。
+
+运营定的顺序（2026-12-11）：主接口 app_v2 → 网页接口 web_v3 → 两个都不行，才在诊断里
+提示要不要开 SocialDataX 备用通道（它少置顶等字段，不自动切）。
+
+起因：2026-12-11 北京时间 11:20 起 app_v2 详情对每篇帖都回 HTTP 400（不扣费），可见性检查
+整段没查成。同一天实测 web_v3 是好的，公开 / 私密 / 删除三种分得开（docs/供应商对比.md 8.4）：
+code 0 / -510001「当前内容无法展示」/ -510000「笔记不存在」。它光给笔记 ID 不行，要分享短链
+或带 xsec_token 的长链，不然回 300031 照扣钱——凑不出就不发。
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from xhsearch import links, providers, rows, runner, transport
+from xhsearch.protocol import Failure
+
+from tests.test_failover import KEYS, NOW, note_id, sdx_ok_detail, tikhub_err, tikhub_ok_detail
+from tests.test_visibility_check import (
+    FIRST_STRIKE, TIKHUB_ONLY, TIKHUB_XHS, VisibilityTest, tikhub_one_author_comment,
+)
+
+TOKEN = "ABtokenFromShareLink1234567890abcdefghijklmn="
+
+
+def token_row(record_id="rec1", *, age_days=37) -> rows.Row:
+    row = rows.Row(
+        record_id=record_id,
+        link_cell=(f"https://www.xiaohongshu.com/discovery/item/{note_id(record_id)}"
+                   f"?xsec_token={TOKEN}&xsec_source=app_share"),
+        publish_time_ms=int((NOW.timestamp() - age_days * 86400) * 1000),
+    )
+    return row
+
+
+def short_row(record_id="rec1", *, age_days=37) -> rows.Row:
+    """表里贴的是分享文案（短链），「作品ID」已经记着展开出来的 ID。"""
+    link = "https://xhslink.cn/o/AbCdEf123"
+    return rows.Row(
+        record_id=record_id,
+        link_cell=f"什么样的留学顾问 {link} 把这段复制好，然后去【小红书】就能看笔记。",
+        publish_time_ms=int((NOW.timestamp() - age_days * 86400) * 1000),
+        resolved_id_cell=f"{note_id(record_id)} ← {link}",
+    )
+
+
+def bare_row(record_id="rec1", *, age_days=37) -> rows.Row:
+    """不带 xsec_token 的长链：网页详情用不了。"""
+    return rows.Row(
+        record_id=record_id,
+        link_cell="https://www.xiaohongshu.com/explore/" + note_id(record_id),
+        publish_time_ms=int((NOW.timestamp() - age_days * 86400) * 1000),
+    )
+
+
+def web_ok(comment_count="1") -> transport.Response:
+    """web_v3 公开帖（实测形态，互动数是字符串）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "request_id": "th-web", "data": {
+            "ok": True, "status": 200, "code": 0, "success": True, "msg": "成功",
+            "data": {"items": [{"model_type": "note", "note_card": {
+                "note_id": "x", "title": "t", "interact_info": {
+                    "comment_count": comment_count, "liked_count": "55",
+                    "collected_count": "33", "share_count": "19"}}}],
+                "current_time": 1797001839470}}},
+        ensure_ascii=False), "th-web")
+
+
+def web_code(code: int, msg: str) -> transport.Response:
+    """web_v3 看不到 / 没 token（实测形态：success=false、data=null）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "request_id": "th-web", "data": {
+            "ok": True, "success": False, "code": code, "data": None, "msg": msg}},
+        ensure_ascii=False), "th-web")
+
+
+def web_private() -> transport.Response:
+    return web_code(-510001, "当前内容无法展示")
+
+
+def web_deleted() -> transport.Response:
+    return web_code(-510000, "笔记不存在")
+
+
+def app_refused() -> transport.Response:
+    """app_v2 详情 HTTP 200、里层说没成功（扣了钱的失败）。"""
+    return transport.Response(200, "application/json", json.dumps({
+        "code": 200, "data": {"code": 500, "success": False, "msg": "服务异常"}},
+        ensure_ascii=False), "th-2")
+
+
+class WebDetailTest(VisibilityTest):
+    def run_three(self, *, comments, detail, web, row=None, keys=TIKHUB_ONLY, on_post=None):
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return comments()
+            if "web_v3/fetch_note_detail" in url:
+                return web()
+            return detail()
+        return self.run_with(
+            on_get=answer,
+            on_post=on_post or (lambda i: self.fail("不该降级到备胎")),
+            rows=[row or token_row()], keys=keys)
+
+    def paths(self):
+        return ["web" if "web_v3/fetch_note_detail" in url
+                else "comments" if "get_note_comments" in url else "detail"
+                for url in self.get_calls]
+
+
+class TestOrder(WebDetailTest):
+    def test_app_v2_ok_never_touches_web(self):
+        report = self.run_three(comments=tikhub_one_author_comment, detail=tikhub_ok_detail,
+                                web=lambda: self.fail("主接口好的时候不该换网页接口"))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertFalse(outcome.suspect)
+
+    def test_app_v2_400_then_web_says_visible(self):
+        """今天这种：app_v2 回 400（不扣费），网页接口查到了 → 这一轮可见性照常有结论。"""
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试。本次请求不会被扣费。"),
+                                web=web_ok)
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertFalse(outcome.suspect)
+        self.assertNotIn("没查成", self.reason(outcome))
+        # 400 不扣费：评论一次 + 网页详情一次。
+        self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
+        get = self.get_calls[2]
+        self.assertIn("note_id=" + note_id("rec1"), get)
+        self.assertIn("xsec_token=", get)
+
+    def test_app_v2_400_then_web_private_is_a_first_strike(self):
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"), web=web_private)
+        [outcome] = report.outcomes
+        self.assertTrue(outcome.suspect)
+        self.assertIn(self.settings.tags.suspect, self.tags(outcome))
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
+        reason = self.reason(outcome)
+        self.assertIn("当前内容无法展示", reason)
+        self.assertIn(FIRST_STRIKE, reason)
+        self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
+
+    def test_app_v2_400_then_web_deleted_is_a_first_strike(self):
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"), web=web_deleted)
+        [outcome] = report.outcomes
+        self.assertTrue(outcome.suspect)
+        self.assertIn("笔记不存在", self.reason(outcome))
+
+    def test_both_fail_says_so_and_suggests_the_backup(self):
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=lambda: tikhub_err(400, "请求失败，请重试"))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+        self.assertFalse(outcome.suspect)
+        reason = self.reason(outcome)
+        self.assertIn("想用详情接口确认这篇对外还看不看得到，没查成（transport/", reason)
+        self.assertIn("网页详情接口也没查成（transport/", reason)
+        self.assertIn(runner.BACKUP_HINT, reason)
+        self.assertAlmostEqual(report.cost_yuan, TIKHUB_XHS)   # 两个 400 都不扣费
+
+    def test_web_no_token_is_not_gone(self):
+        """token 不认（300031）：这一轮没查成，不算查不到。"""
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=lambda: web_code(300031, "当前笔记暂时无法浏览"))
+        [outcome] = report.outcomes
+        self.assertFalse(outcome.suspect)
+        self.assertIn("no_xsec_token", self.reason(outcome))
+
+    def test_with_backup_on_web_still_comes_first(self):
+        """备胎开着（运营自己打开的）：顺序是 app_v2 → 网页接口 → 备胎。"""
+        posts = []
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=lambda: tikhub_err(400, "请求失败，请重试"),
+                                keys=KEYS,
+                                on_post=lambda i: posts.append(i) or sdx_ok_detail())
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+        self.assertEqual(len(posts), 1)
+        self.assertFalse(outcome.suspect)
+
+
+class TestWhenNotToSwitch(WebDetailTest):
+    def test_billed_app_v2_failure_does_not_pay_twice(self):
+        """app_v2 HTTP 200 里层报错（扣了钱）：不再发网页详情，预算没给第二次 TikHub 留钱。"""
+        report = self.run_three(comments=tikhub_one_author_comment, detail=app_refused,
+                                web=lambda: self.fail("扣了钱的失败不该再换网页接口"))
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertIn("没查成（unknown/inner_error）", self.reason(outcome))
+
+    def test_link_without_token_cannot_switch(self):
+        """不带 xsec_token 的长链：网页接口用不了，不发（发了也是 300031 白扣钱），说清为什么。"""
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=lambda: self.fail("凑不出参数就不该发"), row=bare_row())
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        reason = self.reason(outcome)
+        self.assertIn("换不了网页详情接口", reason)
+        self.assertNotIn(runner.BACKUP_HINT, reason)
+
+    def test_short_link_goes_as_share_text(self):
+        """分享短链（「作品ID」已记着 ID）：网页接口拿短链当 share_text，自己跟那一跳。"""
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=web_ok, row=short_row())
+        [outcome] = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+        self.assertIn("share_text=https%3A%2F%2Fxhslink.cn%2Fo%2FAbCdEf123", self.get_calls[2])
+        self.assertFalse(outcome.suspect)
+        # 评论、app_v2 详情照旧只用 ID：分享链接不进它们的请求。
+        self.assertNotIn("xhslink", self.get_calls[0])
+        self.assertNotIn("xhslink", self.get_calls[1])
+
+
+class TestParsing(unittest.TestCase):
+    def parse(self, response):
+        return providers.get_provider(providers.TIKHUB).parse(
+            "xhs", providers.DETAIL_WEB, response.status, response.content_type,
+            response.body, response.request_id, "t-key")
+
+    def test_visible(self):
+        result = self.parse(web_ok("164"))
+        self.assertEqual(result.data, {"like_count": 55, "collect_count": 33,
+                                       "share_count": 19, "comment_count": 164})
+
+    def test_private_and_deleted_are_definitive_gone_with_their_own_codes(self):
+        private, deleted = self.parse(web_private()), self.parse(web_deleted())
+        self.assertIs(private.kind, Failure.GONE)
+        self.assertIs(deleted.kind, Failure.GONE)
+        self.assertTrue(private.definitive and deleted.definitive)
+        self.assertEqual((private.code, deleted.code), ("not_visible", "no_note"))
+
+    def test_no_token_and_other_inner_errors_are_not_gone(self):
+        self.assertEqual(self.parse(web_code(300031, "未传 xsec_token")).code, "no_xsec_token")
+        other = self.parse(web_code(-1, "服务繁忙"))
+        self.assertIs(other.kind, Failure.UNKNOWN)
+
+    def test_unknown_success_shape_is_protocol_drift(self):
+        response = transport.Response(200, "application/json", json.dumps({
+            "code": 200, "data": {"code": 0, "success": True, "data": {"items": []}}}), "x")
+        result = self.parse(response)
+        self.assertIs(result.kind, Failure.TRANSPORT)
+        self.assertEqual(result.code, "unexpected_shape")
+
+    def test_odd_counts_become_none(self):
+        result = self.parse(web_ok("1万+"))
+        self.assertIsNone(result.data["comment_count"])
+
+
+class TestParams(unittest.TestCase):
+    def can(self, args):
+        return providers.get_provider(providers.TIKHUB).can_handle("xhs", providers.DETAIL_WEB, args)
+
+    def test_token_link_gives_id_and_token(self):
+        args = {"note_id": "n1", providers.SHARE_URL:
+                "https://www.xiaohongshu.com/explore/6afa73ed000000002b000178?xsec_token=T1"}
+        self.assertEqual(providers._web_detail_params(args), {"note_id": "n1", "xsec_token": "T1"})
+
+    def test_short_link_gives_share_text(self):
+        args = {"note_id": "n1", providers.SHARE_URL: "https://xhslink.cn/o/AbC"}
+        self.assertEqual(providers._web_detail_params(args), {"share_text": "https://xhslink.cn/o/AbC"})
+
+    def test_bare_id_cannot(self):
+        self.assertFalse(self.can({"note_id": "n1"}))
+
+    def test_only_tikhub_takes_it(self):
+        args = {"note_id": "n1", providers.SHARE_URL: "https://xhslink.cn/o/AbC"}
+        self.assertTrue(self.can(args))
+        self.assertFalse(providers.get_provider(providers.SOCIALDATAX).can_handle(
+            "xhs", providers.DETAIL_WEB, args))
+
+    def test_socialdatax_body_never_carries_the_share_link(self):
+        request = providers.get_provider(providers.SOCIALDATAX).build(
+            "s-key", "xhs", "detail", {"note_id": "n1", providers.SHARE_URL: "https://xhslink.cn/o/AbC"})
+        self.assertNotIn("xhslink", request.body)
+
+
+class TestRows(unittest.TestCase):
+    def test_share_link_rides_along_and_is_not_in_the_fingerprint(self):
+        """同一篇贴了两条 token 不一样的分享链接：主请求一样，一轮照样只付一次钱。"""
+        from xhsearch.config import Settings
+        settings = Settings()
+        settings.visibility_check = True
+        a = token_row("rec1")
+        b = rows.Row(record_id="rec2", link_cell=a.link_cell.replace(TOKEN, "OtherToken"),
+                     publish_time_ms=a.publish_time_ms)
+        calls_a = rows.plan_calls(a, settings, NOW)
+        calls_b = rows.plan_calls(b, settings, NOW)
+        detail = next(c for c in calls_a if c.purpose == "detail")
+        self.assertEqual(detail.arguments[providers.SHARE_URL], links.xhs_share_url(a.link_cell))
+        self.assertEqual(rows.share_key(calls_a), rows.share_key(calls_b))
+
+    def test_bare_link_has_no_share_link(self):
+        from xhsearch.config import Settings
+        settings = Settings()
+        settings.visibility_check = True
+        detail = next(c for c in rows.plan_calls(bare_row(), settings, NOW) if c.purpose == "detail")
+        self.assertNotIn(providers.SHARE_URL, detail.arguments)
+
+
+class TestLinks(unittest.TestCase):
+    def test_share_url(self):
+        self.assertEqual(links.xhs_share_url("看 xhslink.cn/o/AbC12 很火"), "https://xhslink.cn/o/AbC12")
+        self.assertEqual(links.xhs_share_url("https://xhslink.com/o/5qLxFQDi3ZL 复制"),
+                         "https://xhslink.com/o/5qLxFQDi3ZL")
+        self.assertIsNone(links.xhs_share_url("https://www.xiaohongshu.com/explore/" + "a" * 24))
+        self.assertIsNone(links.xhs_share_url("a" * 24))
+        self.assertIsNone(links.xhs_share_url("https://evil.example/?u=xhslink.com/o/x"))
+
+    def test_token(self):
+        url = "https://www.xiaohongshu.com/explore/" + "a" * 24 + "?xsec_token=T1&xsec_source=app_share"
+        self.assertEqual(links.xhs_token_in_url(url), "T1")
+        self.assertIsNone(links.xhs_token_in_url("https://evil.example/?xsec_token=T1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

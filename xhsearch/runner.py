@@ -894,6 +894,16 @@ def _call(
                 watch.clear(name, call.platform)
             return result
 
+        if _web_detail_applies(name, call, result, billed, unanswered):
+            result = _web_detail(name, keys[name], call, result, price, spend,
+                                 deadline=deadline, timeout=timeout)
+            if isinstance(result, protocol.Ok):
+                return result
+            if result.kind is protocol.Failure.GONE:
+                # 网页详情说「不存在 / 看不到」：这家的回答就是这个，不再往备胎降
+                # （和 app_v2 说 data:[] 时一样，GONE 不在 FAILOVER_KINDS 里）。
+                return result
+
         last = result
         if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA):
             # 这家这一轮别再用了：600 行 × 每行都撞一次同样的 401，
@@ -915,6 +925,64 @@ def _call(
         # 换下一家。上面已经把这笔（如果被计费了的话）记进账了。
 
     return last
+
+
+# app_v2 详情这几类失败换网页详情补一次：HTTP 400「请求失败，请重试」（2026-12-11 一整天都是它，
+# 归 TRANSPORT）、连不上 / 5xx（TRANSPORT）、里层报错或认不出来（UNKNOWN / unexpected_shape）。
+# 限流、Key / 余额（换同一家的另一个端点一样撞墙）、「没了」（那是回答，不是没查成）都不换。
+_WEB_DETAIL_KINDS = frozenset({protocol.Failure.TRANSPORT, protocol.Failure.UNKNOWN})
+
+
+def _web_detail_applies(name: str, call: ToolCall, result: protocol.Result,
+                        billed: bool, unanswered: int) -> bool:
+    """这一次 TikHub 小红书详情没查成，要不要换网页那一代再发一次。
+
+    只在**这一次没扣钱**时换（HTTP 400 对方写明不扣费、建连失败对方根本没收到）。
+    扣了钱的失败（HTTP 200 里层报错、读超时按已扣费记的那几次）不换：再发一次网页详情
+    就是同一行收两次 TikHub，预算闸门的悲观口径（rows._call_price）没为它留钱。
+    这样换了以后最坏也只是「网页详情一次 + 备胎一次」，和原来「app_v2 一次 + 备胎一次」同价。
+    """
+    return (name == providers.TIKHUB and call.platform == "xhs" and call.purpose == "detail"
+            and isinstance(result, protocol.Err) and result.kind in _WEB_DETAIL_KINDS
+            and not billed and not unanswered)
+
+
+def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, price: float,
+                spend: _Spend, *, deadline: Optional[float], timeout: float) -> protocol.Result:
+    """app_v2 详情没查成：换网页那一代（providers.DETAIL_WEB）补发一次。
+
+    运营定的顺序（2026-12-11）：app_v2 → web_v3 → 两个都不行，才提示要不要开 SocialDataX
+    备用通道（它少置顶等字段，不自动切）。所以这里不碰备胎，只在 TikHub 自己的两个端点之间换。
+
+    链接凑不出网页详情要的参数（裸 ID、不带 xsec_token 的长链）：不发，原来那个失败
+    带一句为什么换不了。两个都没查成：回 app_v2 那个失败（类别不变，后面照常降备胎 / 判没查成），
+    消息里接上网页详情的原话，also_tried 记下「网页接口也试过」给可见性诊断用。
+    """
+    web_call = replace(call, purpose=providers.DETAIL_WEB)
+    provider = providers.get_provider(name)
+    if not provider.can_handle(web_call.platform, web_call.purpose, web_call.arguments):
+        return replace(first, also_tried=(
+            "表里这条链接既不是分享短链、也不带 xsec_token，换不了网页详情接口"
+            "（换成 App 里「复制链接」得到的那条就行）"))
+    result, attempts, unanswered = _call_once(name, api_key, web_call,
+                                              deadline=deadline, timeout=timeout)
+    spend.requests += attempts
+    if isinstance(result, protocol.Ok) or _was_billed(name, result):
+        spend.provider = name
+        spend.yuan += price
+        spend.tally[name] = spend.tally.get(name, 0) + 1
+    if unanswered and provider.bills_failed_lookups:
+        spend.yuan += unanswered * price
+        spend.unanswered += unanswered
+    if isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE:
+        return result
+    if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
+                       protocol.Failure.RATE_LIMIT):
+        # Key / 余额 / 限流是这一家的事，后面要按它处置（停掉这家、等一等），不能被 400 盖住。
+        return replace(result, also_tried=f"详情主接口先没查成（{first.kind.value}/{first.code}）")
+    return replace(first, also_tried=(
+        f"网页详情接口也没查成（{result.kind.value}/{result.code}）："
+        f"{result.message[:120]}"))
 
 
 def _worth_expanding(call: ToolCall, keys: dict[str, str], settings: Settings,
@@ -1318,7 +1386,7 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
-                f"{answer.code}），下一轮再查")
+                f"{answer.code}），下一轮再查") + _web_detail_note(answer)
             snapshot.visibility_inconclusive = True
         return
     if not merged:
@@ -1328,6 +1396,21 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         return
     if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
+
+
+# 两个 TikHub 详情端点都没查成时，诊断信息里接的那句提示（运营定的：到这一步才提备用通道，
+# 不自动切——SocialDataX 少置顶等字段）。
+BACKUP_HINT = ("主接口和网页接口都不行；一直这样的话，可以在面板「余额」那一栏打开 "
+               "SocialDataX 备用通道（它不给置顶等字段）")
+
+
+def _web_detail_note(answer: protocol.Err) -> str:
+    """可见性没查成时，网页详情那一次怎么样了：没换过是空串。"""
+    if not answer.also_tried:
+        return ""
+    if answer.also_tried.startswith("网页详情接口也没查成"):
+        return f"。{answer.also_tried}——{BACKUP_HINT}"
+    return f"。{answer.also_tried}"
 
 
 def _needs_own_look(row: Row, fetched: Optional["_Fetched"], settings: Settings) -> bool:

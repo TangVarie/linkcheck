@@ -206,6 +206,42 @@ def xhs_id_in_url(url: str) -> Optional[str]:
     return _match_id(url or "", _XHS_ID_PATTERNS)
 
 
+XHS_SHORT_DOMAINS = ("xhslink.com", "xhslink.cn", "xhsurl.com", "xhsurl.cn")
+
+
+def xhs_token_in_url(url: str) -> Optional[str]:
+    """小红书链接查询串里的 xsec_token；没有、或者不是小红书域名，返回 None。"""
+    if not url or not is_xhs_url(url):
+        return None
+    try:
+        query = urllib.parse.urlsplit(url).query
+    except ValueError:
+        return None
+    token = (urllib.parse.parse_qs(query).get("xsec_token") or [""])[0].strip()
+    return token or None
+
+
+def xhs_share_url(cell: str) -> Optional[str]:
+    """表里那一格链接能不能给「网页那一代」的详情接口用：能用就返回那条链接。
+
+    那个接口（TikHub web_v3/fetch_note_detail）光给笔记 ID 不行——不带 xsec_token
+    一律回「当前笔记暂时无法浏览」（2026-12-11 实测，照扣钱）。所以只有两种链接能用：
+    分享短链（它自己跟一跳，落地页上带着分享时的 token），和带 xsec_token 的长链。
+    裸 ID、不带 token 的长链返回 None。
+    """
+    text = (cell or "").strip().replace("：", ":").replace("／", "/").replace("？", "?")
+    url = _first_url(text, XHS_DOMAINS)
+    if not url and not _urls(text):
+        # 没有 http(s) 的裸写法（`xhslink.cn/o/abc`）：和 parse() 一样退回裸域名，补上 scheme。
+        bare = _BARE_URL_RES[0].search(text)
+        url = ("https://" + bare.group(0).lstrip("./")) if bare else None
+    if not url:
+        return None
+    if _host_matches(url, XHS_SHORT_DOMAINS) or xhs_token_in_url(url):
+        return url
+    return None
+
+
 def douyin_id_in_url(url: str) -> Optional[str]:
     """从一条抖音 URL 里抠 aweme_id；抠不出返回 None。
 

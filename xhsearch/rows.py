@@ -20,9 +20,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from .config import Settings
-from .links import ParsedLink, id_timestamp, parse
+from .links import ParsedLink, id_timestamp, parse, xhs_share_url
 # 直接导名字并写成一行（理由同 providers.py 顶部的历史说明）。
-from .providers import TIKHUB, get_provider, is_disabled  # noqa: F401
+from .providers import SHARE_URL, TIKHUB, get_provider, is_disabled  # noqa: F401
 
 # 「巡查状态」那一列的取值。放在这里而不是 runner 里，是因为**选行**也要认它
 # （熔断记过失败的行要提前复查），而 rows 不能反过来依赖 runner。
@@ -747,6 +747,13 @@ def plan_calls(row: Row, settings: Settings, now: Optional[datetime] = None) -> 
 
     if link.platform == "xhs":
         target = {"note_id": link.content_id} if link.content_id else {"url": link.url}
+        # 详情主接口（app_v2）没查成时，runner._call 换网页那一代补一次（运营定的顺序：
+        # app_v2 → web_v3 → 都不行再提示要不要开备用通道）。那个接口光给 ID 不行，要分享短链
+        # 或带 xsec_token 的长链（links.xhs_share_url）。放在 target 里，评论页派生出来的
+        # 死讯确认（gone_check_call）也带着它。别的端点不读它，指纹不算它（share_key）。
+        share = xhs_share_url(row.link_cell)
+        if share:
+            target[SHARE_URL] = share
         # sort=default 是唯一正确的选择：它对应 App 里默认看到的综合排序，
         # 也是置顶评论最可能出现在第一页的排序。换成按时间倒序
         # 会把老的置顶评论压到最后。
@@ -883,8 +890,12 @@ def share_key(calls: list[ToolCall]) -> tuple:
     # min_count 也算进去：同一篇登记在两个项目、「最新」门槛不同（一个 100、一个 5）
     # 时，门槛高的那边取回来的只有默认那一页，门槛低的那边不能拿它顶替。
     # max_calls 同理：展开 1 条的那边不能顶替展开 5 条的。
-    return tuple((c.platform, c.purpose, tuple(sorted(c.arguments.items())), c.min_count,
-                  c.max_calls)
+    # 给网页详情用的分享链接不算：同一篇贴了两条不同的分享链接（token 不一样），
+    # 发出去的主请求是同一个 ID，一轮之内照样只付一次钱。
+    return tuple((c.platform, c.purpose,
+                  tuple(sorted((k, v) for k, v in c.arguments.items()
+                               if k != SHARE_URL)),
+                  c.min_count, c.max_calls)
                  for c in calls)
 
 
