@@ -50,6 +50,15 @@
 往前 14 天只留计数），只给登录了的策略面板看；写它用 `write_text`（日志里不打值），
 不用 `set_json`（会把整段值打进日志）。
 
+## 每个词下排在前面的别人的帖（2026-12-11 加，不多发一个请求）
+
+第 1 页本来就拉回来了，里面有别人帖子的标题和赞数。每个词留前 3 篇（`OTHERS_PER_WORD`）：
+不是广告（和试跑 `_keep_top` 一个认法），也不是这一次读到的几张表里的帖（链接里认得出的笔记 ID，
+加上对名次的那几篇）。留标题前 20 字（去掉换行、控制字符）、赞数（整数，认不出是 null）、链接。
+拿到第 1 页时记进账本的 `top`（笔记 ID、标题前 20 字、赞数、打开要带的 token；换天 `roll` 清掉），
+写结果时放进今天那一块每个词的 `others`；不是今天的那一块、往前 14 天都不留。一格装不下时先从
+最后面的词砍起（那个词记成 null，页面上说装不下），计数一个都不砍（`fit`）。
+
 全部可以离线测：发请求、睡觉、时钟、短链展开都是注入的。
 """
 
@@ -61,6 +70,7 @@ import math
 import os
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
@@ -120,6 +130,11 @@ FEED_CACHE_SECONDS = 300.0
 FEED_RETRY_SECONDS = 60.0
 # 词的原文在页面上留几天：之后那一份只显示 K01 这样的编号。
 WORDS_SHOWN_DAYS = 2
+# 每个词第 1 页里排在前面的别人的帖（见上面那一节）：留几篇、标题留几个字、结果里那个键。
+OTHERS_PER_WORD = 3
+OTHERS_TITLE_CHARS = 20
+OTHERS = "others"
+OTHERS_CUT = "others_cut"
 
 LATER = "40以后"
 BANDS = (visibility.FOUND_BANDS[0], visibility.FOUND_BANDS[1], LATER)
@@ -204,6 +219,8 @@ class DailyState(trial.StoredState):
                        查完了、本月上限到了、没查完都一样；有表这一次没读到的，写进去了也不清）
 
     `calls` / `yuan` 是**这个月的**。页只留今天的（`roll`），词的编号每天从 K01 重新排。
+    `top`（试跑的账本里也有这一项）在日检里是 {词的哈希: {"at", "notes": [{"id", "title", "liked",
+    "token"}]}}：今天第 1 页上排在前面的别人的帖，每个词最多 3 篇（`_keep_others`），换天清掉。
     """
 
     NAME = NAME
@@ -216,6 +233,7 @@ class DailyState(trial.StoredState):
         self.cap_yuan = 0.0          # 这一次按多少的上限查（不存，每次从环境变量来）
         self.capped_now = ""         # 这一次撞上上限了（原因）
         self.word = ""               # 正在查的那个词的哈希（不存）：记账时记到它头上
+        self.ours: set[str] = set()  # 这一次读到的表里我们的笔记 ID（不存）：第 1 页上留别人的帖时跳过
 
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
         if isinstance(data, dict):
@@ -257,6 +275,45 @@ class DailyState(trial.StoredState):
         """TikHub 写明这一次不扣费：只退钱。今天的次数、这个词的次数都不退（6 次的上限照样管着）。"""
         super().waive(price)
         self.data["day_free"] = int(self.data["day_free"]) + 1
+
+    def keep_page(self, round_name: str, digest: str, page: int, data: dict[str, Any],
+                  at: float, **kwargs: Any) -> dict:
+        """留下一页（规矩和试跑一样）；第 1 页顺带留排在前面的别人的帖（`_keep_others`）。
+        只在拿到页的那一刻做，不多发请求。"""
+        record = super().keep_page(round_name, digest, page, data, at, **kwargs)
+        if page == 1:
+            self._keep_others(digest, data, at)
+        return record
+
+    def _keep_others(self, digest: str, data: dict[str, Any], at: float) -> None:
+        """这个词今天的第 1 页：从上往下，不是广告、也不是我们表里的帖，留前 `OTHERS_PER_WORD` 篇，
+        记进 `top`（换天 `roll` 清掉）。广告的认法和试跑的 `_keep_top` 一样：解析那一步标了 `ad` 的
+        不算，同一篇只算一次。只留给人看的几样：笔记 ID、标题前 20 字、赞数、打开要带的 token。"""
+        kept: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for note in data.get("notes") or []:
+            if not isinstance(note, dict):
+                continue
+            note_id = str(note.get("note_id") or "").lower()
+            if note.get("ad") or not note_id or note_id in seen:
+                continue
+            seen.add(note_id)
+            if note_id in self.ours:
+                continue
+            detail = note.get("detail") if isinstance(note.get("detail"), dict) else {}
+            entry: dict[str, Any] = {"id": note_id}
+            title = short_title(detail.get("title"))
+            if title:
+                entry["title"] = title
+            liked = likes(detail.get("liked"))
+            if liked is not None:
+                entry["liked"] = liked
+            if detail.get("token"):
+                entry["token"] = str(detail["token"])
+            kept.append(entry)
+            if len(kept) >= OTHERS_PER_WORD:
+                break
+        self.data["top"][digest] = {"at": int(at), "notes": kept}
 
     def register(self, words: list[str]) -> str:
         """今天的词编号（K01…）。不设总数：每张表 15 个的限制读表时就做了，钱由每月上限管。"""
@@ -330,6 +387,75 @@ class TableDay:
     sentence_cells: int = 0
     too_long: int = 0
     skipped: dict = field(default_factory=dict)
+    # 这张表每一行链接里认得出的小红书笔记 ID（小写；不管发了几天、勾没勾巡查，短链不展开）：
+    # 排在前面的别人的帖里跳过它们。
+    note_ids: set = field(default_factory=set)
+
+
+def our_notes(tables: list[TableDay]) -> set[str]:
+    """这一次读到的表里我们的笔记 ID（小写）：每一行链接里认得出的，加上对名次的那几篇（短链展开过的）。
+    「是不是我们的」和对名次一个认法：笔记 ID 一样就是。"""
+    out: set[str] = set()
+    for t in tables:
+        out.update(str(n).lower() for n in t.note_ids)
+        out.update(str(p.note_id).lower() for p in t.posts)
+    return out
+
+
+def short_title(value: Any) -> str:
+    """别人帖子的标题 → 页面上那一小段：换行、控制字符换成空格，格式字符（零宽、改方向的）去掉，
+    连着的空白并成一个，留前 `OTHERS_TITLE_CHARS` 个字。"""
+    kept = []
+    for ch in str(value or ""):
+        kind = unicodedata.category(ch)
+        if kind == "Cc":
+            kept.append(" ")
+        elif kind not in ("Cf", "Cs"):
+            kept.append(ch)
+    return " ".join("".join(kept).split())[:OTHERS_TITLE_CHARS].rstrip()
+
+
+def likes(value: Any) -> Optional[int]:
+    """对方给的点赞数 → 整数；「1.2万」「1.2w」「3千」「10万+」这种也认，认不出是 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = str(value or "").strip().lower().replace(",", "").rstrip("+").strip()
+    scale = 1
+    for unit, times in (("万", 10_000), ("w", 10_000), ("千", 1_000), ("k", 1_000)):
+        if text.endswith(unit):
+            text, scale = text[:-len(unit)].strip(), times
+            break
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return int(round(number * scale))
+
+
+def others_for(state: visibility.State, digest: str, ours: set[str]) -> Optional[list[dict]]:
+    """一个词今天第 1 页上排在前面的别人的帖 → [{"title", "liked", "url"}]（最多 3 篇）；
+    今天第 1 页还没拿到（没查成）是 None。账本里留的时候已经跳过了我们的帖，这里按这一次读到的表再跳一遍。"""
+    entry = (state.data.get("top") or {}).get(digest)
+    if not isinstance(entry, dict) or not isinstance(entry.get("notes"), list):
+        return None
+    out = []
+    for note in entry["notes"]:
+        if not isinstance(note, dict):
+            continue
+        note_id = str(note.get("id") or "").lower()
+        if not note_id or note_id in ours:
+            continue
+        liked = note.get("liked")
+        out.append({"title": short_title(note.get("title")),
+                    "liked": liked if isinstance(liked, int) and not isinstance(liked, bool) else None,
+                    "url": visibility.note_url(note_id, str(note.get("token") or ""))})
+        if len(out) >= OTHERS_PER_WORD:
+            break
+    return out
 
 
 def band(rank: int) -> str:
@@ -366,9 +492,12 @@ def _k(state: visibility.State, digest: str) -> str:
 
 def summarize(state: visibility.State, round_: visibility.Round,
               tables: list[TableDay]) -> list[dict[str, Any]]:
-    """账本里今天的页 + 今天读到的表 → 每张表一块（页面和日志都从这里出）。**纯函数。**"""
+    """账本里今天的页 + 今天读到的表 → 每张表一块（页面和日志都从这里出）。**纯函数。**
+    每个词今天第 1 页拿到了的，多一个 `others`（排在前面的别人的帖，见 `others_for`）。"""
     digests = {d for t in tables for _w, d in t.words}
     listings = {d: visibility.listing(round_, d, state) for d in digests}
+    ours_all = our_notes(tables)
+    others = {d: others_for(state, d, ours_all) for d in digests}
     out = []
     for t in tables:
         mine = [d for _w, d in t.words]
@@ -393,7 +522,8 @@ def summarize(state: visibility.State, round_: visibility.Round,
             "words": [{"k": _k(state, d), "word": w, "pages": listings[d].pages,
                        "complete": listings[d].complete, "ended": listings[d].ended,
                        "ours": ours[d],
-                       **({"first_only": True} if listings[d].first_only else {})}
+                       **({"first_only": True} if listings[d].first_only else {}),
+                       **({OTHERS: others[d]} if others[d] is not None else {})}
                       for w, d in t.words],
             "found": found[:FOUND_PER_TABLE],
             "skipped": dict(sorted(t.skipped.items())),
@@ -407,7 +537,10 @@ def summarize(state: visibility.State, round_: visibility.Round,
 def merge_result(previous: Optional[dict], today: dict, month: dict, *, cap: float,
                  price: float, now: float) -> dict:
     """今天这一块 + 上一份结果的历史 → 要存的那一份。历史只留计数（没有词、没有帖子），
-    最新的在前，最多 14 天。这一次没读到的表不进历史：进了就是一行全 0，像是真查过、什么都没有。"""
+    最新的在前，最多 14 天。这一次没读到的表不进历史：进了就是一行全 0，像是真查过、什么都没有。
+    排在前面的别人的帖（`others`）只留今天的：补写前一天的那一块时拿掉。"""
+    if today.get("day") != beijing(now)[0]:
+        today = _without_others(today)
     history = []
     if isinstance(previous, dict) and isinstance(previous.get("history"), list):
         history = [h for h in previous["history"]
@@ -420,15 +553,46 @@ def merge_result(previous: Optional[dict], today: dict, month: dict, *, cap: flo
             "today": today, "history": history[:HISTORY_DAYS]}
 
 
+def _without_others(today: dict) -> dict:
+    """今天那一块的一份拷贝，每个词都不带 `others`。"""
+    today = copy.deepcopy(today)
+    for t in today.get("tables") or []:
+        for word in (t.get("words") or []) if isinstance(t, dict) else []:
+            if isinstance(word, dict):
+                word.pop(OTHERS, None)
+    return today
+
+
+def _dumped(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def fit(result: dict, limit: int = panel_settings.CELL_MAX_CHARS) -> str:
-    """要存的那一份 → 一格装得下的文字。装不下按这个顺序砍：每张表搜到的帖子砍一半（记
-    `found_cut`）、词的原文（只留 K01）、最老的历史。本月的数和今天的计数不砍。"""
+    """要存的那一份 → 一格装得下的文字。装不下先砍排在前面的别人的帖：从最后面的词往前，一个词
+    一个词地换成 null（页面上说装不下）；都砍了还装不下，连 null 也拿掉（今天那一块记一个
+    `others_cut`），再按原来的顺序砍：每张表搜到的帖子砍一半（记 `found_cut`）、词的原文
+    （只留 K01）、最老的历史。本月的数和今天的计数不砍。"""
     result = copy.deepcopy(result)
     tables = result["today"]["tables"]
 
     def dump() -> str:
-        return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        return _dumped(result)
     text = dump()
+    sliced = [w for t in tables for w in t.get("words") or [] if isinstance(w, dict) and OTHERS in w]
+    if len(text) > limit and sliced:
+        words = [w for w in sliced if isinstance(w[OTHERS], list) and w[OTHERS]]
+        # 紧凑写法下整份的长度就是各段之和：换掉一个词的那一段，整份就短这么多，不用每砍一个重写一遍。
+        over = len(text) - limit
+        while over > 0 and words:
+            word = words.pop()
+            over -= len(_dumped(word[OTHERS])) - len(_dumped(None))
+            word[OTHERS] = None
+        text = dump()
+        if len(text) > limit:
+            result["today"] = _without_others(result["today"])
+            result["today"][OTHERS_CUT] = True     # 页面上说「装不下」，不说「今天没查成」
+            tables = result["today"]["tables"]
+            text = dump()
     while len(text) > limit and any(t.get("found") for t in tables):
         for t in tables:
             if t.get("found"):
@@ -796,6 +960,8 @@ class _DayRun:
             out.append(entry)
             if read.column != trial.COLUMN_OK:
                 continue
+            entry.note_ids = {str(row.parsed.content_id).lower() for row, _cell in read.pairs
+                              if row.parsed.platform == "xhs" and row.parsed.content_id}
             entry.words_total = len(trial.table_words(read.pairs))
             # 词是整张表的（没勾巡查的行上写的词也算）；帖子只算勾了巡查的行（试跑不传，照旧每行都算）。
             info = visibility.intake([read.pairs], resolve=resolve, names=[trial.table_name(read)],
@@ -885,6 +1051,8 @@ class _DayRun:
         # 先补写（不发请求）再走快路；没查完的，当天下一轮照常接着查、照常写，当天再没写成的，换了天
         # 先按那一天补写（`go`）——不然换天把这一天付了钱的页清掉，面板上就没有这一天。
         state.data["unpublished"] = True
+        # 第 1 页上留排在前面的别人的帖时跳过我们的（`DailyState._keep_others`）。不发请求、不读表。
+        state.ours = our_notes(days)
         # 一个词一个词地查，每个词一天最多 6 次（按词记在账本里，发之前记上）：一个词一直失败、
         # 每次接着跑又从它开始，也只花掉它自己的。两个词之间至少存两次账本（几趟飞书），
         # 比 run_round 自己的发请求间隔长。
@@ -1063,7 +1231,8 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
     """「面板设置」里那一格 + 面板这边看到的上限 → 页面要的东西。**纯函数，不读飞书。**
 
     `store`：面板接没接登记表（没接 = 没地方记账，日检开不了）。词的原文只在登录了的页面上，
-    而且只留最近 `WORDS_SHOWN_DAYS` 天那一份的。`refreshing`：手里这一份是超过 5 分钟前读的、
+    而且只留最近 `WORDS_SHOWN_DAYS` 天那一份的；排在前面的别人的帖（`others`）只给今天那一份的。
+    `refreshing`：手里这一份是超过 5 分钟前读的、
     后台正在重读——这时候不拿它说「cron 没在跑」「今天的还没写出来」，那一格里可能早就有新的了。"""
     day, month, hour = beijing(now)
     result = _parse(text) or None
@@ -1084,10 +1253,13 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
                     item["record_url"] = summary.record_url(
                         feishu_base, str(t["app_token"]), str(t.get("table_id") or ""),
                         str(item["record_id"]), route=str(t.get("route") or "base"))
-            if old > WORDS_SHOWN_DAYS:
-                for word in _items(t.get("words")):
-                    if isinstance(word, dict):
-                        word.pop("word", None)
+            for word in _items(t.get("words")):
+                if not isinstance(word, dict):
+                    continue
+                if old > WORDS_SHOWN_DAYS:
+                    word.pop("word", None)
+                if old != 0:
+                    word.pop(OTHERS, None)          # 排在前面的别人的帖只给今天的，旧的不摆
         month_info = result.get("month") if isinstance(result.get("month"), dict) else {}
         capped_now = bool(month_info.get("capped")) and month_info.get("month") == month
         age = now - _seconds(result.get("at"))

@@ -72,8 +72,55 @@ def _record_link(url: str) -> str:
             if url else "<span class=muted>—</span>")
 
 
-def _sd_table(t: dict, view: dict) -> str:
-    """一张表今天的结果：一句计数、词、搜到的帖子。"""
+OTHERS_TITLE = "这个词下排在前面的别人的帖"
+OTHERS_WHY = ("每个词综合排序第 1 页上，从上往下数，广告和开了搜索检查的表里的帖不算，留前 "
+              f"{search_daily.OTHERS_PER_WORD} 篇。只摆今天查的。链接带的 token 过几天会失效，"
+              "打不开就复制标题到 App 里搜。")
+NOT_TODAY = "今天没查成"
+TOO_BIG = "今天查了，结果那一格装不下，这个词的没留"
+
+
+def _sd_others(t: dict, cut: bool = False) -> str:
+    """一张表每个词下排在前面的别人的帖：收起来的一块（只有今天那一份才调它）。
+    今天第 1 页没拿到的词写「今天没查成」；一格装不下砍掉的（null，或者整块都砍了 `cut`）照实说。"""
+    words = _items(t.get("words"))
+    if not words:
+        return ""
+    rows = []
+    for word in words:
+        name = _e(f"{word.get('k') or ''} {word.get('word') or ''}".strip())
+        others = word.get(search_daily.OTHERS)
+        if (search_daily.OTHERS in word and others is None) or (
+                search_daily.OTHERS not in word and cut and _int(word.get("pages"))):
+            rows.append(f"<tr><td class=nowrap>{name}</td><td colspan=3 class=muted>"
+                        f"{TOO_BIG}</td></tr>")
+            continue
+        if not isinstance(others, list):
+            rows.append(f"<tr><td class=nowrap>{name}</td><td colspan=3 class=muted>{NOT_TODAY}</td></tr>")
+            continue
+        items = _items(others)[:search_daily.OTHERS_PER_WORD]
+        if not items:
+            rows.append(f"<tr><td class=nowrap>{name}</td><td colspan=3 class=muted>"
+                        "第 1 页上没有别人的帖（都是广告或我们的帖）</td></tr>")
+            continue
+        for item in items:
+            title = str(item.get("title") or "")
+            liked = item.get("liked")
+            liked = (str(liked) if isinstance(liked, int) and not isinstance(liked, bool)
+                     else "—")
+            rows.append(f"<tr><td class=nowrap>{name}</td>"
+                        f"<td>{_e(title) if title else '<span class=muted>（没拿到标题）</span>'}</td>"
+                        f"<td class='num nowrap'>{_e(liked)}</td>"
+                        f"<td>{_post_cell(str(item.get('url') or ''))}</td></tr>")
+    table = ("<div class='tablewrap strat-wrap'><table class=strat><thead><tr><th>词</th>"
+             f"<th>标题（前 {search_daily.OTHERS_TITLE_CHARS} 字）</th><th>赞</th><th>帖子（打开）</th>"
+             f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+    return _strat_fold(_e(OTHERS_TITLE), f"<p class=fold-why>{_e(OTHERS_WHY)}</p>{table}")
+
+
+def _sd_table(t: dict, view: dict, fresh: bool = False, cut: bool = False) -> str:
+    """一张表今天的结果：一句计数、词、搜到的帖子；`fresh`（那一份是今天的）时再加
+    「这个词下排在前面的别人的帖」那个折叠（`cut`：一格装不下，别人的帖整块都砍了）。"""
     label = _e(t.get("label") or "（没有名字的表）")
     counts = t.get("counts") if isinstance(t.get("counts"), dict) else {}
     column = t.get("column")
@@ -118,6 +165,8 @@ def _sd_table(t: dict, view: dict) -> str:
                 if t.get("found_cut") else "")
         parts.append("<div class='tablewrap strat-wrap'><table class=strat><thead><tr><th>词</th><th>名次</th>"
                      f"<th>帖子（打开）</th><th>表里这一行</th></tr></thead><tbody>{rows}</tbody></table></div>{more}")
+    if fresh:
+        parts.append(_sd_others(t, cut))
     return "".join(parts)
 
 
@@ -258,8 +307,11 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
         parts.append(f"<div class=empty>{_icon('inbox')}没有一张表开了「搜索检查」：在监控面板"
                      "「加表 / 改配置」里点那张表的「参数」，勾上「搜索检查」再保存。</div>")
     history = _items(result.get("history"))
+    # 排在前面的别人的帖只摆今天的（search_daily.view 已经把旧的拿掉了，这里再对一次日子）。
+    fresh = bool(today.get("day")) and str(today.get("day")) == str(view.get("day") or "")
+    cut = bool(today.get(search_daily.OTHERS_CUT))
     for t in tables:
-        parts.append(_sd_table(t, view))
+        parts.append(_sd_table(t, view, fresh, cut))
         trend = _sd_trend(history, f"{t.get('app_token')}|{t.get('table_id')}")
         if trend:
             parts.append(_strat_fold(f"<b>{_e(t.get('label') or '')}</b> 近 {search_daily.HISTORY_DAYS} 天",
