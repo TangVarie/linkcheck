@@ -39,6 +39,10 @@
   「搜索指数」那张人工填的表在哪（2026-12 加，见 manual_numbers.py）。只有监控面板上有人点了
   「建「搜索指数」表」才写（建 base 之后先记一笔、建好表再记一笔、开权限之前记上「开过」；用 update_json
   写，日志里不打值）；面板在后台读，**cron 从不读它**。没有这一行 = 表还没建。
+* `manual.project_notes` → `{"app_token", "table_id", "url", "at": 毫秒}`：「项目要事」那张策略填的表在哪
+  （2026-12-11 加，见 manual_numbers.py 和 project_notes.py；和「搜索指数」同一个 base）。只有监控面板上有人点了
+  「建「项目要事」表」才写（只在搜索指数那个 base 里建表，不建 base、不开权限；用 update_json 写，日志里不打值）；
+  面板后台只在启动后第一趟、点「重新取数」和点了按钮以后读这一格，**cron 从不读它**。没有这一行 = 表还没建。
 * `trial.search.*`      → 搜索可见试跑的账本、拿到过的页、租约和最近一份报告
   （见 trial.py）。账本比一个单元格装得下的大，所以是切成几段存的——那几段不是
   JSON，走下面的 `read_texts` / `write_text`（原样的文本）。
@@ -83,6 +87,8 @@ KEY_CLOSE_FLAGS = "metrics.close_flags"
 KEY_COLUMN_ORDER = "provision.column_order"
 # 「搜索指数」那张人工填的表在哪（manual_numbers 写、读；cron 从不读）。
 KEY_MANUAL = "manual.numbers"
+# 「项目要事」那张策略填的表在哪（manual_numbers 写、读；cron 从不读）。
+KEY_NOTES = "manual.project_notes"
 # 飞书多维表格一个文本单元格最多 100,000 字（帮助中心「多维表格常见上限」）。
 # 超了飞书直接拒写；在本地先拦下，报一句看得懂的话。
 CELL_MAX_CHARS = 100_000

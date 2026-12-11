@@ -3344,6 +3344,24 @@ _SCRIPT = r"""
         .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
     });
   });
+  // ---- 项目要事：建表 / 重新建一张（period_view.notes_section）----
+  // 都走 POST /api/projects/notes_table（manual_numbers.create_notes）：只建在搜索指数那个 base 里，
+  // 不建 base、不开权限、不发通知；表已经在就什么都不做。成功就刷新页面，出错留在按钮下面。
+  var notesAsk = {
+    "": "建「项目要事」表？\n\n建在搜索指数表那个 base 里（不另建 base），权限跟着那个 base，不另开、群里不会收到通知。已经建过就什么都不做。",
+    "again": "在同一个 base 里再建一张空的「项目要事」表？\n\n之前记的要重记；权限跟着那个 base，不另开、不发通知。"
+  };
+  document.querySelectorAll("button[data-notes-create]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var mode = b.getAttribute("data-notes-create") || "";
+      if (!confirm(notesAsk[mode] || notesAsk[""])) return;
+      var out = document.getElementById("notesOut");
+      b.disabled = true;
+      if (out) out.textContent = "建表中…";
+      post("notes_table", {}).then(function(){ location.reload(); })
+        .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+    });
+  });
   // ---- 新建表 / 补列的默认列顺序 ----
   // 读写 GET / POST /api/column-order（见 panel.Projects.column_order_state / save_column_order）。
   // 只写「面板设置」provision.column_order 一格，不碰业务表、不花钱。

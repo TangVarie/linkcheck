@@ -1,0 +1,306 @@
+"""「项目要事」表：策略记的节点、指标、方向、知识、发现，读成一条条记录（2026-12-11 加，飞轮更新第 1 步）。
+
+**纯函数，不读飞书、不写任何东西、不看钟。** 表和「搜索指数」放在同一个 base「linkcheck · 人工填的数」里，
+一行记一件事；只有人在监控面板点「建「项目要事」表」才建，面板后台和搜索指数同一趟读（建表、读表在
+manual_numbers.py，每一列怎么填见 docs/表结构.md §八）。这里只管两件事：
+
+* 一行一行读（`sheet`）：日期、项目代号、类别、内容、目标、链接 → `Note`。读不懂的行记一笔（`RowProblem`），
+  监控面板上按「第几行 · 哪天」点名，**从不照抄「内容」那一格**（`REASONS`）。
+* 给策略页的几个小查询（第 2、3 步用；这一步策略页一个字不变）：某个代号几天内要到的节点（`upcoming`）、
+  指标（`metrics`）、最近一条方向和它上一条（`directions`）、某一类最近一行是几天前（`days_since`、`stale`）、
+  最近几天的发现和知识（`recent`）。
+
+项目代号的认法和搜索指数表一字不差（period_check.normalize_code、codes_of）。「今天」一律由调用方给（北京时间）。
+日期认的写法和搜索指数表一样（`2026-12-20`、`2026/12/20`、`2026年12月20日`、`20261220`，日期列给的毫秒时间戳），
+另外认**不带年的** `12-20`：节点、指标按离今天最近的那一年算（前后各半年），方向、知识、发现是记下那天，
+按今天和今天以前最近的那一年算。半年以上的老行写全年份最稳（docs 里也这么说）。
+
+只 import period_check（代号、日期那几样），不 import 飞书、面板那几层。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Iterable, Optional, Union
+
+from . import period_check
+
+TABLE_NAME = "项目要事"
+
+# 列（建表、读表都用这几个名字；一行读回来就是 {列名: 那一格}，外加 record_id）。先后就是表里的先后，第一列是主列。
+COL_DATE = "日期"
+COL_CODE = "项目代号"
+COL_KIND = "类别"
+COL_TEXT = "内容"
+COL_TARGET = "目标"
+COL_LINK = "链接"
+COLUMNS = (COL_DATE, COL_CODE, COL_KIND, COL_TEXT, COL_TARGET, COL_LINK)
+
+NODE, METRIC, DIRECTION, KNOWLEDGE, FINDING = "节点", "指标", "方向", "知识", "发现"
+KINDS = (NODE, METRIC, DIRECTION, KNOWLEDGE, FINDING)
+# 这三类的日期是记下的那天（不会在今天以后）；节点、指标的日期是要到的那天（截止日）。
+LOGGED = (DIRECTION, KNOWLEDGE, FINDING)
+
+# 建表时一次带上的列：类别是单选（正好这 5 个选项），其余是文本列（类型 1）。
+# 目标也是文本列：把「10 篇」贴进数字列飞书会悄悄清空那一格，看着就像没填（和搜索指数表一个道理）。
+FIELDS = [
+    {"field_name": COL_DATE, "type": 1},
+    {"field_name": COL_CODE, "type": 1},
+    {"field_name": COL_KIND, "type": 3, "property": {"options": [{"name": kind} for kind in KINDS]}},
+    {"field_name": COL_TEXT, "type": 1},
+    {"field_name": COL_TARGET, "type": 1},
+    {"field_name": COL_LINK, "type": 1},
+]
+
+# 策略页要的几条线（第 2、3 步用）：页头列多少天内要到的节点、块④下面折几天内的发现和知识、
+# 方向和知识多少天没有新行算久了。
+UPCOMING_DAYS = 14
+RECENT_DAYS = 14
+STALE_DAYS = {DIRECTION: 7, KNOWLEDGE: 30}
+
+# 监控面板上逐字显示的几句（一行哪几处不对）。`{…}` 是填进去的值（只有代号、类别，从不放内容），显示前由页面那边转义。
+REASONS = {
+    "date_bad": "日期读不懂：写成 2026-12-20 或 12-20",
+    "code_empty": "项目代号空着",
+    "code_unknown": "项目代号对不上：「{code}」面板上没有",
+    "kind_empty": "类别空着：选 节点 / 指标 / 方向 / 知识 / 发现",
+    "kind_bad": "类别「{kind}」不认识：只认 节点 / 指标 / 方向 / 知识 / 发现",
+    "text_empty": "内容空着",
+    "target_empty": "指标行没写目标：写一个数，比如 10",
+    "target_bad": "指标行的目标不是一个数：只写数，比如 10",
+}
+
+_MONTH_DAY = re.compile(r"([0-9]{1,2})(?:[-/.]|月)([0-9]{1,2})[日号]?")
+_TARGET = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(万)?(?:篇|个|条|次|位|人|%)?")
+_SAME = re.compile(r"\s+")
+
+
+@dataclass(frozen=True)
+class Note:
+    """读得懂的一行。`row` 是表里第几行（读回来的先后，从 1 数，空行也算）；`target` 只有指标行才有。"""
+
+    row: int
+    record_id: str
+    day: date
+    code: str
+    kind: str
+    text: str
+    target: Optional[Union[int, float]] = None
+    link: str = ""
+
+
+@dataclass(frozen=True)
+class RowProblem:
+    """读不懂的一行：第几行、日期读得懂就带上那一天、哪几处不对（`keys` 是 REASONS 的键，`texts` 是逐字显示的几句）。"""
+
+    row: int
+    record_id: str
+    day: Optional[date]
+    keys: tuple
+    texts: tuple
+
+
+@dataclass(frozen=True)
+class Sheet:
+    """整张表：读得懂的行（`notes`，表里的先后）、读不懂的行（`problems`）、一共几行、几行整行空着。"""
+
+    notes: tuple = ()
+    problems: tuple = ()
+    rows: int = 0
+    blank: int = 0
+
+
+# ---------- 一格一格读 ----------
+
+
+def _text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _short(text: str, limit: int = 12) -> str:
+    text = text.strip().replace("\n", " ")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _year_for(month: int, day: int, today: date, kind: str) -> Optional[date]:
+    """不带年的 `12-20` 算哪一年：记下那天的三类取今天和今天以前最近的那一年；节点、指标（还有类别读不懂的）
+    取离今天最近的那一年（一样近取后面那一年）。2 月 29 日这种前后三年都没有的，读不懂。"""
+    found = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            found.append(date(year, month, day))
+        except ValueError:
+            pass
+    if kind in LOGGED:
+        past = [d for d in found if d <= today]
+        return max(past) if past else None
+    if not found:
+        return None
+    return min(found, key=lambda d: (abs((d - today).days), -d.toordinal()))
+
+
+def parse_day(cell: Any, today: date, kind: str = "") -> Optional[date]:
+    """「日期」那一格 → 哪一天，读不懂是 None。写法见模块说明；`kind` 只用来给不带年的写法定年份。"""
+    if isinstance(cell, bool):
+        return None
+    if isinstance(cell, (int, float)):
+        ms = period_check._timestamp_ms(cell)
+        if ms is None:
+            return None
+        return datetime.fromtimestamp(ms / 1000, tz=period_check.BEIJING).date()
+    text = period_check._squeeze(cell)
+    if not text:
+        return None
+    found = next((m for m in (form.fullmatch(text) for form in period_check._DATE_FORMS) if m), None)
+    if found is not None:
+        try:
+            return date(int(found.group(1)), int(found.group(2)), int(found.group(3)))
+        except ValueError:                                      # 2026-02-30 这种
+            return None
+    short = _MONTH_DAY.fullmatch(text)
+    if short is None:
+        return None
+    month, day = int(short.group(1)), int(short.group(2))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    return _year_for(month, day, today, kind)
+
+
+def parse_target(cell: Any) -> Optional[Union[int, float]]:
+    """「目标」那一格 → 一个数，读不懂是 None。认 `10`、`1,200`、`2.5`、`1.2万`，后面带个 篇 / 个 / 条 / 次 / 位 / 人 / % 也认；
+    前后空格、全角半角不碍事。`10-12`、`约10`、`十篇` 不认，不猜；一格里像是两个数的（`10 12`、换行隔开）也不认。"""
+    if period_check._SEVERAL.search(period_check._nfkc(cell).strip()):
+        return None
+    text = period_check._squeeze(cell)
+    found = _TARGET.fullmatch(text)
+    if found is None:
+        return None
+    try:
+        number = Decimal(found.group(1).replace(",", "") + (found.group(2) or ""))
+    except InvalidOperation:                                    # 正则已经卡过，走不到
+        return None
+    if found.group(3):
+        number *= 10000
+    return int(number) if number == number.to_integral_value() else float(number)
+
+
+def _same_text(text: str) -> str:
+    """两条指标算不算同一个：空白不算、英文字母不分大小写。"""
+    return _SAME.sub("", period_check._nfkc(text)).casefold()
+
+
+# ---------- 整张表 ----------
+
+
+def sheet(rows, labels, today: date, closed=()) -> Sheet:
+    """表里读回来的行（`{record_id, 日期, 项目代号, 类别, 内容, 目标, 链接}`）+ 面板上的项目名 + 今天（北京时间）
+    → Sheet。**纯函数。** `closed` 是停用了（结案）的表的名字：只属于它们的代号照样读，不算对不上（那是对的历史）。
+
+    一行按 日期 → 项目代号 → 类别 → 内容 → 目标 查，哪几处不对都记下（一行一条，页面上一次看全）；
+    有一处不对就不用这一行。目标只看指标行。整行空着的不用也不报（飞书表里常有空行）。"""
+    codes = period_check.codes_of(labels)
+    known = set(codes) | set(period_check.codes_of(closed))
+    notes, problems = [], []
+    blank = 0
+    for index, row in enumerate(rows or (), start=1):
+        cells = {name: row.get(name) for name in COLUMNS}
+        if all(not _text(value).strip() for value in cells.values()):
+            blank += 1
+            continue
+        record_id = _text(row.get("record_id"))
+        kind = period_check._nfkc(cells[COL_KIND]).strip()
+        day = parse_day(cells[COL_DATE], today, kind)
+        code = period_check.normalize_code(cells[COL_CODE])
+        text = _text(cells[COL_TEXT]).strip()
+        found: list = []
+        if day is None:
+            found.append(("date_bad", REASONS["date_bad"]))
+        if not code:
+            found.append(("code_empty", REASONS["code_empty"]))
+        elif code not in known:
+            found.append(("code_unknown", REASONS["code_unknown"].format(code=_short(code))))
+        if not kind:
+            found.append(("kind_empty", REASONS["kind_empty"]))
+        elif kind not in KINDS:
+            found.append(("kind_bad", REASONS["kind_bad"].format(kind=_short(kind))))
+        if not text:
+            found.append(("text_empty", REASONS["text_empty"]))
+        target = None
+        if kind == METRIC:
+            raw = _text(cells[COL_TARGET]).strip()
+            target = parse_target(raw) if raw else None
+            if not raw:
+                found.append(("target_empty", REASONS["target_empty"]))
+            elif target is None:
+                found.append(("target_bad", REASONS["target_bad"]))
+        if found:
+            problems.append(RowProblem(row=index, record_id=record_id, day=day,
+                                       keys=tuple(k for k, _ in found), texts=tuple(t for _, t in found)))
+            continue
+        notes.append(Note(row=index, record_id=record_id, day=day, code=code, kind=kind, text=text,
+                          target=target, link=_text(cells[COL_LINK]).strip()))
+    return Sheet(notes=tuple(notes), problems=tuple(problems), rows=len(rows or ()), blank=blank)
+
+
+# ---------- 给策略页的几个小查询（第 2、3 步用）----------
+
+
+def of(notes: Iterable[Note], code: str, kinds=KINDS) -> list:
+    """这个代号、这几类的行，表里的先后。代号照表里的认法（大小写、全角半角不算）。"""
+    code = period_check.normalize_code(code)
+    return [n for n in notes if n.code == code and n.kind in kinds]
+
+
+def _order(note: Note) -> tuple:
+    return note.day, note.row
+
+
+def upcoming(notes: Iterable[Note], code: str, today: date, days: int = UPCOMING_DAYS) -> list:
+    """这个代号从今天到 `days` 天以后（两头都算：今天要到的、正好第 14 天要到的都在）要到的节点，按日子排，
+    同一天按表里的先后。已经过了的不在里面。"""
+    end = today + timedelta(days=days)
+    return sorted((n for n in of(notes, code, (NODE,)) if today <= n.day <= end), key=_order)
+
+
+def metrics(notes: Iterable[Note], code: str) -> list:
+    """这个代号的指标（每一条都有目标、有截止日），按截止日排。同一个指标（内容一样，空白、英文大小写不算）
+    写了几行的只留表里最后一行：甲方改了目标或截止日就加一行，后加的算数。"""
+    latest: dict = {}
+    for note in of(notes, code, (METRIC,)):
+        latest[_same_text(note.text)] = note
+    return sorted(latest.values(), key=_order)
+
+
+def directions(notes: Iterable[Note], code: str) -> tuple:
+    """（最近一条方向, 它上一条），没有就是 None。按日期排；同一天按表里的先后，后写的算新。"""
+    found = sorted(of(notes, code, (DIRECTION,)), key=_order)
+    return (found[-1] if found else None, found[-2] if len(found) > 1 else None)
+
+
+def last_day(notes: Iterable[Note], code: str, kind: str) -> Optional[date]:
+    """这个代号这一类最近一行的日期；一行都没写过是 None。"""
+    days = [n.day for n in of(notes, code, (kind,))]
+    return max(days) if days else None
+
+
+def days_since(notes: Iterable[Note], code: str, kind: str, today: date) -> Optional[int]:
+    """这个代号这一类最近一行是几天前（今天写的是 0）；一行都没写过是 None（页面写「没写过」）。"""
+    last = last_day(notes, code, kind)
+    return None if last is None else (today - last).days
+
+
+def stale(notes: Iterable[Note], code: str, kind: str, today: date) -> Optional[bool]:
+    """方向超过 7 天、知识超过 30 天没有新行是 True（正好 7 天、30 天还不算）；一行都没写过是 None。"""
+    days = days_since(notes, code, kind, today)
+    return None if days is None else days > STALE_DAYS[kind]
+
+
+def recent(notes: Iterable[Note], code: str, today: date, days: int = RECENT_DAYS,
+           kinds=(FINDING, KNOWLEDGE)) -> list:
+    """这个代号最近 `days` 天（今天往前数，两头都算：今天的、正好 14 天前的都在）记下的发现和知识，新的在前；
+    同一天后写的在前。日期在今天以后的不在里面。"""
+    start = today - timedelta(days=days)
+    return sorted((n for n in of(notes, code, kinds) if start <= n.day <= today), key=_order, reverse=True)

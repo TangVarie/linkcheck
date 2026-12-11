@@ -2817,7 +2817,8 @@ class _Deps:
     # 监控面板「搜索指数（每周一贴）」那一块和策略面板「这一期做出来没有」读的那张人工填的表
     # （manual_numbers.Feed）：后台读（带筛选条件读「面板设置」两格、再读那张表），有人看、离上次读
     # 超过 1 分钟才读，打开页面不等它。表只有人在监控面板那一块点了「建表」才建
-    # （POST /api/projects/manual_table）。None = 没接登记表。
+    # （POST /api/projects/manual_table）。同一趟顺带读同一个 base 里的「项目要事」表（监控面板那一块下面，
+    # POST /api/projects/notes_table 建）。None = 没接登记表。
     manual: Optional["manual_numbers.Feed"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
@@ -3524,12 +3525,19 @@ class PanelHandler(BaseHTTPRequestHandler):
             # 配了却没给 Feed 的是只测别的东西的用例，不摆这一块。
             return {}
         # 停用了的表（整个项目结案）也交过去：只属于它们的代号，表里那些行是对的历史，不算要改。
-        html, count = period_view.monitor_section(
-            feed.view() if feed is not None else None, None,
-            [p.label for p in overview.projects],
-            feishu_base=getattr(self.deps.config, "feishu_base", ""),
-            now_ms=int(time.time() * 1000),
-            closed=list(getattr(overview, "disabled_tables", None) or []))
+        snapshot = feed.view() if feed is not None else None
+        labels = [p.label for p in overview.projects]
+        feishu_base = getattr(self.deps.config, "feishu_base", "")
+        now_ms = int(time.time() * 1000)
+        closed = list(getattr(overview, "disabled_tables", None) or [])
+        html, count = period_view.monitor_section(snapshot, None, labels, feishu_base=feishu_base,
+                                                  now_ms=now_ms, closed=closed)
+        # 「项目要事」（飞轮更新第 1 步）：接在后面，同一个 Feed 后台读的那一份；侧栏的数不算它。
+        # getattr：只测渲染的用例拿的是只带 view() 的假 Feed，那时不摆这一小块。
+        notes_view = getattr(feed, "notes_view", None)
+        if callable(notes_view):
+            html += period_view.notes_section(snapshot, notes_view(), labels, feishu_base=feishu_base,
+                                              now_ms=now_ms, closed=closed)
         return {"manual_html": html, "manual_count": count}
 
     def _strategy_board(self):
@@ -4429,6 +4437,14 @@ class PanelHandler(BaseHTTPRequestHandler):
                                            projects.share_plan, log=projects.log)
             if self.deps.manual is not None:
                 self.deps.manual.created(result)
+            return {key: value for key, value in result.items() if key != "location"}
+        if action == "notes_table":
+            # 「项目要事」表：只建在搜索指数那个 base 里，不建 base、不开权限、不发通知（manual_numbers.create_notes）；
+            # 那个 base 还没有是 ValueError（400）。已经有了就什么都不做。
+            result = manual_numbers.create_notes(projects._workspace(), projects._store(),
+                                                 log=projects.log)
+            if self.deps.manual is not None:
+                self.deps.manual.notes_created(result)
             return {key: value for key, value in result.items() if key != "location"}
         if action == "enable":
             projects.set_enabled(text("record_id"), bool(payload.get("enabled")))
