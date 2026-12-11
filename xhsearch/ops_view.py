@@ -4,7 +4,8 @@
 ① 节点 ② 指标 ③ 方向和知识文件 ④ AI 整理结果（从写作台读的，ops_desk）⑤ 发现（折起来）。
 表还没建 → 只有一句说明和「建「项目要事」表」按钮（走 POST /api/projects/notes_table）。
 
-不加新样式（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏）、
+不加新样式（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏；顶栏只有
+「工作台」一个链接，`TOP_LINKS`）、
 「加表」框（`.addbox`、`.row`）、发丝线小节（`.share`）、明细表（`.dl`）、折叠（`.fold`）、`.out`（保留换行）。
 表里来的字、写作台来的字（项目名、卡的全文、一句话说明、文件名）一律过 `_e`；浏览器那头显示回包也只用 textContent。
 """
@@ -22,6 +23,8 @@ from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, N
 
 TITLE = "运营面板"
 WHEN = "运营面板 · 写进「项目要事」表"
+# 顶栏只有「工作台」（回 /）：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11），不链监控面板、策略面板。
+TOP_LINKS = (("/", "工作台"),)
 LEDE = ("运营在这一页上记节点、指标，上传方向、知识文件，不用打开飞书表。"
         "写进去的就是策略页读的那一份。")
 NO_TABLE = "「项目要事」表还没建：点下面的按钮建一张，建好就能在这一页上填。"
@@ -306,7 +309,7 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数那个 base
     有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {代号: DeskStatus}，
     None = 写作台没接上。"""
-    top = _bd_top("/ops", WHEN)
+    top = _bd_top("/ops", WHEN, TOP_LINKS)
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{_e(LEDE)}</p></header>"
               "<div class=out id=opsSay role=status aria-live=polite></div>")
@@ -345,7 +348,7 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
 
 def file_error_page() -> str:
     """`/ops/file` 拿不到临时下载地址时的那一页：一句话 + 回运营面板。"""
-    inner = (f"<div class='main bd-page'>{_bd_top('/ops', WHEN)}<div class=content>"
+    inner = (f"<div class='main bd-page'>{_bd_top('/ops', WHEN, TOP_LINKS)}<div class=content>"
              f"{_empty(_e('原文件暂时打不开，去飞书表里看。'))}"
              "<p class=mn-line><a href='/ops'>回运营面板</a></p></div></div>")
     return _shell(TITLE, inner, theme_in_body=False, script=_BOARD_SCRIPT)

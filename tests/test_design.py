@@ -204,13 +204,15 @@ class TestBrandField(unittest.TestCase):
                          "品牌面色只在 :root 定一次，深色块不该再写一遍")
 
     def test_the_field_carries_one_judgement_not_a_slogan(self):
-        """语法「判断先行」：青面上是一句 ≤14 字、能被复述的判断。"""
+        """语法「判断先行」：青面上是一句 ≤14 字、能被复述的判断。登录页是三个面板共用的入口
+        （owner 12-11），那一句说的是三个面板各管各的；「面板负责发现」是监控面板自己的话，不放这里。"""
         html = panel_view.login_page("")
         say = re.search(r"<p class=say>([^<]+)</p>", html)
         self.assertIsNotNone(say, "青面块里没有那一句")
         text = say.group(1).rstrip("。")
         self.assertLessEqual(len(text), 14, f"那一句太长了：{text}")
-        self.assertIn("面板负责发现", text)
+        self.assertIn("各管各的", text)
+        self.assertNotIn("面板负责发现", html)
 
 
 class TestQueueingIsHonest(unittest.TestCase):
@@ -985,12 +987,21 @@ class TestEmbeddedFonts(unittest.TestCase):
         pages = [render(), skeleton, panel_view.login_page(""), points]
         texts = []
         for html in pages:
-            texts += re.findall(r"<h1>([^<]+)</h1>", html)
+            if "<div class=login>" not in html:
+                texts += re.findall(r"<h1>([^<]+)</h1>", html)
             texts += [t.strip() for t in re.findall(r"<h2 id=s-[\w-]+>([^<]+)", html)]
             texts += re.findall(r"<p class=say>([^<]+)</p>", html)
             texts += [t.strip() for t in re.findall(
                 r"class='(?:n|big) num'>[^<]*<small>([^<]+)</small>", html)]
         return texts
+
+    def test_the_login_title_is_not_a_display_text(self):
+        """登录页的大标题是工作台首页的标题（PANEL_PORTAL_TITLE，变量里的字，子集收不全），
+        用系统黑体排（.login h1），所以上面那条不收它；这条钉住它确实不走显示字体。"""
+        css = css_without_comments()
+        rule = re.search(r"\.login h1\{([^}]+)\}", css)
+        self.assertIsNotNone(rule)
+        self.assertIn("font-family:var(--f-sans)", rule.group(1))
 
     def test_every_display_glyph_is_in_the_subset(self):
         """BW Display 只收了标题里用到的字。改了标题文案、字不在子集里，那几个字会
@@ -999,7 +1010,7 @@ class TestEmbeddedFonts(unittest.TestCase):
         covered = set(panel_fonts.covered_chars())
         self.assertTrue(covered, "xhsearch/fonts/display.chars.txt 读不到")
         texts = self._display_texts()
-        self.assertIn("面板负责发现，飞书负责处理。", texts)
+        self.assertIn(panel_view.LOGIN_SAY, texts)
         self.assertIn("积分", texts)
         missing = {c for t in texts for c in t if not c.isspace()} - covered
         self.assertEqual(missing, set(), "这些字不在 BW Display 子集里，"

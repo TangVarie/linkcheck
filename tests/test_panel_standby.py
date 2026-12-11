@@ -224,7 +224,7 @@ class TestStandbyRoute(unittest.TestCase):
 
     def test_the_page_carries_the_switch(self):
         auth = self._auth()
-        status, body = self._call(None, {"Cookie": auth["Cookie"]}, path="/", method="GET")
+        status, body = self._call(None, {"Cookie": auth["Cookie"]}, path="/monitor", method="GET")
         self.assertEqual(status, 200)
         self.assertIn("id=standbyBox", body)
         self.assertIn("data-standby=on", body)

@@ -443,6 +443,9 @@ python3 cli.py doctor
 | `PANEL_SECRET` | 签会话 Cookie，**≥32 字符**。不设就每次重启所有人掉线重登；设了就别短，猜中它能绕过口令且不走登录节流。生成：`python3 -c "import secrets; print(secrets.token_hex(32))"` |
 | `FEISHU_DOMAIN` | `https://xxx.feishu.cn`，就是你打开多维表格时地址栏那一段 |
 
+可选：`PANEL_PORTAL_TITLE` 是工作台首页（根地址 `/`）和登录页的大标题，不填就是「系统工作台」，真名字只在这里设、不写进仓库。
+监控面板在 `/monitor`，健康检查照旧是 `/healthz`（见 `面板.md` 开头「入口」）。
+
 **另外确认这几个在这个服务里看得到**——Railway 的项目级共享变量不一定自动挂到
 新服务上：`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_TABLES`（缺了起不来）、
 `TIKHUB_API_KEY` / `SOCIALDATAX_API_KEY`（缺了只是余额那块显示「没配 Key」、

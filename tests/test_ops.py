@@ -658,7 +658,10 @@ class TestPage(unittest.TestCase):
         self.assertIn("还没有传过文件。", html)
         self.assertIn("DEMO_phase1、DEMO_phase2", html)
         self.assertIn("csrf=\"tok\"", html.replace("data-csrf", "csrf"))
-        self.assertIn("<a class=on aria-current=page>运营</a>", html)
+        # 顶栏只有「工作台」：三个面板不互相跳（owner 12-08 / 12-11），流量看板那几页的链接也不带。
+        top = html[html.index("<div class=top>"):html.index("<div class=content>")]
+        self.assertIn("<a href='/'>工作台</a>", top)
+        self.assertEqual(top.count("<a "), 1, top)
 
     def test_nodes_red_within_three_days_and_past_ones_say_so(self):
         html = page()
@@ -726,10 +729,12 @@ class TestPage(unittest.TestCase):
     def test_no_projects(self):
         self.assertIn(ops_view.NO_CODES, page((), labels=[]))
 
-    def test_monitor_section_links_to_the_ops_panel(self):
+    def test_monitor_section_names_the_ops_panel_without_a_link(self):
+        """三个面板不互相跳（owner 12-11）：监控面板「项目要事」那一小块只写字、不带去 /ops 的链接。"""
         feed = FakeFeed(snap(()))
         html = period_view.notes_section(feed.view(), feed.notes_view(), LABELS, feishu_base="", now_ms=NOW_MS)
-        self.assertIn("以后在<a href='/ops'>运营面板</a>上填", html)
+        self.assertIn("<p class='mn-line'>以后在运营面板上填，不用打开这张表。</p>", html)
+        self.assertNotIn("href='/ops'", html)
 
 
 # ---------------------------------------------------------------- 页面脚本

@@ -97,23 +97,27 @@ MIN_SECRET_LENGTH = 32
 # 这个上限和 MAX_RECORDS_PER_RUN 是两回事：那个是 cron 那边的，
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
-# 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书；
+# 根地址 / 是工作台首页（2026-12-11 加，panel_view.portal_page）：三张卡，分别进监控、运营、策略三个面板；
+# 不读飞书、不读写作台、不摆任何数。三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）。
+# 监控面板（原来的 /，`_page()`）挪到 /monitor。四页同一道口令、同一个登录。
+MONITOR_PATH = "/monitor"
+# 策略面板（/strategy，见 strategy.py）。只读：和监控面板同一道口令、同一份缓存，不另读飞书；
 # 有两块要读「面板设置」，都在后台读、打开页面不等它们：
 # 「这一期做出来没有」用 manual_numbers.Feed（manual.numbers、board.periods 两格和那张「搜索指数」表，
 # 离上次读超过 1 分钟才读，和监控面板「搜索指数（每周一贴）」同一份）；
 # 「搜索可见（每天一次）」用 search_daily.Feed（离上次读超过 5 分钟才读）。
 STRATEGY_PATH = "/strategy"
 # 流量看板（/board）、数据大库（/data）、素人发帖（/people），见 board.py / people.py。全是只读的
-# GET 筛选：和主页同一道口令、同一份缓存，不另读飞书、什么都不写。
+# GET 筛选：和监控面板同一道口令、同一份缓存，不另读飞书、什么都不写。
 BOARD_PATH = "/board"
 DATA_PATH = "/data"
 PEOPLE_PATH = "/people"
-# 运营面板（/ops，2026-12-11 加，见 ops.py / ops_view.py）：运营记节点、指标，传方向、知识文件。和主页同一道口令；
+# 运营面板（/ops，2026-12-11 加，见 ops.py / ops_view.py）：运营记节点、指标，传方向、知识文件。和监控面板同一道口令；
 # 写的是「项目要事」表（POST /api/ops/<动作>，要 CSRF 头），上传时交给写作台（ops_desk.py，两个环境变量都可选）。
 OPS_PATH = "/ops"
 OPS_FILE_PATH = "/ops/file"
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
-LOGIN_TARGETS = ("/", STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH)
+LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -177,6 +181,9 @@ class PanelConfig:
     deepseek_timeout: float = 20.0
     railway: railway.RailwayConfig = field(
         default_factory=lambda: railway.RailwayConfig(token="", environment_id=""))
+    # 工作台首页和登录页的大标题（PANEL_PORTAL_TITLE，可选）：去两头空白、最多 30 个字，没设是「系统工作台」
+    # （panel_view.portal_title）。真名字只设在 Railway 上，仓里不写。
+    portal_title: str = panel_view.PORTAL_TITLE
     # 送到浏览器的日志文本要按这一组逐个脱敏。**别只放上游 Key**：
     # 飞书 Secret、Railway token、面板口令同样可能出现在某条报错话术里。
     secrets: tuple = ()
@@ -229,6 +236,7 @@ class PanelConfig:
             deepseek_api_key=(env.get("DEEPSEEK_API_KEY") or "").strip(),
             deepseek_timeout=_float_env(env, "DEEPSEEK_TIMEOUT_SECONDS", 20.0, 5.0, 60.0),
             railway=railway.RailwayConfig.from_env(env),
+            portal_title=panel_view.portal_title(env.get("PANEL_PORTAL_TITLE")),
             secrets=_secrets(env),
         )
 
@@ -1711,7 +1719,7 @@ class PeriodCloses:
 
 
 class DailyReports:
-    """日报免费读取与短缓存；与主页面读表解耦，不在请求中触发巡检。"""
+    """日报免费读取与短缓存；与监控面板读表解耦，不在请求中触发巡检。"""
 
     def __init__(self, projects: Projects, *, journal=None,
                  wall: Callable[[], float] = time.time):
@@ -2907,17 +2915,24 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._send(200, font, panel_fonts.CONTENT_TYPE,
                               cache=panel_fonts.CACHE_CONTROL)
         if path == "/":
+            # 工作台首页：没登录给登录页（登录后回到 /）。首页不读飞书、不读写作台、不摆数，
+            # 这里不取任何一份数（三个面板各管各的数）；_authed 照常记一笔「有人在看」，那只是记个时间。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login(""))
+                return self._send_html(200, self._login_html(""))
+            return self._send_html(200, panel_view.portal_page(title=self._portal_title()))
+        if path == MONITOR_PATH:
+            # 监控面板（原来的 /）：没登录给登录页，登录后回到这一页。
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=MONITOR_PATH))
             return self._send_html(200, self._page())
         if path == "/api/overview":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._send_json(200, self._overview_payload())
         if path == STRATEGY_PATH:
-            # 和 "/" 同一道口令；没登录给登录页，登录后回到这一页。
+            # 和监控面板同一道口令；没登录给登录页，登录后回到这一页。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=STRATEGY_PATH))
+                return self._send_html(200, self._login_html("", next_path=STRATEGY_PATH))
             return self._send_html(200, self._strategy_page())
         if path == "/api/strategy":
             if not self._authed():
@@ -2926,7 +2941,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in (BOARD_PATH, DATA_PATH):
             # 和策略面板一样：没登录给登录页，登录后回到这一页（查询串不带过去）。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=path))
+                return self._send_html(200, self._login_html("", next_path=path))
             return self._send_html(200, self._board_page() if path == BOARD_PATH
                                    else self._data_page())
         if path in ("/api/board", "/api/data", BOARD_PATH + ".csv", DATA_PATH + ".csv"):
@@ -2935,15 +2950,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._board_export(path)
         if path == PEOPLE_PATH:
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=path))
+                return self._send_html(200, self._login_html("", next_path=path))
             return self._send_html(200, self._people_page())
         if path == OPS_PATH:
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=OPS_PATH))
+                return self._send_html(200, self._login_html("", next_path=OPS_PATH))
             return self._send_html(200, self._ops_page())
         if path == OPS_FILE_PATH:
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=OPS_PATH))
+                return self._send_html(200, self._login_html("", next_path=OPS_PATH))
             return self._ops_file()
         if path in ("/api/people", PEOPLE_PATH + ".csv"):
             if not self._authed():
@@ -3349,19 +3364,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         source = self._client_key()
         if self.deps.throttle.blocked(source):
             return self._send_html(
-                429, self.deps.render_login("试得太频繁了，先歇五分钟再来"))
+                429, self._login_html("试得太频繁了，先歇五分钟再来"))
         body = self._read_body()
         if body is None:
             return None
         form = parse_qs(body.decode("utf-8", "replace"))
         password = (form.get("password") or [""])[0]
-        # 登录后回哪一页：只认 LOGIN_TARGETS 里的常量，别的一律回主页（不做开放跳转）。
+        # 登录后回哪一页：只认 LOGIN_TARGETS 里的常量，别的一律回工作台首页 /（不做开放跳转）。
         asked = (form.get("next") or [""])[0]
         target = next((t for t in LOGIN_TARGETS if t == asked), "/")
         if not check_password(self.deps.config, password):
             self.deps.throttle.record_failure(source)
             self.log_message("登录失败")
-            return self._send_html(401, self.deps.render_login("口令不对", next_path=target))
+            return self._send_html(401, self._login_html("口令不对", next_path=target))
         self.deps.throttle.clear(source)
         token = issue_session(self.deps.config)
         self.send_response(303)
@@ -3373,6 +3388,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
         return None
+
+    def _portal_title(self) -> str:
+        return getattr(self.deps.config, "portal_title", "") or panel_view.PORTAL_TITLE
+
+    def _login_html(self, message: str, *, next_path: str = "") -> str:
+        """登录页（大标题是工作台首页的标题）。`next_path` 只放 LOGIN_TARGETS 里的常量。"""
+        return self.deps.render_login(message, next_path=next_path, title=self._portal_title())
 
     def _cookie_flags(self) -> str:
         """会话 Cookie 的属性。
@@ -3631,7 +3653,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None
 
     def _strategy_board(self):
-        """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
+        """策略面板要的东西：就是监控面板那份缓存（_cached_view），换个方式摆。不另读飞书、
         不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。
         项目条「比上次结算新出现」用 PeriodCloses 内存里那份上一次结算的名单（get_flags 只看内存，
         不为它等飞书）；面板没接结算记录（没配登记表）就不传，页面写待核实。
@@ -5000,6 +5022,10 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
              if config.idle_minutes else "一直刷，")
           + f"评论区快照{'展示' if config.show_digest else '不展示'}，"
             "负面评论快照在待办详情里展示）", flush=True)
+    # 不打标题本身（真名字只在 Railway 变量里），只说用的是哪一个。
+    print("工作台首页（/）：三张卡进监控面板（/monitor）、运营面板（/ops）、策略面板（/strategy），不读数据；标题"
+          + ("是默认的「系统工作台」" if config.portal_title == panel_view.PORTAL_TITLE
+             else "取自 PANEL_PORTAL_TITLE"), flush=True)
     if logs.enabled:
         print("Railway 日志：已接入", flush=True)
     else:

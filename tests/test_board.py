@@ -732,7 +732,7 @@ class TestRoutes(unittest.TestCase):
 
     def test_main_page_links_to_both(self):
         _s, _l, auth, _t = self._login()
-        body = self._call("/", headers=auth)[1]
+        body = self._call("/monitor", headers=auth)[1]
         self.assertIn("<a href='/board'>", body)
         self.assertIn("<a href='/data'>", body)
 

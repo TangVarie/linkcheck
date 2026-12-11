@@ -525,7 +525,7 @@ class TestRoute(unittest.TestCase):
             "spikes": [{"day": f"2026-{m:02d}-{d:02d}", "value": 150, "ratio": "1.5"}
                        for m, d in ((11, 30), (12, 1), (12, 2))],
             "drop": {"from": "2026-12-01", "to": "2026-12-07", "pct": "33%"}}})
-        monitor = self._get("/")
+        monitor = self._get("/monitor")
         self.assertNotIn("指数异动", monitor, "监控面板不放")
         self.assertNotIn("圈 = ", monitor)
 

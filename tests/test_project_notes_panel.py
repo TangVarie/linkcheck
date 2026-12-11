@@ -106,7 +106,7 @@ class TestNotesTableOverHttp(unittest.TestCase):
         while self.jobs:
             self.jobs.pop(0)()
 
-    def _page(self, headers, path="/"):
+    def _page(self, headers, path="/monitor"):
         status, html = self._call(path, headers={"Cookie": headers["Cookie"]})
         self.assertEqual(status, 200)
         return html

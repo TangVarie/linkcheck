@@ -378,9 +378,9 @@ class TestWiring(KeepServerTest):
     """真正起面板的那两处接线：少了哪一处，测试都得红（以前全绿）。"""
 
     def test_the_page_carries_the_box(self):
-        """GET / 走的是 handler 自己出页面那条路（keep_enabled 由它按 keeping 填）。"""
+        """GET /monitor（监控面板）走的是 handler 自己出页面那条路（keep_enabled 由它按 keeping 填）。"""
         cookie = {"Cookie": self._auth()["Cookie"]}
-        req = urllib.request.Request(f"http://localhost:{self.port}/", headers=cookie)
+        req = urllib.request.Request(f"http://localhost:{self.port}/monitor", headers=cookie)
         with urllib.request.urlopen(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             page = resp.read().decode()
