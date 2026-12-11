@@ -513,6 +513,15 @@ class TestUpload(OpsCase):
         self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.NO_PROJECT, said, 200)))
         self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], said)
 
+    def test_desk_duplicate_and_partial_messages(self):
+        for outcome, said in ((ops_desk.DUPLICATE, "这份文件之前传过，没有重复整理"),
+                              (ops_desk.PARTIAL, "1 个写作台项目交给了后台，1 个没存上（原因看各项目的说明），过几分钟重新上传一次")):
+            with self.subTest(outcome=outcome):
+                self.make(desk=FakeDesk(ops_desk.Submitted(outcome, said, 200)))
+                message = self.act("upload", dict(self.PAYLOAD))["message"]
+                self.assertEqual(message, said)
+                self.assertNotIn(ops.DESK_FAILED, message)
+
     def test_desk_timeout(self):
         self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.FAILED, "", 0)))
         self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], ops.DESK_FAILED)
@@ -543,6 +552,12 @@ class TestResend(OpsCase):
         self.assertEqual(self.table.downloads, [("boxOLD1", '{"from":"feishu"}')])
         self.assertEqual(self.desk.calls, [("DEMO", "方向", "2026-12-10", "主推示例方向甲", "周会纪要.docx",
                                             b"# old direction\n")])
+
+    def test_already_handed_over_is_not_a_failure(self):
+        # 上一次其实交成了（只是回话慢），再点「重新交给后台」：写作台回 duplicate，页面上照它的原话说。
+        said = "这份文件之前传过，没有重复整理"
+        self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.DUPLICATE, said, 200)))
+        self.assertEqual(self.act("resend", {"record_id": "recF1"}), {"ok": True, "message": said})
 
     def test_falls_back_to_the_built_extra_then_none(self):
         self.make()

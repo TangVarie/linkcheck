@@ -33,11 +33,15 @@ HISTORY_MAX = 5
 GAPS_MAX = 12
 
 QUEUED, NO_PROJECT, REJECTED, FAILED = "queued", "no_project", "rejected", "failed"
+DUPLICATE, PARTIAL = "duplicate", "partial"
+# 写作台回 200 时认的几种：交上了、代号没对上、这份之前传过（没重复整理）、只存上一部分。都把写作台那句话原样给人看。
+ANSWERED = (QUEUED, NO_PROJECT, DUPLICATE, PARTIAL)
 
 
 @dataclass(frozen=True)
 class Submitted:
     """交给写作台的结果。`outcome`：queued（交上了）/ no_project（代号没对上写作台项目）/
+    duplicate（这份之前传过，写作台没重复整理）/ partial（几个写作台项目里只存上一部分）/
     rejected（写作台回 4xx，`message` 是它回的那句）/ failed（超时、5xx、回包读不懂）。"""
 
     outcome: str
@@ -106,7 +110,7 @@ class Desk:
         status = int(getattr(resp, "status", 0) or 0)
         payload = _json(resp)
         message = _str(payload.get("message")) if isinstance(payload, dict) else ""
-        if status == 200 and isinstance(payload, dict) and payload.get("status") in (QUEUED, NO_PROJECT):
+        if status == 200 and isinstance(payload, dict) and payload.get("status") in ANSWERED:
             outcome = payload["status"]
             projects = tuple((_str(p.get("name")), _str(p.get("result")), _int(p.get("version")))
                              for p in payload.get("projects") or () if isinstance(p, dict))
