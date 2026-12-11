@@ -7,6 +7,7 @@
 * `strip_note`：表建好了一行没填，项目条上面一句灰字「项目要事表还空着」。
 * `progress_rows`：项目条每个在跑项目那一行下面多一行（{table_id: <tr>}）：
   「下个节点 12-20 中期汇报（剩 9 天）· 爆贴 6/10（含铺评）· 篇数 80/120 · 时间过了 6 成」，落后的跟一个黄底「比时间慢」。
+  第 3 步起同一格里再起一行「方向 N 天前 · 知识 N 天前」（direction_notes_view 拼好、从 `extra` 传进来）。
 
 表没建、没接登记表、第一趟还没读完：三样都是空串，页面和加它以前一字不差。**不加新样式**（样式表是几个页面共用的，
 加一条策略页的字节就变了）：红字借 `.bad`，「比时间慢」借黄底的 `chip a`，灰字借 `.muted`、`.sub`。
@@ -147,9 +148,15 @@ def progress_line(progress: "ms.Progress", table_id: str) -> str:
     return text
 
 
-def progress_rows(result: Optional["ms.Result"]) -> dict:
-    """项目条上要多摆的那几行：{项目条那一行的 table_id: 紧跟在它后面的 <tr>}。只有 READY 有。"""
+def progress_rows(result: Optional["ms.Result"], extra: Optional[dict] = None) -> dict:
+    """项目条上要多摆的那几行：{项目条那一行的 table_id: 紧跟在它后面的 <tr>}。只有 READY 有。
+    `extra`：{table_id: 同一格里再起一行的 HTML}（第 3 步「方向 N 天前 · 知识 N 天前」，direction_notes_view
+    拼好的）：和进度那一行摆在同一格（`<br>` 隔开，手机上也还是一张卡）；这个代号没有进度那一行就只有它。
+    不给就和第 2 步一字不差。"""
     if result is None or result.state != ms.READY:
         return {}
-    return {table_id: f"<tr><td colspan={STRIP_COLUMNS}>{progress_line(p, table_id)}</td></tr>"
-            for table_id, p in result.progress.items()}
+    lines = {table_id: progress_line(p, table_id) for table_id, p in result.progress.items()}
+    for table_id, more in (extra or {}).items():
+        if more:
+            lines[table_id] = f"{lines[table_id]}<br>{more}" if table_id in lines else more
+    return {table_id: f"<tr><td colspan={STRIP_COLUMNS}>{line}</td></tr>" for table_id, line in lines.items()}

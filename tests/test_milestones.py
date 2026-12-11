@@ -8,7 +8,8 @@ panel_view.strategy_page 里那几处位置。全部离线，数全是编的（D
   同一个代号几张表按当前那张的执行期；同名指标后写的算数（爆帖也算爆贴）；比时间慢正好 15 个点不标、16 个点标；
   没设执行期写一句、不写 0；一个代号一行都没写的不摆。
 * 表的几种状态：没建 / 没接登记表 / 第一趟没读完一个字不多；空着只多一句灰字；读挂了只多一句灰字。
-* 内容转义、`javascript:` 链接不放行；「复制小结」不带这几行；不加新样式。
+* 内容转义、`javascript:` 链接不放行；不加新样式。「复制小结」那两句是第 3 步加的（notes_summary，
+  tests/test_direction_notes.py），这几样本身不进小结。
 """
 
 import re
@@ -501,7 +502,7 @@ class TestPage(unittest.TestCase):
         self.assertLess(progress, row_e)
         self.assertEqual(html.count("<td colspan=8>"), 1)
         summary_text = re.search(r"<textarea id=copySummary[^>]*>(.*?)</textarea>", html, re.S).group(1)
-        self.assertNotIn("14 天内要到的", summary_text, "复制小结这一步不带它")
+        self.assertNotIn("14 天内要到的", summary_text, "复制小结那两句另走 notes_summary（第 3 步），不从这几样里来")
         self.assertNotIn("下个节点", summary_text)
 
     def test_the_empty_line_sits_right_above_the_strip(self):
