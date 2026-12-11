@@ -66,6 +66,7 @@ from . import rising, rising_view
 from . import after_burst, after_burst_view
 from . import milestones, milestones_view
 from . import direction_notes, direction_notes_view
+from . import project_notes
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -1739,7 +1740,9 @@ class DailyReports:
             return self._journal_value
 
     def get(self, overview: Optional[summary.Overview], *, date: str = "",
-            table_id: str = "", with_events: bool = False):
+            table_id: str = "", with_events: bool = False, notes=None):
+        """`notes`：「项目要事」Feed 内存里那一份（manual_numbers.Feed.notes_view()；飞轮更新第 8 步，见 `_near_nodes`）。
+        不给（None，AI 草稿等别的调用方）= 汇报和以前一字不差。"""
         from . import daily_report
         now = self._wall()
         today = datetime.fromtimestamp(now, daily_report.SHANGHAI).date()
@@ -1828,9 +1831,39 @@ class DailyReports:
             for shown in reports:
                 if shown.get("text"):
                     shown["text"] = "部分处理状态留痕待同步，本报可能不完整。" + shown["text"]
+        if notes is not None and now_ms < end_ms + PeriodCloses.DAY_MS:
+            # 「7 天内要到的节点」只加在当前这一期和刚结算的那一期：旧日子的汇报对不上那天的「7 天内」。
+            self._near_nodes(reports, overview, notes, today)
         payload = {"reports": reports, "error": self.warning, "as_of": events_wall}
         # 原始留痕只供服务端 AI 证据抽取；普通日报 API 永远不返回它。
         return (payload, events) if with_events else payload
+
+    @staticmethod
+    def _near_nodes(reports: list, overview: summary.Overview, notes: Any, today) -> None:
+        """「复制汇报」里每个项目正文末尾加一行「7 天内要到的节点：…」（飞轮更新第 8 步，project_notes.near_nodes_line，
+        只有日子和事项）。浏览器拼「注意点」是接在所有项目正文后面，这一行自然在注意点前面。
+        只在「项目要事」表读好了（state=ready）、没缺列时加；同一个代号只加在第一份有正文的汇报（「全部项目」时
+        同一个项目的几张表不重复）。表那一份是 Feed 后台读的，这里不读飞书。出任何错都一行不加，日志只记类名。"""
+        if getattr(notes, "state", "") != "ready" or getattr(notes, "missing", ()):
+            return
+        try:
+            closed = list(getattr(overview, "disabled_tables", None) or [])
+            found = project_notes.sheet(getattr(notes, "rows", ()) or (), [p.label for p in overview.projects],
+                                        today, closed=closed)
+            lines, seen = [], set()
+            for shown in reports:
+                code = period_check.project_code(shown.get("label") or "")
+                if not shown.get("text") or not code or code in seen:
+                    continue
+                seen.add(code)
+                line = project_notes.near_nodes_line(found.notes, code, today)
+                if line:
+                    lines.append((shown, line))
+        except Exception as exc:                                # noqa: BLE001
+            print(f"⚠ 汇报里「{project_notes.NEAR_LINE}…」那一行没加上（{type(exc).__name__}）", flush=True)
+            return
+        for shown, line in lines:
+            shown["text"] += "\n" + line
 
     # 趋势图的扫描事件隔多久重读一次。三周的扫描是一次不小的读；图上的「新出现负面」
     # 半小时变不了多少。处理状态不走这份缓存（见下），点了「已处理」马上就在图上。
@@ -2912,7 +2945,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 overview, _, _ = self._cached_view()
                 return self._send_json(200, reports.get(
                     overview, date=(query.get("date") or [""])[0],
-                    table_id=(query.get("table_id") or [""])[0]))
+                    table_id=(query.get("table_id") or [""])[0], notes=self._notes_snapshot()))
             except ValueError as exc:
                 return self._send_json(400, {"reports": [], "error": str(exc)})
             except Exception as exc:                            # noqa: BLE001
@@ -3512,11 +3545,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()),
-            **self._manual_section(overview))
+            **self._manual_section(overview, paste=self._paste_reminder()))
 
-    def _manual_section(self, overview) -> dict:
+    def _manual_section(self, overview, paste: str = "") -> dict:
         """「搜索指数（每周一贴）」那一块：只拿 Feed 内存里那一份（不等飞书）。没接登记表也摆出来，
-        说一句没开。概览还没读出来（骨架页）就不摆。"""
+        说一句没开。概览还没读出来（骨架页）就不摆。`paste`：标题下面那一句「监控投流：… 补贴 … 的指数」
+        （`_paste_reminder` 拼好的 HTML，没有是空串）。"""
         if overview is None:
             return {}
         # getattr：只测渲染的用例拿一个只带几样东西的 deps 来调 _page。
@@ -3533,7 +3567,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         now_ms = int(time.time() * 1000)
         closed = list(getattr(overview, "disabled_tables", None) or [])
         html, count = period_view.monitor_section(snapshot, None, labels, feishu_base=feishu_base,
-                                                  now_ms=now_ms, closed=closed)
+                                                  now_ms=now_ms, closed=closed, paste=paste)
         # 「项目要事」（飞轮更新第 1 步）：接在后面，同一个 Feed 后台读的那一份；侧栏的数不算它。
         # getattr：只测渲染的用例拿的是只带 view() 的假 Feed，那时不摆这一小块。
         notes_view = getattr(feed, "notes_view", None)
@@ -3541,6 +3575,42 @@ class PanelHandler(BaseHTTPRequestHandler):
             html += period_view.notes_section(snapshot, notes_view(), labels, feishu_base=feishu_base,
                                               now_ms=now_ms, closed=closed)
         return {"manual_html": html, "manual_count": count}
+
+    def _paste_reminder(self) -> str:
+        """监控面板「搜索指数（每周一贴）」标题下面那一句（飞轮更新第 9 步）：有搜索指数的项目出现起量组、组的
+        起点 a 到 a+2 有哪天还没贴，就说「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」；补上了就不再提。
+        数照策略页块③那一路算（_strategy_board → _this_period → _by_direction → _after_burst）：同一份面板缓存、
+        Feed 内存里同一份搜索指数表和执行期，不另读飞书、不加新的读。没接登记表、概览还没读出来、块②块③算不出来
+        都是空串；出错只记类名。策略页不放这一句（三个面板各管各的）。"""
+        if getattr(self.deps, "manual", None) is None:
+            return ""
+        try:
+            board, _error, _fetched_at, overview = self._strategy_board()
+            if board is None:
+                return ""
+            result, failed = self._this_period(board, overview)
+            if failed or result is None:
+                return ""
+            by_direction, _ = self._by_direction(board, overview, self._read_periods(result))
+            after, failed = self._after_burst(board, overview, result, by_direction)
+            if failed:
+                return ""
+            return period_view.paste_note(after, period_check.beijing_today(board.as_of_ms))
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("「监控投流补贴指数」那一句算不出来：%s", type(exc).__name__)
+            return ""
+
+    def _notes_snapshot(self):
+        """「项目要事」Feed 内存里那一份（manual_numbers.Feed.notes_view()，从不等飞书）：「复制汇报」里
+        「7 天内要到的节点」那一行用（飞轮更新第 8 步）。没接登记表、只带 view() 的假 Feed、拿不到 = None。"""
+        notes_view = getattr(getattr(self.deps, "manual", None), "notes_view", None)
+        if not callable(notes_view):
+            return None
+        try:
+            return notes_view()
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("「项目要事」那一份拿不到：%s", type(exc).__name__)
+            return None
 
     def _strategy_board(self):
         """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、

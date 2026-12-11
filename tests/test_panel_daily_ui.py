@@ -330,7 +330,7 @@ class TestAttentionNote(unittest.TestCase):
     """「注意点（人工）」（2026-12-07 会议要的）：选全部项目、点复制汇报，贴进群的那段话
     最后要带上它。不自动生成、不调 AI；按汇报日期存在浏览器里，不分项目。"""
 
-    def compose(self, project, attention, features=""):
+    def compose(self, project, attention, features="", texts=("项目甲｜第一段", "项目乙｜第二段")):
         start = panel_view._SCRIPT.index("  function composeReport(){")
         end = panel_view._SCRIPT.index("  function renderReports(){", start)
         script = """
@@ -340,13 +340,14 @@ var reportText = {value: '', placeholder: ''};
 var reportFeatures = {value: FEATURES}, reportCompetitors = {value: ''};
 var reportAttention = {value: ATTENTION}, workProject = {value: PROJECT};
 var reportLoaded = true;
-var currentReports = [{display_mode: 'snapshot', text: '项目甲｜第一段'},
-                      {display_mode: 'snapshot', text: '项目乙｜第二段'}];
+var currentReports = REPORTS;
 FUNCTION
 composeReport();
 process.stdout.write(JSON.stringify({text: reportText.value, copy: nodes.copyReport.disabled}));
 """.replace("FEATURES", json.dumps(features)).replace("ATTENTION", json.dumps(attention)).replace(
-            "PROJECT", json.dumps(project)).replace("FUNCTION", panel_view._SCRIPT[start:end])
+            "PROJECT", json.dumps(project)).replace(
+            "REPORTS", json.dumps([{"display_mode": "snapshot", "text": t} for t in texts])).replace(
+            "FUNCTION", panel_view._SCRIPT[start:end])
         result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
                                 text=True, check=True)
         return json.loads(result.stdout)
@@ -362,6 +363,15 @@ process.stdout.write(JSON.stringify({text: reportText.value, copy: nodes.copyRep
 
     def test_an_empty_note_adds_nothing(self):
         self.assertEqual(self.compose("", "   ")["text"], "项目甲｜第一段\n\n项目乙｜第二段")
+
+    def test_the_nodes_line_sits_before_the_note(self):
+        """「7 天内要到的节点」（飞轮更新第 8 步）是服务端加在项目正文最后的一行，浏览器不用改：注意点接在所有正文后面，
+        这一行自然在它前面。单项目时的顺序：正文 → 节点行 → 主要内容特征 → 注意点。"""
+        line = "7 天内要到的节点：12-14 阶段汇报；12-16 交付"
+        out = self.compose("", "盯一下置顶", texts=("项目甲｜第一段\n" + line, "项目乙｜第二段"))
+        self.assertEqual(out["text"], f"项目甲｜第一段\n{line}\n\n项目乙｜第二段\n\n注意点：盯一下置顶")
+        out = self.compose("tblA", "盯一下置顶", features="开箱测评", texts=("项目甲｜第一段\n" + line,))
+        self.assertEqual(out["text"], f"项目甲｜第一段\n{line}\n主要内容特征：开箱测评\n\n注意点：盯一下置顶")
 
     def test_the_box_is_open_and_kept_per_report_date(self):
         page = TestPanelDailyUI().page()

@@ -31,6 +31,9 @@
 * 产品帖：发布日在 a…a+2 的产品帖篇数；块④产品方向那张卡上那一行是几组合起来（一篇只算一次）。
 * 一组的标签：等数 > 分不开 > 没有（数在这）。
 
+监控面板（飞轮更新第 9 步）：每组 a～a+2 里搜索指数表还没贴的日子（`Group.unpasted`），`paste_due` 挑出来给监控面板
+「搜索指数（每周一贴）」那一句「监控投流：… 中午后补贴 … 的指数」；策略页不放。
+
 只 import config、directions、period_check、rising（tests/test_after_burst.py 按语法树查）。
 """
 
@@ -254,6 +257,9 @@ class Group:
     own_boosts: Optional[int] = None
     products: Optional[int] = None
     product_keys: frozenset = frozenset()
+    # a～a+2 里搜索指数表还没贴的日子（排好的）：块②那条逐日的数里没有的那几天。「-」「<N」贴了就算贴了；
+    # 同一天几行对不上（period_check 没算那一天）算没贴。监控面板「补贴哪几天的指数」那一句用（`paste_due`）。
+    unpasted: tuple = ()
 
     @property
     def anchor(self) -> date:
@@ -339,7 +345,9 @@ def _lacks_surge(snapshot: Any, column: str) -> bool:
 def _group(days: tuple, posts: list, series: period_check.Series, lifts: dict, *, log: Any,
            keys: dict, products: Optional[list]) -> Group:
     a = days[0]
-    group = Group(days=days, posts=posts, lift=lift(series, a))
+    group = Group(days=days, posts=posts, lift=lift(series, a),
+                  unpasted=tuple(d for d in (a + timedelta(days=i) for i in range(AFTER_DAYS))
+                                 if d not in series.days))
     if group.lift.value is not None:
         if a not in lifts:
             group.outside = True
@@ -432,6 +440,31 @@ def surges_by_table(result: Optional[Result]) -> dict:
         return {}
     return {p.table_id: [(g.anchor, g.name, len(g.posts)) for g in p.groups]
             for p in result.projects if p.groups}
+
+
+# 监控面板「补贴哪几天的指数」那一句：该补的那天（a+3）在今天以前这么多天以上（正好这么多天也算）的不再提。
+PASTE_STALE_DAYS = 14
+
+
+def paste_due(result: Optional[Result], today: date) -> list:
+    """监控面板「搜索指数（每周一贴）」那一句要的（飞轮更新第 9 步）：[(项目代号, a, a+2, 该补的那天 a+3)]。
+    起量组 a～a+2 里还有没贴的日子（`Group.unpasted`）才在里面；补上了就没有。同一个代号几张表（几期）共用一条
+    搜索指数，同一个 (代号, a) 只出一次；按代号、a 排。a+3 比今天早 PASTE_STALE_DAYS 天以上的不要（早过了，
+    不再催）。这一块没算出来（None）、块②没有搜索指数 = []。**纯函数，不看钟**：今天由调用方给（北京时间）。"""
+    if result is None:
+        return []
+    found: set = set()
+    for project in result.projects:
+        code = period_check.project_code(project.label)
+        for group in project.groups:
+            if not group.unpasted:
+                continue
+            a = group.anchor
+            due = a + timedelta(days=AFTER_DAYS)
+            if (today - due).days >= PASTE_STALE_DAYS:
+                continue
+            found.add((code, a, a + timedelta(days=AFTER_DAYS - 1), due))
+    return sorted(found)
 
 
 def grouped_tables(result: Optional[Result]) -> set:
