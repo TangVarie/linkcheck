@@ -25,7 +25,7 @@ from unittest import mock
 
 from xhsearch import after_burst as ab
 from xhsearch import after_burst_view as av
-from xhsearch import boosts, directions as d, directions_view as dv, manual_numbers, panel, panel_view
+from xhsearch import boosts, directions as d, directions_view as dv, manual_numbers, panel, panel_view, period_view
 from xhsearch.config import Settings
 
 from tests import test_after_burst as at
@@ -315,6 +315,106 @@ class TestRoute(unittest.TestCase):
         self.assertNotIn("起量后 2 天内", html, "块③没算出来，块④那一行不写")
         self.assertIsNone(payload["after_burst"])
         self.assertIsNotNone(payload["by_direction"])
+
+
+# ---------------------------------------------------------------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）
+
+PASTE_TEXT = "监控投流：DEMO 12-15 中午后补贴 12-12～12-14 的指数；ZETA 12-06 中午后补贴 12-03～12-05 的指数"
+
+
+def due_result(label="DEMO_phase2", *, unpasted=True):
+    """两个项目各一组：DEMO 12-12 起量（12-14 还没贴），ZETA 12-03 起量（12-04 没贴；unpasted=False 就都贴了）。"""
+    def project(name, a, missing):
+        group = ab.Group(days=(a,), posts=[], lift=ab.Lift(anchor=a, need=a + timedelta(days=2), filled_to=None,
+                                                          why=ab.WAIT), unpasted=missing if unpasted else ())
+        return ab.Project(table_id=f"tbl{name[:4]}", label=name, name="本期", mode=ab.MODE_GROUPED, groups=[group])
+    return result_of(project("ZETA_phase1", at.day(12, 3), (at.day(12, 4),)),
+                     project(label, at.day(12, 12), (at.day(12, 14),)))
+
+
+class TestPasteNote(unittest.TestCase):
+    def test_the_words_in_the_existing_note_style(self):
+        html = period_view.paste_note(due_result(), at.TODAY)
+        self.assertEqual(html, f"<div class='note'>{panel_view._icon('alert-triangle')}<span>{e(PASTE_TEXT)}</span></div>")
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        self.assertRegex(css, r"\.note(?![\w-])", "现有的提示样式，不加新样式类")
+        text = re.sub(r"<[^>]+>", "", html)
+        for word in at.FORBIDDEN:
+            self.assertNotIn(word, text, word)
+
+    def test_escaped(self):
+        html = period_view.paste_note(due_result(label="D<i>&'x_phase2"), at.TODAY)
+        self.assertNotIn("<i>", html)
+        self.assertIn("D&lt;I&gt;&amp;&#x27;X 12-15 中午后补贴", html)
+
+    def test_nothing_to_say_is_empty(self):
+        for found in (None, ab.Result(no_index=True), due_result(unpasted=False), result_of(at.golden()[0])):
+            self.assertEqual(period_view.paste_note(found, at.TODAY), "")
+        self.assertEqual(period_view.paste_note(due_result(), at.day(12, 29)), "", "该补的那天早过了 14 天")
+
+    def test_a_crash_is_empty(self):
+        with mock.patch.object(period_view.after_burst, "paste_due", side_effect=KeyError("secret")):
+            self.assertEqual(period_view.paste_note(due_result(), at.TODAY), "")
+
+    def test_it_sits_under_the_title_of_the_monitor_block(self):
+        snapshot = manual_numbers.Snapshot(state="loading")
+        note = period_view.paste_note(due_result(), at.TODAY)
+        html, _ = period_view.monitor_section(snapshot, None, ["DEMO_phase2"], feishu_base="", now_ms=at.NOW,
+                                              paste=note)
+        plain, _ = period_view.monitor_section(snapshot, None, ["DEMO_phase2"], feishu_base="", now_ms=at.NOW)
+        head = f"{period_view.HEAD}<p class=sub>{e(period_view.SUB)}</p>"
+        self.assertTrue(html.startswith(head + note), html[:300])
+        self.assertEqual(html.replace(note, ""), plain, "不给就和以前一字不差")
+
+
+class TestPasteRoute(unittest.TestCase):
+    """真起一个面板服务（TestRoute 那一套，今天 12-08）：块③那一组 11-30 起量。监控面板「搜索指数（每周一贴）」那一块
+    标题下面出这一句；策略页没有；补上了就没有；不另读飞书。"""
+
+    setUpClass = classmethod(TestRoute.setUpClass.__func__)
+    tearDownClass = classmethod(TestRoute.tearDownClass.__func__)
+    _get = TestRoute._get
+    use = TestRoute.use
+    ready = TestRoute.ready
+
+    def missing(self, *skip):
+        """ready() 那份去掉 skip 那几天（(月, 日)）。"""
+        feed = self.ready()
+        rows = tuple(r for r in feed.snapshot.rows
+                     if tuple(int(x) for x in r["日期"].split("-")[1:]) not in skip)
+        return StubFeed(manual_numbers.Snapshot(
+            state="ready", location=feed.snapshot.location, rows=rows, read_at=1.0, row_count=len(rows),
+            periods_raw=feed.snapshot.periods_raw))
+
+    def test_on_the_monitor_panel_not_on_the_strategy_page(self):
+        self.use(self.missing((11, 30), (12, 1)))
+        before = list(self.table.method_calls)
+        monitor = self._get("/")
+        want = f"<div class='note'>{panel_view._icon('alert-triangle')}<span>" \
+               f"{e('监控投流：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
+        self.assertIn(want, monitor)
+        self.assertEqual(monitor.count("中午后补贴"), 1)
+        self.assertLess(monitor.index(period_view.HEAD), monitor.index(want))
+        self.assertLess(monitor.index(want), monitor.index("表在这里"), "标题和说明下面、表的链接上面")
+        strategy = self._get("/strategy")
+        self.assertIn(HEAD, strategy, "块③照常在策略页")
+        self.assertNotIn("中午后补贴", strategy, "策略页不放这一句")
+        self.assertNotIn("中午后补贴", self._get("/api/strategy"))
+        self.assertEqual(self.table.method_calls, before, "不另读、不写业务表")
+
+    def test_pasted_means_no_line(self):
+        self.use(self.ready())
+        self.assertNotIn("中午后补贴", self._get("/"))
+
+    def test_without_the_feed_or_when_block_three_fails_no_line(self):
+        self.use(self.missing((11, 30),))
+        with mock.patch.object(panel.after_burst, "build", side_effect=KeyError("secret")):
+            monitor = self._get("/")
+        self.assertIn(period_view.HEAD, monitor, "那一块照常")
+        self.assertNotIn("中午后补贴", monitor)
+        self.assertNotIn("secret", monitor)
+        with mock.patch.object(panel.period_check, "build", side_effect=KeyError("secret")):
+            self.assertNotIn("中午后补贴", self._get("/"))
 
 
 if __name__ == "__main__":

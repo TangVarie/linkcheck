@@ -544,6 +544,94 @@ class TestJson(unittest.TestCase):
         self.assertEqual(ab.as_json(None), [])
 
 
+# ---------------------------------------------------------------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）
+
+def scene_rows(rows, *tables, periods=None):
+    """和 scene 一样，只是搜索指数表的行自己给（同一天写两行这种）。"""
+    ov = summary.Overview(projects=list(tables))
+    strip = [SimpleNamespace(table_id=t.table_id, label=t.label) for t in tables]
+    this = pc.build(ov, Settings(), strip, pcs.snapshot(rows, periods if periods is not None else {"tblP2": P2}),
+                    now_ms=NOW)
+    found = d.build(ov, Settings(), strip, this.periods, now_ms=NOW)
+    return ab.build(this, found, ov, Settings())
+
+
+def burst(surge, n=0):
+    return post(day(12, 2), A, hot=True, surge=surge, rid=f"recU{n}", key=f"xhs:u{n}")
+
+
+class TestUnpasted(unittest.TestCase):
+    def test_nothing_pasted_is_all_three_days(self):
+        project, _ = one([burst(day(12, 3))], daily=values(m12_3=None, m12_4=None, m12_5=None))
+        (group,) = project.groups
+        self.assertEqual(group.unpasted, (day(12, 3), day(12, 4), day(12, 5)))
+        project, _ = one([burst(day(12, 15))])
+        self.assertEqual(project.groups[0].unpasted, (day(12, 15), day(12, 16), day(12, 17)),
+                         "起量在填到那天以后：三天都还没贴")
+
+    def test_partly_pasted(self):
+        project, _ = one([burst(day(12, 12))])
+        self.assertEqual(project.groups[0].unpasted, (day(12, 14),), "填到 12-13：只差 12-14")
+        project, _ = one([burst(day(12, 3))], daily=values(m12_4=None))
+        self.assertEqual(project.groups[0].unpasted, (day(12, 4),))
+
+    def test_all_pasted_is_empty(self):
+        project, _ = golden()
+        self.assertEqual([g.unpasted for g in project.groups], [(), (), ()])
+        self.assertEqual(ab.paste_due(SimpleNamespace(projects=[project]), TODAY), [])
+
+    def test_a_dash_or_below_threshold_counts_as_pasted(self):
+        project, _ = one([burst(day(12, 3))], daily=values(m12_3="-", m12_4="<100"))
+        (group,) = project.groups
+        self.assertEqual(group.unpasted, (), "「-」「<100」照原样贴了就算贴了")
+        self.assertEqual(group.lift.why, ab.GAP, "块③那边照旧算缺数（等数）")
+
+    def test_a_day_with_conflicting_rows_counts_as_not_pasted(self):
+        rows = index_rows(values()) + [pcs.row("2026-12-04", "150")]
+        result = scene_rows(rows, table([burst(day(12, 3))]))
+        (group,) = result.projects[0].groups
+        self.assertEqual(group.unpasted, (day(12, 4),), "同一天两行对不上：块②没算那一天，算没贴")
+        same = scene_rows(index_rows(values()) + [pcs.row("2026-12-04", "100")], table([burst(day(12, 3))]))
+        self.assertEqual(same.projects[0].groups[0].unpasted, (), "两行一样的照常算贴了")
+
+
+class TestPasteDue(unittest.TestCase):
+    def test_one_entry_per_group_with_a_to_a_plus_two_and_due_a_plus_three(self):
+        project, _ = one([burst(day(12, 3), 1), burst(day(12, 4), 2), burst(day(12, 12), 3)],
+                         daily=values(m12_5=None))
+        self.assertEqual(ab.paste_due(SimpleNamespace(projects=[project]), TODAY),
+                         [("DEMO", day(12, 3), day(12, 5), day(12, 6)),
+                          ("DEMO", day(12, 12), day(12, 14), day(12, 15))])
+
+    def test_several_tables_of_one_code_once_sorted_by_code_then_day(self):
+        rows = index_rows(values(m12_12=None)) + index_rows(values(m12_4=None), code="ZETA")
+        result = scene_rows(rows,
+                            table([burst(day(12, 11), 1)], label="DEMO_phase1", table_id="tblP1"),
+                            table([burst(day(12, 11), 2), burst(day(12, 7), 3)]),
+                            table([burst(day(12, 3), 4)], label="ZETA_phase1", table_id="tblZ"),
+                            periods={"tblP1": P2, "tblP2": P2, "tblZ": P2})
+        self.assertEqual(ab.paste_due(result, TODAY),
+                         [("DEMO", day(12, 11), day(12, 13), day(12, 14)),
+                          ("ZETA", day(12, 3), day(12, 5), day(12, 6))])
+
+    def test_fourteen_days_after_due_it_stops(self):
+        project, _ = one([burst(day(12, 3))], daily=values(m12_3=None))
+        result = SimpleNamespace(projects=[project])
+        due = day(12, 6)
+        self.assertEqual(len(ab.paste_due(result, due + timedelta(days=13))), 1)
+        self.assertEqual(ab.paste_due(result, due + timedelta(days=14)), [], "正好 14 天也不再提")
+        self.assertEqual(len(ab.paste_due(result, day(12, 1))), 1, "还没到该补的那天也先说")
+        self.assertEqual(ab.PASTE_STALE_DAYS, 14)
+
+    def test_nothing_to_say(self):
+        self.assertEqual(ab.paste_due(None, TODAY), [])
+        self.assertEqual(ab.paste_due(ab.Result(no_index=True), TODAY), [])
+        for project in every_project():
+            with self.subTest(mode=project.mode):
+                found = ab.paste_due(SimpleNamespace(projects=[project]), TODAY)
+                self.assertEqual(bool(found), any(g.unpasted for g in project.groups))
+
+
 # ---------------------------------------------------------------- 只 import config、directions、period_check、rising
 
 class TestPurity(unittest.TestCase):
