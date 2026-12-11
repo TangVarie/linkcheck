@@ -5,14 +5,16 @@
 「写作台代号」）、① 节点 ② 指标 ③ 方向和知识文件 ④ AI 整理结果（从写作台读的，ops_desk）⑤ 发现（折起来）。
 表还没建 → 只有一句说明和「建「项目要事」表」按钮（走 POST /api/projects/notes_table）。
 
-不加新样式（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏；顶栏只有
-「工作台」一个链接，`TOP_LINKS`）、
+样式尽量借现成的（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏；
+顶栏只有「工作台」一个链接，`TOP_LINKS`）、
 「加表」框（`.addbox`、`.row`）、发丝线小节（`.share`）、明细表（`.dl`）、折叠（`.fold`）、`.out`（保留换行）。
+只为「AI 找节点和指标」的草稿加了四条（`.ops-draft`、`.ops-draft-err`：格子下面的原话、没存上的原因、要填的格子标红）。
 表里来的字、写作台来的字（项目名、卡的全文、一句话说明、文件名）一律过 `_e`；浏览器那头显示回包也只用 textContent。
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Optional
 
@@ -48,6 +50,26 @@ RESEND = "重新交给后台"
 TARGET_HELP = "目标：写一个数、一个范围（180-200）或「180 以上」都行；写不成数的也能存，进度自己核。"
 TARGET_PLACEHOLDER = "目标，比如 10、180-200"
 SELF_CHECK = "自己核"
+# 指标名怎么数（12-11 晚认得更宽，见 project_notes.AUTO_METRICS）：每个指标名字后面写一句。
+SYSTEM_COUNTS = "系统自己数：{kind}"
+NAME_HELP = ("名字写成 篇数 / 爆贴 / 大爆 / 置顶（或常见说法，比如爆文、笔记数）系统就自己数；"
+             "括号里可以留原话，比如「爆贴（爆文）」。别的也能存，进度自己核。")
+# AI 找节点和指标（12-11 晚加，见 ops.py 最后一节、ops_ai.py）。没配 DEEPSEEK_API_KEY 就没有这个按钮。
+DRAFT_BUTTON = "AI 找节点和指标"
+DRAFT_NODES = "节点（AI 草拟）"
+DRAFT_METRICS = "指标（AI 草拟）"
+DRAFT_SAVE = "把勾上的存进表"
+DRAFT_DROP = "不要了"
+DRAFT_AGAIN = "重新读一遍"
+DRAFT_RETRY = "再试一次"
+DRAFT_PICK = "存这一条"
+DRAFT_QUOTE = "文件原话："
+DRAFT_WAIT = "正在取文件、读字，再让 AI 找节点和指标…"
+DRAFT_SLOW = "比平时久一些（文件长，或者 AI 忙），还在读，别关这一页。"
+DRAFT_UNPICKED = "一条都没勾上：勾上要存的那几条再点。"
+DRAFT_MISSING = "标红的格子要填上才能存（指标要写截止日和目标）。"
+DRAFT_SAVING = "正在存…"
+DRAFT_NET = "网络断了，没成，稍后再试。"
 # 写作台代号那一行（12-11 晚加，见 ops.py「写作台代号」）。
 LINKED = "写作台：{code}"
 LINKED_ACTIVE = "在写的 {n} 个：{names}"
@@ -152,24 +174,29 @@ def _nodes(code: str, notes, today) -> str:
     return f"<div class=share><p class=addbox-t>节点</p>{body}{add}</div>"
 
 
+def _counted(note: pn.Note) -> str:
+    """名字后面那一句：系统自己数哪一种，还是自己核。目标读不出数（「进入搜索前三」）的没有线，名字认得也是自己核
+    （和策略页 milestones 一样）。"""
+    kind = pn.auto_metric(note.text) if note.target is not None else ""
+    return SYSTEM_COUNTS.format(kind=kind) if kind else SELF_CHECK
+
+
 def _metrics(code: str, notes, today) -> str:
     rows = []
     for note in sorted(pn.of(notes, code, (pn.METRIC,)), key=lambda n: (n.day, n.row)):
         target = note.target_text or _target(note.target)
-        shown = _e(target)
-        if note.target is None:                         # 读不出数（「进入搜索前三」）：照原话摆，进度自己核
-            shown += f" <span class=muted>· {_e(SELF_CHECK)}</span>"
         edit = _edit(note, _day_input(note.day.isoformat())
                      + _text_input("text", note.text, "指标名称", ops.MAX_TEXT)
                      + _text_input("target", target, TARGET_PLACEHOLDER, ops.MAX_TARGET))
-        rows.append(f"<tr><td>{_e(note.text)}</td><td>{shown}</td><td>{_e(note.day.isoformat())}</td>"
+        rows.append(f"<tr><td>{_e(note.text)} <span class=muted>· {_e(_counted(note))}</span></td>"
+                    f"<td>{_e(target)}</td><td>{_e(note.day.isoformat())}</td>"
                     f"<td>{edit}{_delete(note.record_id)}</td></tr>")
     body = _table(("名称", "目标", "截止日", ""), rows) or _line("还没有指标。")
     add = _add_form(code, pn.METRIC, today.isoformat(),
                     _text_input("text", "", "指标名称", ops.MAX_TEXT)
                     + _text_input("target", "", TARGET_PLACEHOLDER, ops.MAX_TARGET))
     return (f"<div class=share><p class=addbox-t>指标（日期是截止日）</p>{body}{add}"
-            f"{_line(_e(TARGET_HELP), 'mn-line muted')}</div>")
+            f"{_line(_e(NAME_HELP), 'mn-line muted')}{_line(_e(TARGET_HELP), 'mn-line muted')}</div>")
 
 
 def _target(value) -> str:
@@ -258,7 +285,13 @@ def _file_links(note: pn.Note) -> str:
                        f"rel=noopener>{_e(att.name or '原文件')}</a>" for i, att in enumerate(note.files))
 
 
-def _files(code: str, notes, today, *, desk_on: bool) -> str:
+def _draft_button(note: pn.Note) -> str:
+    """「AI 找节点和指标」：读这一行第一个原文件（POST /api/ops/draft `{record, i}`），草稿摆在这一小节的表下面。"""
+    return (f"<button type=button class=sm data-ops-draft='{_e(note.record_id)}' data-i=0>"
+            f"{_e(DRAFT_BUTTON)}</button>")
+
+
+def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> str:
     rows = []
     found = sorted(pn.of(notes, code, ops.FILE_KINDS), key=lambda n: (n.day, n.row), reverse=True)
     for note in found:
@@ -267,14 +300,19 @@ def _files(code: str, notes, today, *, desk_on: bool) -> str:
                      + _text_input("text", shown, "一句话说明", ops.MAX_NOTE, required=note.kind == pn.DIRECTION))
         resend = (f"<button type=button class=sm data-ops-resend='{_e(note.record_id)}'>{_e(RESEND)}</button>"
                   if note.files else "")
+        draft = _draft_button(note) if ai_on and note.files else ""
         rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.kind)}</td><td>{_e(shown)}</td>"
-                    f"<td>{_file_links(note)}</td><td>{edit}{resend}{_delete(note.record_id, DELETE_WARNING)}</td></tr>")
+                    f"<td>{_file_links(note)}</td><td>{edit}{draft}{resend}"
+                    f"{_delete(note.record_id, DELETE_WARNING)}</td></tr>")
     parts = ["<div class=share><p class=addbox-t>方向和知识文件</p>"]
     if not desk_on:
         parts.append(_note(_e(DESK_OFF), icon="alert-circle"))
     parts.append(_table(("日期", "类别", "一句话说明", "文件", ""), rows) or _line("还没有传过文件。"))
     if rows:
         parts.append(_line(_e(DELETE_WARNING), "mn-line muted"))
+    if ai_on:
+        # AI 草稿摆在这里（页面脚本按 #opsDraftTpl 填）：离点的那一行近，草稿没存之前不进上面任何一张表。
+        parts.append("<div data-draft-slot></div>")
     parts.append(
         f"<form data-ops=upload>{_hidden('code', code)}"
         "<p class=mn-line>上传一份：</p>"
@@ -365,7 +403,7 @@ def _findings(code: str, notes, today) -> str:
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
              status: Optional["ops_desk.DeskStatus"], link: Optional["ops.Link"] = None,
-             desk_codes: Optional[list] = None, *, help_line: bool = False) -> str:
+             desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False) -> str:
     names = "、".join(labels)
     link = link if link is not None else ops.link_of(code, {})
     top = _link_block(code, labels, link, desk_codes, help_line=help_line) if desk_on else ""
@@ -373,8 +411,55 @@ def _project(code: str, labels: list, notes, today, desk_on: bool,
             f"<div class=addbox data-code='{_e(code)}'>"
             f"<div class=out id='say-{_e(code)}' role=status aria-live=polite></div>{top}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
-            f"{_files(code, notes, today, desk_on=desk_on)}{_desk(code, status, linked=bool(link.desk_code) or not desk_on)}"
+            f"{_files(code, notes, today, desk_on=desk_on, ai_on=ai_on)}"
+            f"{_desk(code, status, linked=bool(link.desk_code) or not desk_on)}"
             f"{_findings(code, notes, today)}</div>")
+
+
+# ---------- AI 草稿的样子（页面脚本照着填）----------
+
+
+def _draft_table(head: tuple) -> str:
+    th = "".join(f"<th>{_e(h)}</th>" for h in head)
+    return f"<div class=tablewrap><table class=dl><thead><tr>{th}</tr></thead><tbody></tbody></table></div>"
+
+
+def _draft_cell(name: str, label: str, limit: int, *, quote: bool = False) -> str:
+    extra = (f"<span class=muted data-quote></span><span class=ops-draft-err data-draft-err></span>"
+             if quote else "")
+    return (f"<td><input type=text name={name} maxlength={limit} aria-label='{_e(label)}'>{extra}</td>")
+
+
+def _draft_day(label: str) -> str:
+    return f"<td><input type=date name=day aria-label='{_e(label)}'></td>"
+
+
+def _draft_pick() -> str:
+    return f"<td><input type=checkbox checked aria-label='{_e(DRAFT_PICK)}'></td>"
+
+
+def draft_templates() -> str:
+    """AI 草稿那一块的样子（三个 `<template>`，整页一份；写死的字都在这里，AI 回的字由页面脚本用 value /
+    textContent 填进去，不当 HTML）。一块里：上面一句（几个节点几个指标、怎么做）→ 「节点（AI 草拟）」「指标（AI 草拟）」
+    两张小表（每行：勾选（默认勾上）+ 能改的格子 + 「文件原话：…」）→ 唯一的实心按钮「把勾上的存进表」、
+    「不要了」、「重新读一遍」→ 存的结果那一句。"""
+    block = (
+        "<template id=opsDraftTpl><div class='share ops-draft'>"
+        "<p class=mn-line data-draft-say></p>"
+        f"<div data-draft-part=nodes><p class=mn-line><b>{_e(DRAFT_NODES)}</b></p>"
+        f"{_draft_table(('存', '日期', '事项'))}</div>"
+        f"<div data-draft-part=metrics><p class=mn-line><b>{_e(DRAFT_METRICS)}</b></p>"
+        f"{_draft_table(('存', '内容', '目标', '截止日'))}</div>"
+        f"<div class=row><button type=button class='sm primary' data-draft-save>{_e(DRAFT_SAVE)}</button>"
+        f"<button type=button class=sm data-draft-close>{_e(DRAFT_DROP)}</button>"
+        f"<button type=button class=link data-draft-again>{_e(DRAFT_AGAIN)}</button></div>"
+        "<div class=out role=status aria-live=polite></div></div></template>")
+    node = (f"<template id=opsDraftNode><tr data-kind='{pn.NODE}'>{_draft_pick()}{_draft_day('日期')}"
+            f"{_draft_cell('text', '事项', ops.MAX_TEXT, quote=True)}</tr></template>")
+    metric = (f"<template id=opsDraftMetric><tr data-kind='{pn.METRIC}'>{_draft_pick()}"
+              f"{_draft_cell('text', '内容', ops.MAX_TEXT, quote=True)}"
+              f"{_draft_cell('target', '目标', ops.MAX_TARGET)}{_draft_day('截止日')}</tr></template>")
+    return block + node + metric
 
 
 # ---------- 整页 ----------
@@ -415,12 +500,13 @@ def _table_state(notes, manual) -> Optional[str]:
 
 def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["manual_numbers.Snapshot"],
          labels, closed=(), now_ms: int, desk: Optional[dict], csrf: str = "",
-         offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None) -> str:
+         offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None,
+         ai_on: bool = False) -> str:
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数那个 base
     有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {面板代号: DeskStatus}
     （只有对上了写作台代号的），None = 写作台没接上。`links` 是 {面板代号: ops.Link}（不给 = 只认面板代号本身就是
     写作台那种代号的），`desk_codes` 是写作台的代号表（[DeskCode, …]，None = 这次没读到）；这两样都在
-    ops.Ops.desk_view 里一起拿。"""
+    ops.Ops.desk_view 里一起拿。`ai_on` = 配了 DEEPSEEK_API_KEY（每个方向 / 知识文件那一行多一个「AI 找节点和指标」）。"""
     top = _bd_top("/ops", WHEN, TOP_LINKS)
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{_e(LEDE)}</p></header>"
@@ -429,13 +515,13 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     if blocked is not None:
         body = blocked
     else:
-        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes)
+        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on)
     inner = f"<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div>"
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
 def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float,
-           links: Optional[dict] = None, desk_codes: Optional[list] = None) -> str:
+           links: Optional[dict] = None, desk_codes: Optional[list] = None, *, ai_on: bool = False) -> str:
     parts = []
     today = period_check.beijing_today(now_ms)
     if notes.error:
@@ -460,7 +546,9 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
         explain = desk_on and not explained and not link.desk_code and desk_codes is not None
         explained = explained or explain
         parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
-                              desk_codes, help_line=explain))
+                              desk_codes, help_line=explain, ai_on=ai_on))
+    if ai_on:
+        parts.append(draft_templates())
     return "".join(parts)
 
 
@@ -475,19 +563,37 @@ def file_error_page() -> str:
 # 运营面板的脚本（接在 _BOARD_SCRIPT 后面：主题开关那一段共用）。所有写都是 POST /api/ops/<动作>，带 CSRF 头；
 # 成功就把回包那句话记进 sessionStorage、整页刷新，刷新出来顶上用 textContent 显示（不当 HTML）。
 # 上传：浏览器用 FileReader 把文件读成 base64 和别的字段一起 JSON 发过去（服务端不用解析 multipart）。
+# AI 找节点和指标（12-11 晚加）：POST /api/ops/draft 拿草稿，照 draft_templates() 那三个 <template> 摆在这个项目
+# 「方向和知识文件」那一小节下面；AI 回的字只用 value / textContent 填。人点「把勾上的存进表」才 POST /api/ops/add_many，
+# 全存上了整页刷新；没全存上的留在原处、每一条后面写为什么。页面上的几句话从下面 _DRAFT_TEXT 来（一处写）。
+_DRAFT_TEXT = json.dumps({
+    "button": DRAFT_BUTTON, "wait": DRAFT_WAIT, "slow": DRAFT_SLOW, "retry": DRAFT_RETRY, "drop": DRAFT_DROP,
+    "quote": DRAFT_QUOTE, "unpicked": DRAFT_UNPICKED, "missing": DRAFT_MISSING, "saving": DRAFT_SAVING,
+    "net": DRAFT_NET,
+}, ensure_ascii=False).replace("<", "\\u003c")
 _OPS_SCRIPT = r"""
 (function(){
   var token = document.body.dataset.csrf || "";
   var KEY = "linkcheck.ops.say";
   var MAX = 10 * 1024 * 1024;
+  var DRAFT = __DRAFT_TEXT__;
   var top = document.getElementById("opsSay");
   // 刷新前记下的那句话：摆回写的那个项目那一块的顶上（浏览器刷新后停在原处，看得见），找不到就摆页面顶上。
+  // 传完文件那句话后面带「AI 找节点和指标」（服务端回了 draft、这一页有 AI 才带），点一下读刚传的那一份。
   try {
     var said = JSON.parse(sessionStorage.getItem(KEY) || "null");
     sessionStorage.removeItem(KEY);
     if (said && said.text) {
       var where = (said.code && document.getElementById("say-" + said.code)) || top;
       if (where) where.textContent = said.text;
+      if (where && where !== top && said.draft && document.getElementById("opsDraftTpl")) {
+        var offer = document.createElement("button");
+        offer.type = "button"; offer.className = "sm"; offer.textContent = DRAFT.button;
+        offer.setAttribute("data-ops-draft", String(said.draft.record || ""));
+        offer.setAttribute("data-i", String(said.draft.i || 0));
+        where.appendChild(document.createTextNode(" "));
+        where.appendChild(offer);
+      }
     }
   } catch (e) {}
   function codeOf(el){
@@ -506,7 +612,9 @@ _OPS_SCRIPT = r"""
     }).then(function(res){
       if (res.ok) {
         var text = (res.j && res.j.message) || "好了";
-        try { sessionStorage.setItem(KEY, JSON.stringify({code: codeOf(btn), text: text})); } catch (e) {}
+        var keep = {code: codeOf(btn), text: text};
+        if (res.j && res.j.draft) keep.draft = res.j.draft;
+        try { sessionStorage.setItem(KEY, JSON.stringify(keep)); } catch (e) {}
         location.reload();
         return;
       }
@@ -569,5 +677,152 @@ _OPS_SCRIPT = r"""
       post("/api/projects/notes_table", {}, null, b);
     });
   });
+
+  // —— AI 找节点和指标 ——
+  function make(tag, cls, text){
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    return el;
+  }
+  function button(cls, text, onClick){
+    var b = make("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function slotOf(el){
+    var box = el && el.closest ? el.closest("[data-code]") : null;
+    return box ? box.querySelector("[data-draft-slot]") : null;
+  }
+  function call(url, body){
+    return fetch(url, {method: "POST", credentials: "same-origin",
+      headers: {"X-Panel-Token": token, "Content-Type": "application/json"}, body: JSON.stringify(body)})
+    .then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, j: j || {}}; });
+    });
+  }
+  // 读：这一块先说正在读（15 秒还没回就说比平时久），回来了摆草稿或那一句话；读的时候同一块不再发第二个。
+  function draftAsk(slot, record, i, force){
+    if (!slot || slot.getAttribute("aria-busy") === "true") return;
+    slot.textContent = "";
+    var box = make("div", "share ops-draft"), wait = make("p", "mn-line", DRAFT.wait);
+    box.appendChild(wait);
+    slot.appendChild(box);
+    slot.setAttribute("aria-busy", "true");
+    var slow = setTimeout(function(){ wait.textContent = DRAFT.slow; }, 15000);
+    if (slot.scrollIntoView) slot.scrollIntoView({block: "nearest"});
+    call("/api/ops/draft", {record: record, i: i, force: !!force})
+    .catch(function(){ return {ok: false, j: {status: "error", message: DRAFT.net}}; })
+    .then(function(res){
+      clearTimeout(slow);
+      slot.removeAttribute("aria-busy");
+      var j = res.j;
+      if (res.ok && j.status === "ok") draftShow(slot, j, record, i);
+      else draftFail(slot, j.message || j.error || DRAFT.net, record, i, j.status);
+    });
+  }
+  // 没读成：那一句留在原处；AI 那边的毛病、网络断了给「再试一次」，读不出字、没接上、次数用完不给。
+  function draftFail(slot, text, record, i, status){
+    slot.textContent = "";
+    var box = make("div", "share ops-draft"), row = make("div", "row");
+    box.appendChild(make("p", "mn-line", text));
+    if (status !== "unavailable" && status !== "no_text" && status !== "throttled") {
+      row.appendChild(button("sm", DRAFT.retry, function(){ draftAsk(slot, record, i, false); }));
+    }
+    row.appendChild(button("sm", DRAFT.drop, function(){ slot.textContent = ""; }));
+    box.appendChild(row);
+    slot.appendChild(box);
+  }
+  function setValue(tr, name, value){
+    var el = tr.querySelector("[name=" + name + "]");
+    if (!el) return;
+    el.value = value || "";
+    if (!el.value) el.setAttribute("aria-invalid", "true");     // 文件里没写截止日的指标：一摆出来就标红
+    el.addEventListener("input", function(){ if (el.value.trim()) el.removeAttribute("aria-invalid"); });
+  }
+  function fill(box, part, items, tplId, put){
+    var holder = box.querySelector("[data-draft-part=" + part + "]");
+    if (!items.length) { holder.parentNode.removeChild(holder); return; }
+    var body = holder.querySelector("tbody"), tpl = document.getElementById(tplId);
+    items.forEach(function(item){
+      var tr = tpl.content.firstElementChild.cloneNode(true);
+      put(tr, item);
+      var quote = tr.querySelector("[data-quote]");
+      if (quote && item.quote) quote.textContent = DRAFT.quote + item.quote;
+      body.appendChild(tr);
+    });
+  }
+  function draftShow(slot, j, record, i){
+    slot.textContent = "";
+    var tpl = document.getElementById("opsDraftTpl");
+    var box = tpl.content.firstElementChild.cloneNode(true);
+    var nodes = j.nodes || [], metrics = j.metrics || [];
+    box.querySelector("[data-draft-say]").textContent = j.message || "";
+    fill(box, "nodes", nodes, "opsDraftNode", function(tr, item){
+      setValue(tr, "day", item.day);
+      setValue(tr, "text", item.text);
+    });
+    fill(box, "metrics", metrics, "opsDraftMetric", function(tr, item){
+      setValue(tr, "text", item.text);
+      setValue(tr, "target", item.target);
+      setValue(tr, "day", item.day);
+    });
+    var save = box.querySelector("[data-draft-save]");
+    if (!nodes.length && !metrics.length) save.hidden = true;
+    else save.addEventListener("click", function(){ draftSave(box, save); });
+    box.querySelector("[data-draft-close]").addEventListener("click", function(){ slot.textContent = ""; });
+    box.querySelector("[data-draft-again]").addEventListener("click", function(){ draftAsk(slot, record, i, true); });
+    slot.appendChild(box);
+  }
+  // 存：只交勾上的；要填的格子（指标的截止日、目标，事项、内容）空着就标红、不发。全存上了整页刷新；
+  // 没全存上的：存上了的那几行拿掉，没存上的留着、后面写为什么。
+  function draftSave(box, save){
+    var out = box.querySelector(".out"), picked = [], items = [], missing = 0;
+    Array.prototype.forEach.call(box.querySelectorAll("tr[data-kind]"), function(tr){
+      var tick = tr.querySelector("input[type=checkbox]");
+      if (!tick || !tick.checked) return;
+      var item = {kind: tr.getAttribute("data-kind")};
+      ["day", "text", "target"].forEach(function(name){
+        var el = tr.querySelector("[name=" + name + "]");
+        if (!el) return;
+        item[name] = String(el.value || "").trim();
+        if (item[name]) el.removeAttribute("aria-invalid");
+        else { el.setAttribute("aria-invalid", "true"); missing += 1; }
+      });
+      picked.push(tr);
+      items.push(item);
+    });
+    if (!items.length) { out.textContent = DRAFT.unpicked; return; }
+    if (missing) { out.textContent = DRAFT.missing; return; }
+    var code = codeOf(box);
+    save.disabled = true;
+    out.textContent = DRAFT.saving;
+    call("/api/ops/add_many", {code: code, items: items})
+    .then(function(res){
+      var j = res.j;
+      if (res.ok && j.ok) {
+        try { sessionStorage.setItem(KEY, JSON.stringify({code: code, text: j.message || "好了"})); } catch (e) {}
+        location.reload();
+        return;
+      }
+      save.disabled = false;
+      var results = j.results || [];
+      picked.forEach(function(tr, k){
+        var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
+        if (r.saved && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
+        if (err) err.textContent = r.error || "";
+      });
+      out.textContent = j.message || j.error || DRAFT.net;
+    }).catch(function(){
+      save.disabled = false;
+      out.textContent = DRAFT.net;
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-ops-draft]"), function(b){
+    b.addEventListener("click", function(){
+      draftAsk(slotOf(b), b.getAttribute("data-ops-draft"), parseInt(b.getAttribute("data-i") || "0", 10) || 0, false);
+    });
+  });
 })();
-"""
+""".replace("__DRAFT_TEXT__", _DRAFT_TEXT)

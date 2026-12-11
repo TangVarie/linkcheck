@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from xhsearch import ops, panel, summary, transport
+from xhsearch import ops, ops_ai, panel, summary, transport
 from tests.test_ops import DOWNLOAD, ROWS, FakeDesk, FakeFeed, FakeTable, FakeWorkspace, snap
 
 GOOD_PASSWORD = "correct horse battery staple"
@@ -188,6 +188,104 @@ class TestOpsOverHttp(unittest.TestCase):
         demo2 = html[html.index("<h2 id='p-DEMO2'>"):]
         self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", demo2)
         self.assertIn(">解除</button>", demo2)
+
+    # —— AI 找节点和指标（POST /api/ops/draft、/api/ops/add_many）——
+
+    def _with_ai(self, *replies):
+        from tests.test_ops_ai import DOCX, Clock, FakeAI
+        self.table.files["boxOLD1"] = DOCX
+        self.ai = FakeAI(*replies)
+        self.ai_logs = []
+        drafts = ops_ai.Drafts("sk-demo", opener=self.ai, wall=Clock())
+        self.server.deps.ops = ops.Ops(self.feed, lambda: FakeWorkspace(self.table), self.desk,
+                                       log=self.ai_logs.append, ai=drafts)
+
+    def test_draft_and_add_many_need_a_session_and_the_csrf_header(self):
+        self._with_ai()
+        draft = {"record": "recF1", "i": 0}
+        many = {"code": "DEMO", "items": [{"kind": "节点", "day": "2026-12-20", "text": "示例节点"}]}
+        for action, payload in (("draft", draft), ("add_many", many)):
+            with self.subTest(action=action):
+                self.assertEqual(self._post(action, payload, {"Content-Type": "application/json"})[0], 401)
+                _, _, headers = self._login()
+                no_csrf = dict(headers)
+                no_csrf.pop(panel.CSRF_HEADER)
+                self.assertEqual(self._post(action, payload, no_csrf)[0], 403)
+        self.assertEqual((self.ai.requests, self.table.downloads, self.table.created), ([], [], []))
+
+    def test_draft_over_http(self):
+        self._with_ai()
+        _, _, headers = self._login()
+        status, body = self._post("draft", {"record": "recF1", "i": 0}, headers)
+        self.assertEqual((status, body["status"]), (200, "ok"), body)
+        self.assertEqual(set(body), {"status", "nodes", "metrics", "dropped", "truncated", "cached", "message"})
+        self.assertEqual(len(self.ai.requests), 1)
+        self.assertEqual(self.table.created, [], "读草稿不写表")
+        status, body = self._post("draft", {"record": "recN1", "i": 0}, headers)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], ops.DRAFT_NOT_FILE)
+
+    def test_draft_model_failure_is_200_with_a_sentence(self):
+        from tests.test_ops_ai import http_error
+        self._with_ai(http_error(500))
+        _, _, headers = self._login()
+        status, body = self._post("draft", {"record": "recF1", "i": 0}, headers)
+        self.assertEqual((status, body), (200, {"status": "error", "message": "AI 那边这次出错了（500）：过一会儿再试一次"}))
+        self._with_ai(b"not json")
+        status, body = self._post("draft", {"record": "recF1", "i": 0}, headers)
+        self.assertEqual((status, body["status"]), (200, "error"))
+
+    def test_draft_without_a_key_is_unavailable(self):
+        _, _, headers = self._login()
+        status, body = self._post("draft", {"record": "recF1", "i": 0}, headers)
+        self.assertEqual((status, body), (200, {"status": "unavailable", "message": ops_ai.AI_OFF}))
+        self.assertEqual(self.table.downloads, [])
+
+    def test_add_many_over_http(self):
+        self._with_ai()
+        _, _, headers = self._login()
+        node = {"kind": "节点", "day": "2026-12-20", "text": "示例节点"}
+        metric = {"kind": "指标", "day": "2026-12-31", "text": "爆贴（原话：爆文）", "target": "10 篇"}
+        status, body = self._post("add_many", {"code": "DEMO", "items": [node, metric]}, headers)
+        self.assertEqual((status, body["ok"], body["saved"]), (200, True, 2), body)
+        self.assertEqual(len(self.table.created), 2)
+        self.assertEqual(self.feed.reloads, [False], "存完重读一次表")
+        status, body = self._post("add_many", {"code": "DEMO", "items": [node] * 31}, headers)
+        self.assertEqual(status, 400)
+        self.assertNotIn("results", body)
+        status, body = self._post("add_many", {"code": "DEMO", "items": [node, dict(metric, day="")]}, headers)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["results"], [{"saved": False}, {"saved": False, "error": ops.BATCH_NO_DEADLINE}])
+        self.assertEqual(len(self.table.created), 2, "有一条不对：一条都不写")
+
+    def test_add_many_partial_failure_is_200_not_ok(self):
+        from tests.test_ops_ai import FlakyTable
+        self.table = FlakyTable(fail_from=2)
+        self._with_ai()
+        _, _, headers = self._login()
+        node = {"kind": "节点", "day": "2026-12-20", "text": "示例节点"}
+        status, body = self._post("add_many", {"code": "DEMO", "items": [node, dict(node, text="示例节点二")]}, headers)
+        self.assertEqual((status, body["ok"], body["saved"]), (200, False, 1))
+        self.assertEqual(body["results"][0], {"saved": True})
+        self.assertFalse(body["results"][1]["saved"])
+
+    def test_upload_offers_the_draft_and_the_page_has_the_button_only_with_ai(self):
+        _, _, headers = self._login()
+        cookie = {"Cookie": headers["Cookie"]}
+        status, html, _ = self._call("/ops", headers=cookie)
+        self.assertNotIn("<template id=opsDraftTpl>", html)
+        payload = {"kind": "知识", "code": "DEMO", "day": "2026-12-11", "note": "", "filename": "资料.md",
+                   "content_b64": base64.b64encode(b"# a").decode()}
+        status, body = self._post("upload", payload, headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn("draft", body)
+        self._with_ai()
+        status, html, _ = self._call("/ops", headers=cookie)
+        self.assertIn("<template id=opsDraftTpl>", html)
+        self.assertIn("data-ops-draft='recF1' data-i=0>AI 找节点和指标</button>", html)
+        status, body = self._post("upload", payload, headers)
+        self.assertEqual((status, body["draft"]), (200, {"record": "recNEW", "i": 0}))
+        self.assertEqual(self.ai.requests, [], "传完不自动读：人点了才调")
 
     def test_desk_token_is_a_secret(self):
         found = panel._secrets({"OPS_DESK_TOKEN": "desk-token-demo-0000000000000000"})

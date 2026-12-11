@@ -22,6 +22,16 @@
 
 **日志只打写作台那种代号（大写字母、数字）、字节数、状态**：文件内容、文件名、一句话说明、表里的字一个都不打；
 面板代号是中文项目名的也不打（`_log_code`）。
+
+## AI 找节点和指标（12-11 晚加，模型那一头在 ops_ai.py）
+
+`draft`（POST /api/ops/draft `{record, i}`）：这一行（只认「项目要事」表里的方向 / 知识行）第 i 个原文件照
+「重新交给后台」那样从飞书取回来 → 读成字（.md / .txt / .docx 本地读，.pdf 交写作台读）→ 问 AI → 回草稿，**不存**。
+没配 `DEEPSEEK_API_KEY`（`ai` 是 None）回 unavailable，不去飞书取文件。日志一行：写作台代号或「-」、字数、
+几个节点几个指标几条对不上、状态。
+`add_many`（POST /api/ops/add_many `{code, items}`）：人勾好、改好的那几条一次交过来（最多 30 条）。每条照「加一条」
+的规矩先核（指标的截止日空着不收），有一条不对就一条都不写、说清是哪几条；都对了一条条写（和「加一条」同一个写法），
+飞书报错就停下、说清哪几条没存上；写进去至少一条就重读一次表。
 """
 
 from __future__ import annotations
@@ -35,7 +45,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Optional
 
-from . import feishu, ops_desk, panel_settings, period_check, project_notes as pn
+from . import feishu, ops_ai, ops_desk, panel_settings, period_check, project_notes as pn
 
 MAX_TEXT = 200                       # 节点事项、指标名称、发现
 MAX_NOTE = 100                       # 方向、知识的一句话说明
@@ -50,6 +60,9 @@ MAX_FILENAME = 120
 FILE_KINDS = (pn.DIRECTION, pn.KNOWLEDGE)
 # 「加一条」能加的三类（方向、知识走上传）。
 ADD_KINDS = (pn.NODE, pn.METRIC, pn.FINDING)
+# AI 草稿一次存进表的两类、最多几条（节点、指标各最多 15 条）。
+DRAFT_KINDS = (pn.NODE, pn.METRIC)
+MAX_BATCH = 30
 EDIT_KINDS = (pn.NODE, pn.METRIC, pn.DIRECTION, pn.KNOWLEDGE)
 
 # 写作台那一步的几句（页面原样显示，浏览器那边用 textContent，不当 HTML）。
@@ -80,13 +93,29 @@ LINK_NO_DESK = "后台 AI 整理还没接上，没法对写作台代号"
 LINKED = "对上了：{code}"
 UNLINKED = "解除了"
 LINK_FAILED = "没存上（飞书报错 {code}）：过一会儿再试"
+# AI 找节点和指标、把勾上的存进表（12-11 晚加，见模块说明最后一节）。
+DRAFT_NOT_FILE = "只有方向、知识的文件能让 AI 读"
+DRAFT_NO_FILE = "这一行没有这个文件：刷新页面再试"
+BATCH_EMPTY = "一条都没勾上：勾上要存的那几条再点"
+BATCH_TOO_MANY = "一次最多存 {max} 条，现在 {n} 条：分两次存"
+BATCH_BAD = "有 {n} 条要先改好（标出来了），这一次一条都还没存"
+BATCH_NO_DEADLINE = "截止日空着：填上再存"
+BATCH_ITEM_BAD = "这一条读不懂：删掉重新读一遍"
+BATCH_SAVED = "存进表了：{what}。"
+BATCH_PARTIAL = "存了 {saved} 条；{failed} 条没存上（标出来了），过一会儿再点「把勾上的存进表」。"
+BATCH_NONE = "一条都没存上（飞书报错 {code}）：过一会儿再点「把勾上的存进表」。"
+BATCH_NOT_TRIED = "前面一条没写进去，这一条先没存"
 # 建议时比项目名、写作台项目名前面一样的那一段：去掉这几样再比，至少 2 个字才算。
 _FOLD_DROP = re.compile(r"[_\-·\s]")
 SUGGEST_MIN = 2
 
 
 class Invalid(ValueError):
-    """表单不对：面板回 400 和这一句。"""
+    """表单不对：面板回 400 和这一句。`results`（只有 add_many 带）是每一条的结果，面板照原样放进回包。"""
+
+    def __init__(self, message: str, *, results: Optional[list] = None):
+        super().__init__(message)
+        self.results = results
 
 
 class Failed(RuntimeError):
@@ -384,13 +413,15 @@ def _extra_of(tmp_url: str) -> str:
 
 class Ops:
     """运营面板的写操作。`feed` 是 manual_numbers.Feed（「项目要事」表的位置和读到的行都从它拿），
-    `workspace_getter` 给 feishu.Workspace，`desk` 是 ops_desk.Desk 或 None（没接上）。"""
+    `workspace_getter` 给 feishu.Workspace，`desk` 是 ops_desk.Desk 或 None（没接上），`ai` 是 ops_ai.Drafts 或 None。"""
 
     def __init__(self, feed: Any, workspace_getter: Callable[[], Any], desk: Optional[ops_desk.Desk], *,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print, ai: Optional[ops_ai.Drafts] = None):
         self.feed = feed
         self._workspace_getter = workspace_getter
         self.desk = desk
+        # 「AI 找节点和指标」（ops_ai.Drafts）；None = 没配 DEEPSEEK_API_KEY，页面上没有那个按钮。
+        self.ai = ai
         self._log = log
         self._field_ids: dict = {}
 
@@ -440,6 +471,10 @@ class Ops:
             return self.files_column()
         if action == "desk_code":
             return self.link(payload, labels)
+        if action == "draft":
+            return self.draft(payload, labels, closed, today)
+        if action == "add_many":
+            return self.add_many(payload, labels, today)
         raise Invalid("不认识的操作")
 
     def add(self, payload: dict, labels, today: date) -> dict:
@@ -529,7 +564,7 @@ class Ops:
         if token:
             fields[pn.COL_FILES] = [{"file_token": token}]
         try:                                                    # ③ 表里建一行（失败就整个算失败）
-            table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
+            created = table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
         except feishu.FeishuError as exc:
             self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 行没建上（飞书报错 {exc.code}）")
             raise Failed(ROW_FAILED.format(code=exc.code)) from exc
@@ -538,7 +573,12 @@ class Ops:
         message = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token))
         self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → 行已建，"
                   f"附件{'存上了' if token else '没存'}")
-        return {"ok": True, "message": "；".join([*notes, message])}
+        result = {"ok": True, "message": "；".join([*notes, message])}
+        rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
+        if self.ai is not None and token and rid:
+            # 传完那句话后面直接给「AI 找节点和指标」（原文件存进飞书了才给：AI 读的是飞书里那一份）。
+            result["draft"] = {"record": rid, "i": 0}
+        return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
                 stored: bool) -> str:
@@ -579,6 +619,132 @@ class Ops:
         message = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day), data,
                                stored=True)
         return {"ok": True, "message": message}
+
+    # —— AI 找节点和指标（12-11 晚加）——
+
+    def draft(self, payload: dict, labels, closed, today: date) -> dict:
+        """`POST /api/ops/draft` `{record, i, force?}`：这一行第 i 个原文件 → AI 草拟的节点和指标（不存）。
+        回 ops_ai.Drafts.draft 那个样子；读不成字回 {status: no_text / unavailable / error, message}。
+        行不对、不是方向 / 知识、没有这个文件抛 Invalid；从飞书取文件没成抛 Failed（和「重新交给后台」一样）。"""
+        rid = record_id({"record_id": payload.get("record")})
+        index = payload.get("i", 0)
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 20:
+            raise Invalid(DRAFT_NO_FILE)
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            raise Invalid("force 要是 true / false")
+        if self.ai is None:
+            return {"status": ops_ai.UNAVAILABLE, "message": ops_ai.AI_OFF}
+        snapshot = self._snapshot()
+        table = self._table(snapshot)
+        note = self._note(snapshot, rid, labels, closed, today)
+        if note.kind not in FILE_KINDS:
+            raise Invalid(DRAFT_NOT_FILE)
+        if index >= len(note.files):
+            raise Invalid(DRAFT_NO_FILE)
+        att = note.files[index]
+        where = link_of(note.code, self.desk_links() if self.desk is not None else {}).desk_code or "-"
+        ext = ops_ai.extension(att.name)
+        if ext == ops_ai.PDF and self.desk is None:
+            return self._drafted(where, 0, {"status": ops_ai.UNAVAILABLE, "message": ops_ai.PDF_NEEDS_DESK})
+        if ext != ops_ai.PDF and ext not in ops_ai.LOCAL_EXTENSIONS:
+            return self._drafted(where, 0, {"status": ops_ai.ERROR, "message": ops_ai.BAD_KIND})
+        try:
+            data = self._download(table, rid, att)
+        except feishu.FeishuError as exc:
+            self._log(f"[运营面板] AI 找节点和指标：{where} → 原文件没取回来（飞书报错 {exc.code}）")
+            raise Failed(DOWNLOAD_FAILED.format(code=exc.code)) from exc
+        if ext == ops_ai.PDF:
+            got = self.desk.extract(att.name, data)
+            if got.outcome == ops_desk.NO_TEXT:
+                return self._drafted(where, 0, {"status": ops_ai.NO_TEXT, "message": ops_ai.NO_TEXT_SAID})
+            if got.outcome != ops_desk.READ:
+                return self._drafted(where, 0, {"status": ops_ai.ERROR, "message": ops_ai.PDF_FAILED})
+            found = ops_ai.capped(got.text, got.truncated)
+            if not found.text:
+                return self._drafted(where, 0, {"status": ops_ai.NO_TEXT, "message": ops_ai.NO_TEXT_SAID})
+        else:
+            try:
+                found = ops_ai.local_text(att.name, data)
+            except ops_ai.Unreadable as exc:
+                return self._drafted(where, 0, {"status": exc.status, "message": str(exc)})
+        result = self.ai.draft(found.text, today=today, file_day=note.day, kind=note.kind,
+                               force=force, truncated=found.truncated)
+        return self._drafted(where, len(found.text), result)
+
+    def _drafted(self, where: str, chars: int, result: dict) -> dict:
+        """「AI 找节点和指标」那一行日志：写作台代号或「-」、字数、几个节点几个指标几条对不上、状态。"""
+        status = result.get("status", "")
+        counts = ""
+        if status == ops_ai.OK:
+            counts = (f" 节点 {len(result.get('nodes') or ())} 指标 {len(result.get('metrics') or ())}"
+                      f" 对不上 {result.get('dropped', 0)}{'（缓存）' if result.get('cached') else ''}")
+        self._log(f"[运营面板] AI 找节点和指标：{where} {chars} 字 → {status}{counts}")
+        return result
+
+    def add_many(self, payload: dict, labels, today: date) -> dict:
+        """`POST /api/ops/add_many` `{code, items: [{kind, day, text, target?}]}`：AI 草稿里勾上的那几条（最多 30 条）。
+        每条照「加一条」的规矩核（`parse_add`；指标截止日空着不收）。有一条不对：抛 Invalid（带每一条的结果），
+        一条都不写。都对：一条条写（和「加一条」一样，一行一个幂等键），飞书报错就停下，后面的标「先没存」；
+        写进去至少一条就重读一次表。回 {ok: 都存上了没有, saved, results: [{saved, error?}], message}。"""
+        codes = codes_on_panel(labels)
+        if not codes:
+            raise Invalid(NO_PROJECTS)
+        code = check_code(payload.get("code"), codes)
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            raise Invalid(BATCH_EMPTY)
+        if len(items) > MAX_BATCH:
+            raise Invalid(BATCH_TOO_MANY.format(max=MAX_BATCH, n=len(items)))
+        rows, results = [], []
+        for item in items:
+            try:
+                if not isinstance(item, dict):
+                    raise Invalid(BATCH_ITEM_BAD)
+                kind = check_kind(item.get("kind"), DRAFT_KINDS)
+                day = item.get("day")
+                if kind == pn.METRIC and not (day.strip() if isinstance(day, str) else day):
+                    raise Invalid(BATCH_NO_DEADLINE)                # 文件里没写截止日的指标：人填上才收
+                fields = parse_add({"kind": kind, "code": code, "day": item.get("day"), "text": item.get("text"),
+                                    "target": item.get("target")}, codes, today)
+            except Invalid as exc:
+                rows.append(None)
+                results.append({"saved": False, "error": str(exc)})
+                continue
+            rows.append(fields)
+            results.append({"saved": False})
+        bad = sum(1 for fields in rows if fields is None)
+        if bad:
+            self._log(f"[运营面板] AI 草稿存表：{_log_code(code)} {len(rows)} 条 → {bad} 条不对，没存")
+            raise Invalid(BATCH_BAD.format(n=bad), results=results)
+        table = self._table()
+        saved, error_code = 0, None
+        for index, fields in enumerate(rows):
+            try:
+                table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
+            except feishu.FeishuError as exc:
+                error_code = exc.code
+                results[index] = {"saved": False, "error": WRITE_FAILED.format(code=exc.code)}
+                for later in range(index + 1, len(rows)):
+                    results[later] = {"saved": False, "error": BATCH_NOT_TRIED}
+                break
+            results[index] = {"saved": True}
+            saved += 1
+        if saved:
+            self.feed.notes_reload()
+        failed = len(rows) - saved
+        self._log(f"[运营面板] AI 草稿存表：{_log_code(code)} {len(rows)} 条 → 存了 {saved} 条"
+                  + (f"，飞书报错 {error_code}" if error_code is not None else ""))
+        if not failed:
+            nodes = sum(1 for fields in rows if fields[pn.COL_KIND] == pn.NODE)
+            what = [f"{nodes} 个节点"] if nodes else []
+            what += [f"{len(rows) - nodes} 个指标"] if len(rows) - nodes else []
+            message = BATCH_SAVED.format(what="、".join(what))
+        elif saved:
+            message = BATCH_PARTIAL.format(saved=saved, failed=failed)
+        else:
+            message = BATCH_NONE.format(code=error_code)
+        return {"ok": not failed, "saved": saved, "results": results, "message": message}
 
     # —— 附件 ——
 
