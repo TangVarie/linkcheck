@@ -5084,9 +5084,10 @@ def _run_row(run, offset_hours: float) -> str:
         # 平台停了：直接写是哪一家、什么原因（「TikHub 余额不足（小红书）」），不写「退出码 1」；
         # 几个平台停在不同原因上的，用「；」并排写。
         groups = (cause, *cause.also)
-        rate_only = all(g.cause == channels_mod.CAUSE_RATE for g in groups)   # 限流多半自己会好
+        # 限流多半自己会好；备用通道顶上了的巡查没停：这两种是黄的。
+        mild = all(g.cause == channels_mod.CAUSE_RATE or g.covered for g in groups)
         detail = "\n".join(g.detail for g in groups if g.detail)
-        badge = (f"<span class='chip {'a' if rate_only else 'r'}' title='{_e(detail)}'>"
+        badge = (f"<span class='chip {'a' if mild else 'r'}' title='{_e(detail)}'>"
                  f"{_e(cause.summary)}</span>")
     elif run.error:
         badge = f"<span class='chip r'>{_e(run.error)}</span>"
@@ -5434,7 +5435,8 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
     bits.append(f"连着 {trouble.runs} 轮" if trouble.runs > 1 else "最近一轮")
     if trouble.rows:
         bits.append(f"{trouble.rows} 行没刷、留到下一轮")
-    head = f"<b>巡查卡住了：{_e(trouble.title)}</b>（{'，'.join(bits)}）。"
+    lead = "" if trouble.covered else "巡查卡住了："
+    head = f"<b>{lead}{_e(trouble.title)}</b>（{'，'.join(bits)}）。"
     act = f"<div style='margin-top:6px'>{_e(trouble.advice)}</div>"
     for other in trouble.also:
         # 同一轮别的平台停在别的原因上：各说各的，不并进上面那句。
@@ -5449,9 +5451,15 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
         else:
             act += ("<div style='margin-top:6px'>SocialDataX 备用通道<b>已经开着</b>，还是停了："
                     "它也没顶上，看下面余额区它那一家报的是什么。</div>")
+    elif (trouble.covered and standby is not None and standby.relevant
+          and standby.state.enabled):
+        button = _standby_button(standby, enabled=False, primary=False)
+        if button:
+            act += f"<div style='margin-top:6px'>修好以后在这里关：{button}</div>"
     said = "".join(f"<div class=muted style='margin-top:6px'>原话：{_e(t.detail)}</div>"
                    for t in (trouble, *trouble.also) if t.detail)
-    return (f"<div class=problem>{_icon('alert-circle')}<span>{head}{act}{said}</span></div>")
+    box = "note" if trouble.covered and not trouble.also else "problem"
+    return (f"<div class={box}>{_icon('alert-circle')}<span>{head}{act}{said}</span></div>")
 
 
 def _outage_note(outages, standby=None) -> str:

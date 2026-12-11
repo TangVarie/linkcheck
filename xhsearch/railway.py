@@ -420,6 +420,8 @@ class TableRun:
     rate_limited_rows: int = 0
     # 真拿到回答的行（runner.answered_rows）。None = 老日志没有这一项，退回按 counts 数。
     answered_rows: Optional[int] = None
+    # 同上按平台分开 {"xhs": 3}（runner.answered_by_platform）。None = 老日志。
+    answered_by_platform: Optional[dict] = None
     # 这张表刷完时 SocialDataX 还剩多少积分。runner 是在**表级**事件里发它的，
     # 收尾事件里没有——只从 run_end 读会永远读成 None（踩过）。
     points_balance: Optional[int] = None
@@ -517,6 +519,9 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
                 rate_limited_rows=_as_int(event.get("rate_limited_rows")),
                 answered_rows=(None if event.get("answered_rows") is None
                                else _as_int(event.get("answered_rows"))),
+                answered_by_platform=(
+                    None if not isinstance(event.get("answered_by_platform"), dict)
+                    else {k: _as_int(v) for k, v in _str_dict(event.get("answered_by_platform")).items()}),
             ))
         elif kind == "run_end":
             run.mode = str(event.get("mode") or run.mode)

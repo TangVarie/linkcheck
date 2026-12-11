@@ -378,6 +378,9 @@ class Trouble:
     # 同一轮里别的平台停在**别的**原因 / 别的家上（小红书 TikHub 没钱、抖音 SocialDataX Key 坏了）：
     # 各自一组，不并进这一条，免得只修了一处、另一处没人知道。
     also: tuple = ()
+    # 这一家停了，但这一轮的行由另一家顶上了（备用通道开着）：巡查没卡住，只是在花备用通道的钱，
+    # 原来那家还得有人去修（充值 / 换 Key），修好后把备用通道关掉。
+    covered: bool = False
 
     @property
     def channel_label(self) -> str:
@@ -396,6 +399,13 @@ class Trouble:
     def title(self) -> str:
         """一句话：卡在哪。"""
         who = self.channel_label
+        if self.covered:
+            return f"{self._head(who)}，这一轮由 {self.other_label} 顶上"
+        return self._head(who)
+
+    def _head(self, who: str) -> str:
+        if self.cause == CAUSE_AUTH and not self.channel:
+            return "没有能用的数据通道（这个平台的 Key 没配，或都失效了）"
         return {
             CAUSE_QUOTA: f"{who} 余额不足",
             CAUSE_AUTH: f"{who} 的 Key 失效或没配",
@@ -405,6 +415,15 @@ class Trouble:
             CAUSE_ERROR: "巡查程序自己出错了，不是数据通道的事",
             CAUSE_EXIT: "巡查程序没正常结束",
         }.get(self.cause, "巡查出了问题")
+
+    @property
+    def other_label(self) -> str:
+        """顶上来的那一家（只有两家）。"""
+        other = providers.SOCIALDATAX if self.channel == providers.TIKHUB else providers.TIKHUB
+        try:
+            return providers.get_provider(other).label
+        except Exception:  # noqa: BLE001
+            return other
 
     @property
     def label(self) -> str:
@@ -424,15 +443,24 @@ class Trouble:
     def standby_helps(self) -> bool:
         """打开 SocialDataX 备用通道能不能顶上：停的是 TikHub、而且是钱 / Key / 连不上那几类。"""
         return (self.cause in (CAUSE_QUOTA, CAUSE_AUTH, CAUSE_TRANSPORT, CAUSE_CHANNEL)
-                and self.channel == providers.TIKHUB)
+                and self.channel == providers.TIKHUB and not self.covered)
 
     @property
     def advice(self) -> str:
         """该做什么（纯文本）。备用通道那一步由调用方按开关状态另说。"""
         who = self.channel_label
+        if self.covered:
+            fix = (f"去 {who} 充值{f'（{_TOP_UP[self.channel]}）' if self.channel in _TOP_UP else ''}"
+                   if self.cause == CAUSE_QUOTA else
+                   f"检查 Railway 上定时任务那个服务的 {_KEY_ENV.get(self.channel, 'Key')}"
+                   if self.cause == CAUSE_AUTH else f"等 {who} 恢复")
+            return f"巡查没停，只是在花 {self.other_label} 的钱。{fix}；好了以后把备用通道关掉。"
         if self.cause == CAUSE_QUOTA:
             link = _TOP_UP.get(self.channel)
             return f"去 {who} 充值{f'（{link}）' if link else ''}，到账后下一轮自己接着刷。"
+        if self.cause == CAUSE_AUTH and not self.channel:
+            return ("检查 Railway 上定时任务那个服务配的 TIKHUB_API_KEY / SOCIALDATAX_API_KEY："
+                    "这个平台能走的那一家要有 Key。")
         if self.cause == CAUSE_AUTH:
             env = _KEY_ENV.get(self.channel, "Key")
             return f"检查 Railway 上定时任务那个服务的 {env} 是不是过期、填错或被删了。"
@@ -476,15 +504,13 @@ _RANK = {"quota": 0, "auth": 1, "channel": 2, "transport": 3, "rate_limit": 4}
 def _platform_cause(reason: str, disabled: dict) -> tuple[str, str, str]:
     """一个平台停下时的原话 → (类, 哪一家, 用来展示的原话)。"""
     kind, code = _kind_of(reason)
-    channel = ""
-    if code == "no_channel" and disabled:
-        # 老版本后面几张表只剩「没有可用通道」这一句：换成那一家停用时的原话。
-        name, why = sorted(disabled.items())[0]
-        channel, reason = name, why
-        kind = _kind_of(why)[0]
-    else:
-        channel = _channel_of(reason, disabled)
-    channel = channel or _guess_channel(reason)
+    if code == "no_channel":
+        # 这个平台压根没有能走的通道。能走的那家本轮停用了的话，runner 已经把这句换成那家的原话
+        # （runner._earlier_cause，按平台挑的）；还是这一句，就是这个平台没配 Key——
+        # 别的平台上停掉的那家和它不相干，不能拿来顶（xhs 走 TikHub 没钱、抖音只配了 SocialDataX
+        # 却没 Key，不是「TikHub 余额不足」）。
+        return CAUSE_AUTH, "", reason
+    channel = _channel_of(reason, disabled) or _guess_channel(reason)
     cause = {"quota": CAUSE_QUOTA, "auth": CAUSE_AUTH, "rate_limit": CAUSE_RATE,
              "transport": CAUSE_TRANSPORT}.get(kind, CAUSE_CHANNEL)
     return cause, channel, reason
@@ -531,6 +557,11 @@ def run_cause(run: Any) -> Optional[Trouble]:
     code = getattr(run, "exit_code", 0)
     if code:
         return Trouble(cause=CAUSE_EXIT, detail=f"退出码 {code}")
+    if disabled:
+        # 有一家本轮因为钱 / Key 停了，可没有平台停下：另一家（备用通道）顶上了。
+        name, why = sorted(disabled.items(), key=lambda kv: (kv[0] != providers.TIKHUB, kv[0]))[0]
+        cause = {"quota": CAUSE_QUOTA, "auth": CAUSE_AUTH}.get(_kind_of(why)[0], CAUSE_CHANNEL)
+        return Trouble(cause=cause, channel=name, detail=why[:300], covered=True)
     return None
 
 
@@ -574,51 +605,72 @@ def _deferred(tables: list) -> int:
     return sum(_as_int(_counts(table).get(_DEFERRED)) for table in tables)
 
 
-def _answered_in(table: Any) -> int:
-    explicit = getattr(table, "answered_rows", None)
-    if isinstance(explicit, int):
-        return explicit                      # 新日志：runner 直接数好的（runner.answered_rows）
+def _answered_in(table: Any, platforms: Optional[frozenset]) -> int:
     outcomes = getattr(table, "outcomes", None)
     if isinstance(outcomes, list):           # cli 手里的 RunReport
         return sum(1 for o in outcomes
-                   if getattr(o, "status", "") in _ANSWERED and not getattr(o, "no_answer", False))
-    # 老日志：只能按状态数。旧版「疑似受限」的行没取到也保住这个状态，会多算——新日志不会。
+                   if getattr(o, "status", "") in _ANSWERED and not getattr(o, "no_answer", False)
+                   and (platforms is None or getattr(o, "platform", "") in platforms))
+    by = getattr(table, "answered_by_platform", None)
+    if platforms is not None and isinstance(by, dict):
+        return sum(_as_int(by.get(p)) for p in platforms)
+    explicit = getattr(table, "answered_rows", None)
+    if isinstance(explicit, int):
+        return explicit                      # 新日志：runner 直接数好的（runner.answered_rows）
+    # 老日志：只能按状态数，也分不了平台。旧版「疑似受限」的行没取到也保住这个状态，会多算——新日志不会。
     return sum(_as_int(_counts(table).get(status)) for status in _ANSWERED)
 
 
-def _answered(run: Any) -> int:
-    """这一轮真问到数据通道、拿到回答的行数。只有它能证明通道好了。"""
-    return sum(_answered_in(table) for table in (getattr(run, "tables", None) or []))
+def _answered(run: Any, platforms: Optional[frozenset] = None) -> int:
+    """这一轮真问到数据通道、拿到回答的行数（给了平台就只数这几个平台的）。只有它能证明通道好了。"""
+    return sum(_answered_in(table, platforms) for table in (getattr(run, "tables", None) or []))
+
+
+def _scope(trouble: Trouble) -> Optional[frozenset]:
+    """哪几个平台好了才算这件事过去了；说不出平台的（限流、程序出错）看全部。"""
+    platforms = frozenset(p for t in (trouble, *trouble.also) for p in t.platforms)
+    return platforms or None
+
+
+def _key(trouble: Trouble) -> tuple:
+    return (trouble.cause, trouble.channel, trouble.covered)
 
 
 def run_trouble(runs: Any) -> Optional[Trouble]:
     """最近卡在同一个原因上的那一串（`runs` 最近的排前面，railway.build_runs 的结果）。没有 → None。
 
     * 没跑完的轮（正在跑，或被容器停掉）不算证据也不打断。
-    * 有行真拿到了回答（正常 / 疑似受限 / 已失效）、又没事的一轮 = 好了，到此为止。
+    * 没事的一轮里，**卡住的那几个平台**有行真拿到了回答（正常 / 疑似受限 / 已失效）= 好了，到此为止。
+      别的平台刷成了不算（小红书卡在 TikHub 上，抖音走 SocialDataX 刷成了，小红书还是卡着）。
     * 没有这种行的没事的一轮（cron 五分钟一轮，大部分是空的；也有只剩冷却跳过、留待下一轮的）：
       没真问到数据通道，证明不了通道好了，所以通道那几类照样往前数；但程序自己出的错
       （飞书读不了之类）在那之后已经正常跑完一轮，算过去了。
+    * 「备用通道顶上了」（covered）和「卡住了」算两回事：开了备用通道以后从那一轮起重新数。
     """
     found: Optional[Trouble] = None
     count = rows = 0
     since: Optional[float] = None
-    clean_after = False
+    newer_fine: list = []      # 比这一串新、没事的轮
     for run in runs or []:
         if getattr(run, "ended_at", None) is None:
             continue
         cause = run_cause(run)
-        if cause is None:
-            if _answered(run) > 0:
-                break
-            if found is None:
-                clean_after = True
-            continue
         if found is None:
-            if clean_after and cause.cause not in CHANNEL_CAUSES:
-                return None
+            if cause is None:
+                newer_fine.append(run)
+                continue
+            if newer_fine:
+                if cause.cause not in CHANNEL_CAUSES:
+                    return None
+                scope = _scope(cause)
+                if any(_answered(r, scope) > 0 for r in newer_fine):
+                    return None
             found = cause
-        elif (cause.cause, cause.channel) != (found.cause, found.channel):
+        elif cause is None:
+            if _answered(run, _scope(found)) > 0:
+                break
+            continue
+        elif _key(cause) != _key(found):
             break
         count += 1
         rows += cause.rows

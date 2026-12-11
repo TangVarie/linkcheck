@@ -1594,7 +1594,8 @@ def _stuck_line(reports: list, standby_state: "standby.State | None") -> str:
         return ""
     left = sum(1 for r in reports for o in r.outcomes if o.status == runner.STATUS_DEFERRED)
     where = "，".join(x for x in (trouble.where, f"{left} 行没刷、留到下一轮" if left else "") if x)
-    line = f"❌ 本轮卡住了：{trouble.title}{f'（{where}）' if where else ''}。{trouble.advice}"
+    lead = "⚠ " if trouble.covered else "❌ 本轮卡住了："
+    line = f"{lead}{trouble.title}{f'（{where}）' if where else ''}。{trouble.advice}"
     for other in trouble.also:
         line += f"另外：{other.label}。{other.advice}"
     if trouble.any_standby_helps and standby_state is not None and not standby_state.enabled:

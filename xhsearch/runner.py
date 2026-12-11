@@ -150,6 +150,8 @@ class Outcome:
     # 这一行本轮一个回答都没拿到（取不到内容那一支）。状态不一定是「刷新失败」：旧版疑似受限的行
     # 会保住「疑似受限」。面板认「数据通道好了」只认真拿到回答的行（answered_rows），靠它把这种行剔掉。
     no_answer: bool = False
+    # 这一行是哪个平台的（xhs / douyin）。面板认「这个平台好了」只认这个平台自己拿到的回答。
+    platform: str = ""
     # 真正写进「最近检查时间」的那个时刻（UTC）。None = 这一行本轮不推进时间戳
     # （顺延、冷却、熔断作废）。日志逐行打印的就是它——日志和表对得上，
     # 全靠这里和 fields[last_updated] 是同一个值。
@@ -342,7 +344,16 @@ ANSWERED_STATUSES = frozenset({STATUS_OK, STATUS_SUSPECT, STATUS_GONE})
 
 def answered_rows(report: "RunReport") -> int:
     """这张表本轮真问到数据通道、拿到回答的行数（面板据此认「通道好了」，channels.run_trouble）。"""
-    return sum(1 for o in report.outcomes if o.status in ANSWERED_STATUSES and not o.no_answer)
+    return sum(answered_by_platform(report).values())
+
+
+def answered_by_platform(report: "RunReport") -> dict:
+    """同上，按平台分开：{"xhs": 3}。小红书卡住了，抖音刷成了几行不算小红书好了。"""
+    by: dict = {}
+    for o in report.outcomes:
+        if o.status in ANSWERED_STATUSES and not o.no_answer:
+            by[o.platform] = by.get(o.platform, 0) + 1
+    return by
 
 
 def disabled_reasons(disabled: Optional[set]) -> dict:
@@ -2527,7 +2538,9 @@ def refresh(
 
     def dispatch(row: Row) -> Outcome:
         try:
-            return _clear_old_post_strikes(row, guarded(row), settings)
+            outcome = _clear_old_post_strikes(row, guarded(row), settings)
+            outcome.platform = getattr(getattr(row, "parsed", None), "platform", "") or ""
+            return outcome
         finally:
             claimed = owners.get(id(row))
             if claimed is not None:
@@ -2639,6 +2652,7 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "disabled_channels": dict(report.disabled_channels),
         "failed_kinds": failed_kinds(report),
         "answered_rows": answered_rows(report),
+        "answered_by_platform": answered_by_platform(report),
         "aborted_reason": report.aborted_reason,
         "fatal": report.fatal,
         "points_balance": report.points_balance,
