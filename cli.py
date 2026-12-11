@@ -34,7 +34,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from xhsearch import (daily_report, feishu, keep, negatives as negatives_mod, panel_settings,
+from xhsearch import (channels, daily_report, feishu, keep, negatives as negatives_mod, panel_settings,
                       providers, rows as rows_mod, runlock, runner, schema, standby,
                       tablespec)
 from xhsearch.config import Budget, Channels, Settings
@@ -1363,7 +1363,7 @@ def _run_locked(mode: str, record_ids: list[str] | None,
                 if settings.soft_deadline_seconds else None)
     # 「某家 Key 失效/余额耗尽」的死讯同理跨表共享：第一张表用真实
     # 请求换来的结论，后面的表直接沿用，不再逐表花钱重新发现。
-    disabled: set[str] = set()
+    disabled: set[str] = runner.Disabled()
     # 硬预算同理是整次运行的，不是每张表各领一份。
     budget = runner.RunBudget(settings.budget)
     # 同一篇内容一轮只付一次钱：跨表也算（复查表和项目表里重复登记的那种）。
@@ -1570,11 +1570,34 @@ def _run_locked(mode: str, record_ids: list[str] | None,
                   f"{'、'.join(missing)}")
             if not found_all:
                 return _finish(1)
+    stuck = _stuck_line([report for _l, _t, report, _m, _c in pending], standby_state)
+    if stuck:
+        print("\n" + stuck)
     if mode == "estimate" and multi:
         tail = (f"，另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列，"
                 "建完之后会全表判到期）" if unknown_cost else "")
         print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
     return _finish(worst)
+
+
+def _stuck_line(reports: list, standby_state: "standby.State | None") -> str:
+    """数据通道停了时，日志最后一句白话：哪一家、什么原因、该做什么（channels.run_cause）。
+
+    Railway 每一轮退出码 1 都发一封「崩溃」邮件，点进去先看到的是日志最后几行——
+    2026-12-11 TikHub 余额不足那次，往上翻几十行才找得到原因。没停就不说。"""
+    class _Run:
+        tables = reports
+        error = ""
+        exit_code = 0
+    trouble = channels.run_cause(_Run)
+    if trouble is None or trouble.cause not in channels.CHANNEL_CAUSES:
+        return ""
+    left = sum(1 for r in reports for o in r.outcomes if o.status == runner.STATUS_DEFERRED)
+    where = "，".join(x for x in (trouble.where, f"{left} 行没刷、留到下一轮" if left else "") if x)
+    line = f"❌ 本轮卡住了：{trouble.title}{f'（{where}）' if where else ''}。{trouble.advice}"
+    if trouble.standby_helps and standby_state is not None and not standby_state.enabled:
+        line += "等不及的话，可以先在监控面板「余额」那一栏打开 SocialDataX 备用通道顶上。"
+    return line
 
 
 def _line_buffer_stdout() -> None:

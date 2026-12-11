@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -280,6 +281,23 @@ class FailingStreak:
     runs: int                   # 连着几轮
     rows: int                   # 这几轮合计处理了多少行（全是刷新失败）
     since: Optional[float]      # 最早那一轮的开跑时刻（epoch 秒）；日志里没有就是 None
+    # 这几轮「刷新失败」按错误类别数（老日志没有这一项就是空的）。
+    kinds: dict = field(default_factory=dict)
+
+    @property
+    def likely(self) -> str:
+        """占一半以上的那一类，说成人话；说不出就空串。"""
+        total = sum(self.kinds.values())
+        if not total:
+            return ""
+        kind, n = max(self.kinds.items(), key=lambda kv: kv[1])
+        if n * 2 <= total:
+            return ""
+        return {
+            "transport": "连不上数据通道（超时、断线，或对方服务出错）",
+            "rate_limit": "数据通道在限流",
+            "unknown": "数据通道回了没见过的错（多半是对方改了接口）",
+        }.get(kind, "")
 
 
 def failing_streak(runs: Any) -> Optional[FailingStreak]:
@@ -290,6 +308,7 @@ def failing_streak(runs: Any) -> Optional[FailingStreak]:
     """
     count = rows = 0
     since: Optional[float] = None
+    kinds: dict = {}
     for run in runs or []:
         tables = getattr(run, "tables", None) or []
         attempted = sum(int(getattr(t, "rows", 0) or 0) for t in tables)
@@ -306,6 +325,222 @@ def failing_streak(runs: Any) -> Optional[FailingStreak]:
         count += 1
         rows += attempted
         since = getattr(run, "started_at", None) or since
+        for table in tables:
+            for kind, n in _table_attr(table, "failed_kinds").items():
+                try:
+                    kinds[str(kind)] = kinds.get(str(kind), 0) + int(n)
+                except (TypeError, ValueError):
+                    pass
     if count >= STREAK_MIN_RUNS and rows >= STREAK_MIN_ROWS:
-        return FailingStreak(runs=count, rows=rows, since=since)
+        return FailingStreak(runs=count, rows=rows, since=since, kinds=kinds)
     return None
+
+
+# ---------------------------------------------------------------- 一轮卡在哪（2026-12-11）
+#
+# 那天 TikHub 余额不足：每一轮小红书一行都没刷，程序退出码 1，Railway 每一轮发一封「崩溃」邮件，
+# 运营只知道「崩了」，看不出是钱的事、Key 的事还是连不上，也就不知道要不要开备用通道。
+# 面板上也没响：余额卡读的是余额端点（那几分钱看着还够），「连着几轮全部刷新失败」那条只数
+# 「刷新失败」，而通道停了的行记的是「留待下一轮」。
+#
+# 这里把一轮里**已经有的**几样东西（平台停了的原话、哪家通道因为什么停用、程序自己报的错、
+# 退出码）归成一类、一句该做什么。纯函数，不发请求；面板（railway.Run）和 cron 收尾那一句
+# （cli 里的 RunReport）用同一套。
+
+CAUSE_QUOTA = "quota"               # 余额不足
+CAUSE_AUTH = "auth"                 # Key 失效 / 没配
+CAUSE_RATE = "rate_limit"           # 对方限流
+CAUSE_TRANSPORT = "transport"       # 连不上：超时、断线、对方 5xx
+CAUSE_CHANNEL = "channel"           # 通道停了，但原话归不了类
+CAUSE_ERROR = "error"               # 程序自己出错（读写飞书失败之类）
+CAUSE_EXIT = "exit"                 # 退出码不是 0，结构化日志里没写为什么
+# 数据通道那几类：开备用通道可能有用；另外几类开了也没用。
+CHANNEL_CAUSES = frozenset({CAUSE_QUOTA, CAUSE_AUTH, CAUSE_RATE, CAUSE_TRANSPORT, CAUSE_CHANNEL})
+_KEY_ENV = {providers.TIKHUB: "TIKHUB_API_KEY", providers.SOCIALDATAX: "SOCIALDATAX_API_KEY"}
+_TOP_UP = {providers.TIKHUB: "https://user.tikhub.io/users/add_credit"}
+_DEFERRED = "留待下一轮"          # runner.STATUS_DEFERRED
+
+
+@dataclass(frozen=True)
+class Trouble:
+    """最近几轮卡在同一个原因上。runs / since / rows 是这一串的合计。"""
+
+    cause: str
+    channel: str = ""           # "tikhub" / "socialdatax"；空 = 不是某一家通道的事，或认不出是哪家
+    platforms: tuple = ()       # ("xhs",)：停了的平台
+    detail: str = ""            # 原话（截过）
+    runs: int = 1               # 连着几轮
+    since: Optional[float] = None   # 最早那一轮的开跑时刻（epoch 秒）
+    rows: int = 0               # 这几轮没刷成（留到下一轮）的行
+
+    @property
+    def channel_label(self) -> str:
+        if not self.channel:
+            return "数据通道"
+        try:
+            return providers.get_provider(self.channel).label
+        except Exception:  # noqa: BLE001 — 日志里来的名字，认不出就原样
+            return self.channel
+
+    @property
+    def where(self) -> str:
+        return "、".join(PLATFORM_LABELS.get(p, p) for p in self.platforms)
+
+    @property
+    def title(self) -> str:
+        """一句话：卡在哪。"""
+        who = self.channel_label
+        return {
+            CAUSE_QUOTA: f"{who} 余额不足",
+            CAUSE_AUTH: f"{who} 的 Key 失效或没配",
+            CAUSE_RATE: f"{who} 在限流",
+            CAUSE_TRANSPORT: f"连不上 {who}（超时、断线，或对方服务出错）",
+            CAUSE_CHANNEL: f"{who} 用不了了",
+            CAUSE_ERROR: "巡查程序自己出错了，不是数据通道的事",
+            CAUSE_EXIT: "巡查程序没正常结束",
+        }.get(self.cause, "巡查出了问题")
+
+    @property
+    def standby_helps(self) -> bool:
+        """打开 SocialDataX 备用通道能不能顶上：停的是 TikHub、而且是钱 / Key / 连不上那几类。"""
+        return (self.cause in (CAUSE_QUOTA, CAUSE_AUTH, CAUSE_TRANSPORT, CAUSE_CHANNEL)
+                and self.channel == providers.TIKHUB)
+
+    @property
+    def advice(self) -> str:
+        """该做什么（纯文本）。备用通道那一步由调用方按开关状态另说。"""
+        who = self.channel_label
+        if self.cause == CAUSE_QUOTA:
+            link = _TOP_UP.get(self.channel)
+            return f"去 {who} 充值{f'（{link}）' if link else ''}，到账后下一轮自己接着刷。"
+        if self.cause == CAUSE_AUTH:
+            env = _KEY_ENV.get(self.channel, "Key")
+            return f"检查 Railway 上定时任务那个服务的 {env} 是不是过期、填错或被删了。"
+        if self.cause == CAUSE_RATE:
+            return "多半等一会儿就好，不用开备用通道。"
+        if self.cause == CAUSE_TRANSPORT:
+            return "多半是对方临时故障，通常过几轮自己会好；连着一个多小时都这样，再考虑开备用通道。"
+        if self.cause == CAUSE_CHANNEL:
+            return "看下面的原话；拿不准就先开备用通道顶上，再去对方后台查。"
+        if self.cause == CAUSE_ERROR:
+            return "开备用通道没用。看下面的原话；读写飞书失败一般下一轮自己就好，连着好几轮再查飞书那边。"
+        return "开备用通道没用。去 Railway 日志里找这一轮带 ❌ 的那几行。"
+
+
+_KIND = re.compile(r"\[([a-z_]+)/([^\]]*)\]")
+
+
+def _kind_of(reason: str) -> tuple[str, str]:
+    """「[quota/402] 原话」→ ("quota", "402")；没有那个前缀 → ("", "")。"""
+    found = _KIND.search(reason or "")
+    return (found.group(1), found.group(2)) if found else ("", "")
+
+
+def _guess_channel(text: str) -> str:
+    low = (text or "").lower()
+    for name in (providers.TIKHUB, providers.SOCIALDATAX):
+        if name in low:
+            return name
+    return ""
+
+
+def _table_attr(table: Any, name: str) -> dict:
+    value = getattr(table, name, None)
+    return value if isinstance(value, dict) else {}
+
+
+def run_cause(run: Any) -> Optional[Trouble]:
+    """一轮（railway.Run，或带同样几样东西的对象）卡在哪；没事 → None。
+
+    先看平台停了的原话（最具体），再看程序自己报的错，最后才是光有一个退出码。
+    """
+    tables = list(getattr(run, "tables", None) or [])
+    dead: dict = {}
+    disabled: dict = {}
+    for table in tables:
+        for platform, reason in _table_attr(table, "dead_platforms").items():
+            # 同一个平台好几张表各写一遍：留最具体的那句（不是「no_channel」那句笼统的）。
+            if platform not in dead or _kind_of(dead[platform])[1] == "no_channel":
+                dead[platform] = str(reason)
+        for name, reason in _table_attr(table, "disabled_channels").items():
+            disabled.setdefault(name, str(reason))
+    if dead:
+        platforms = tuple(sorted(dead))
+        reason = dead[platforms[0]]
+        kind, code = _kind_of(reason)
+        channel = ""
+        # 哪一家：停用记录里类别对得上的那家；老日志没有这一项就从原话里认（TikHub 的充值链接）。
+        if code == "no_channel" and disabled:
+            # 老版本后面几张表只剩「没有可用通道」这一句：换成那一家停用时的原话。
+            name, why = sorted(disabled.items())[0]
+            channel, reason = name, why
+            kind = _kind_of(why)[0]
+        else:
+            for name, why in sorted(disabled.items()):
+                if _kind_of(why)[0] == kind:
+                    channel = name
+                    break
+        channel = channel or _guess_channel(reason)
+        cause = {"quota": CAUSE_QUOTA, "auth": CAUSE_AUTH, "rate_limit": CAUSE_RATE,
+                 "transport": CAUSE_TRANSPORT}.get(kind, CAUSE_CHANNEL)
+        return Trouble(cause=cause, channel=channel, platforms=platforms,
+                       detail=reason[:300], rows=_deferred(tables))
+    error = str(getattr(run, "error", "") or "")
+    if error:
+        return Trouble(cause=CAUSE_ERROR, detail=error[:300])
+    code = getattr(run, "exit_code", 0)
+    if code:
+        return Trouble(cause=CAUSE_EXIT, detail=f"退出码 {code}")
+    return None
+
+
+def _deferred(tables: list) -> int:
+    total = 0
+    for table in tables:
+        counts = getattr(table, "counts", None) or {}
+        try:
+            total += int(counts.get(_DEFERRED, 0) or 0)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return total
+
+
+def _attempted(run: Any) -> int:
+    return sum(int(getattr(t, "rows", 0) or 0) for t in (getattr(run, "tables", None) or []))
+
+
+def run_trouble(runs: Any) -> Optional[Trouble]:
+    """最近卡在同一个原因上的那一串（`runs` 最近的排前面，railway.build_runs 的结果）。没有 → None。
+
+    * 没跑完的轮（正在跑，或被容器停掉）不算证据也不打断。
+    * 处理过行、又没事的一轮 = 好了，到此为止。
+    * 没处理行、没事的空轮（cron 五分钟一轮，大部分是空的）：没碰数据通道，证明不了通道好了，
+      所以通道那几类照样往前数；但程序自己出的错（飞书读不了之类）在那之后已经正常跑完一轮，算过去了。
+    """
+    found: Optional[Trouble] = None
+    count = rows = 0
+    since: Optional[float] = None
+    clean_after = False
+    for run in runs or []:
+        if getattr(run, "ended_at", None) is None:
+            continue
+        cause = run_cause(run)
+        if cause is None:
+            if _attempted(run) > 0:
+                break
+            if found is None:
+                clean_after = True
+            continue
+        if found is None:
+            if clean_after and cause.cause not in CHANNEL_CAUSES:
+                return None
+            found = cause
+        elif (cause.cause, cause.channel) != (found.cause, found.channel):
+            break
+        count += 1
+        rows += cause.rows
+        since = getattr(run, "started_at", None) or since
+    if found is None:
+        return None
+    return Trouble(cause=found.cause, channel=found.channel, platforms=found.platforms,
+                   detail=found.detail, runs=count, since=since, rows=rows)

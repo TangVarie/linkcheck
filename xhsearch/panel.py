@@ -3581,6 +3581,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             outages=self._outages(balances),
             standby=sb.view() if sb is not None else None,
             streak=channels_mod.failing_streak(runs),
+            trouble=channels_mod.run_trouble(runs),
             resolvable=bool(resolutions and resolutions.enabled),
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,

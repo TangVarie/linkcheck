@@ -1,0 +1,281 @@
+"""巡查卡住了：说清是哪一家、什么原因、该做什么（2026-12-11 运营要的）。
+
+那天 TikHub 余额不足（402），小红书一行都没刷，Railway 每一轮发一封「崩溃」邮件，
+看不出是钱、Key 还是连不上，也就不知道要不要开备用通道。钉的几件事：
+
+* 第一张表撞到的原话（[quota/402]）后面几张表原样沿用，不再笼统写成「key 没配」；
+* 一轮卡在哪归成几类：余额不足 / Key 失效 / 限流 / 连不上 / 程序自己出错 / 只有退出码；
+* 连着几轮同一个原因算一串；处理过行又没事的一轮算好了；空轮证明不了通道好了；
+* 面板最上面一条带子，日志最后一句白话；「全部刷新失败」那条说得出是不是连不上。
+"""
+
+import io
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import cli
+from xhsearch import channels, panel_view, railway, runner, standby, transport
+
+from tests.test_failover import FailoverTest, tikhub_err, xhs_row
+
+QUOTA_402 = ("[quota/402] 免费额度以及余额不足，此路由需要付费，可接受免费额度，前往充值或获取免费额度："
+             "https://user.tikhub.io/users/add_credit（request_id=r-1）")
+NO_CHANNEL = "[auth/no_channel] xhs 没有可用的数据通道了（key 没配，或本轮全部失效）"
+TIKHUB_ONLY = {"tikhub": "t-key"}
+
+
+def _402():
+    return tikhub_err(402, "免费额度以及余额不足，此路由需要付费")
+
+
+class TestTheRealReasonCarriesOver(FailoverTest):
+    def test_later_tables_keep_the_quota_reason(self):
+        disabled = runner.Disabled()
+        first = self.run_with(on_get=lambda i: _402(), on_post=lambda i: self.fail("没配备胎"),
+                              keys=TIKHUB_ONLY, disabled=disabled)
+        self.assertIn("[quota/", first.dead_platforms["xhs"])
+        self.assertEqual(list(first.disabled_channels), ["tikhub"])
+        self.assertIn("[quota/", first.disabled_channels["tikhub"])
+        calls = len(self.get_calls)
+        second = self.run_with(on_get=lambda i: self.fail("停了的那家不该再问"),
+                               on_post=lambda i: self.fail("没配备胎"),
+                               rows=[xhs_row("rec2")], keys=TIKHUB_ONLY, disabled=disabled)
+        self.assertEqual(len(self.get_calls), calls)
+        reason = second.dead_platforms["xhs"]
+        self.assertIn("[quota/", reason)
+        self.assertIn("本轮早些时候已停用", reason)
+        self.assertNotIn("no_channel", reason)
+        self.assertTrue(second.fatal)
+        self.assertEqual(second.disabled_channels, first.disabled_channels)
+
+    def test_a_plain_set_still_works_the_old_way(self):
+        disabled: set = set()
+        self.run_with(on_get=lambda i: _402(), on_post=lambda i: self.fail("没配备胎"),
+                      keys=TIKHUB_ONLY, disabled=disabled)
+        second = self.run_with(on_get=lambda i: self.fail("不该再问"), on_post=lambda i: None,
+                               rows=[xhs_row("rec2")], keys=TIKHUB_ONLY, disabled=disabled)
+        self.assertIn("no_channel", second.dead_platforms["xhs"])
+        self.assertEqual(second.disabled_channels, {})
+
+    def test_failed_rows_record_what_kind_of_failure(self):
+        report = self.run_with(on_get=lambda i: transport.Response(0, "", "网络错误：timed out"),
+                               on_post=lambda i: self.fail("没配备胎"), keys=TIKHUB_ONLY)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_FAILED)
+        self.assertEqual(report.outcomes[0].failure_kind, "transport")
+        events = []
+        runner.emit_run_events(report, events.append, table="t", mode="queue")
+        table = [e for e in events if e["event"] == runner.EVENT_TABLE][0]
+        self.assertEqual(table["failed_kinds"], {"transport": 1})
+        self.assertEqual(table["disabled_channels"], {})
+
+    def test_the_table_event_carries_the_switched_off_channel(self):
+        report = self.run_with(on_get=lambda i: _402(), on_post=lambda i: self.fail("没配备胎"),
+                               keys=TIKHUB_ONLY)
+        events = []
+        runner.emit_run_events(report, events.append, table="t", mode="sweep")
+        table = [e for e in events if e["event"] == runner.EVENT_TABLE][0]
+        self.assertEqual(list(table["disabled_channels"]), ["tikhub"])
+        # 面板那头读得回来
+        line = railway.LogLine(event={**table, "run_id": "r1", "ts": 100.0})
+        parsed = railway.build_runs([line])[0].tables[0]
+        self.assertEqual(list(parsed.disabled_channels), ["tikhub"])
+        self.assertIn("[quota/", parsed.dead_platforms["xhs"])
+
+
+def _table(dead=None, disabled=None, counts=None, failed=None):
+    counts = counts or {}
+    return railway.TableRun(label="t", rows=sum(counts.values()), counts=counts,
+                            dead_platforms=dead or {}, disabled_channels=disabled or {},
+                            failed_kinds=failed or {})
+
+
+def _run(*tables, started=100.0, ended=True, exit_code=0, error=""):
+    return railway.Run(run_id=str(started), started_at=started,
+                       ended_at=started + 60 if ended else None, exit_code=exit_code,
+                       error=error, tables=list(tables))
+
+
+def _quota_run(started=100.0):
+    """2026-12-11 12:27 那一轮的样子（老日志：第一张表 402，后面几张只剩「没有可用通道」）。"""
+    return _run(_table({"xhs": QUOTA_402}, counts={"留待下一轮": 8}),
+                _table({"xhs": NO_CHANNEL}, counts={"留待下一轮": 12}),
+                started=started, exit_code=1)
+
+
+class TestRunCause(unittest.TestCase):
+    def test_the_2026_12_11_shape(self):
+        trouble = channels.run_cause(_quota_run())
+        self.assertEqual((trouble.cause, trouble.channel, trouble.platforms, trouble.rows),
+                         (channels.CAUSE_QUOTA, "tikhub", ("xhs",), 20))
+        self.assertEqual(trouble.title, "TikHub 余额不足")
+        self.assertEqual(trouble.where, "小红书")
+        self.assertIn("充值", trouble.advice)
+        self.assertIn("user.tikhub.io", trouble.advice)
+        self.assertTrue(trouble.standby_helps)
+        self.assertIn("402", trouble.detail)
+
+    def test_only_the_vague_line_left_uses_the_switched_off_reason(self):
+        trouble = channels.run_cause(_run(_table({"xhs": NO_CHANNEL},
+                                                 {"tikhub": "[auth/401] 无效的API令牌"}), exit_code=1))
+        self.assertEqual((trouble.cause, trouble.channel), (channels.CAUSE_AUTH, "tikhub"))
+        self.assertIn("TIKHUB_API_KEY", trouble.advice)
+        self.assertIn("401", trouble.detail)
+
+    def test_no_key_at_all_is_a_key_problem(self):
+        trouble = channels.run_cause(_run(_table({"xhs": NO_CHANNEL}), exit_code=1))
+        self.assertEqual(trouble.cause, channels.CAUSE_AUTH)
+        self.assertEqual(trouble.channel_label, "数据通道")
+
+    def test_socialdatax_out_of_money_is_not_helped_by_the_standby(self):
+        trouble = channels.run_cause(_run(_table(
+            {"douyin": "[quota/1004] 积分不足"}, {"socialdatax": "[quota/1004] 积分不足"}), exit_code=1))
+        self.assertEqual((trouble.cause, trouble.channel), (channels.CAUSE_QUOTA, "socialdatax"))
+        self.assertEqual(trouble.title, "SocialDataX 余额不足")
+        self.assertFalse(trouble.standby_helps)
+
+    def test_feishu_errors_are_not_a_channel_problem(self):
+        trouble = channels.run_cause(_run(error="FeishuError", exit_code=1))
+        self.assertEqual(trouble.cause, channels.CAUSE_ERROR)
+        self.assertFalse(trouble.standby_helps)
+        self.assertIn("开备用通道没用", trouble.advice)
+
+    def test_just_an_exit_code(self):
+        trouble = channels.run_cause(_run(exit_code=1))
+        self.assertEqual((trouble.cause, trouble.detail), (channels.CAUSE_EXIT, "退出码 1"))
+
+    def test_a_fine_run_is_none(self):
+        self.assertIsNone(channels.run_cause(_run(_table(counts={"正常": 3}))))
+
+
+class TestRunTrouble(unittest.TestCase):
+    def test_a_streak_of_the_same_cause(self):
+        runs = [_run(started=500.0, ended=False),          # 正在跑：不算
+                _quota_run(400.0),
+                _run(started=300.0),                       # 空轮：通道没碰过，接着往前数
+                _quota_run(200.0),
+                _run(_table(counts={"正常": 4}), started=100.0)]   # 刷成了：到此为止
+        trouble = channels.run_trouble(runs)
+        self.assertEqual((trouble.cause, trouble.runs, trouble.since, trouble.rows),
+                         (channels.CAUSE_QUOTA, 2, 200.0, 40))
+
+    def test_a_working_run_clears_it(self):
+        self.assertIsNone(channels.run_trouble([_run(_table(counts={"正常": 1}), started=300.0),
+                                                _quota_run(200.0)]))
+
+    def test_a_different_cause_ends_the_streak(self):
+        runs = [_quota_run(300.0), _run(error="FeishuError", exit_code=1, started=200.0)]
+        trouble = channels.run_trouble(runs)
+        self.assertEqual((trouble.cause, trouble.runs), (channels.CAUSE_QUOTA, 1))
+
+    def test_a_program_error_is_over_once_a_run_ends_cleanly(self):
+        self.assertIsNone(channels.run_trouble([_run(started=300.0),
+                                                _run(error="FeishuError", exit_code=1, started=200.0)]))
+
+    def test_but_an_empty_run_does_not_prove_the_money_is_back(self):
+        trouble = channels.run_trouble([_run(started=300.0), _quota_run(200.0)])
+        self.assertEqual(trouble.cause, channels.CAUSE_QUOTA)
+
+    def test_nothing(self):
+        self.assertIsNone(channels.run_trouble([]))
+        self.assertIsNone(channels.run_trouble(None))
+
+
+def _view(enabled=False, *, writable=True):
+    return standby.View(state=standby.State(enabled=enabled,
+                                            source=standby.SOURCE_PANEL if enabled
+                                            else standby.SOURCE_DEFAULT),
+                        platforms=("xhs", "douyin"),
+                        why_locked="" if writable else "钉在环境变量里了")
+
+
+class TestBanner(unittest.TestCase):
+    def trouble(self):
+        return channels.run_trouble([_quota_run(1796992058.0), _quota_run(1796980020.0)])
+
+    def test_says_who_why_since_and_what_to_do(self):
+        html = panel_view._trouble_note(self.trouble(), [], _view(False))
+        self.assertIn("巡查卡住了：TikHub 余额不足", html)
+        self.assertIn("小红书", html)
+        self.assertIn("自 12-11 17:07 起", html)
+        self.assertIn("连着 2 轮", html)
+        self.assertIn("40 行没刷", html)
+        self.assertIn("去 TikHub 充值", html)
+        self.assertIn("data-standby=on", html)
+        self.assertIn("原话：[quota/402]", html)
+
+    def test_standby_already_on(self):
+        html = panel_view._trouble_note(self.trouble(), [], _view(True))
+        self.assertIn("已经开着", html)
+        self.assertNotIn("data-standby", html)
+
+    def test_locked_standby_says_why(self):
+        html = panel_view._trouble_note(self.trouble(), [], _view(False, writable=False))
+        self.assertIn("钉在环境变量里了", html)
+        self.assertNotIn("data-standby", html)
+
+    def test_no_switch_for_a_program_error(self):
+        trouble = channels.run_trouble([_run(error="FeishuError", exit_code=1)])
+        html = panel_view._trouble_note(trouble, [], _view(False))
+        self.assertIn("巡查程序自己出错了", html)
+        self.assertIn("开备用通道没用", html)
+        self.assertNotIn("data-standby", html)
+
+    def test_not_said_twice_when_the_balance_note_already_says_it(self):
+        outage = channels.Outage(channel="tikhub", label="TikHub", yuan_left=0.0, one_call_yuan=0.07,
+                                 platforms=["小红书"])
+        self.assertEqual(panel_view._trouble_note(self.trouble(), [outage], _view(False)), "")
+
+    def test_nothing_to_say(self):
+        self.assertEqual(panel_view._trouble_note(None, [], _view(False)), "")
+
+    def test_history_names_the_cause(self):
+        html = panel_view._run_row(_quota_run(1796992058.0), 8.0)
+        self.assertIn("TikHub 余额不足（小红书）", html)
+        self.assertNotIn("退出码", html)
+
+    def test_streak_says_when_it_is_a_connection_problem(self):
+        streak = channels.FailingStreak(runs=3, rows=10, since=1795822000.0,
+                                        kinds={"transport": 9, "unknown": 1})
+        self.assertIn("多是连不上数据通道", panel_view._streak_note(streak, _view(False)))
+        mixed = channels.FailingStreak(runs=3, rows=10, since=None,
+                                       kinds={"transport": 5, "unknown": 5})
+        self.assertEqual(mixed.likely, "")
+        self.assertIn("多半是数据通道出了事", panel_view._streak_note(mixed, _view(False)))
+
+    def test_streak_adds_up_the_kinds(self):
+        runs = [_run(_table(counts={"刷新失败": 3}, failed={"transport": 3}), started=200.0),
+                _run(_table(counts={"刷新失败": 2}, failed={"transport": 1, "rate_limit": 1}),
+                     started=100.0)]
+        streak = channels.failing_streak(runs)
+        self.assertEqual(streak.kinds, {"transport": 4, "rate_limit": 1})
+
+
+class TestLogLine(unittest.TestCase):
+    def report(self, dead, disabled, deferred=3):
+        report = runner.RunReport()
+        report.dead_platforms = dead
+        report.disabled_channels = disabled
+        report.outcomes = [runner.Outcome(f"r{i}", runner.STATUS_DEFERRED, {}, "", 0)
+                           for i in range(deferred)]
+        return report
+
+    def test_says_why_and_what_to_do(self):
+        line = cli._stuck_line([self.report({"xhs": QUOTA_402}, {"tikhub": QUOTA_402})],
+                               standby.State(enabled=False))
+        self.assertTrue(line.startswith("❌ 本轮卡住了：TikHub 余额不足（小红书，3 行没刷、留到下一轮）。"))
+        self.assertIn("去 TikHub 充值", line)
+        self.assertIn("打开 SocialDataX 备用通道", line)
+
+    def test_no_standby_hint_when_it_is_on_or_not_a_standby(self):
+        reports = [self.report({"xhs": QUOTA_402}, {"tikhub": QUOTA_402})]
+        self.assertNotIn("备用通道", cli._stuck_line(reports, standby.State(enabled=True)))
+        self.assertNotIn("备用通道", cli._stuck_line(reports, None))
+
+    def test_silent_when_nothing_stopped(self):
+        self.assertEqual(cli._stuck_line([self.report({}, {}, 0)], None), "")
+        self.assertEqual(cli._stuck_line([], None), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

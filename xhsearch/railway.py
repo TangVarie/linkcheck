@@ -410,6 +410,12 @@ class TableRun:
     budget_stopped: str = ""
     aborted_reason: str = ""
     fatal: bool = False
+    # 本轮停了的平台 {平台: "[quota/402] 原话"}、因为 Key / 余额停用的通道 {通道: 原话}。
+    # 面板「巡查卡住了」那一条靠这两样说清是哪一家、什么原因（channels.run_cause）。
+    dead_platforms: dict = field(default_factory=dict)
+    disabled_channels: dict = field(default_factory=dict)
+    # 「刷新失败」的行按错误类别数（transport / rate_limit / unknown…）。
+    failed_kinds: dict = field(default_factory=dict)
     # 这张表刷完时 SocialDataX 还剩多少积分。runner 是在**表级**事件里发它的，
     # 收尾事件里没有——只从 run_end 读会永远读成 None（踩过）。
     points_balance: Optional[int] = None
@@ -501,6 +507,9 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
                 budget_stopped=str(event.get("budget_stopped") or ""),
                 aborted_reason=str(event.get("aborted_reason") or ""),
                 fatal=bool(event.get("fatal")),
+                dead_platforms=_str_dict(event.get("dead_platforms")),
+                disabled_channels=_str_dict(event.get("disabled_channels")),
+                failed_kinds={k: _as_int(v) for k, v in _str_dict(event.get("failed_kinds")).items()},
             ))
         elif kind == "run_end":
             run.mode = str(event.get("mode") or run.mode)
@@ -536,6 +545,13 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
     ordered = sorted(runs.values(),
                      key=lambda r: (r.started_at or 0.0, r.run_id), reverse=True)
     return ordered[:limit]
+
+
+def _str_dict(value: Any) -> dict:
+    """日志里的 {名字: 原话}；不是字典就当没有。"""
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): str(v) for k, v in value.items()}
 
 
 def _as_int(value: Any) -> int:
