@@ -7,6 +7,9 @@
     # 真发（会扣费），只测其中几家、几种调用
     python3 tools/probe_vendors.py --xhs ... --only everyinfra,anyapi --what detail --yes
 
+    # TikHub 小红书「网页那一代」的详情（app_v2 详情坏了时的候选，见供应商对比 8.2）
+    python3 tools/probe_vendors.py --xhs ... --only tikhub --what detail_web --yes
+
 和 `probe_channel.py` 的分工：那个走 `providers.py` 里接好的两家（TikHub / SocialDataX），
 验的是线上那一份代码；这个**不碰 providers.py**，直接按各家公开文档发原始请求，
 用来给还没接入的厂商「把返回跑明白」——字段叫什么、置顶 / 作者 / 评论数在哪、
@@ -82,7 +85,7 @@ PRICE_CNY = {
     ("justoneapi", "douyin"): 0.0148 * USD_TO_CNY,
 }
 
-WHATS = ("comments", "comments_latest", "detail")
+WHATS = ("comments", "comments_latest", "detail", "detail_web")
 
 _XHS_ID = re.compile(r"(?:/explore/|/discovery/item/|/item/)([0-9a-f]{24})")
 _BARE_XHS_ID = re.compile(r"^[0-9a-f]{24}$")
@@ -187,19 +190,33 @@ def _bearer(vendor: str) -> dict[str, str]:
 
 
 def _link(post: Post) -> str:
-    """要链接的厂商：短链原样给（看它自己认不认），否则给标准链接。"""
-    return post.given if post.short else (post.canonical or post.given)
+    """要链接的厂商：短链原样给（看它自己认不认）；带 xsec_token 的长链也原样给
+    （EveryInfra 说要保留它），其余给标准链接。"""
+    if post.short or "xsec_token=" in post.given:
+        return post.given
+    return post.canonical or post.given
 
 
 def plan(vendor: str, post: Post, what: str) -> Optional[Call]:
     """这一家、这一篇、这一种调用怎么发；这一家没有这种调用就是 None。"""
     xhs = post.platform == "xhs"
     pid = post.post_id
+    if what == "detail_web" and not (vendor == "tikhub" and xhs):
+        return None   # 只有 TikHub 小红书有「网页那一代」的详情
     if vendor == "tikhub":
         base = "https://api.tikhub.io"
         price = PRICE_CNY[("tikhub", post.platform)]
         if xhs:
             ident = {"note_id": pid} if pid else {"share_text": post.given}
+            if what == "detail_web":
+                # 网页那一代的详情。2026-12-11 app_v2 详情整个 400 时它是好的；要 xsec_token，
+                # 链接里带了就一起给，没带就给分享链接让它自己解析。
+                token = urllib.parse.parse_qs(urllib.parse.urlparse(post.given).query).get("xsec_token")
+                params = ({"note_id": pid, "xsec_token": token[0]} if pid and token
+                          else {"share_text": post.given})
+                return Call(vendor, post, what, "GET",
+                            f"{base}/api/v1/xiaohongshu/web_v3/fetch_note_detail?{urllib.parse.urlencode(params)}",
+                            _bearer(vendor), cost_cny=price)
             if what == "detail":
                 path, params = "/api/v1/xiaohongshu/app_v2/get_image_note_detail", ident
             else:
@@ -387,6 +404,37 @@ def _comment_lists(payload: Any) -> list[list[dict]]:
     return lists
 
 
+def _flags(payload: Any) -> dict[str, Any]:
+    """置顶 / 作者本人 / IP 属地：按**值**数，不按键在不在数。
+
+    EveryInfra 的评论行带着 `is_author` 键、值却全是 null（它自己说 null = 没拿到），
+    只看键在不在会把「没拿到」当成「有」。"""
+    pinned = author = author_null = ip = ip_null = 0
+    for node in _walk(payload):
+        tags = node.get("show_tags") or node.get("show_tags_v2") or node.get("comment_tags") or []
+        types = [t.get("type") if isinstance(t, dict) else t for t in tags if isinstance(t, (dict, str))]
+        if "user_top" in types or node.get("is_pinned") is True or node.get("pinned") is True \
+                or node.get("stick_position") == 1 or node.get("is_top") is True:
+            pinned += 1
+        if "is_author" in types or node.get("is_author") is True or node.get("liked_by_author") is True:
+            author += 1
+        elif "is_author" in node and node.get("is_author") is None:
+            author_null += 1
+        if "ip_location" in node:
+            if node.get("ip_location"):
+                ip += 1
+            else:
+                ip_null += 1
+    out: dict[str, Any] = {}
+    if pinned:
+        out["置顶"] = pinned
+    if author or author_null:
+        out["作者本人"] = f"{author} 条为真" + (f"，{author_null} 条是 null（没拿到）" if author_null else "")
+    if ip or ip_null:
+        out["IP属地"] = f"{ip} 条有值" + (f"，{ip_null} 条为空" if ip_null else "")
+    return out
+
+
 def digest(result: Result) -> dict[str, Any]:
     """一眼能比的几项。拿不准的都说「没认出」，细看字段清单。"""
     payload = result.payload
@@ -407,18 +455,7 @@ def digest(result: Result) -> dict[str, Any]:
     lists = _comment_lists(payload)
     if lists:
         out["这一页评论条数"] = max(len(x) for x in lists)
-    markers = {
-        "置顶": ['"user_top"', '"is_pinned": true', '"is_pinned":true', '"pinned": true', '"pinned":true',
-                 '"stick_position": 1', '"is_top": true', '"isTop": true'],
-        "作者本人": ['"is_author"', '"is_author": true', '"liked_by_author"', '"is_author_digged"',
-                     '"created_by_creator"'],
-        "IP属地": ['"ip_location"', '"ipLabel"', '"ip_label"'],
-    }
-    compact = json.dumps(payload, ensure_ascii=False)
-    for name, needles in markers.items():
-        hit = [n for n in needles if n in compact]
-        if hit:
-            out[name] = hit[:3]
+    out.update(_flags(payload))
     # 帖子没了 / 看不到 / 出错时各家怎么说
     said = []
     for node in _walk(payload):
