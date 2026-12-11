@@ -161,7 +161,9 @@ class TestAutoMetric(unittest.TestCase):
 
     def test_one_trailing_parenthetical_is_dropped(self):
         for name, kind in (("爆贴（爆文）", "爆贴"), ("爆文(≥1000赞)", "爆贴"), ("大爆（原话：大爆款）", "大爆"),
-                           ("篇数（原话：笔记数）", "篇数"), ("置顶 （评论区）", "置顶")):
+                           ("篇数（原话：笔记数）", "篇数"), ("置顶 （评论区）", "置顶"),
+                           ("爆贴（原话：爆文(≥1000赞)）", "爆贴"), ("爆贴（爆文（≥1000 赞））", "爆贴"),
+                           ("大爆(原话:大爆款(单篇)(示例))", "大爆")):
             with self.subTest(name=name):
                 self.assertEqual(pn.auto_metric(name), kind)
 
@@ -172,12 +174,13 @@ class TestAutoMetric(unittest.TestCase):
 
     def test_everything_else_is_self_check(self):
         for name in ("互动量", "阅读量", "搜索指数", "示例搜索排名", "互动量（含爆贴）", "爆贴预备", "（爆贴）",
-                     "爆贴（篇）数", "评论数量", "笔记", "", "   ", None):
+                     "爆贴（篇）数", "评论数量", "笔记", "", "   ", None, "爆贴)", "爆贴（原话：爆文(", "爆贴(a))"):
             with self.subTest(name=name):
                 self.assertEqual(pn.auto_metric(name), "")
 
     def test_the_stored_draft_text_still_counts(self):
-        for name, kind in (("爆文", "爆贴"), ("笔记数", "篇数"), ("大爆款", "大爆"), ("置顶评论", "置顶")):
+        for name, kind in (("爆文", "爆贴"), ("笔记数", "篇数"), ("大爆款", "大爆"), ("置顶评论", "置顶"),
+                           ("爆文(≥1000赞)", "爆贴"), ("笔记数（含合集）", "篇数"), ("大爆（单篇）(示例)", "大爆")):
             with self.subTest(name=name):
                 self.assertEqual(pn.auto_metric(ops_ai.metric_text(name, kind)), kind)
 

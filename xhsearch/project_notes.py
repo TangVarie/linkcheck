@@ -438,7 +438,23 @@ AUTO_METRICS = {
 AUTO_SUFFIXES = ("数量", "篇数", "数")
 _AUTO = {_SAME.sub("", period_check._nfkc(name)).casefold(): kind for name, kind in AUTO_METRICS.items()}
 # 末尾一对括号（NFKC 以后全角括号也是半角的），里面不再套括号。
-_TAIL_PAREN = re.compile(r"\([^()]*\)\s*$")
+def _drop_tail_paren(name: str) -> str:
+    """去掉末尾一对括号（全角已经 NFKC 成半角）；括号里还套着括号也算一对：「爆贴(原话:爆文(≥1000赞))」→「爆贴」
+    （codex review on lc#161：AI 草稿的「X（原话：…）」里原话本身带括号时，以前认不出）。配不上对的不动。"""
+    text = name.rstrip()
+    if not text.endswith(")"):
+        return name
+    depth = 0
+    for k in range(len(text) - 1, -1, -1):
+        if text[k] == ")":
+            depth += 1
+        elif text[k] == "(":
+            depth -= 1
+            if depth == 0:
+                return text[:k]
+    return name
+
+
 # 完成几成比时间过了几成低多少以上算「比时间慢」（正好 15 个点不算）。这条线先这么定，回看时再调。
 SLOW_POINTS = Fraction(15, 100)
 
@@ -447,7 +463,7 @@ def auto_metric(text: Any) -> str:
     """指标名 → 系统自己数的那一种（篇数 / 爆贴 / 大爆 / 置顶）；别的名字是空串（自己核）。**纯函数。**
     认法见 `AUTO_METRICS` 上面那段：去掉末尾一对括号 → 整个名字查表 → 查不到再去掉末尾的「数量 / 篇数 / 数」查一次
     → 还查不到、以「数量」结尾的，当「…数」再查一次。"""
-    name = _same_text(_TAIL_PAREN.sub("", period_check._nfkc(_text(text)).strip()))
+    name = _same_text(_drop_tail_paren(period_check._nfkc(_text(text)).strip()))
     if not name:
         return ""
     if name in _AUTO:
