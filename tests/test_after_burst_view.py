@@ -368,8 +368,8 @@ class TestPasteNote(unittest.TestCase):
 
 
 class TestPasteRoute(unittest.TestCase):
-    """真起一个面板服务（TestRoute 那一套，今天 12-08）：块③那一组 11-30 起量。监控面板「搜索指数（每周一贴）」那一块
-    标题下面出这一句；策略页没有；补上了就没有；不另读飞书。"""
+    """真起一个面板服务（TestRoute 那一套，今天 12-08）：块③那一组 11-30 起量。监控面板（/monitor）「搜索指数（每周一贴）」
+    那一块标题下面出这一句；策略页没有，工作台首页（/）也没有；补上了就没有；不另读飞书。"""
 
     setUpClass = classmethod(TestRoute.setUpClass.__func__)
     tearDownClass = classmethod(TestRoute.tearDownClass.__func__)
@@ -389,7 +389,7 @@ class TestPasteRoute(unittest.TestCase):
     def test_on_the_monitor_panel_not_on_the_strategy_page(self):
         self.use(self.missing((11, 30), (12, 1)))
         before = list(self.table.method_calls)
-        monitor = self._get("/")
+        monitor = self._get("/monitor")
         want = f"<div class='note'>{panel_view._icon('alert-triangle')}<span>" \
                f"{e('监控投流：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
         self.assertIn(want, monitor)
@@ -400,21 +400,22 @@ class TestPasteRoute(unittest.TestCase):
         self.assertIn(HEAD, strategy, "块③照常在策略页")
         self.assertNotIn("中午后补贴", strategy, "策略页不放这一句")
         self.assertNotIn("中午后补贴", self._get("/api/strategy"))
+        self.assertNotIn("中午后补贴", self._get("/"), "工作台首页不摆任何数")
         self.assertEqual(self.table.method_calls, before, "不另读、不写业务表")
 
     def test_pasted_means_no_line(self):
         self.use(self.ready())
-        self.assertNotIn("中午后补贴", self._get("/"))
+        self.assertNotIn("中午后补贴", self._get("/monitor"))
 
     def test_without_the_feed_or_when_block_three_fails_no_line(self):
         self.use(self.missing((11, 30),))
         with mock.patch.object(panel.after_burst, "build", side_effect=KeyError("secret")):
-            monitor = self._get("/")
+            monitor = self._get("/monitor")
         self.assertIn(period_view.HEAD, monitor, "那一块照常")
         self.assertNotIn("中午后补贴", monitor)
         self.assertNotIn("secret", monitor)
         with mock.patch.object(panel.period_check, "build", side_effect=KeyError("secret")):
-            self.assertNotIn("中午后补贴", self._get("/"))
+            self.assertNotIn("中午后补贴", self._get("/monitor"))
 
 
 if __name__ == "__main__":

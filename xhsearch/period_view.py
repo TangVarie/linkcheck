@@ -3,8 +3,9 @@
 * 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一句
   「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（`paste_note`，飞轮更新第 9 步）：策略页块③那一份里
   起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
-* 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：策略记的那张表建了没有、
-  共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。按钮「建「项目要事」表」走
+* 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
+  共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
+  「以后在运营面板上填」（`NOTES_OPS`，只写字、不带链接：三个面板不互相跳），别的照旧。按钮「建「项目要事」表」走
   POST /api/projects/notes_table（manual_numbers.create_notes，脚本认 `data-notes-create`）；搜索指数那个 base
   还没有时按钮不能点，写「先建搜索指数表」。策略面板这一步一个字不变。
 * 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
@@ -23,7 +24,8 @@
 表建好了权限还没开时「开权限」；点了都走 POST /api/projects/manual_table（manual_numbers.create，
 脚本在 panel_view._SCRIPT，认 `data-manual-create`，它的值决定确认框里说什么），成功就刷新页面。
 策略面板那一块只看：没有按钮、表单、脚本，不发请求。
-**两个面板互不链接**（owner 12-08）：监控那一块不链策略面板，策略那一块说到监控面板上的按钮只写字。
+**三个面板不互相跳，统一从工作台进**（owner 12-08 / 12-11）：监控那一块不链策略面板、运营面板（说到运营面板只写字），
+策略那一块说到监控面板上的按钮只写字。
 出任何错都只这一块说一句（只有类名），不让整个页面出错。
 """
 
@@ -341,15 +343,15 @@ def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
 # ---------- 监控面板「项目要事」（2026-12-11 加，飞轮更新第 1 步）----------
 #
 # 接在「搜索指数（每周一贴）」那一块后面，同一个 base、同一趟后台读（manual_numbers.Feed.notes_view()）。
-# 只说表建了没有、共几行、哪几行要改；策略页这一步不读它。
+# 只说表建了没有、共几行、哪几行要改。表是运营在运营面板（/ops）上填的；策略页读它（飞轮更新第 2、3 步）。
 
 NOTES_TITLE = project_notes.TABLE_NAME
 # 不加新样式（样式表是几个页面共用的，加一条策略页的字节就变了）：借「加表 / 改配置」框里发丝线隔开的小节
 # （.share）和那个框的小标题（.addbox-t），不用显示字体（「事」不在 BW Display 子集里）。
 NOTES_OPEN = "<div class=share id=s-notes>"
 NOTES_HEAD = f"<p class=addbox-t>{NOTES_TITLE}</p>"
-NOTES_SUB = ("策略记的节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
-             "不写金额，不开对外视图。现在只在这里点名读不懂的行，策略页还没用上。")
+NOTES_SUB = ("节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
+             "不写金额，不开对外视图。这里只点名读不懂的行。")
 NOTES_NOT_CREATED = ("表还没建。点下面的按钮建一张：建在搜索指数表那个 base 里，"
                      "权限跟着那个 base，不另开，群里不会收到通知。")
 NOTES_NEED_BASE = "表还没建。先建搜索指数表：这张表要建在同一个 base 里。"
@@ -357,7 +359,9 @@ NOTES_WAIT_BASE = "表还没建。搜索指数表那一块还没读到，读到�
 NOTES_BUTTON = "建「项目要事」表"
 NOTES_DELETED = ("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
                  "之前记的要重记。")
-NOTES_EMPTY = "表建好了，还没填。策略先把每个在跑项目的节点、指标各记一行。"
+NOTES_EMPTY = "表建好了，还没填。运营在运营面板上把每个在跑项目的节点、指标各记一行。"
+# 运营面板（/ops，2026-12-11 加）：这张表以后在那一页上填。只写字、不带链接（三个面板不互相跳，owner 12-11）。
+NOTES_OPS = "以后在运营面板上填，不用打开这张表。"
 NOTES_CREATED = "建好了：{link}。权限跟着搜索指数表那个 base，这次没再开、没发通知。"
 NOTES_LINK_TEXT = f"{manual_numbers.BASE_NAME} › {project_notes.TABLE_NAME}"
 NOTES_PROBLEMS = "有 {n} 行要改"
@@ -457,7 +461,7 @@ def notes_section(snapshot: Optional["manual_numbers.Snapshot"],
 
 def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hours: float,
            closed) -> str:
-    parts = [NOTES_OPEN, NOTES_HEAD, f"<p class=sub>{_e(NOTES_SUB)}</p>"]
+    parts = [NOTES_OPEN, NOTES_HEAD, f"<p class=sub>{_e(NOTES_SUB)}</p>", _line(_e(NOTES_OPS))]
     created = notes.created
     if created and notes.row_count == 0:
         link = _notes_link({"url": created.get("url")} if created.get("url") else notes.location)

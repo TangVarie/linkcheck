@@ -1170,14 +1170,14 @@ class TestOverHttp(unittest.TestCase):
     def test_login_then_see_the_panel(self):
         status, _cookie, token = self._login()
         self.assertEqual(status, 303)
-        body = self._call("/", headers=self._authed(token))[1]
+        body = self._call("/monitor", headers=self._authed(token))[1]
         self.assertIn("要人管的行", body)
         self.assertIn("1006 内容被限制", body)
         self.assertIn("record=r1", body)
 
     def test_password_never_appears_in_any_response(self):
         _s, _c, token = self._login()
-        for path in ("/", "/api/overview"):
+        for path in ("/", "/monitor", "/api/overview"):
             self.assertNotIn(GOOD_PASSWORD, self._call(path, headers=self._authed(token))[1])
 
     # —— Cookie 属性 ——
@@ -1231,7 +1231,7 @@ class TestOverHttp(unittest.TestCase):
 
     def test_page_does_not_leak_the_session_value(self):
         _s, _c, token = self._login()
-        body = self._call("/", headers=self._authed(token))[1]
+        body = self._call("/monitor", headers=self._authed(token))[1]
         self.assertNotIn(token, body)
         self.assertIn(panel.csrf_token(self.config, token), body)
 
@@ -3740,14 +3740,14 @@ class TestResolveRoute(unittest.TestCase):
 
     def test_resolving_hides_the_row_and_undo_brings_it_back(self):
         auth = self._auth()
-        status, page = self._req("/", headers={"Cookie": auth["Cookie"]})
+        status, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertIn("那条笔记", page)
         self.assertIn("class='resolve'", page)
         status, _ = self._resolve({"table_id": "tblA", "record_id": "rec1",
                                    "reasons": ["有负面"], "checked_at_ms": self.TS}, auth)
         self.assertEqual(status, 200)
         self.assertEqual(self.store.value["tblA/rec1"]["seen"], self.TS)
-        _, page = self._req("/", headers={"Cookie": auth["Cookie"]})
+        _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
         todos = page[page.index("id=s-todo"):page.index("id=s-proj")]
         self.assertIn("没有需要处理的行", todos)
         self.assertIn("1 行标了「已解决」", todos)
@@ -3758,7 +3758,7 @@ class TestResolveRoute(unittest.TestCase):
 
         status, _ = self._resolve({"table_id": "tblA", "record_id": "rec1", "undo": True}, auth)
         self.assertEqual(status, 200)
-        _, page = self._req("/", headers={"Cookie": auth["Cookie"]})
+        _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("标了「已解决」", page)
         self.assertIn("那条笔记", page)
 
@@ -3804,5 +3804,5 @@ class TestResolveWithoutRegistry(unittest.TestCase):
             auth)
         self.assertEqual(status, 400)
         self.assertIn("FEISHU_REGISTRY", out)
-        _, page = TestResolveRoute._req(holder, "/", headers={"Cookie": auth["Cookie"]})
+        _, page = TestResolveRoute._req(holder, "/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("class='resolve'", page)

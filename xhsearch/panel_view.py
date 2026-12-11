@@ -188,6 +188,8 @@ code{padding:1px 6px;background:var(--fill);font:400 var(--mi)/1.6 var(--f-mono)
 .top .when{margin-right:auto;font-size:var(--mi);color:var(--t3);white-space:nowrap}
 .top .tools{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .top form{margin:0}
+/* 顶栏里的文字链（「工作台」和各子页）：标签字号，不折行。 */
+.top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .content{max-width:1440px;margin:0 auto;padding:32px 32px 96px}
 
 /* ---------- 页头：小标 → d2 标题 → 导语（每屏一句最大的话） ---------- */
@@ -1018,7 +1020,7 @@ p.strat-group{margin-top:24px}
 .pc .foot-note{overflow-wrap:anywhere}
 ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7}
 .tablewrap table.pc-days{min-width:0;max-width:560px}
-/* 手机上两张表都变卡片（和主页待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
+/* 手机上两张表都变卡片（和监控面板待办一样的思路）：不用横滑就能看到置顶状态和下一步。 */
 @media (max-width:700px){
   .tablewrap.strat-wrap{overflow-x:visible}
   /* 手机上 .fold 是白底（待办那边用的）；「交给执行的」、清单②那个折叠里全是白卡片，留在灰底上才分得开。 */
@@ -1116,6 +1118,17 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-drop td.c-day{order:70}
   .strat-drop td.c-count{order:80}
 }
+/* ---------- 工作台首页（/）----------
+ * 标题用系统黑体（标题是 PANEL_PORTAL_TITLE 里的字，不一定在 BW Display 子集里）。
+ * 三张卡：整张卡是链接（版式借 .grid / .card，窄屏一列 = 手机上竖排）。卡里的字不画下划线，
+ * 卡名照文字链的样子带青色下划线、悬停变实（同 a 那一条）；说明用二级字色。不新造颜色。 */
+.portal h1{font-family:var(--f-sans)}
+.portal-cards{align-items:stretch}
+a.card{text-decoration:none}
+a.card h3{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;
+  text-decoration-color:var(--hl2);transition:text-decoration-color var(--t-hover) var(--ease-out)}
+a.card:hover h3{text-decoration-color:currentColor}
+a.card p{margin:8px 0 0;font-size:var(--sm);line-height:1.6;color:var(--t2)}
 /* ---------- 流量看板（/board）、数据大库（/data）----------
  * 标题字不在 BW Display 子集里（同策略面板那一条），两级标题用系统黑体。
  * 看板那张表要能直接截屏发出去：整块白底、格子线全画（和运营自己那张表格一个样子），
@@ -4457,22 +4470,71 @@ def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True,
     )
 
 
-def login_page(message: str = "", next_path: str = "") -> str:
-    """`next_path`：登录后回哪一页（panel.LOGIN_TARGETS 里的常量，服务端再核一遍）。主页不用带。"""
+# ---------- 工作台首页（/，owner 2026-12-11）----------
+#
+# 监控、运营、策略三个面板分开、不互相跳，统一从这一页进（owner 12-08 / 12-11）。首页**不读飞书、不读写作台、
+# 不摆任何数**：打开要快，三个面板各管各的数。标题是可选环境变量 PANEL_PORTAL_TITLE（panel.PanelConfig 读，
+# 经 portal_title 收拾；真名字只设在 Railway 上，仓里不写），没设就是 PORTAL_TITLE；登录页的大标题也用它。
+# 三张卡的路径和 panel 的 MONITOR_PATH、OPS_PATH、STRATEGY_PATH 是同几个常量（panel 要 import 这一模块，
+# 这里不反过来 import，tests/test_portal 钉着两边一样）。
+PORTAL_TITLE = "系统工作台"
+PORTAL_TITLE_MAX = 30
+PORTAL_EYEBROW = "内部，勿外发"
+PORTAL_CARDS = (
+    ("/monitor", "监控面板", "监控投流用：笔记巡检、要人管的行、每周一贴的搜索指数、余额"),
+    ("/ops", "运营面板", "运营用：各项目的节点和指标；方向和知识文件，交给后台 AI 整理给写手和评论"),
+    ("/strategy", "策略面板", "策略用：这一期做出来没有、各方向表现、搜索指数异动；只看不改"),
+)
+# 三个面板各自顶栏上那一个「工作台」链接。除了它，三个面板之间不放互相指的链接。
+HOME_LINK = "<a href='/'>工作台</a>"
+# 登录页青面上那一句（≤14 字，tests/test_design 钉着）和大标题下面那行小字。
+LOGIN_SAY = "三个面板各管各的，从这里进。"
+LOGIN_SUB = "监控 · 运营 · 策略"
+
+
+def portal_title(raw: Optional[str] = None) -> str:
+    """首页标题：去掉两头的空白（中间连着的空白并成一个空格），超过 PORTAL_TITLE_MAX 个字截掉，
+    空的给 PORTAL_TITLE。只收拾、不转义——拼进页面时一律过 _e。"""
+    text = " ".join((raw or "").split())[:PORTAL_TITLE_MAX].rstrip()
+    return text or PORTAL_TITLE
+
+
+def portal_page(*, title: str = "") -> str:
+    """工作台首页（/）：眉题、标题、三张卡（整张卡是链接）；右上主题切换 + 退出。不读任何数据，
+    也不嵌 CSRF 令牌（这一页没有要它的请求，「退出」是普通表单）。手机上三张卡竖排（.grid 窄屏一列）。"""
+    name = portal_title(title)
+    cards = "".join(f"<a class=card href='{path}'><h3>{_e(label)}</h3><p>{_e(text)}</p></a>"
+                    for path, label, text in PORTAL_CARDS)
+    top = (f"<div class=top><span class=when>{_e(LOGIN_SUB)}</span><span class=tools>{_THEME_BTN}"
+           "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
+           "</span></div>")
+    # 标题用系统黑体（.portal h1）：标题是变量里的字，不一定在 BW Display 子集里。不借 .bd-page：那一套在手机上
+    # 把顶栏的东西靠左排（给一排子页链接横滑用），这一页顶栏只有主题和退出，照默认靠右。
+    inner = (f"<div class='main portal'>{top}<div class=content>"
+             f"<header class=ph><p class=eb>{_e(PORTAL_EYEBROW)}</p><h1>{_e(name)}</h1></header>"
+             f"<div class='grid portal-cards'>{cards}</div></div></div>")
+    return _shell(name, inner, theme_in_body=False, script=_BOARD_SCRIPT)
+
+
+def login_page(message: str = "", next_path: str = "", title: str = "") -> str:
+    """`next_path`：登录后回哪一页（panel.LOGIN_TARGETS 里的常量，服务端再核一遍）。回首页 / 不用带。
+    `title`：工作台首页的标题（PANEL_PORTAL_TITLE），登录页的大标题用它；空的是 PORTAL_TITLE。"""
+    name = portal_title(title)
     error = f"<p class=err>{_e(message)}</p>" if message else ""
     back = (f"<input type=hidden name=next value='{_e(next_path)}'>"
             if next_path and next_path != "/" else "")
     # 登录页是品牌时刻：标志青面三件套——青底 · 墨字 · 墨版标志（青山形在青面上会消失）。
-    # 那一句是这个面板的判断，登录前先看到它，用这一页最大的字写（DESIGN.md §一「一屏一句判断」）。
-    return _shell("监控面板", f"""
+    # 那一句是整个工作台的判断，登录前先看到它，用这一页最大的字写（DESIGN.md §一「一屏一句判断」）。
+    # 一个口令进三个面板（不分口令）；登录后回到要去的那一页，没说去哪就回工作台首页。
+    return _shell(name, f"""
 <div class=login>
   <div class=field>
     <div class=brand>{_LOGO_INK}</div>
-    <p class=say>面板负责发现，飞书负责处理。</p>
+    <p class=say>{_e(LOGIN_SAY)}</p>
   </div>
   <div class=body>
-    <h1>内容监控面板</h1>
-    <p class=muted>小红书 / 抖音笔记巡检</p>
+    <h1>{_e(name)}</h1>
+    <p class=muted>{_e(LOGIN_SUB)}</p>
     {error}
     <form method=post action=/login>{back}
       <label class=sr-only for=loginPassword>面板口令</label>
@@ -5623,7 +5685,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   <div class=brand>{_LOGO}<span>监控</span></div>
 </aside>
 <div class=main>
-  <div class=top><span class=when>正在第一次取数…</span><span class=tools>{_THEME_BTN}</span></div>
+  <div class=top><span class=when>正在第一次取数…</span><span class=tools>{HOME_LINK}{_THEME_BTN}</span></div>
   <div class=content aria-busy=true>
     <header class=ph>
       <p class=eb>小红书 / 抖音笔记巡检</p>
@@ -5751,6 +5813,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   <div class=top>
     <span class=when id=dataWhen>数据于 {_e(when)} 取得</span>
     <span class=tools>
+      {HOME_LINK}
       <button id=refresh type=button class=sm>重新取数</button>
       {_THEME_BTN}
       <form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>
@@ -5833,13 +5896,14 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
             + "</a>"
             for anchor, icon, label, count in items)
 
-    # 监控和策略分开（owner 2026-12-08）：策略面板（/strategy）不挂在监控侧栏，策略自己存书签、同一个口令进。
-    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是另一页，不是这一页里的锚点：
-    # 不带 data-sec，侧栏高亮不管它们。
+    # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略面板（/strategy）、运营面板（/ops）
+    # 都不挂在监控侧栏，回工作台的链接在顶栏。
+    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是监控这边的子页，不是这一页里的锚点：
+    # 不带 data-sec，侧栏高亮不管它们。分组名叫「日常」（原来叫「运营」，和运营面板撞名，12-11 改）。
     strategy = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
                  f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
                  f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
-    return (f"<nav><div class=grp>运营</div>{links_for(operational)}{strategy}"
+    return (f"<nav><div class=grp>日常</div>{links_for(operational)}{strategy}"
             f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
 
 
@@ -5908,12 +5972,12 @@ def _runway_box(runway, config, outages=()) -> list:
 # ---------- 策略面板（/strategy，见 strategy.py）----------
 #
 # 只读的一页：项目条 + 清单①「爆了没置顶、置顶掉了」+ 清单②「近 72 小时的新帖」+ 清单③「评论区要动的」+
-# 清单④「掉了的帖」。数据是主页那份缓存（panel._strategy_board），
+# 清单④「掉了的帖」。数据是监控面板那份缓存（panel._strategy_board），
 # 页面上没有任何会写表、排队或花钱的按钮。想马上刷新哪一篇，页面指到飞书那一行（「表里这一行」）
 # 去勾「排队刷新」：监控面板只给「要人管的行」勾选框，「无置顶」不在里面（见 _strat_notes）。
 # 该查没查的行不一定在名单里，页头那块「数是旧的」逐行给它们的「表里这一行」（_stale_banner）。
 
-# 这一页自己的脚本，不带主页那一大段：只有深浅模式（和主页同一个写法、同一个 localStorage 键）
+# 这一页自己的脚本，不带监控面板那一大段：只有深浅模式（和监控面板同一个写法、同一个 localStorage 键）
 # 和「复制这几条」（页头「复制小结」也用它，PR-5b）。**一个 fetch 都没有**（tests/test_strategy 钉着）。
 _STRATEGY_SCRIPT = r"""
 (function(){
@@ -7003,10 +7067,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         eyebrow += period_head
     # 监控和策略分开（2026-12-08 运营定）：策略顶栏只链流量看板、数据大库这两页——数的是爆贴、大爆、
     # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
-    # 两个面板不互相跳（owner 12-08）：这里不挂「回监控面板」，监控侧栏也不挂策略面板。正文里说到
-    # 监控面板上的按钮只写字、不带链接——那是监控那边的人做的事。
+    # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：这里只挂「工作台」，不挂监控面板、运营面板，
+    # 那两边也不挂策略面板。正文里说到监控面板上的按钮只写字、不带链接——那是监控那边的人做的事。
     top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
-           f"<a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
+           f"{HOME_LINK}<a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
@@ -7198,13 +7262,16 @@ _BOARD_SCRIPT = r"""
 })();
 """
 
-# 监控这边几页的顶栏。不链策略面板：监控和策略分开（2026-12-08），策略面板从它自己那边进。
-_BD_LINKS = (("/", "监控面板"), ("/board", "流量看板"), ("/data", "数据大库"), ("/people", "素人发帖"))
+# 监控这边几页（流量看板、数据大库、素人发帖）的顶栏：工作台 + 监控面板（/monitor）+ 三个子页（12-08 定的）。
+# 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：不链策略面板、运营面板。
+_BD_LINKS = (("/", "工作台"), ("/monitor", "监控面板"), ("/board", "流量看板"), ("/data", "数据大库"),
+             ("/people", "素人发帖"))
 
 
-def _bd_top(here: str, when: str) -> str:
+def _bd_top(here: str, when: str, links=_BD_LINKS) -> str:
+    """`links`：顶栏的那几个链接（路径, 字）；运营面板只给「工作台」一个（ops_view）。"""
     nav = "".join(f"<a class=on aria-current=page>{_e(label)}</a>" if path == here
-                  else f"<a href='{path}'>{_e(label)}</a>" for path, label in _BD_LINKS)
+                  else f"<a href='{path}'>{_e(label)}</a>" for path, label in links)
     return (f"<div class=top><span class=when>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
             "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
             "</span></div>")

@@ -106,7 +106,7 @@ class TestTheSelects(unittest.TestCase):
         self.assertIn("reason:风控中", values)
 
     def test_the_page_lists_tags_from_every_row(self):
-        """主页上的筛选框：主列表、老帖折叠区、已处理记录里出现过的选项都列得出来。"""
+        """监控面板上的筛选框：主列表、老帖折叠区、已处理记录里出现过的选项都列得出来。"""
         markup = panel_view._workbench([], resolvable=True, todos=[todo(tags=("只在老帖上",))])
         self.assertIn("只在老帖上", [label for _, label in options(markup, "flowFilter")])
 

@@ -115,7 +115,7 @@ class TestManualTableOverHttp(unittest.TestCase):
             self.jobs.pop(0)()
 
     def _page(self, headers):
-        status, html = self._call("/", headers={"Cookie": headers["Cookie"]})
+        status, html = self._call("/monitor", headers={"Cookie": headers["Cookie"]})
         self.assertEqual(status, 200)
         return html
 
@@ -205,7 +205,7 @@ class TestManualTableOverHttp(unittest.TestCase):
         self.assertEqual(self.workspace.bases, [])
 
     def test_the_monitor_page_carries_the_block_without_waiting(self):
-        status, html = self._call("/", headers={"Cookie": self._login()["Cookie"]})
+        status, html = self._call("/monitor", headers={"Cookie": self._login()["Cookie"]})
         self.assertEqual(status, 200)
         self.assertIn("<h2 id=s-index>搜索指数（每周一贴）</h2>", html)
         self.assertIn("href='#s-index'", html)
@@ -213,7 +213,7 @@ class TestManualTableOverHttp(unittest.TestCase):
         self.assertEqual(self.store.reads, [], "页面这一刻不读飞书")
         self.assertNotIn(BUTTON, html, "还没读完：不给按钮")
         self._run_jobs()
-        status, html = self._call("/", headers={"Cookie": self._login()["Cookie"]})
+        status, html = self._call("/monitor", headers={"Cookie": self._login()["Cookie"]})
         # 查按钮本身，不查选择器那几个字（页面脚本里一直有 button[data-manual-create]）。
         self.assertIn(f"{BUTTON}建「搜索指数」表</button>", html, "还没建：给按钮")
 

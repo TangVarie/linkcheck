@@ -1,0 +1,211 @@
+"""运营面板 → 写作台（2026-12-11 加，ops.py 用）：把方向、知识文件交给写作台的后台 AI 整理，读回整理结果。
+
+只有两件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）和 `status`（GET `{OPS_DESK_URL}/ops/context?code=…`），
+约定见 docs/面板.md「运营面板」。服务对服务，请求头 `Authorization: Bearer <OPS_DESK_TOKEN>`，钥匙不进浏览器。
+
+* 两个环境变量**都可选**：`OPS_DESK_URL`（写作台的 https 根地址）、`OPS_DESK_TOKEN`。缺一个就是没接上
+  （`from_env` 回 None），运营面板照常增改删、照常存原文件。
+* 地址只认 https（测试可以注入 `allow_http=True`）。
+* `status` 同一个代号 60 秒内只问一次（进程内缓存，读挂了也记 60 秒，免得写作台慢的时候每开一次页面都等 5 秒）；
+  `submit` 交成功以后清掉这个代号的缓存，刷新页面就能看到「整理中」。
+* **日志只打代号、字节数、状态**：文件内容、文件名、一句话说明一个字都不打。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional
+
+from . import transport
+
+SUBMIT_TIMEOUT = 30.0
+STATUS_TIMEOUT = 5.0
+CACHE_SECONDS = 60.0
+MAX_REQUEST_BYTES = 15 * 1024 * 1024
+PATH = "/ops/context"
+CARD_STATES = ("none", "pending", "building", "ready", "failed", "invalid", "unavailable")
+HISTORY_MAX = 5
+GAPS_MAX = 12
+
+QUEUED, NO_PROJECT, REJECTED, FAILED = "queued", "no_project", "rejected", "failed"
+
+
+@dataclass(frozen=True)
+class Submitted:
+    """交给写作台的结果。`outcome`：queued（交上了）/ no_project（代号没对上写作台项目）/
+    rejected（写作台回 4xx，`message` 是它回的那句）/ failed（超时、5xx、回包读不懂）。"""
+
+    outcome: str
+    message: str = ""
+    http: int = 0
+    chars: int = 0
+    projects: tuple = ()
+
+
+@dataclass(frozen=True)
+class Card:
+    status: str = "none"
+    version: Optional[int] = None
+    at: str = ""
+    show: str = ""
+    gaps: tuple = ()
+
+
+@dataclass(frozen=True)
+class DeskProject:
+    name: str
+    card: Card
+    history: tuple = ()          # ((version, status, at), …)，新的在前，最多 5 版
+
+
+@dataclass(frozen=True)
+class DeskStatus:
+    """读写作台的结果。`ok=False` 就是这次没读到（没接上不走这里，`Ops` 那头直接判）。"""
+
+    ok: bool
+    in_brief: bool = False
+    projects: tuple = ()
+
+
+class Desk:
+    """写作台客户端。`send` 默认是 transport.request（永远不抛，回 Response），测试注入假的。"""
+
+    def __init__(self, url: str, token: str, *, send: Callable[..., Any] = transport.request,
+                 clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = print,
+                 allow_http: bool = False):
+        self.base = check_url(url, allow_http=allow_http)
+        if not token:
+            raise ValueError("OPS_DESK_TOKEN 是空的")
+        self._token = token
+        self._send = send
+        self._clock = clock
+        self._log = log
+        self._cache: dict[str, tuple[float, DeskStatus]] = {}
+        self._lock = threading.Lock()
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "application/json"}
+
+    def submit(self, code: str, kind: str, day: str, note: str, filename: str,
+               data_bytes: bytes) -> Submitted:
+        """POST 一个文件。永远不抛：结果在 `Submitted.outcome` 里。"""
+        body = json.dumps({"code": code, "kind": kind, "day": day, "note": note, "filename": filename,
+                           "content_b64": base64.b64encode(data_bytes).decode("ascii")},
+                          ensure_ascii=False)
+        if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
+            self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节，超过请求上限，没发")
+            return Submitted(FAILED)
+        resp = self._send("POST", self.base + PATH, self._headers(), body, timeout=SUBMIT_TIMEOUT)
+        status = int(getattr(resp, "status", 0) or 0)
+        payload = _json(resp)
+        message = _str(payload.get("message")) if isinstance(payload, dict) else ""
+        if status == 200 and isinstance(payload, dict) and payload.get("status") in (QUEUED, NO_PROJECT):
+            outcome = payload["status"]
+            projects = tuple((_str(p.get("name")), _str(p.get("result")), _int(p.get("version")))
+                             for p in payload.get("projects") or () if isinstance(p, dict))
+            self.forget(code)
+            self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → {outcome}，{len(projects)} 个项目")
+            return Submitted(outcome, message, status, _int(payload.get("chars")) or 0, projects)
+        if 400 <= status < 500 and message:
+            self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → HTTP {status}")
+            return Submitted(REJECTED, message, status)
+        self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → 没成功（HTTP {status}）")
+        return Submitted(FAILED, "", status)
+
+    def status(self, code: str) -> DeskStatus:
+        """GET 这个代号的整理结果。60 秒内同一个代号只问一次；永远不抛。"""
+        now = self._clock()
+        with self._lock:
+            hit = self._cache.get(code)
+            if hit and now - hit[0] < CACHE_SECONDS:
+                return hit[1]
+        url = self.base + PATH + "?" + urllib.parse.urlencode({"code": code})
+        resp = self._send("GET", url, self._headers(), "", timeout=STATUS_TIMEOUT)
+        status = int(getattr(resp, "status", 0) or 0)
+        result = parse_status(_json(resp)) if status == 200 else None
+        if result is None:
+            self._log(f"[运营面板] 读写作台：{code} → 没读到（HTTP {status}）")
+            result = DeskStatus(ok=False)
+        with self._lock:
+            self._cache[code] = (now, result)
+        return result
+
+    def forget(self, code: str) -> None:
+        """清掉这个代号的缓存（上传、重新交成功以后）。"""
+        with self._lock:
+            self._cache.pop(code, None)
+
+
+def check_url(url: str, *, allow_http: bool = False) -> str:
+    """写作台根地址：只认 https（测试可以放 http），不带查询串和 #；回去掉末尾 / 的样子。不对就抛 ValueError。"""
+    text = (url or "").strip()
+    parts = urllib.parse.urlsplit(text)
+    schemes = ("https", "http") if allow_http else ("https",)
+    if parts.scheme not in schemes or not parts.netloc or parts.query or parts.fragment or "@" in parts.netloc:
+        raise ValueError("OPS_DESK_URL 要是 https:// 开头的地址")
+    return text.rstrip("/")
+
+
+def from_env(env: Optional[Mapping[str, str]] = None, *, log: Callable[[str], None] = print,
+             **kwargs) -> Optional[Desk]:
+    """从环境变量建客户端。缺一个、地址不是 https → None（没接上，面板照常）。"""
+    import os
+    env = os.environ if env is None else env
+    url = (env.get("OPS_DESK_URL") or "").strip()
+    token = (env.get("OPS_DESK_TOKEN") or "").strip()
+    if not url or not token:
+        return None
+    try:
+        return Desk(url, token, log=log, **kwargs)
+    except ValueError:
+        log("[运营面板] OPS_DESK_URL 不是 https 地址，写作台这次不接")
+        return None
+
+
+def parse_status(payload: Any) -> Optional[DeskStatus]:
+    """GET 的回包 → DeskStatus。形状不对回 None（= 这次没读到）。**纯函数。**"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("projects", []), list):
+        return None
+    projects = []
+    for item in payload.get("projects") or ():
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("card") if isinstance(item.get("card"), dict) else {}
+        state = _str(raw.get("status")) or "none"
+        card = Card(status=state if state in CARD_STATES else "unavailable",
+                    version=_int(raw.get("version")), at=_str(raw.get("at")), show=_str(raw.get("show")),
+                    gaps=tuple(_str(g) for g in (raw.get("gaps") if isinstance(raw.get("gaps"), list) else [])
+                               if _str(g))[:GAPS_MAX])
+        history = tuple((_int(h.get("version")), _str(h.get("status")), _str(h.get("at")))
+                        for h in (item.get("history") or ())[:HISTORY_MAX] if isinstance(h, dict))
+        projects.append(DeskProject(name=_str(item.get("name")), card=card, history=history))
+    return DeskStatus(ok=True, in_brief=payload.get("in_brief") is True, projects=tuple(projects))
+
+
+def _json(resp: Any) -> Any:
+    try:
+        return json.loads(getattr(resp, "body", "") or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def _str(value: Any) -> str:
+    return value if isinstance(value, str) else ("" if value is None or isinstance(value, (dict, list)) else str(value))
+
+
+def _int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None

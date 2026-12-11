@@ -67,6 +67,7 @@ from . import after_burst, after_burst_view
 from . import milestones, milestones_view
 from . import direction_notes, direction_notes_view
 from . import project_notes
+from . import ops as ops_mod, ops_desk, ops_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -96,19 +97,27 @@ MIN_SECRET_LENGTH = 32
 # 这个上限和 MAX_RECORDS_PER_RUN 是两回事：那个是 cron 那边的，
 # 这个是防手滑的——面板上一个「全选」比误改一列容易得多。
 MAX_QUEUE_ROWS = 200
-# 策略面板（/strategy，见 strategy.py）。只读：和主页同一道口令、同一份缓存，不另读飞书；
+# 根地址 / 是工作台首页（2026-12-11 加，panel_view.portal_page）：三张卡，分别进监控、运营、策略三个面板；
+# 不读飞书、不读写作台、不摆任何数。三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）。
+# 监控面板（原来的 /，`_page()`）挪到 /monitor。四页同一道口令、同一个登录。
+MONITOR_PATH = "/monitor"
+# 策略面板（/strategy，见 strategy.py）。只读：和监控面板同一道口令、同一份缓存，不另读飞书；
 # 有两块要读「面板设置」，都在后台读、打开页面不等它们：
 # 「这一期做出来没有」用 manual_numbers.Feed（manual.numbers、board.periods 两格和那张「搜索指数」表，
 # 离上次读超过 1 分钟才读，和监控面板「搜索指数（每周一贴）」同一份）；
 # 「搜索可见（每天一次）」用 search_daily.Feed（离上次读超过 5 分钟才读）。
 STRATEGY_PATH = "/strategy"
 # 流量看板（/board）、数据大库（/data）、素人发帖（/people），见 board.py / people.py。全是只读的
-# GET 筛选：和主页同一道口令、同一份缓存，不另读飞书、什么都不写。
+# GET 筛选：和监控面板同一道口令、同一份缓存，不另读飞书、什么都不写。
 BOARD_PATH = "/board"
 DATA_PATH = "/data"
 PEOPLE_PATH = "/people"
+# 运营面板（/ops，2026-12-11 加，见 ops.py / ops_view.py）：运营记节点、指标，传方向、知识文件。和监控面板同一道口令；
+# 写的是「项目要事」表（POST /api/ops/<动作>，要 CSRF 头），上传时交给写作台（ops_desk.py，两个环境变量都可选）。
+OPS_PATH = "/ops"
+OPS_FILE_PATH = "/ops/file"
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
-LOGIN_TARGETS = ("/", STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH)
+LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -172,6 +181,9 @@ class PanelConfig:
     deepseek_timeout: float = 20.0
     railway: railway.RailwayConfig = field(
         default_factory=lambda: railway.RailwayConfig(token="", environment_id=""))
+    # 工作台首页和登录页的大标题（PANEL_PORTAL_TITLE，可选）：去两头空白、最多 30 个字，没设是「系统工作台」
+    # （panel_view.portal_title）。真名字只设在 Railway 上，仓里不写。
+    portal_title: str = panel_view.PORTAL_TITLE
     # 送到浏览器的日志文本要按这一组逐个脱敏。**别只放上游 Key**：
     # 飞书 Secret、Railway token、面板口令同样可能出现在某条报错话术里。
     secrets: tuple = ()
@@ -224,6 +236,7 @@ class PanelConfig:
             deepseek_api_key=(env.get("DEEPSEEK_API_KEY") or "").strip(),
             deepseek_timeout=_float_env(env, "DEEPSEEK_TIMEOUT_SECONDS", 20.0, 5.0, 60.0),
             railway=railway.RailwayConfig.from_env(env),
+            portal_title=panel_view.portal_title(env.get("PANEL_PORTAL_TITLE")),
             secrets=_secrets(env),
         )
 
@@ -288,7 +301,7 @@ def _secrets(env) -> tuple:
     # 每一个凭据环境变量都必须出现在这个名单里。
     names = ("TIKHUB_API_KEY", "SOCIALDATAX_API_KEY", "FEISHU_APP_SECRET",
              "FEISHU_APP_ID", "RAILWAY_PROJECT_TOKEN", "RAILWAY_API_TOKEN",
-             "PANEL_PASSWORD", "PANEL_SECRET", "DEEPSEEK_API_KEY")
+             "PANEL_PASSWORD", "PANEL_SECRET", "DEEPSEEK_API_KEY", "OPS_DESK_TOKEN")
     out = [v for v in ((env.get(n) or "").strip() for n in names) if v]
     # 管理员的手机号 / 邮箱不是密钥，但同样不该出现在这个共用口令的页面上。
     # `provision.redact` 已经在源头抹过一遍；这里是第二道——运行日志是 cron
@@ -1706,7 +1719,7 @@ class PeriodCloses:
 
 
 class DailyReports:
-    """日报免费读取与短缓存；与主页面读表解耦，不在请求中触发巡检。"""
+    """日报免费读取与短缓存；与监控面板读表解耦，不在请求中触发巡检。"""
 
     def __init__(self, projects: Projects, *, journal=None,
                  wall: Callable[[], float] = time.time):
@@ -2855,6 +2868,8 @@ class _Deps:
     # （POST /api/projects/manual_table）。同一趟顺带读同一个 base 里的「项目要事」表（监控面板那一块下面，
     # POST /api/projects/notes_table 建）。None = 没接登记表。
     manual: Optional["manual_numbers.Feed"] = None
+    # 运营面板（/ops）的写操作（ops.Ops：写「项目要事」表、交给写作台）。None = 没接登记表，页面只说一句。
+    ops: Optional["ops_mod.Ops"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -2900,17 +2915,24 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._send(200, font, panel_fonts.CONTENT_TYPE,
                               cache=panel_fonts.CACHE_CONTROL)
         if path == "/":
+            # 工作台首页：没登录给登录页（登录后回到 /）。首页不读飞书、不读写作台、不摆数，
+            # 这里不取任何一份数（三个面板各管各的数）；_authed 照常记一笔「有人在看」，那只是记个时间。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login(""))
+                return self._send_html(200, self._login_html(""))
+            return self._send_html(200, panel_view.portal_page(title=self._portal_title()))
+        if path == MONITOR_PATH:
+            # 监控面板（原来的 /）：没登录给登录页，登录后回到这一页。
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=MONITOR_PATH))
             return self._send_html(200, self._page())
         if path == "/api/overview":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._send_json(200, self._overview_payload())
         if path == STRATEGY_PATH:
-            # 和 "/" 同一道口令；没登录给登录页，登录后回到这一页。
+            # 和监控面板同一道口令；没登录给登录页，登录后回到这一页。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=STRATEGY_PATH))
+                return self._send_html(200, self._login_html("", next_path=STRATEGY_PATH))
             return self._send_html(200, self._strategy_page())
         if path == "/api/strategy":
             if not self._authed():
@@ -2919,7 +2941,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in (BOARD_PATH, DATA_PATH):
             # 和策略面板一样：没登录给登录页，登录后回到这一页（查询串不带过去）。
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=path))
+                return self._send_html(200, self._login_html("", next_path=path))
             return self._send_html(200, self._board_page() if path == BOARD_PATH
                                    else self._data_page())
         if path in ("/api/board", "/api/data", BOARD_PATH + ".csv", DATA_PATH + ".csv"):
@@ -2928,8 +2950,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._board_export(path)
         if path == PEOPLE_PATH:
             if not self._authed():
-                return self._send_html(200, self.deps.render_login("", next_path=path))
+                return self._send_html(200, self._login_html("", next_path=path))
             return self._send_html(200, self._people_page())
+        if path == OPS_PATH:
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=OPS_PATH))
+            return self._send_html(200, self._ops_page())
+        if path == OPS_FILE_PATH:
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=OPS_PATH))
+            return self._ops_file()
         if path in ("/api/people", PEOPLE_PATH + ".csv"):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -3141,6 +3171,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None
         if path.startswith("/api/projects/"):
             return self._project_action(path.rsplit("/", 1)[-1])
+        if path.startswith("/api/ops/"):
+            return self._ops_action(path.rsplit("/", 1)[-1])
         if path == "/api/report-ai":
             return self._report_ai_action()
         if path.startswith("/api/trial/"):
@@ -3332,19 +3364,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         source = self._client_key()
         if self.deps.throttle.blocked(source):
             return self._send_html(
-                429, self.deps.render_login("试得太频繁了，先歇五分钟再来"))
+                429, self._login_html("试得太频繁了，先歇五分钟再来"))
         body = self._read_body()
         if body is None:
             return None
         form = parse_qs(body.decode("utf-8", "replace"))
         password = (form.get("password") or [""])[0]
-        # 登录后回哪一页：只认 LOGIN_TARGETS 里的常量，别的一律回主页（不做开放跳转）。
+        # 登录后回哪一页：只认 LOGIN_TARGETS 里的常量，别的一律回工作台首页 /（不做开放跳转）。
         asked = (form.get("next") or [""])[0]
         target = next((t for t in LOGIN_TARGETS if t == asked), "/")
         if not check_password(self.deps.config, password):
             self.deps.throttle.record_failure(source)
             self.log_message("登录失败")
-            return self._send_html(401, self.deps.render_login("口令不对", next_path=target))
+            return self._send_html(401, self._login_html("口令不对", next_path=target))
         self.deps.throttle.clear(source)
         token = issue_session(self.deps.config)
         self.send_response(303)
@@ -3356,6 +3388,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
         return None
+
+    def _portal_title(self) -> str:
+        return getattr(self.deps.config, "portal_title", "") or panel_view.PORTAL_TITLE
+
+    def _login_html(self, message: str, *, next_path: str = "") -> str:
+        """登录页（大标题是工作台首页的标题）。`next_path` 只放 LOGIN_TARGETS 里的常量。"""
+        return self.deps.render_login(message, next_path=next_path, title=self._portal_title())
 
     def _cookie_flags(self) -> str:
         """会话 Cookie 的属性。
@@ -3451,7 +3490,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             sent, csrf_token(self.deps.config, session))
 
     # —— 请求体 ——
-    def _read_body(self) -> Optional[bytes]:
+    def _read_body(self, limit: int = MAX_BODY_BYTES) -> Optional[bytes]:
+        """`limit` 只有运营面板上传那一个路由放宽（ops.UPLOAD_BODY_BYTES），别的路由一律 MAX_BODY_BYTES。"""
         raw = self.headers.get("Content-Length")
         if raw is None:
             self._send(411, b"need Content-Length", "text/plain; charset=utf-8")
@@ -3461,7 +3501,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, b"bad Content-Length", "text/plain; charset=utf-8")
             return None
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             # 先拒再读。读了再判等于已经把内存吃进去了。
             self._send(413, b"body too large", "text/plain; charset=utf-8")
             return None
@@ -3613,7 +3653,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None
 
     def _strategy_board(self):
-        """策略面板要的东西：就是主页那份缓存（_cached_view），换个方式摆。不另读飞书、
+        """策略面板要的东西：就是监控面板那份缓存（_cached_view），换个方式摆。不另读飞书、
         不写任何东西；不套「已解决」（那是待办列表的事，这一页数的是表里此刻的值）。
         项目条「比上次结算新出现」用 PeriodCloses 内存里那份上一次结算的名单（get_flags 只看内存，
         不为它等飞书）；面板没接结算记录（没配登记表）就不传，页面写待核实。
@@ -4035,6 +4075,83 @@ class PanelHandler(BaseHTTPRequestHandler):
         query, problems, found, error, fetched_at, now_ms = self._people_query()
         return panel_view.people_page(query=query, problems=problems, found=found, error=error,
                                       fetched_at=fetched_at, now_ms=now_ms)
+
+    # —— 运营面板（/ops，2026-12-11 加）——
+
+    def _ops_labels(self) -> tuple:
+        """面板上的项目名、停用了的表名（同一份缓存，不另读飞书）。概览还没读出来就是两个空的。"""
+        overview, _, _ = self._cached_view()
+        if overview is None:
+            return [], []
+        return ([p.label for p in overview.projects],
+                list(getattr(overview, "disabled_tables", None) or []))
+
+    def _ops_page(self) -> str:
+        """一页：表在不在、每个项目五小节。写作台的整理结果每个代号 60 秒内只问一次（ops_desk 的缓存），
+        没接上 / 读挂了只那一小节说一句。"""
+        feed = self.deps.manual
+        labels, closed = self._ops_labels()
+        notes = feed.notes_view() if feed is not None else None
+        manual = feed.view() if feed is not None else None
+        desk = None
+        if self.deps.ops is not None and notes is not None and notes.state == "ready" and not notes.missing:
+            desk = self.deps.ops.desk_statuses(period_check.codes_of(labels))
+        return ops_view.page(notes=notes, manual=manual, labels=labels, closed=closed,
+                             now_ms=int(time.time() * 1000), desk=desk,
+                             csrf=csrf_token(self.deps.config, self._session_token()))
+
+    def _ops_file(self):
+        """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""
+        query = parse_qs(urlparse(self.path).query)
+        rid = (query.get("record") or [""])[0]
+        try:
+            index = int((query.get("i") or ["0"])[0])
+        except ValueError:
+            index = -1
+        url = ""
+        if self.deps.ops is not None and rid and index >= 0:
+            try:
+                url = ops_mod.safe_download_url(self.deps.ops.file_url(rid, index))
+            except Exception as exc:                            # noqa: BLE001
+                self.log_message("/ops/file 没拿到地址：%s", type(exc).__name__)
+        if not url:
+            return self._send_html(404, ops_view.file_error_page())
+        # Location 是飞书给的地址：ops.safe_download_url 只放行 https、飞书的域名、没有空白和控制字符的，
+        # 不会把别的东西带进响应头。
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return None
+
+    def _ops_action(self, action: str):
+        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column）。登录和 CSRF 在 do_POST 里
+        已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。"""
+        ops = self.deps.ops
+        if ops is None:
+            return self._send_json(400, {"error": "运营面板没开：要先配 FEISHU_REGISTRY"})
+        body = self._read_body(ops_mod.UPLOAD_BODY_BYTES if action == "upload" else MAX_BODY_BYTES)
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return self._send_json(400, {"error": "请求体不是 JSON"})
+        if not isinstance(payload, dict):
+            return self._send_json(400, {"error": "请求体要是一个 JSON 对象"})
+        labels, closed = self._ops_labels()
+        try:
+            return self._send_json(200, ops.act(action, payload, labels=labels, closed=closed,
+                                                now_ms=int(time.time() * 1000)))
+        except ops_mod.Invalid as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except ops_mod.Failed as exc:
+            return self._send_json(502, {"error": str(exc)})
+        except Exception as exc:                                # noqa: BLE001 —— 只打类名，不打表里的字
+            self.log_message("/api/ops/%s 出错：%s", action[:20], type(exc).__name__)
+            return self._send_json(500, {"error": "出错了，稍后再试"})
 
     def _people_export(self, path: str):
         query, problems, found, error, fetched_at, now_ms = self._people_query()
@@ -4781,6 +4898,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  search_daily: Optional["search_daily_mod.Feed"] = None,
                  brand_views: Optional["brand_views.Watch"] = None,
                  manual: Optional["manual_numbers.Feed"] = None,
+                 ops: Optional["ops_mod.Ops"] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -4789,7 +4907,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
-        search_daily=search_daily, brand_views=brand_views, manual=manual,
+        search_daily=search_daily, brand_views=brand_views, manual=manual, ops=ops,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
@@ -4867,6 +4985,9 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     # 监控面板「搜索指数（每周一贴）」：后台读人工填的那张表（不建表，建表要人点按钮）。
     manual = (manual_numbers.Feed(projects._store, projects._workspace, log=projects.log)
               if projects.enabled else None)
+    # 运营面板（/ops）：写「项目要事」表；写作台两个环境变量都可选，缺一个就是没接上（文件照存）。
+    desk = ops_desk.from_env()
+    ops = ops_mod.Ops(manual, projects._workspace, desk) if manual is not None else None
     server = build_server(config, cache, logs=logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
@@ -4875,7 +4996,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           standby=Standby(projects, resolved, config.api_keys),
                           keeping=keeping, search_daily=search_daily,
                           board_periods=BoardPeriods(projects),
-                          brand_views=watch, manual=manual)
+                          brand_views=watch, manual=manual, ops=ops)
     cache.start()
     if search_daily is not None:
         search_daily.prime()
@@ -4901,6 +5022,10 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
              if config.idle_minutes else "一直刷，")
           + f"评论区快照{'展示' if config.show_digest else '不展示'}，"
             "负面评论快照在待办详情里展示）", flush=True)
+    # 不打标题本身（真名字只在 Railway 变量里），只说用的是哪一个。
+    print("工作台首页（/）：三张卡进监控面板（/monitor）、运营面板（/ops）、策略面板（/strategy），不读数据；标题"
+          + ("是默认的「系统工作台」" if config.portal_title == panel_view.PORTAL_TITLE
+             else "取自 PANEL_PORTAL_TITLE"), flush=True)
     if logs.enabled:
         print("Railway 日志：已接入", flush=True)
     else:
@@ -4918,6 +5043,9 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
           if search_daily is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("搜索指数（每周一贴）：" + ("监控面板后台读「linkcheck · 人工填的数」那张表；表要人在那一块点「建表」才建"
           if manual is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
+    print("运营面板（/ops）：" + (("写「项目要事」表；写作台" + ("已接上" if desk is not None
+                                                          else "没接上（OPS_DESK_URL、OPS_DESK_TOKEN 没配齐，文件照存）"))
+                                 if ops is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"
