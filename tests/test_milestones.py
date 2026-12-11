@@ -155,7 +155,8 @@ class TestHead(unittest.TestCase):
                 html = mv.head(result)
                 if listed:
                     self.assertEqual(head_items(result), [("DEMO", day(offset), ms.METRIC, offset, False)])
-                    self.assertIn(f"DEMO · {day(offset)[5:]} · 曝光量截止 目标 12000 · 过了 {-offset} 天 · 自己核",
+                    # 目标照人写的原话摆（12-11 晚起）：写的是「1.2万」就摆「1.2万」。
+                    self.assertIn(f"DEMO · {day(offset)[5:]} · 曝光量截止 目标 1.2万 · 过了 {-offset} 天 · 自己核",
                                   html)
                     self.assertNotIn("class=bad", html)
                 else:
@@ -304,6 +305,39 @@ class TestProgress(unittest.TestCase):
         result = build([row(1, 类别="指标", 内容="曝光量", 目标="100", 日期="12-12")], [DEMO],
                        {"tblD": ("2026-12-01", "2026-12-31")})
         self.assertNotIn("比时间慢", mv.progress_rows(result)["tblD"])
+
+    def test_range_and_at_least_targets_count_from_the_lower_end(self):
+        """12-11 晚起目标能写范围、「以上」：进度、比时间慢都按下限算，页面照原话摆。"""
+        spans = {"tblD": ("2026-12-01", "2026-12-31")}
+        for target in ("100-120", "100～120篇", "100 以上", "≥100", "100 左右"):
+            for count, slow in ((35, False), (34, True)):
+                with self.subTest(target=target, count=count):
+                    rows = [row(1, 类别="指标", 内容="篇数", 目标=target, 日期="12-21")]
+                    result = build(rows, [table("DEMO_phase2", "tblD", posts(count, date(2026, 12, 2)))], spans)
+                    metric = result.progress["tblD"].metrics[0]
+                    self.assertEqual((metric.key, metric.target, metric.target_text), (ms.POSTS, 100, target))
+                    self.assertEqual(result.progress["tblD"].slow, slow)
+                    self.assertIn(f"篇数 {count}/{target} · 时间过了 5 成", self.line(result))
+
+    def test_a_range_is_done_at_its_lower_end(self):
+        spans = {"tblD": ("2026-11-20", "2026-12-31")}
+        for count, listed in ((3, False), (2, True)):
+            with self.subTest(count=count):
+                tables = [table("DEMO_phase2", "tblD", posts(count, date(2026, 12, 2)))]
+                result = build([row(1, 类别="指标", 内容="篇数", 目标="3-5", 日期=day(-2))], tables, spans)
+                self.assertEqual(bool(result.head), listed)
+                if listed:
+                    self.assertIn("篇数截止 2/3-5 · 过了 2 天", mv.head(result))
+
+    def test_a_text_target_is_self_check_even_for_a_counted_name(self):
+        result = build([row(1, 类别="指标", 内容="篇数", 目标="进入搜索前三", 日期="12-21")],
+                       [table("DEMO_phase2", "tblD", posts(3, date(2026, 12, 2)))], {"tblD": ("2026-12-01", "2026-12-31")})
+        metric = result.progress["tblD"].metrics[0]
+        self.assertEqual((metric.key, metric.target, metric.target_text), ("", None, "进入搜索前三"))
+        self.assertIn("篇数 目标 进入搜索前三 · 自己核", self.line(result))
+        self.assertFalse(result.progress["tblD"].slow)
+        got = ms.progress_json(result.progress["tblD"])["metrics"][0]
+        self.assertEqual((got["auto"], got["target"], got["target_text"]), ("", None, "进入搜索前三"))
 
     def test_no_period_says_so_and_never_writes_zero(self):
         tables = [table("DEMO_phase2", "tblD", posts(3, date(2026, 12, 2)))]
@@ -458,6 +492,7 @@ class TestJson(unittest.TestCase):
         self.assertEqual(progress["next"]["text"], "中期汇报")
         self.assertEqual([(m["name"], m["actual"], m["target"], m["auto"]) for m in progress["metrics"]],
                          [("爆贴", 4, 6, "爆贴"), ("篇数", 8, 12, "篇数")])
+        self.assertEqual([m["target_text"] for m in progress["metrics"]], ["6", "12"], "12-11 晚多的原话")
         self.assertFalse(progress["slow"])
         self.assertIsNone(ms.progress_json(None))
 

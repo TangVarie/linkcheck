@@ -1,7 +1,8 @@
 """运营面板（/ops，2026-12-11 加）的 HTML：一页，按项目一块一块往下排。写操作在 ops.py，路由在 panel.py。
 
 每个项目一块（面板上的项目顺序，`period_check.codes_of`；结案的表只属于它们的代号不列）：
-① 节点 ② 指标 ③ 方向和知识文件 ④ AI 整理结果（从写作台读的，ops_desk）⑤ 发现（折起来）。
+最上面一行写作台代号（对上了哪个 / 还没对上、建议、「对上」「换」「解除」，写作台没接上就没有这一行，见 ops.py
+「写作台代号」）、① 节点 ② 指标 ③ 方向和知识文件 ④ AI 整理结果（从写作台读的，ops_desk）⑤ 发现（折起来）。
 表还没建 → 只有一句说明和「建「项目要事」表」按钮（走 POST /api/projects/notes_table）。
 
 不加新样式（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏；顶栏只有
@@ -43,6 +44,29 @@ NO_DESK_PROJECT = "这个代号还没对上在写的写作台项目。"
 CARD_TITLE = "写手会拿到的背景卡"
 CARD_GAPS = "后台说还缺的资料："
 RESEND = "重新交给后台"
+# 指标的目标（12-11 晚放宽，见 project_notes.parse_target）。
+TARGET_HELP = "目标：写一个数、一个范围（180-200）或「180 以上」都行；写不成数的也能存，进度自己核。"
+TARGET_PLACEHOLDER = "目标，比如 10、180-200"
+SELF_CHECK = "自己核"
+# 写作台代号那一行（12-11 晚加，见 ops.py「写作台代号」）。
+LINKED = "写作台：{code}"
+LINKED_ACTIVE = "在写的 {n} 个：{names}"
+LINKED_INACTIVE = "另有 {n} 个近 30 天没写稿"
+LINKED_IDLE = "近 30 天没写稿，交上去不会整理（要先在写作台上写一批）"
+LINKED_UNLISTED = "（写作台这次没列出这个代号）"
+NOT_LINKED = "还没对上写作台代号，交文件会被拒。"
+NOT_LINKED_UNREAD = "还没对上写作台代号；这次没读到写作台的代号表，过一会儿刷新"
+SUGGEST = "建议：{code}（写作台里叫 {names}）"
+SUGGEST_IDLE = "建议：{code}（近 30 天没写稿）"
+USE_IT = "用这个"
+LINK_IT = "对上"
+CHANGE = "换"
+UNLINK = "解除"
+PICK = "选写作台代号"
+IDLE = "近 30 天没写稿"
+LINK_HELP = "代号是写作台那边的项目代号；对上一次就记住，以后传文件、看整理结果都按它。"
+NOT_LINKED_RESULT = "还没对上写作台代号，对上以后这里才有整理结果。"
+NAMES_SHOWN = 3
 
 STATE_TEXT = {"pending": "整理中", "building": "整理中", "ready": "整理好了", "failed": "没整理成",
               "invalid": "没整理成", "retired": "换下了"}
@@ -131,17 +155,21 @@ def _nodes(code: str, notes, today) -> str:
 def _metrics(code: str, notes, today) -> str:
     rows = []
     for note in sorted(pn.of(notes, code, (pn.METRIC,)), key=lambda n: (n.day, n.row)):
-        target = _target(note.target)
+        target = note.target_text or _target(note.target)
+        shown = _e(target)
+        if note.target is None:                         # 读不出数（「进入搜索前三」）：照原话摆，进度自己核
+            shown += f" <span class=muted>· {_e(SELF_CHECK)}</span>"
         edit = _edit(note, _day_input(note.day.isoformat())
                      + _text_input("text", note.text, "指标名称", ops.MAX_TEXT)
-                     + _text_input("target", target, "目标，比如 10", ops.MAX_TARGET))
-        rows.append(f"<tr><td>{_e(note.text)}</td><td>{_e(target)}</td><td>{_e(note.day.isoformat())}</td>"
+                     + _text_input("target", target, TARGET_PLACEHOLDER, ops.MAX_TARGET))
+        rows.append(f"<tr><td>{_e(note.text)}</td><td>{shown}</td><td>{_e(note.day.isoformat())}</td>"
                     f"<td>{edit}{_delete(note.record_id)}</td></tr>")
     body = _table(("名称", "目标", "截止日", ""), rows) or _line("还没有指标。")
     add = _add_form(code, pn.METRIC, today.isoformat(),
                     _text_input("text", "", "指标名称", ops.MAX_TEXT)
-                    + _text_input("target", "", "目标，比如 10", ops.MAX_TARGET))
-    return f"<div class=share><p class=addbox-t>指标（日期是截止日）</p>{body}{add}</div>"
+                    + _text_input("target", "", TARGET_PLACEHOLDER, ops.MAX_TARGET))
+    return (f"<div class=share><p class=addbox-t>指标（日期是截止日）</p>{body}{add}"
+            f"{_line(_e(TARGET_HELP), 'mn-line muted')}</div>")
 
 
 def _target(value) -> str:
@@ -150,6 +178,77 @@ def _target(value) -> str:
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     return str(value)
+
+
+# ---------- 写作台代号那一行 ----------
+
+
+def _names(projects) -> str:
+    """写作台项目名：最多摆 3 个，多的写「等 N 个」（N 是一共几个）。转义好的。"""
+    names = "、".join(_e(name) for name in projects[:NAMES_SHOWN])
+    return names + (f"等 {len(projects)} 个" if len(projects) > NAMES_SHOWN else "")
+
+
+def _option(entry: "ops_desk.DeskCode", selected: str) -> str:
+    """下拉里的一项：「DEMO · 名甲、名乙」，近 30 天没写稿的「DEMO2 · 近 30 天没写稿」。"""
+    text = f"{_e(entry.code)} · " + (_names(entry.projects) if entry.projects else _e(IDLE))
+    chosen = " selected" if entry.code == selected else ""
+    return f"<option value='{_e(entry.code)}'{chosen}>{text}</option>"
+
+
+def _picker(code: str, desk_codes: list, selected: str = "") -> str:
+    """下拉选写作台代号 +「对上」（POST /api/ops/desk_code）。没选不让交（required，第一项是空的）。"""
+    options = "".join(_option(entry, selected) for entry in desk_codes)
+    return (f"<form class=row data-ops=desk_code>{_hidden('code', code)}"
+            f"<select name=desk_code required aria-label='{_e(PICK)}'><option value=''>{_e(PICK)}</option>"
+            f"{options}</select>{_submit(LINK_IT)}{_out()}</form>")
+
+
+def _set_form(code: str, desk_code: str, label: str, cls: str = "sm primary") -> str:
+    """一个按钮直接把这个面板代号对上 `desk_code`（「用这个」）或解除（`desk_code` 空，「解除」）。"""
+    return (f"<form class=row data-ops=desk_code>{_hidden('code', code)}{_hidden('desk_code', desk_code)}"
+            f"<button type=submit class='{cls}'>{_e(label)}</button>{_out()}</form>")
+
+
+def _linked_line(link: "ops.Link", listed: Optional[dict]) -> str:
+    text = _e(LINKED.format(code=link.desk_code))
+    if listed is None:
+        return text
+    entry = listed.get(link.desk_code)
+    if entry is None:
+        return text + _e(LINKED_UNLISTED)
+    if not entry.projects:
+        return f"{text} · {_e(LINKED_IDLE)}"
+    # 几句固定的话里没有要转义的字：填进去的项目名先转义好（_names）。
+    text += " · " + LINKED_ACTIVE.format(n=len(entry.projects), names=_names(entry.projects))
+    if entry.inactive:
+        text += " · " + _e(LINKED_INACTIVE.format(n=entry.inactive))
+    return text
+
+
+def _link_block(code: str, names: list, link: "ops.Link", desk_codes: Optional[list], *, help_line: bool) -> str:
+    """这个项目对上的写作台代号那一行（写作台接上了才有）。对上了：写作台那边在写哪几个项目 + 「换」（人对上的还能
+    「解除」）；没对上：一句会被拒、像的那个建议 +「用这个」、下拉 +「对上」。代号表这次没读到：只说一句，不给选。"""
+    listed = None if desk_codes is None else {entry.code: entry for entry in desk_codes}
+    if link.desk_code:
+        line = _line(_linked_line(link, listed))
+        if listed is None:
+            return line
+        unlink = _set_form(code, "", UNLINK, "sm") if link.explicit else ""
+        return (f"{line}<details><summary>{_e(CHANGE)}</summary>"
+                f"{_picker(code, desk_codes, link.desk_code)}{unlink}</details>")
+    if listed is None:
+        return _line(_e(NOT_LINKED_UNREAD))
+    parts = [_line(_e(NOT_LINKED))]
+    best = ops.suggest_desk_code(code, names, desk_codes)
+    if best is not None:
+        said = (SUGGEST.format(code=_e(best.code), names=_names(best.projects)) if best.projects
+                else SUGGEST_IDLE.format(code=_e(best.code)))
+        parts.append(_line(said) + _set_form(code, best.code, USE_IT))
+    parts.append(_picker(code, desk_codes))
+    if help_line:
+        parts.append(_line(_e(LINK_HELP), "mn-line muted"))
+    return "".join(parts)
 
 
 def _file_links(note: pn.Note) -> str:
@@ -212,8 +311,12 @@ def _history(project: "ops_desk.DeskProject") -> str:
     return f"<p class='mn-line muted'>最近几版：{'；'.join(items)}</p>"
 
 
-def _desk(code: str, status: Optional["ops_desk.DeskStatus"]) -> str:
+def _desk(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool = True) -> str:
     parts = ["<div class=share><p class=addbox-t>AI 整理结果</p>"]
+    if not linked:
+        parts.append(_line(_e(NOT_LINKED_RESULT)))
+        parts.append("</div>")
+        return "".join(parts)
     if status is None or not status.ok:
         parts.append(_line(_e(DESK_UNREAD)))
         parts.append("</div>")
@@ -261,13 +364,16 @@ def _findings(code: str, notes, today) -> str:
 
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
-             status: Optional["ops_desk.DeskStatus"]) -> str:
+             status: Optional["ops_desk.DeskStatus"], link: Optional["ops.Link"] = None,
+             desk_codes: Optional[list] = None, *, help_line: bool = False) -> str:
     names = "、".join(labels)
+    link = link if link is not None else ops.link_of(code, {})
+    top = _link_block(code, labels, link, desk_codes, help_line=help_line) if desk_on else ""
     return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2><p class=sub>{_e(names)}</p>"
             f"<div class=addbox data-code='{_e(code)}'>"
-            f"<div class=out id='say-{_e(code)}' role=status aria-live=polite></div>"
+            f"<div class=out id='say-{_e(code)}' role=status aria-live=polite></div>{top}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
-            f"{_files(code, notes, today, desk_on=desk_on)}{_desk(code, status)}"
+            f"{_files(code, notes, today, desk_on=desk_on)}{_desk(code, status, linked=bool(link.desk_code) or not desk_on)}"
             f"{_findings(code, notes, today)}</div>")
 
 
@@ -309,10 +415,12 @@ def _table_state(notes, manual) -> Optional[str]:
 
 def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["manual_numbers.Snapshot"],
          labels, closed=(), now_ms: int, desk: Optional[dict], csrf: str = "",
-         offset_hours: float = 8.0) -> str:
+         offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None) -> str:
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数那个 base
-    有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {代号: DeskStatus}，
-    None = 写作台没接上。"""
+    有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {面板代号: DeskStatus}
+    （只有对上了写作台代号的），None = 写作台没接上。`links` 是 {面板代号: ops.Link}（不给 = 只认面板代号本身就是
+    写作台那种代号的），`desk_codes` 是写作台的代号表（[DeskCode, …]，None = 这次没读到）；这两样都在
+    ops.Ops.desk_view 里一起拿。"""
     top = _bd_top("/ops", WHEN, TOP_LINKS)
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{_e(LEDE)}</p></header>"
@@ -321,12 +429,13 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     if blocked is not None:
         body = blocked
     else:
-        body = _ready(notes, labels, closed, now_ms, desk, offset_hours)
+        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes)
     inner = f"<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div>"
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
-def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float) -> str:
+def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float,
+           links: Optional[dict] = None, desk_codes: Optional[list] = None) -> str:
     parts = []
     today = period_check.beijing_today(now_ms)
     if notes.error:
@@ -345,8 +454,13 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
         parts.append(_empty(_e(NO_CODES)))
         return "".join(parts)
     desk_on = desk is not None
+    explained = False                       # 「代号是写作台那边的项目代号…」整页只说一次（第一个要选的项目下面）
     for code, names in codes.items():
-        parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code)))
+        link = (links or {}).get(code) or ops.link_of(code, {})
+        explain = desk_on and not explained and not link.desk_code and desk_codes is not None
+        explained = explained or explain
+        parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
+                              desk_codes, help_line=explain))
     return "".join(parts)
 
 

@@ -1,20 +1,27 @@
 """运营面板 → 写作台（2026-12-11 加，ops.py 用）：把方向、知识文件交给写作台的后台 AI 整理，读回整理结果。
 
-只有两件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）和 `status`（GET `{OPS_DESK_URL}/ops/context?code=…`），
-约定见 docs/面板.md「运营面板」。服务对服务，请求头 `Authorization: Bearer <OPS_DESK_TOKEN>`，钥匙不进浏览器。
+三件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）、`status`（GET `{OPS_DESK_URL}/ops/context?code=…`）、
+`codes`（GET `{OPS_DESK_URL}/ops/codes`，写作台的代号表，12-11 晚加），约定见 docs/面板.md「运营面板」。
+服务对服务，请求头 `Authorization: Bearer <OPS_DESK_TOKEN>`，钥匙不进浏览器。
+
+这里的 `code` 一律是**写作台代号**（`[A-Z0-9]{1,32}`，`DESK_CODE`）：面板上的项目代号先在 ops.py 换成写作台代号
+（人在运营面板上对上的，或者面板代号本身就是这种），没对上的根本不来问写作台。
 
 * 两个环境变量**都可选**：`OPS_DESK_URL`（写作台的 https 根地址）、`OPS_DESK_TOKEN`。缺一个就是没接上
   （`from_env` 回 None），运营面板照常增改删、照常存原文件。
 * 地址只认 https（测试可以注入 `allow_http=True`）。
 * `status` 同一个代号 60 秒内只问一次（进程内缓存，读挂了也记 60 秒，免得写作台慢的时候每开一次页面都等 5 秒）；
   `submit` 交成功以后清掉这个代号的缓存，刷新页面就能看到「整理中」。
-* **日志只打代号、字节数、状态**：文件内容、文件名、一句话说明一个字都不打。
+* `codes` 读成了记 5 分钟，读挂了（404 = 写作台还没上这个接口、别的非 200、回包读不懂）记 60 秒、回 None；
+  `fresh=True`（运营面板上点「对上」时）不看缓存现读一遍。
+* **日志只打写作台代号、字节数、状态、个数**：文件内容、文件名、一句话说明、面板上的项目名、写作台的项目名一个字都不打。
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -28,6 +35,11 @@ STATUS_TIMEOUT = 5.0
 CACHE_SECONDS = 60.0
 MAX_REQUEST_BYTES = 15 * 1024 * 1024
 PATH = "/ops/context"
+CODES_PATH = "/ops/codes"
+CODES_SECONDS = 300.0            # 代号表读成了记 5 分钟
+CODES_FAIL_SECONDS = 60.0        # 读挂了记 60 秒
+# 写作台认的代号：大写字母、数字，1～32 个（`DEMO`、`DEMO2`、`X9`）。
+DESK_CODE = re.compile(r"[A-Z0-9]{1,32}")
 CARD_STATES = ("none", "pending", "building", "ready", "failed", "invalid", "unavailable")
 HISTORY_MAX = 5
 GAPS_MAX = 12
@@ -76,6 +88,16 @@ class DeskStatus:
     projects: tuple = ()
 
 
+@dataclass(frozen=True)
+class DeskCode:
+    """写作台代号表的一项：代号、近 30 天写过稿的写作台项目名（只有这些会拿到背景卡）、
+    对上了这个代号但近 30 天没写稿的有几个。"""
+
+    code: str
+    projects: tuple = ()
+    inactive: int = 0
+
+
 class Desk:
     """写作台客户端。`send` 默认是 transport.request（永远不抛，回 Response），测试注入假的。"""
 
@@ -90,6 +112,7 @@ class Desk:
         self._clock = clock
         self._log = log
         self._cache: dict[str, tuple[float, DeskStatus]] = {}
+        self._codes: Optional[tuple[float, Optional[tuple]]] = None
         self._lock = threading.Lock()
 
     def _headers(self) -> dict[str, str]:
@@ -141,6 +164,33 @@ class Desk:
             self._cache[code] = (now, result)
         return result
 
+    def codes(self, *, fresh: bool = False) -> Optional[list]:
+        """GET 写作台的代号表 → [DeskCode, …]（写作台给的先后）；没读到是 None。读成了 5 分钟内、读挂了 60 秒内
+        不再问（`fresh` 不看缓存，现读一遍再记上）。永远不抛；日志一行，只打个数或 HTTP 状态。"""
+        now = self._clock()
+        with self._lock:
+            hit = self._codes
+            if hit is not None and not fresh:
+                ttl = CODES_SECONDS if hit[1] is not None else CODES_FAIL_SECONDS
+                if now - hit[0] < ttl:
+                    return None if hit[1] is None else list(hit[1])
+        status = 0
+        found: Optional[tuple] = None
+        try:
+            resp = self._send("GET", self.base + CODES_PATH, self._headers(), "", timeout=STATUS_TIMEOUT)
+            status = int(getattr(resp, "status", 0) or 0)
+            parsed = parse_codes(_json(resp)) if status == 200 else None
+            found = None if parsed is None else tuple(parsed)
+        except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读到
+            found = None
+        if found is None:
+            self._log(f"[运营面板] 读写作台代号表 → 没读到（HTTP {status}）")
+        else:
+            self._log(f"[运营面板] 读写作台代号表 → {len(found)} 个代号")
+        with self._lock:
+            self._codes = (now, found)
+        return None if found is None else list(found)
+
     def forget(self, code: str) -> None:
         """清掉这个代号的缓存（上传、重新交成功以后）。"""
         with self._lock:
@@ -191,6 +241,27 @@ def parse_status(payload: Any) -> Optional[DeskStatus]:
                         for h in (item.get("history") or ())[:HISTORY_MAX] if isinstance(h, dict))
         projects.append(DeskProject(name=_str(item.get("name")), card=card, history=history))
     return DeskStatus(ok=True, in_brief=payload.get("in_brief") is True, projects=tuple(projects))
+
+
+def parse_codes(payload: Any) -> Optional[list]:
+    """GET /ops/codes 的回包 → [DeskCode, …]。`codes` 不是列表回 None（= 这次没读到）；单个项形状不对、代号不是
+    `[A-Z0-9]{1,32}`、和前面重了的跳过。**纯函数。**"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("codes"), list):
+        return None
+    found, seen = [], set()
+    for item in payload["codes"]:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("code")
+        if not isinstance(code, str) or not DESK_CODE.fullmatch(code) or code in seen:
+            continue
+        raw = item.get("projects")
+        projects = tuple(p.strip() for p in (raw if isinstance(raw, list) else ())
+                         if isinstance(p, str) and p.strip())
+        inactive = _int(item.get("inactive"))
+        found.append(DeskCode(code=code, projects=projects, inactive=max(0, inactive or 0)))
+        seen.add(code)
+    return found
 
 
 def _json(resp: Any) -> Any:

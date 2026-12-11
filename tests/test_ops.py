@@ -9,6 +9,7 @@ import base64
 import json
 import shutil
 import subprocess
+import unicodedata
 import unittest
 from datetime import date, datetime
 
@@ -58,11 +59,38 @@ ROWS = [
 # ---------------------------------------------------------------- 假的飞书、写作台、Feed
 
 
+class FakeStore:
+    """「面板设置」那张表里 ops.desk_codes 那一格（get_json / update_json，和 SettingsStore 一个样子）。"""
+
+    def __init__(self, value=None):
+        self.value = value               # 那一格的 JSON；None = 没有这一行
+        self.reads, self.writes = [], []
+        self.fail = None
+
+    def get_json(self, key, default):
+        self.reads.append(key)
+        if self.fail is not None:
+            raise self.fail
+        return default if self.value is None else json.loads(json.dumps(self.value))
+
+    def update_json(self, key, change, default):
+        if self.fail is not None:
+            raise self.fail
+        current = default if self.value is None else json.loads(json.dumps(self.value))
+        self.value = change(current)
+        self.writes.append((key, json.dumps(self.value, ensure_ascii=False)))
+        return self.value
+
+
 class FakeFeed:
-    def __init__(self, snapshot, base=True):
+    def __init__(self, snapshot, base=True, settings=None):
         self.snapshot = snapshot
         self.reloads = []
         self.base = base
+        self.settings = settings if settings is not None else FakeStore()
+
+    def store(self):
+        return self.settings
 
     def notes_view(self):
         return self.snapshot
@@ -149,9 +177,15 @@ class FakeWorkspace:
         return self.t
 
 
+DESK_CODES = [ops_desk.DeskCode("DEMO", ("DEMO_示例项目",)), ops_desk.DeskCode("DEMO2", ("DEMO2_示例",))]
+
+
 class FakeDesk:
-    def __init__(self, result=None):
+    def __init__(self, result=None, codes=DESK_CODES):
         self.calls = []
+        self.asked = []                  # status 问过哪几个写作台代号
+        self.code_reads = []             # codes 读过几次（fresh 没有）
+        self.listed = codes
         self.result = result or ops_desk.Submitted(ops_desk.QUEUED, "已交给后台：1 个写作台项目，几分钟后整理好", 200)
 
     def submit(self, *args):
@@ -159,7 +193,12 @@ class FakeDesk:
         return self.result
 
     def status(self, code):
+        self.asked.append(code)
         return ops_desk.DeskStatus(ok=True, in_brief=False, projects=())
+
+    def codes(self, *, fresh=False):
+        self.code_reads.append(fresh)
+        return None if self.listed is None else list(self.listed)
 
 
 class OpsCase(unittest.TestCase):
@@ -217,15 +256,20 @@ class TestChecks(unittest.TestCase):
         self.assertEqual(ops.codes_on_panel([]), [])
 
     def test_target(self):
-        for good in ("10", "10篇", "1,200", "1.2万", " 2.5 "):
+        # 12-11 晚起照人写的存：一个数、范围、「180 以上」、读不出数的都收（读不出数的进度自己核）。
+        for good in ("10", "10篇", "1,200", "1.2万", " 2.5 ", "180-200", "180 以上", "进入搜索前三", "十篇",
+                     "10-12", "约10", "1" * ops.MAX_TARGET):
             with self.subTest(target=good):
-                self.assertTrue(ops.check_target(good))
+                self.assertEqual(ops.check_target(good), good.strip())
         with self.assertRaises(ops.Invalid) as ctx:
             ops.check_target("")
         self.assertEqual(str(ctx.exception), pn.REASONS["target_empty"])
-        for bad in ("十篇", "10-12", "约10", "1" * 30):
+        for bad in ("   ", None, 10):
             with self.subTest(target=bad), self.assertRaises(ops.Invalid):
                 ops.check_target(bad)
+        with self.assertRaises(ops.Invalid) as ctx:
+            ops.check_target("1" * (ops.MAX_TARGET + 1))
+        self.assertEqual(str(ctx.exception), f"目标最多 {ops.MAX_TARGET} 个字，现在 {ops.MAX_TARGET + 1} 个")
 
     def test_text_limits(self):
         self.assertEqual(ops.check_text(" 示例 ", 200, "事项"), "示例")
@@ -404,8 +448,14 @@ class TestWrites(OpsCase):
             [{"record_id": "recN1", "fields": {"日期": "2026-12-14", "内容": "改过的节点"}}],
             [{"record_id": "recM1", "fields": {"日期": "2026-12-31", "内容": "爆贴", "目标": "12"}}]])
         with self.assertRaises(ops.Invalid):
-            self.act("edit", {"record_id": "recM1", "day": "2026-12-31", "text": "爆贴", "target": "很多"})
+            self.act("edit", {"record_id": "recM1", "day": "2026-12-31", "text": "爆贴", "target": ""})
+        with self.assertRaises(ops.Invalid):
+            self.act("edit", {"record_id": "recM1", "day": "2026-12-31", "text": "爆贴", "target": "字" * 21})
         self.assertEqual(self.feed.reloads, [False, False])
+        # 范围、读不出数的目标照原样存（12-11 晚起）。
+        self.act("edit", {"record_id": "recM1", "day": "2026-12-31", "text": "爆贴", "target": "180-200"})
+        self.act("edit", {"record_id": "recM1", "day": "2026-12-31", "text": "搜索", "target": "进入搜索前三"})
+        self.assertEqual([u[0]["fields"]["目标"] for u in self.table.updated[2:]], ["180-200", "进入搜索前三"])
 
     def test_edit_file_row_only_date_and_note_and_empty_knowledge_note_falls_back_to_the_filename(self):
         self.make()
@@ -626,6 +676,252 @@ class TestDeskStatuses(OpsCase):
         self.assertFalse(found["DEMO2"].ok)
 
 
+# ---------------------------------------------------------------- 写作台代号（12-11 晚加）
+
+# 面板上的项目名（编的）：DEMO_phase1 → DEMO（大写字母，自动认）；示例乐园第一期 → 整个名字就是代号（中文，要对上）；
+# DEMOX第二期 → 整个名字（像「某某第一期」那种，写作台代号是它开头那一段）；样例山庄_一期 → 样例山庄（写作台里没有像的）。
+CN_LABELS = ["DEMO_phase1", "示例乐园第一期", "DEMOX第二期", "样例山庄_一期"]
+CN_CODES = ["DEMO", "示例乐园第一期", "DEMOX第二期", "样例山庄"]
+LISTED = [ops_desk.DeskCode("DEMO", ("DEMO_示例项目",)),
+          ops_desk.DeskCode("SLLY", ("示例乐园-一号", "示例乐园-二号"), 1),
+          ops_desk.DeskCode("DEMOX", ("DEMOX 写作台项目",)),
+          ops_desk.DeskCode("IDLE", (), 2)]
+CN_ROWS = [row("recC1", "2026-12-10", "示例乐园第一期", "方向", "示例方向", files=[pn.Attachment("示例.md", "boxOLD1")]),
+           row("recC2", "2026-12-09", "样例山庄", "知识", "示例知识", files=[pn.Attachment("资料.pdf", "boxOLD2")])]
+
+
+class TestLinkOf(unittest.TestCase):
+    def test_the_panel_codes(self):
+        self.assertEqual(ops.codes_on_panel(CN_LABELS), CN_CODES)
+
+    def test_explicit_beats_ascii_beats_nothing(self):
+        mapping = {"示例乐园第一期": "SLLY", "DEMO": "DEMOX"}
+        self.assertEqual(ops.link_of("示例乐园第一期", mapping), ops.Link("SLLY", True))
+        self.assertEqual(ops.link_of("DEMO", mapping), ops.Link("DEMOX", True), "人对上的比代号本身优先")
+        self.assertEqual(ops.link_of("DEMO2", mapping), ops.Link("DEMO2", False), "大写字母、数字的自动认")
+        self.assertEqual(ops.link_of("样例山庄", mapping), ops.Link("", False))
+        self.assertEqual(ops.link_of("DEMOX第二期", {}), ops.Link(), "混着中文的不是写作台代号")
+        self.assertEqual(ops.link_of("示例乐园第一期", {"示例乐园第一期": "GONE"}).desk_code, "GONE",
+                         "写作台这次没列出来的也照用：交上去写作台自己说")
+
+    def test_clean_links_drops_junk(self):
+        raw = {"示例乐园第一期": "SLLY", "坏的": "slly", "也坏": 5, "": "DEMO", "长的": "X" * 33, "DEMO": "DEMO"}
+        self.assertEqual(ops.clean_links(raw), {"示例乐园第一期": "SLLY", "DEMO": "DEMO"})
+        for bad in (None, [], "x", 3):
+            self.assertEqual(ops.clean_links(bad), {})
+
+
+def dc(code, *projects, inactive=0):
+    return ops_desk.DeskCode(code, tuple(projects), inactive)
+
+
+class TestSuggest(unittest.TestCase):
+    def test_rule_a_the_name_starts_with_the_desk_code(self):
+        self.assertEqual(ops.suggest_desk_code("DEMOX第二期", ["DEMOX第二期"], LISTED).code, "DEMOX",
+                         "DEMO 也是开头，长的那个更像")
+        self.assertEqual(ops.suggest_desk_code("ＤＥＭＯＸ第二期", ["ｄｅｍｏｘ第二期"], LISTED).code, "DEMOX",
+                         "全角、大小写不算")
+        self.assertEqual(ops.suggest_desk_code("示例", ["demox-示例"], [dc("DEMOX")]).code, "DEMOX",
+                         "哪个项目名以它开头都算，没写稿的也建议")
+
+    def test_rule_a_beats_rule_b(self):
+        codes = [dc("ZZ", "DEMOX第二期写作台版"), dc("DEMOX")]
+        self.assertEqual(ops.suggest_desk_code("DEMOX第二期", ["DEMOX第二期"], codes).code, "DEMOX")
+
+    def test_rule_b_longest_common_start_of_the_names(self):
+        self.assertEqual(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], LISTED).code, "SLLY",
+                         "示例乐园第一期 和 示例乐园-一号：开头 4 个字一样")
+        codes = [dc("AA", "示例乐"), dc("BB", "示例乐园号")]
+        self.assertEqual(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], codes).code, "BB", "长的赢")
+
+    def test_rule_b_folds_case_width_and_separators(self):
+        codes = [dc("ZZ", "示例_乐园 · 一号")]
+        self.assertEqual(ops.suggest_desk_code("示例", ["示例 乐园·第一期"], codes).code, "ZZ")
+        self.assertEqual(ops.suggest_desk_code("DEMO乐园一期", ["demo乐园一期"], [dc("ZZ", "ＤＥＭＯ乐园号")]).code, "ZZ")
+
+    def test_rule_b_needs_two_characters(self):
+        self.assertIsNone(ops.suggest_desk_code("示山", ["示山"], [dc("AA", "示例")]))
+        self.assertEqual(ops.suggest_desk_code("示例山", ["示例山"], [dc("AA", "示例")]).code, "AA")
+
+    def test_ties_fewer_desk_projects_then_code_order(self):
+        codes = [dc("AA", "示例乐园甲", "示例乐园乙"), dc("BB", "示例乐园丙"), dc("CC", "示例乐园丁")]
+        self.assertEqual(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], codes).code, "BB")
+        codes = [dc("BB", "示例乐园丙"), dc("AA", "示例乐园甲")]
+        self.assertEqual(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], codes).code, "BB",
+                         "一样像、一样多：按写作台给的先后")
+        codes = [dc("AAA"), dc("AA")]
+        self.assertEqual(ops.suggest_desk_code("AAA第一期", ["AAA第一期"], codes).code, "AAA")
+
+    def test_no_suggestion(self):
+        self.assertIsNone(ops.suggest_desk_code("样例山庄", ["样例山庄_一期"], LISTED))
+        self.assertIsNone(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], []))
+        self.assertIsNone(ops.suggest_desk_code("示例乐园第一期", ["示例乐园第一期"], None))
+
+
+class CnCase(OpsCase):
+    def make_cn(self, *, mapping=None, listed=LISTED, desk="default", rows=CN_ROWS):
+        self.make(rows, desk=FakeDesk(codes=listed) if desk == "default" else desk)
+        self.feed.settings.value = mapping
+        return self.ops
+
+    def act_cn(self, action, payload):
+        return self.act(action, payload, labels=CN_LABELS)
+
+
+class TestDeskCodeRoute(CnCase):
+    def test_link_saves_and_reads_the_list_fresh(self):
+        self.make_cn()
+        result = self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": " slly "})
+        self.assertEqual(result, {"ok": True, "message": "对上了：SLLY"})
+        self.assertEqual(self.feed.settings.value, {"示例乐园第一期": "SLLY"})
+        self.assertEqual(self.feed.settings.writes, [("ops.desk_codes", '{"示例乐园第一期": "SLLY"}')])
+        self.assertEqual(self.desk.code_reads, [True], "对上之前现读一遍写作台的代号表")
+
+    def test_change_keeps_the_others(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY", "样例山庄": "IDLE"})
+        self.act_cn("desk_code", {"code": "样例山庄", "desk_code": "DEMO"})
+        self.assertEqual(self.feed.settings.value, {"示例乐园第一期": "SLLY", "样例山庄": "DEMO"})
+
+    def test_unlink(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY", "样例山庄": "IDLE"})
+        self.assertEqual(self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": ""}),
+                         {"ok": True, "message": "解除了"})
+        self.assertEqual(self.feed.settings.value, {"样例山庄": "IDLE"})
+        self.assertEqual(self.desk.code_reads, [], "解除不用读写作台")
+        self.assertEqual(self.logs, ["[运营面板] 写作台代号：SLLY → unlinked"])
+        self.make_cn(desk=None)
+        self.assertEqual(self.act_cn("desk_code", {"code": "样例山庄"})["message"], "解除了",
+                         "写作台没接上也能解除；没对上过的解除也不出错")
+        self.assertEqual(self.feed.settings.value, {})
+
+    def test_refusals(self):
+        self.make_cn()
+        cases = [({"code": "示例别的", "desk_code": "SLLY"}, "面板上没有"),
+                 ({"code": "", "desk_code": "SLLY"}, "项目代号空着"),
+                 ({"code": "示例乐园第一期", "desk_code": "NOPE"}, ops.CODE_NOT_LISTED.format(code="NOPE")),
+                 ({"code": "示例乐园第一期", "desk_code": "示例"}, ops.CODE_BAD),
+                 ({"code": "示例乐园第一期", "desk_code": "S-L"}, ops.CODE_BAD),
+                 ({"code": "示例乐园第一期", "desk_code": 5}, "desk_code 要是文字")]
+        for payload, said in cases:
+            with self.subTest(payload=payload), self.assertRaises(ops.Invalid) as ctx:
+                self.act_cn("desk_code", payload)
+            self.assertIn(said, str(ctx.exception))
+        self.assertEqual(self.feed.settings.writes, [])
+        with self.assertRaises(ops.Invalid) as ctx:
+            self.act("desk_code", {"code": "DEMO", "desk_code": "DEMO"}, labels=[])
+        self.assertEqual(str(ctx.exception), ops.NO_PROJECTS)
+
+    def test_list_unreadable_or_desk_off(self):
+        self.make_cn(listed=None)
+        with self.assertRaises(ops.Invalid) as ctx:
+            self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
+        self.assertEqual(str(ctx.exception), ops.CODES_UNREAD)
+        self.make_cn(desk=None)
+        with self.assertRaises(ops.Invalid) as ctx:
+            self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
+        self.assertEqual(str(ctx.exception), ops.LINK_NO_DESK)
+        self.assertEqual(self.feed.settings.writes, [])
+
+    def test_save_fails(self):
+        self.make_cn()
+        self.feed.settings.fail = feishu.FeishuError(1254291, "Write conflict")
+        with self.assertRaises(ops.Failed) as ctx:
+            self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
+        self.assertIn("1254291", str(ctx.exception))
+
+    def test_logs_only_the_desk_code(self):
+        self.make_cn()
+        self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
+        self.assertEqual(self.logs, ["[运营面板] 写作台代号：SLLY → linked"])
+        self.feed.settings.fail = feishu.FeishuError(1254291, "Write conflict")
+        with self.assertRaises(ops.Failed):
+            self.act_cn("desk_code", {"code": "DEMOX第二期", "desk_code": "DEMOX"})
+        text = "\n".join(self.logs)
+        for label in ("示例乐园", "DEMOX第二期", "第一期"):
+            self.assertNotIn(label, text)
+
+
+class TestDeskRouting(CnCase):
+    PAYLOAD = {"kind": "方向", "day": "2026-12-11", "note": "主推示例方向乙", "filename": "周会纪要.md",
+               "content_b64": b64("# 示例方向".encode("utf-8"))}
+
+    def test_upload_linked_goes_out_under_the_desk_code(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY"})
+        result = self.act_cn("upload", dict(self.PAYLOAD, code="示例乐园第一期"))
+        self.assertEqual(result["message"], "已交给后台：1 个写作台项目，几分钟后整理好")
+        self.assertEqual(self.desk.calls[0][:3], ("SLLY", "方向", "2026-12-11"))
+        self.assertEqual(self.table.created[0][0]["fields"]["项目代号"], "示例乐园第一期", "表里还是面板代号")
+        text = "\n".join(self.logs)
+        self.assertNotIn("示例乐园", text)
+        self.assertIn("（中文代号）", text)
+
+    def test_upload_auto_linked(self):
+        self.make_cn()
+        self.act_cn("upload", dict(self.PAYLOAD, code="DEMO"))
+        self.assertEqual(self.desk.calls[0][0], "DEMO")
+
+    def test_upload_unlinked_stores_everything_and_does_not_call_the_desk(self):
+        self.make_cn()
+        result = self.act_cn("upload", dict(self.PAYLOAD, code="样例山庄"))
+        self.assertEqual(result, {"ok": True, "message": ops.NOT_LINKED})
+        self.assertEqual((len(self.table.uploads), len(self.table.created), self.desk.calls), (1, 1, []))
+        self.assertEqual(self.table.created[0][0]["fields"]["附件"], [{"file_token": "boxNEW1"}])
+        self.assertEqual(ops.NOT_LINKED,
+                         "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给后台」。")
+
+    def test_upload_unlinked_without_the_file_stored(self):
+        self.make_cn()
+        self.table.fail["upload_media"] = feishu.FeishuError(-1, "timeout")
+        result = self.act_cn("upload", dict(self.PAYLOAD, code="样例山庄"))
+        self.assertEqual(result["message"], f"{ops.FILE_NOT_STORED}；{ops.NOT_LINKED_NO_FILE}")
+        self.assertEqual(self.desk.calls, [])
+
+    def test_upload_desk_off_is_unchanged(self):
+        self.make_cn(desk=None)
+        self.assertEqual(self.act_cn("upload", dict(self.PAYLOAD, code="样例山庄"))["message"], ops.DESK_OFF)
+        self.assertEqual(self.feed.settings.reads, [], "写作台没接上就不读对上的代号")
+
+    def test_resend(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY"})
+        self.act_cn("resend", {"record_id": "recC1"})
+        self.assertEqual(self.desk.calls[0][0], "SLLY")
+        with self.assertRaises(ops.Invalid) as ctx:
+            self.act_cn("resend", {"record_id": "recC2"})
+        self.assertEqual(str(ctx.exception), ops.NOT_LINKED)
+        self.assertEqual(len(self.desk.calls), 1)
+        self.assertEqual([t for t, _ in self.table.downloads], ["boxOLD1"], "没对上的不去飞书取原文件")
+
+    def test_statuses_ask_each_desk_code_once(self):
+        self.make_cn(mapping={"示例乐园第一期": "DEMO", "DEMOX第二期": "SLLY"})
+        found = self.ops.desk_statuses(CN_CODES)
+        self.assertEqual(sorted(self.desk.asked), ["DEMO", "SLLY"], "两个面板代号对上同一个 DEMO：只问一次")
+        self.assertEqual(list(found), ["DEMO", "示例乐园第一期", "DEMOX第二期"], "没对上的不问、不在里面")
+        self.assertIs(found["DEMO"], found["示例乐园第一期"])
+        self.assertEqual(self.feed.settings.reads, ["ops.desk_codes"])
+
+    def test_statuses_when_nobody_is_linked(self):
+        self.make_cn()
+        self.assertEqual(self.ops.desk_statuses(["样例山庄"]), {})
+        self.assertEqual(self.desk.asked, [])
+
+    def test_desk_view_reads_the_mapping_and_the_list_once(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY"})
+        view = self.ops.desk_view(CN_LABELS)
+        self.assertEqual(view.links, {"DEMO": ops.Link("DEMO", False), "示例乐园第一期": ops.Link("SLLY", True),
+                                      "DEMOX第二期": ops.Link(), "样例山庄": ops.Link()})
+        self.assertEqual(view.codes, LISTED)
+        self.assertEqual(sorted(view.statuses), ["DEMO", "示例乐园第一期"])
+        self.assertEqual((self.feed.settings.reads, self.desk.code_reads), (["ops.desk_codes"], [False]))
+        self.make_cn(desk=None)
+        self.assertIsNone(self.ops.desk_view(CN_LABELS))
+
+    def test_mapping_unreadable_counts_as_nobody_linked(self):
+        self.make_cn(mapping={"示例乐园第一期": "SLLY"})
+        self.feed.settings.fail = feishu.FeishuError(99991400, "rate limited")
+        self.assertEqual(self.ops.desk_links(), {})
+        self.assertEqual(self.logs, ["[运营面板] 写作台代号这次没读到（FeishuError）"])
+
+
 # ---------------------------------------------------------------- 页面
 
 
@@ -687,7 +983,7 @@ class TestPage(unittest.TestCase):
 
     def test_metrics_files_findings(self):
         html = page()
-        self.assertIn("<td>爆贴</td><td>10</td><td>2026-12-31</td>", html)
+        self.assertIn("<td>爆贴</td><td>10篇</td><td>2026-12-31</td>", html, "目标照人写的原话摆")
         self.assertIn("href='/ops/file?record=recF1&amp;i=0'", html)
         self.assertIn(">周会纪要.docx</a>", html)
         self.assertEqual(html.count("data-ops-resend="), 2, "只有带原文件的两行有「重新交给后台」")
@@ -753,6 +1049,139 @@ class TestPage(unittest.TestCase):
         html = period_view.notes_section(feed.view(), feed.notes_view(), LABELS, feishu_base="", now_ms=NOW_MS)
         self.assertIn("<p class='mn-line'>以后在运营面板上填，不用打开这张表。</p>", html)
         self.assertNotIn("href='/ops'", html)
+
+
+def cn_page(*, mapping=None, listed=LISTED, desk="default", rows=CN_ROWS):
+    """CN_LABELS 那四个项目的整页：写作台默认接上了、代号表是 LISTED、对上的是 `mapping`（ops.link_of 那样认）。"""
+    feed = FakeFeed(snap(rows))
+    codes = ops.codes_on_panel(CN_LABELS)
+    links = {code: ops.link_of(code, mapping or {}) for code in codes}
+    if desk == "default":
+        desk = {code: ops_desk.DeskStatus(ok=True, in_brief=False, projects=())
+                for code in codes if links[code].desk_code}
+    return ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=CN_LABELS, closed=[], now_ms=NOW_MS,
+                         desk=desk, csrf="tok", links=links, desk_codes=listed)
+
+
+def block(html, code):
+    """一个项目那一块（从它的标题到下一个项目的标题）。"""
+    start = html.index(f"<h2 id='p-{code}'>")
+    end = html.find("<h2 id='p-", start + 1)
+    return html[start:] if end < 0 else html[start:end]
+
+
+def top_of(html, code):
+    """一个项目那一块里，节点那一小节上面的部分（写作台代号那一行就在这儿）。"""
+    part = block(html, code)
+    return part[:part.index("<p class=addbox-t>节点</p>")]
+
+
+class TestDeskLinkPage(unittest.TestCase):
+    def test_linked_names_the_desk_projects_and_offers_change_and_unlink(self):
+        top = top_of(cn_page(mapping={"示例乐园第一期": "SLLY"}), "示例乐园第一期")
+        self.assertIn("<p class='mn-line'>写作台：SLLY · 在写的 2 个：示例乐园-一号、示例乐园-二号"
+                      " · 另有 1 个近 30 天没写稿</p>", top)
+        self.assertIn("<details><summary>换</summary><form class=row data-ops=desk_code>", top)
+        self.assertIn("<option value='SLLY' selected>SLLY · 示例乐园-一号、示例乐园-二号</option>", top)
+        self.assertIn("<input type=hidden name=desk_code value=''><button type=submit class='sm'>解除</button>", top)
+        self.assertNotIn(ops_view.NOT_LINKED, top)
+
+    def test_linked_but_nothing_written_lately(self):
+        top = top_of(cn_page(mapping={"样例山庄": "IDLE"}), "样例山庄")
+        self.assertIn("<p class='mn-line'>写作台：IDLE · 近 30 天没写稿，交上去不会整理（要先在写作台上写一批）</p>", top)
+
+    def test_auto_linked_can_be_changed_but_there_is_nothing_to_unlink(self):
+        top = top_of(cn_page(), "DEMO")
+        self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", top)
+        self.assertIn("<summary>换</summary>", top)
+        self.assertNotIn("解除", top)
+
+    def test_not_linked_with_a_suggestion_and_the_picker(self):
+        html = cn_page()
+        top = top_of(html, "示例乐园第一期")
+        self.assertIn(f"<p class='mn-line'>{ops_view.NOT_LINKED}</p>", top)
+        self.assertEqual(ops_view.NOT_LINKED, "还没对上写作台代号，交文件会被拒。")
+        self.assertIn("<p class='mn-line'>建议：SLLY（写作台里叫 示例乐园-一号、示例乐园-二号）</p>"
+                      "<form class=row data-ops=desk_code><input type=hidden name=code value='示例乐园第一期'>"
+                      "<input type=hidden name=desk_code value='SLLY'><button type=submit class='sm primary'>用这个</button>",
+                      top)
+        self.assertIn("<select name=desk_code required aria-label='选写作台代号'><option value=''>选写作台代号</option>"
+                      "<option value='DEMO'>DEMO · DEMO_示例项目</option>"
+                      "<option value='SLLY'>SLLY · 示例乐园-一号、示例乐园-二号</option>"
+                      "<option value='DEMOX'>DEMOX · DEMOX 写作台项目</option>"
+                      "<option value='IDLE'>IDLE · 近 30 天没写稿</option></select>"
+                      "<button type=submit class='sm primary'>对上</button>", top)
+        self.assertIn(ops_view.LINK_HELP, top, "第一个要选的项目下面说一句代号是什么")
+        self.assertEqual(html.count(ops_view.LINK_HELP), 1, "整页只说一次")
+        self.assertIn(ops_view.NOT_LINKED_RESULT, block(html, "示例乐园第一期"), "AI 整理结果那一小节也说一句")
+        self.assertNotIn(ops_view.DESK_UNREAD, block(html, "示例乐园第一期"))
+
+    def test_suggesting_a_code_nobody_wrote_under_lately(self):
+        top = top_of(cn_page(listed=[ops_desk.DeskCode("DEMOX", (), 3)]), "DEMOX第二期")
+        self.assertIn("<p class='mn-line'>建议：DEMOX（近 30 天没写稿）</p>", top)
+
+    def test_not_linked_and_nothing_alike(self):
+        top = top_of(cn_page(), "样例山庄")
+        self.assertIn(ops_view.NOT_LINKED, top)
+        self.assertNotIn("建议", top)
+        self.assertNotIn("用这个", top)
+        self.assertIn("<select name=desk_code required", top)
+
+    def test_mapped_code_the_desk_did_not_list(self):
+        top = top_of(cn_page(mapping={"示例乐园第一期": "GONE"}), "示例乐园第一期")
+        self.assertIn("<p class='mn-line'>写作台：GONE（写作台这次没列出这个代号）</p>", top)
+        self.assertIn("<summary>换</summary>", top)
+
+    def test_code_list_unreadable(self):
+        html = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=None)
+        self.assertTrue(top_of(html, "示例乐园第一期").endswith(
+            "aria-live=polite></div><p class='mn-line'>写作台：SLLY</p><div class=share>"), "只这一句，没有「换」")
+        self.assertIn("<p class='mn-line'>还没对上写作台代号；这次没读到写作台的代号表，过一会儿刷新</p>",
+                      top_of(html, "样例山庄"))
+        self.assertNotIn("data-ops=desk_code", html, "没读到就不给选")
+        self.assertNotIn(ops_view.LINK_HELP, html)
+
+    def test_desk_off_adds_nothing(self):
+        html = cn_page(mapping={"示例乐园第一期": "SLLY"}, desk=None)
+        self.assertNotIn("写作台：", html)
+        self.assertNotIn(ops_view.NOT_LINKED, html)
+        self.assertNotIn(ops_view.NOT_LINKED_RESULT, html)
+        self.assertNotIn("data-ops=desk_code", html)
+        self.assertIn(ops_view.DESK_OFF, html)
+
+    def test_more_than_three_names(self):
+        many = [ops_desk.DeskCode("SLLY", ("示例甲", "示例乙", "示例丙", "示例丁"))]
+        html = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=many)
+        self.assertIn("写作台：SLLY · 在写的 4 个：示例甲、示例乙、示例丙等 4 个</p>", html)
+        self.assertIn("<option value='SLLY' selected>SLLY · 示例甲、示例乙、示例丙等 4 个</option>", html)
+
+    def test_desk_names_are_escaped(self):
+        bad = [ops_desk.DeskCode("SLLY", ("示例<b>乐园</b>", "x' onmouseover='y"))]
+        html = cn_page(listed=bad)
+        self.assertNotIn("<b>乐园", html)
+        self.assertNotIn("' onmouseover='", html)
+        self.assertIn("示例&lt;b&gt;乐园&lt;/b&gt;", html)
+
+    def test_the_new_sentences_have_no_symbols(self):
+        texts = [ops_view.TARGET_HELP, ops_view.TARGET_PLACEHOLDER, ops_view.SELF_CHECK, ops_view.LINKED,
+                 ops_view.LINKED_ACTIVE, ops_view.LINKED_INACTIVE, ops_view.LINKED_IDLE, ops_view.LINKED_UNLISTED,
+                 ops_view.NOT_LINKED, ops_view.NOT_LINKED_UNREAD, ops_view.SUGGEST, ops_view.SUGGEST_IDLE,
+                 ops_view.USE_IT, ops_view.LINK_IT, ops_view.CHANGE, ops_view.UNLINK, ops_view.PICK, ops_view.IDLE,
+                 ops_view.LINK_HELP, ops_view.NOT_LINKED_RESULT, ops.NOT_LINKED, ops.NOT_LINKED_NO_FILE,
+                 ops.CODES_UNREAD, ops.CODE_NOT_LISTED, ops.CODE_BAD, ops.LINK_NO_DESK, ops.LINKED, ops.UNLINKED,
+                 ops.LINK_FAILED, pn.REASONS["target_empty"], period_view.EMPTY]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertFalse([c for c in text if unicodedata.category(c) == "So"])
+
+    def test_target_help_and_self_check(self):
+        rows = [row("recM1", "2026-12-31", "DEMO", "指标", "爆贴", target="180-200"),
+                row("recM2", "2026-12-31", "DEMO", "指标", "示例搜索排名", target="进入搜索前三")]
+        html = page(rows)
+        self.assertIn("<td>爆贴</td><td>180-200</td>", html)
+        self.assertIn("<td>示例搜索排名</td><td>进入搜索前三 <span class=muted>· 自己核</span></td>", html)
+        self.assertIn(f"<p class='mn-line muted'>{ops_view.TARGET_HELP}</p>", html)
+        self.assertIn("placeholder='目标，比如 10、180-200'", html)
 
 
 # ---------------------------------------------------------------- 页面脚本
@@ -823,6 +1252,22 @@ class TestScript(unittest.TestCase):
         got = self.run_script("[]", paste="粘贴的字")
         self.assertEqual(got["calls"][0]["body"]["paste"], "粘贴的字")
         self.assertNotIn("content_b64", got["calls"][0]["body"])
+
+    def test_desk_code_form_sends_the_panel_code_and_the_choice(self):
+        """「对上」那张表单（下拉）：发 {code, desk_code}，回来那句话摆回这个项目那一块。"""
+        program = (self.PROGRAM
+                   .replace('form.getAttribute = function(){ return "upload"; };',
+                            'form.getAttribute = function(){ return "desk_code"; };'
+                            'form.elements = [el({name: "code", type: "hidden", value: "示例乐园第一期"}),'
+                            ' el({name: "desk_code", type: "select-one", value: "SLLY"})];'
+                            'btn.closest = function(){ return {getAttribute: function(){ return "示例乐园第一期"; }}; };')
+                   .replace("FILES", "[]").replace("PASTE", '""')
+                   .replace("SCRIPT", ops_view._BOARD_SCRIPT + ops_view._OPS_SCRIPT))
+        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        got = json.loads(done.stdout)
+        self.assertEqual(got["calls"], [{"url": "/api/ops/desk_code", "token": "tok",
+                                         "body": {"code": "示例乐园第一期", "desk_code": "SLLY"}}])
+        self.assertEqual(got["said"], {"code": "示例乐园第一期", "text": "已交给后台"})
 
 
 if __name__ == "__main__":

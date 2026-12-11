@@ -86,9 +86,31 @@ class TestParseTarget(unittest.TestCase):
                 self.assertIs(type(found), type(want))
 
     def test_not_numbers(self):
-        for text in ("", None, "十篇", "约10", "10-12", "10+", "-5", "1.2.3", "10 12", "爆贴"):
+        for text in ("", None, "十篇", "-5", "1.2.3", "10 12", "10\n12", "爆贴", "进入搜索前三", "前三",
+                     "10-", "-10", "约", "以上", "180篇-200个", "200-180", "2万-1万", "1.2万-2", ">180",
+                     "10～12～14", "180+200", "约180左右"):
             with self.subTest(text=text):
                 self.assertIsNone(pn.parse_target(text))
+
+    def test_ranges_take_the_lower_end(self):
+        # 范围取下限：做到 180 就算做到。分隔符、单位、万写在哪一边都行；全角、空格不碍事。
+        for text, want in (("180-200", 180), ("180–200", 180), ("180~200", 180), ("180～200", 180),
+                           ("180到200", 180), ("180至200", 180), ("180 - 200", 180), ("１８０－２００", 180),
+                           ("180-200篇", 180), ("180篇-200篇", 180), ("180篇-200", 180), ("10%-20%", 10),
+                           ("1.2万-1.5万", 12000), ("1万-15000", 10000), ("1-2万", 10000), ("1.5-2万", 15000),
+                           ("5000-1万", 5000), ("1,200-1,500", 1200), ("2.5-3", 2.5), ("180-180", 180)):
+            with self.subTest(text=text):
+                found = pn.parse_target(text)
+                self.assertEqual(found, want)
+                self.assertIs(type(found), type(want))
+
+    def test_at_least_and_about(self):
+        for text in ("≥180", ">=180", "＞＝180", "180+", "180以上", "180 以上", "至少180", "不少于180", "180起",
+                     "≥180篇", "180篇以上", "至少 180 篇", "180左右", "约180", "180上下", "约180篇", "180篇左右"):
+            with self.subTest(text=text):
+                self.assertEqual(pn.parse_target(text), 180)
+        self.assertEqual(pn.parse_target("1.2万以上"), 12000)
+        self.assertEqual(pn.parse_target("约1.5万"), 15000)
 
 
 # ---------- 整张表 ----------
@@ -123,7 +145,6 @@ class TestSheet(unittest.TestCase):
             "kind_bad": row(类别="其他"),
             "text_empty": row(内容="  "),
             "target_empty": row(类别="指标", 目标=None),
-            "target_bad": row(类别="指标", 目标="十篇"),
         }
         for key, bad in cases.items():
             with self.subTest(key=key):
@@ -139,7 +160,19 @@ class TestSheet(unittest.TestCase):
         self.assertEqual(self.read([cases["date_bad"]]).problems[0].texts,
                          ("日期读不懂：写成 2026-12-20 或 12-20",))
         self.assertEqual(self.read([cases["target_empty"]]).problems[0].texts,
-                         ("指标行没写目标：写一个数，比如 10",))
+                         ("指标行没写目标：写一个数、一个范围（180-200）或「180 以上」都行",))
+        self.assertNotIn("target_bad", pn.REASONS, "读不出数的目标不再算要改")
+
+    def test_targets_keep_what_was_written_and_a_bar_when_there_is_one(self):
+        rows = [row(1, 类别="指标", 内容="爆贴", 目标=" 180-200 ", 日期="12-31"),
+                row(2, 类别="指标", 内容="搜索", 目标="进入搜索前三", 日期="12-31"),
+                row(3, 类别="指标", 内容="篇数", 目标="120篇", 日期="12-31"),
+                row(4, 类别="指标", 内容="篇数", 目标="   ", 日期="12-31")]
+        found = self.read(rows)
+        self.assertEqual([(n.target_text, n.target) for n in found.notes],
+                         [("180-200", 180), ("进入搜索前三", None), ("120篇", 120)])
+        self.assertEqual([p.keys for p in found.problems], [("target_empty",)], "空着的还是要改")
+        self.assertEqual(self.read([row(1)]).notes[0].target_text, "", "只有指标行有目标")
 
     def test_a_row_lists_every_problem_and_carries_its_date_when_readable(self):
         found = self.read([row(1, 类别=None, 内容=None)])
@@ -154,7 +187,7 @@ class TestSheet(unittest.TestCase):
     def test_content_is_never_quoted(self):
         secret = "示例不该出现的原文"
         bad = [row(1, 内容=secret, 类别="其他"), row(2, 内容=secret, 项目代号="ZETA"),
-               row(3, 内容=secret, 日期="下周"), row(4, 内容=secret, 类别="指标", 目标="很多")]
+               row(3, 内容=secret, 日期="下周"), row(4, 内容=secret, 类别="指标", 目标="")]
         found = self.read(bad)
         self.assertEqual(len(found.problems), 4)
         for problem in found.problems:

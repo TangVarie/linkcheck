@@ -202,6 +202,103 @@ class TestStatus(unittest.TestCase):
         self.assertEqual(len(send.calls), 2)
 
 
+# ---------------------------------------------------------------- 写作台的代号表（GET /ops/codes，12-11 晚加）
+
+
+CODES = {"recent_days": 30, "codes": [
+    {"code": "DEMO", "projects": ["DEMO_示例项目", "DEMO_二号"], "inactive": 1},
+    {"code": "IDLE", "projects": [], "inactive": 2},
+    {"code": "demo2", "projects": ["小写的代号不认"]},
+    {"code": "DEMO", "projects": ["重了的不要"]},
+    {"code": "X" * 33, "projects": []},
+    {"code": "DEMO3", "projects": ["示例乐园-一号", "", 5, None, " 示例乐园-二号 "], "inactive": "3"},
+    {"code": "DEMO4", "projects": "不是列表", "inactive": -2},
+    "不是对象"]}
+
+
+class TestCodes(unittest.TestCase):
+    def test_get_and_parse(self):
+        send = FakeSend((200, CODES))
+        found = desk(send).codes()
+        call = send.calls[0]
+        self.assertEqual((call["method"], call["url"], call["body"], call["timeout"]),
+                         ("GET", URL + "/ops/codes", "", 5.0))
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {TOKEN}")
+        self.assertEqual(found, [
+            ops_desk.DeskCode("DEMO", ("DEMO_示例项目", "DEMO_二号"), 1),
+            ops_desk.DeskCode("IDLE", (), 2),
+            ops_desk.DeskCode("DEMO3", ("示例乐园-一号", "示例乐园-二号"), 3),
+            ops_desk.DeskCode("DEMO4", (), 0)])
+
+    def test_parse_codes_shapes(self):
+        self.assertEqual(ops_desk.parse_codes({"codes": []}), [])
+        for bad in (None, [], {"codes": "x"}, {"recent_days": 30}, "codes"):
+            with self.subTest(payload=bad):
+                self.assertIsNone(ops_desk.parse_codes(bad))
+        for code in ("A", "Z" * 32, "DEMO", "0", "DEMOLONGCODE2"):
+            self.assertTrue(ops_desk.DESK_CODE.fullmatch(code))
+        for code in ("", "bjs", "B-JS", "B JS", "Ｂ", "示例", "Z" * 33):
+            self.assertFalse(ops_desk.DESK_CODE.fullmatch(code))
+
+    def test_cached_five_minutes_when_read(self):
+        clock = Clock()
+        send = FakeSend((200, CODES))
+        client = desk(send, clock=clock)
+        first = client.codes()
+        first.append("别人改了手里这一份")
+        clock.now += 299
+        self.assertEqual(len(client.codes()), 4, "缓存里那一份不跟着调用方改")
+        self.assertEqual(len(send.calls), 1)
+        clock.now += 2
+        client.codes()
+        self.assertEqual(len(send.calls), 2)
+
+    def test_failures_cached_sixty_seconds(self):
+        clock = Clock()
+        send = FakeSend((500, ""), (200, CODES))
+        client = desk(send, clock=clock)
+        self.assertIsNone(client.codes())
+        clock.now += 59
+        self.assertIsNone(client.codes())
+        self.assertEqual(len(send.calls), 1)
+        clock.now += 2
+        self.assertEqual(len(client.codes()), 4)
+
+    def test_fresh_skips_the_cache_and_refills_it(self):
+        clock = Clock()
+        send = FakeSend((200, {"codes": [{"code": "DEMO", "projects": ["甲"]}]}), (200, CODES))
+        client = desk(send, clock=clock)
+        self.assertEqual(len(client.codes()), 1)
+        self.assertEqual(len(client.codes(fresh=True)), 4)
+        self.assertEqual(len(client.codes()), 4, "现读的那一份记上了")
+        self.assertEqual(len(send.calls), 2)
+
+    def test_404_bad_json_and_other_statuses_are_unread(self):
+        for status, payload in ((404, {"error": "not_found"}), (200, "not json"), (200, {"codes": "x"}),
+                                (401, {"error": "x"}), (0, ""), (502, "<html>")):
+            with self.subTest(status=status, payload=payload):
+                self.assertIsNone(desk(FakeSend((status, payload))).codes())
+
+    def test_never_throws(self):
+        def boom(*_a, **_k):
+            raise OSError("down")
+        logs = []
+        self.assertIsNone(desk(boom, logs=logs).codes())
+        self.assertEqual(len(logs), 1)
+
+    def test_logs_one_line_with_the_count_or_the_status_only(self):
+        read, missing = [], []
+        client = desk(FakeSend((200, CODES)), logs=read)
+        client.codes()
+        client.codes()
+        self.assertEqual(read, ["[运营面板] 读写作台代号表 → 4 个代号"], "读一次打一行；缓存命中不打")
+        desk(FakeSend((404, {"error": "x"})), logs=missing).codes()
+        self.assertEqual(missing, ["[运营面板] 读写作台代号表 → 没读到（HTTP 404）"])
+        joined = "\n".join(read + missing)
+        for secret in ("DEMO_示例项目", "示例乐园", "IDLE", TOKEN):
+            self.assertNotIn(secret, joined)
+
+
 # ---------------------------------------------------------------- 飞书附件
 
 

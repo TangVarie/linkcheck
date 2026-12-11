@@ -9,6 +9,9 @@ manual_numbers.py，每一列怎么填见 docs/表结构.md §八）。这里只
 
 * 一行一行读（`sheet`）：日期、项目代号、类别、内容、目标、链接 → `Note`。读不懂的行记一笔（`RowProblem`），
   监控面板上按「第几行 · 哪天」点名，**从不照抄「内容」那一格**（`REASONS`）。
+* 指标的目标（12-11 晚放宽）：人写的那句原样留着（`Note.target_text`，页面上照它显示），另外读出一条「线」
+  （`Note.target`，算进度用，`parse_target`）：一个数就是它；范围（`180-200`）取下限；「180 以上」「≥180」「180+」
+  取 180；「180 左右」「约 180」取 180。读不出数的（「进入搜索前三」）照样是好行，只是没有线，进度写「自己核」。
 * 给策略页的几个小查询（第 2、3 步用；这一步策略页一个字不变）：某个代号几天内要到的节点（`upcoming`）、
   指标（`metrics`）、最近一条方向和它上一条（`directions`）、某一类最近一行是几天前（`days_since`、`stale`）、
   最近几天的发现和知识（`recent`）。
@@ -82,12 +85,20 @@ REASONS = {
     "kind_empty": "类别空着：选 节点 / 指标 / 方向 / 知识 / 发现",
     "kind_bad": "类别「{kind}」不认识：只认 节点 / 指标 / 方向 / 知识 / 发现",
     "text_empty": "内容空着",
-    "target_empty": "指标行没写目标：写一个数，比如 10",
-    "target_bad": "指标行的目标不是一个数：只写数，比如 10",
+    "target_empty": "指标行没写目标：写一个数、一个范围（180-200）或「180 以上」都行",
 }
 
 _MONTH_DAY = re.compile(r"([0-9]{1,2})(?:[-/.]|月)([0-9]{1,2})[日号]?")
-_TARGET = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(万)?(?:篇|个|条|次|位|人|%)?")
+# 目标里的一个数：`10`、`1,200`、`2.5`、`1.2万`，后面可以带一个单位。三组：数、万、单位。
+_UNIT = "篇|个|条|次|位|人|%"
+_ONE = rf"((?:[0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]+)(?:\.[0-9]+)?)(万)?({_UNIT})?"
+_TARGET = re.compile(_ONE)
+# 范围：两个数中间 - – ~ 到 至（全角的 ～ － 经 NFKC 变成 ~ -），单位、万哪一边写都行。
+_RANGE = re.compile(rf"{_ONE}(?:-|–|~|到|至){_ONE}")
+# 至少：≥180、>=180、至少180、不少于180；180以上、180起、180+。
+_AT_LEAST = re.compile(rf"(?:≥|>=|至少|不少于){_ONE}|{_ONE}(?:以上|起|\+)")
+# 大约：约180；180左右、180上下。
+_ABOUT = re.compile(rf"约{_ONE}|{_ONE}(?:左右|上下)")
 _SAME = re.compile(r"\s+")
 
 
@@ -102,8 +113,9 @@ class Attachment(NamedTuple):
 
 @dataclass(frozen=True)
 class Note:
-    """读得懂的一行。`row` 是表里第几行（读回来的先后，从 1 数，空行也算）；`target` 只有指标行才有；
-    `files` 是「附件」那一格里的文件（表里没有这一列、没传过文件都是空的）。"""
+    """读得懂的一行。`row` 是表里第几行（读回来的先后，从 1 数，空行也算）；`target_text` 是指标行「目标」那一格
+    人写的原话（去前后空白，页面上照它显示），`target` 是从它读出来的线（算进度用，`parse_target`；读不出数的是
+    None = 自己核），两样都只有指标行才有；`files` 是「附件」那一格里的文件（表里没有这一列、没传过文件都是空的）。"""
 
     row: int
     record_id: str
@@ -114,6 +126,7 @@ class Note:
     target: Optional[Union[int, float]] = None
     link: str = ""
     files: tuple = ()
+    target_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -193,22 +206,58 @@ def parse_day(cell: Any, today: date, kind: str = "") -> Optional[date]:
     return _year_for(month, day, today, kind)
 
 
+def _number(value: Decimal) -> Union[int, float]:
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _amount(digits: str, wan: Optional[str]) -> Decimal:
+    number = Decimal(digits.replace(",", ""))
+    return number * 10000 if wan else number
+
+
+def _one(groups: tuple) -> Optional[Decimal]:
+    """`_ONE` 的三组（数、万、单位；整组没对上的是三个 None）→ 那个数；没对上是 None。"""
+    digits, wan, _unit = groups
+    return None if digits is None else _amount(digits, wan)
+
+
 def parse_target(cell: Any) -> Optional[Union[int, float]]:
-    """「目标」那一格 → 一个数，读不懂是 None。认 `10`、`1,200`、`2.5`、`1.2万`，后面带个 篇 / 个 / 条 / 次 / 位 / 人 / % 也认；
-    前后空格、全角半角不碍事。`10-12`、`约10`、`十篇` 不认，不猜；一格里像是两个数的（`10 12`、换行隔开）也不认。"""
+    """「目标」那一格 → 算进度用的那条线（一个数），读不出数是 None（这一格照样算写了：进度自己核）。**纯函数。**
+
+    * 一个数：`10`、`1,200`、`2.5`、`1.2万`，后面带个 篇 / 个 / 条 / 次 / 位 / 人 / % 也认 → 就是它；
+    * 范围：`180-200`、`180–200`、`180~200`、`180～200`、`180到200`、`180至200`，单位写在一边、两边都行
+      （`180-200篇`、`180篇-200篇`，两边单位不一样的不认），`万` 写在哪一边都行 → **下限**（做到 180 就算做到）。
+      只有后一个带「万」的（`1-2万`）按中文习惯两头都是万，除非那样下限就比上限大了（`5000-1万` 还是 5000）；
+      下限比上限大的不认；
+    * 至少：`≥180`、`>=180`、`180+`、`180以上`、`至少180`、`不少于180`、`180起` → 180；
+    * 大约：`180左右`、`约180`、`180上下` → 180。
+
+    前后空格、中间的空格、全角半角不碍事。`十篇`、`进入搜索前三` 这种读不出数；一格里像是两个数的
+    （`10 12`、换行隔开）也不认，不拼、不猜。"""
     if period_check._SEVERAL.search(period_check._nfkc(cell).strip()):
         return None
     text = period_check._squeeze(cell)
+    if not text:
+        return None
     found = _TARGET.fullmatch(text)
-    if found is None:
-        return None
-    try:
-        number = Decimal(found.group(1).replace(",", "") + (found.group(2) or ""))
-    except InvalidOperation:                                    # 正则已经卡过，走不到
-        return None
-    if found.group(3):
-        number *= 10000
-    return int(number) if number == number.to_integral_value() else float(number)
+    if found is not None:
+        return _number(_one(found.groups()))
+    found = _RANGE.fullmatch(text)
+    if found is not None:
+        low_digits, low_wan, low_unit, high_digits, high_wan, high_unit = found.groups()
+        if low_unit and high_unit and low_unit != high_unit:
+            return None
+        low, high = _amount(low_digits, low_wan), _amount(high_digits, high_wan)
+        if high_wan and not low_wan and low * 10000 <= high:
+            low *= 10000                                        # 1-2万 = 1万到2万
+        return None if low > high else _number(low)
+    for form in (_AT_LEAST, _ABOUT):
+        found = form.fullmatch(text)
+        if found is not None:
+            groups = found.groups()
+            value = _one(groups[:3])
+            return _number(value if value is not None else _one(groups[3:]))
+    return None
 
 
 def attachments(cell: Any) -> tuple:
@@ -237,7 +286,8 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
     → Sheet。**纯函数。** `closed` 是停用了（结案）的表的名字：只属于它们的代号照样读，不算对不上（那是对的历史）。
 
     一行按 日期 → 项目代号 → 类别 → 内容 → 目标 查，哪几处不对都记下（一行一条，页面上一次看全）；
-    有一处不对就不用这一行。目标只看指标行。整行空着的不用也不报（飞书表里常有空行）。"""
+    有一处不对就不用这一行。目标只看指标行，只查写没写（读不出数的照样用，`target` 是 None）。
+    整行空着的不用也不报（飞书表里常有空行）。"""
     codes = period_check.codes_of(labels)
     known = set(codes) | set(period_check.codes_of(closed))
     notes, problems = [], []
@@ -266,20 +316,21 @@ def sheet(rows, labels, today: date, closed=()) -> Sheet:
             found.append(("kind_bad", REASONS["kind_bad"].format(kind=_short(kind))))
         if not text:
             found.append(("text_empty", REASONS["text_empty"]))
-        target = None
+        target, target_text = None, ""
         if kind == METRIC:
-            raw = _text(cells[COL_TARGET]).strip()
-            target = parse_target(raw) if raw else None
-            if not raw:
+            # 写了就是好行：读得出数的有一条线（算进度），读不出的只是没有线（进度自己核），不算要改。
+            target_text = _text(cells[COL_TARGET]).strip()
+            if not target_text:
                 found.append(("target_empty", REASONS["target_empty"]))
-            elif target is None:
-                found.append(("target_bad", REASONS["target_bad"]))
+            else:
+                target = parse_target(target_text)
         if found:
             problems.append(RowProblem(row=index, record_id=record_id, day=day,
                                        keys=tuple(k for k, _ in found), texts=tuple(t for _, t in found)))
             continue
         notes.append(Note(row=index, record_id=record_id, day=day, code=code, kind=kind, text=text,
-                          target=target, link=_text(cells[COL_LINK]).strip(), files=files))
+                          target=target, link=_text(cells[COL_LINK]).strip(), files=files,
+                          target_text=target_text))
     return Sheet(notes=tuple(notes), problems=tuple(problems), rows=len(rows or ()), blank=blank)
 
 

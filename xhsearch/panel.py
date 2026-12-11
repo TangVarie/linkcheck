@@ -4088,17 +4088,20 @@ class PanelHandler(BaseHTTPRequestHandler):
                 list(getattr(overview, "disabled_tables", None) or []))
 
     def _ops_page(self) -> str:
-        """一页：表在不在、每个项目五小节。写作台的整理结果每个代号 60 秒内只问一次（ops_desk 的缓存），
+        """一页：表在不在、每个项目五小节。写作台那一份（每个项目对上的写作台代号、写作台的代号表、整理结果）
+        在 ops.Ops.desk_view 里一起拿：整理结果每个写作台代号 60 秒内只问一次、代号表 5 分钟一次（ops_desk 的缓存），
         没接上 / 读挂了只那一小节说一句。"""
         feed = self.deps.manual
         labels, closed = self._ops_labels()
         notes = feed.notes_view() if feed is not None else None
         manual = feed.view() if feed is not None else None
-        desk = None
+        view = None
         if self.deps.ops is not None and notes is not None and notes.state == "ready" and not notes.missing:
-            desk = self.deps.ops.desk_statuses(period_check.codes_of(labels))
+            view = self.deps.ops.desk_view(labels)
         return ops_view.page(notes=notes, manual=manual, labels=labels, closed=closed,
-                             now_ms=int(time.time() * 1000), desk=desk,
+                             now_ms=int(time.time() * 1000), desk=view.statuses if view is not None else None,
+                             links=view.links if view is not None else None,
+                             desk_codes=view.codes if view is not None else None,
                              csrf=csrf_token(self.deps.config, self._session_token()))
 
     def _ops_file(self):
@@ -4128,8 +4131,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         return None
 
     def _ops_action(self, action: str):
-        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column）。登录和 CSRF 在 do_POST 里
-        已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。"""
+        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code）。
+        登录和 CSRF 在 do_POST 里已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。"""
         ops = self.deps.ops
         if ops is None:
             return self._send_json(400, {"error": "运营面板没开：要先配 FEISHU_REGISTRY"})

@@ -54,19 +54,22 @@ Number = Union[int, float]
 @dataclass(frozen=True)
 class Metric:
     """一个指标（同名的只留表里最后一行）。`key` 是系统自己数的那一种（POSTS / HOT / SUPER / PINNED），
-    空 = 自己核。`counted` = 系统数了（自己数的那几种，而且执行期算得了）；`actual` 是数出来的（表里缺列、
+    空 = 自己核（名字不是那几种，或者目标读不出数：没有线就没法自动数）。`target` 是目标读出来的线
+    （范围取下限，见 project_notes.parse_target；读不出数是 None），`target_text` 是人写的原话（页面上照它显示）。
+    `counted` = 系统数了（自己数的那几种，而且执行期算得了）；`actual` 是数出来的（表里缺列、
     读表失败是 None，写待核实）。`share` 是从执行期开始到这个截止日，时间过了几成（截在 0～1，算不出是 None）。"""
 
     name: str
     key: str
     day: date
-    target: Number
+    target: Optional[Number]
     row: int
     link: str = ""
     counted: bool = False
     actual: Optional[int] = None
     share: Optional[Fraction] = None
     slow: bool = False
+    target_text: str = ""
 
     @property
     def reached(self) -> bool:
@@ -279,7 +282,8 @@ def _metrics(notes, code: str, today: date, period: Optional[board.Period], prob
         start, end = board.parse_day(period.start), board.parse_day(period.end)
     out = []
     for note in pn.latest_metrics(notes, code):
-        key = pn.auto_metric(note.text)
+        # 目标读不出数（「进入搜索前三」）：没有线，和名字不认识的一样走「自己核」。
+        key = pn.auto_metric(note.text) if note.target is not None else ""
         counted = bool(key) and not problem
         actual = numbers.get(key) if counted else None
         share = None
@@ -288,7 +292,8 @@ def _metrics(notes, code: str, today: date, period: Optional[board.Period], prob
             share = pn.time_share(today, start, note.day if note.day > start else end)
         slow = counted and actual is not None and share is not None and pn.behind(actual, note.target, share)
         out.append(Metric(name=note.text, key=key, day=note.day, target=note.target, row=note.row,
-                          link=safe_link(note.link), counted=counted, actual=actual, share=share, slow=slow))
+                          link=safe_link(note.link), counted=counted, actual=actual, share=share, slow=slow,
+                          target_text=note.target_text))
     return out
 
 
@@ -387,8 +392,9 @@ def _progress(notes, codes: list, placed: dict, per_code: dict, today: date) -> 
 
 
 def _metric_json(metric: Metric) -> dict:
+    # target 是算进度的那条线（读不出数是 null），target_text 是人写的原话（12-11 晚加）。
     return {"name": metric.name, "auto": metric.key, "date": metric.day.isoformat(), "target": metric.target,
-            "actual": metric.actual, "counted": metric.counted,
+            "target_text": metric.target_text, "actual": metric.actual, "counted": metric.counted,
             "time_tenths": pn.tenths(metric.share) if metric.share is not None else None,
             "slow": metric.slow, "link": metric.link}
 

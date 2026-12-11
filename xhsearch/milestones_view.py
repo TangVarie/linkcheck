@@ -67,9 +67,17 @@ def _when(days: int, self_check: bool = False) -> str:
     return text + (f" · {SELF_CHECK}" if self_check else "")
 
 
+def _target(metric: "ms.Metric") -> str:
+    """目标照人写的原话摆（「180-200」「180 以上」「进入搜索前三」）；没带原话的（老的调用方）摆那条线。"""
+    if metric.target_text:
+        return " ".join(metric.target_text.split())
+    return "" if metric.target is None else _num(metric.target)
+
+
 def _metric_numbers(metric: "ms.Metric") -> str:
-    """指标做到多少：系统数了的「4/10」（爆贴后面注「含铺评」），数不出来的「待核实/10」，自己核的「目标 10」。"""
-    target = _num(metric.target)
+    """指标做到多少：系统数了的「4/10」（爆贴后面注「含铺评」），数不出来的「待核实/10」，自己核的「目标 10」。
+    目标都照人写的原话（「6/180-200」「目标 进入搜索前三」）。"""
+    target = _target(metric)
     if not metric.counted:
         return f"目标 {target}"
     done = TO_CHECK if metric.actual is None else _num(metric.actual)
