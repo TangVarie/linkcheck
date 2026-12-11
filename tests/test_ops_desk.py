@@ -93,6 +93,18 @@ class TestSubmit(unittest.TestCase):
         send = FakeSend((200, {"status": "no_project", "message": "代号 DEMO 还没对上"}))
         self.assertEqual(desk(send).submit("DEMO", "知识", "2026-12-12", "", "a.md", b"x").outcome, "no_project")
 
+    def test_duplicate_and_partial_are_answers_not_failures(self):
+        # 写作台回 200 + duplicate / partial（重传一份已经交过的文件、几个项目只存上一部分）：
+        # 不能当成「没交成」，把它那句话原样带回去。
+        for status, said in (("duplicate", "这份文件之前传过，没有重复整理"),
+                             ("partial", "1 个写作台项目交给了后台，1 个没存上（原因看各项目的说明），过几分钟重新上传一次")):
+            with self.subTest(status=status):
+                send = FakeSend((200, {"status": status, "chars": 3, "message": said,
+                                       "projects": [{"name": "DEMO_示例", "result": "duplicate", "version": 2}]}))
+                result = desk(send).submit("DEMO", "方向", "2026-12-12", "x", "a.md", b"x")
+                self.assertEqual((result.outcome, result.message, result.http, result.projects),
+                                 (status, said, 200, (("DEMO_示例", "duplicate", 2),)))
+
     def test_4xx_with_a_message_is_rejected_verbatim(self):
         said = "文件有 50000 字，后台一次最多收 4 万字，请删减后再传"
         send = FakeSend((422, {"error": "too_long", "chars": 50000, "message": said}))

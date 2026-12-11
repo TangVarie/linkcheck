@@ -431,7 +431,7 @@ class Ops:
         if self.desk is None:
             return DESK_OFF
         sub = self.desk.submit(code, kind, day.isoformat(), note, filename, data)
-        if sub.outcome in (ops_desk.QUEUED, ops_desk.NO_PROJECT):
+        if sub.outcome in ops_desk.ANSWERED:
             return sub.message or DESK_DONE
         if sub.outcome == ops_desk.REJECTED:
             return sub.message
