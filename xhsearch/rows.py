@@ -22,7 +22,9 @@ from typing import Any, Optional
 from .config import Settings
 from .links import ParsedLink, id_timestamp, parse, xhs_share_url
 # 直接导名字并写成一行（理由同 providers.py 顶部的历史说明）。
-from .providers import SHARE_URL, TIKHUB, get_provider, is_disabled  # noqa: F401
+from .providers import (  # noqa: F401
+    DETAIL_WEB, SHARE_URL, TIKHUB, get_provider, is_disabled,
+)
 
 # 「巡查状态」那一列的取值。放在这里而不是 runner 里，是因为**选行**也要认它
 # （熔断记过失败的行要提前复查），而 rows 不能反过来依赖 runner。
@@ -845,7 +847,8 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
         return 0, 0.0
     shell = get_provider(TIKHUB).yuan_per_call("xhs", "comments")
     detail = _call_price(check, settings, keys, disabled, True)
-    return (max(0, 1 + max(1, channels) - planned_calls),
+    web = web_detail_requests(check, settings, keys, disabled)
+    return (max(0, 1 + max(1, channels) + web - planned_calls),
             max(0.0, shell + detail - planned_yuan))
 
 
@@ -859,6 +862,24 @@ def hidden_check_needed(row: Row, settings: Settings) -> bool:
     帖子恢复可见时诊断里还会说一句「对外可见」，运营知道可以摘标签了。
     """
     return settings.hidden_comments_detail and row.parsed.platform == "xhs"
+
+
+def web_detail_requests(call: ToolCall, settings: Settings,
+                        keys: Optional[dict[str, str]], disabled: set[str]) -> int:
+    """这一次调用最多会多发几次网页详情（runner._web_detail）：0 或 1，给预算闸门数调用次数。
+
+    小红书详情在 TikHub 上没查成、又没扣钱时，同一家会再发一次网页那一代：一次调用
+    最多打「通道数 + 1」个请求。钱不用多留（app_v2 那一次没扣钱才换，最坏还是两家各收
+    一次，_call_price 的口径不变），调用次数要多留，不然 MAX_CALLS_PER_RUN 卡不住它
+    （Codex 审查 PR 163）。凑不出网页详情参数的、本轮用不上 TikHub 的不留。
+    """
+    if call.platform != "xhs" or call.purpose != "detail":
+        return 0
+    if (TIKHUB not in settings.channels.for_platform(call.platform)
+            or (keys is not None and not keys.get(TIKHUB))
+            or is_disabled(TIKHUB, call.platform, disabled)):
+        return 0
+    return int(get_provider(TIKHUB).can_handle(call.platform, DETAIL_WEB, call.arguments))
 
 
 def hidden_check_reserve(calls: list[ToolCall], settings: Settings,
@@ -876,7 +897,8 @@ def hidden_check_reserve(calls: list[ToolCall], settings: Settings,
     check = gone_check_call(calls)
     if check is None:
         return 0, 0.0
-    return max(1, channels), _call_price(check, settings, keys, disabled, True)
+    return (max(1, channels) + web_detail_requests(check, settings, keys, disabled),
+            _call_price(check, settings, keys, disabled, True))
 
 
 def share_key(calls: list[ToolCall]) -> tuple:
@@ -890,11 +912,13 @@ def share_key(calls: list[ToolCall]) -> tuple:
     # min_count 也算进去：同一篇登记在两个项目、「最新」门槛不同（一个 100、一个 5）
     # 时，门槛高的那边取回来的只有默认那一页，门槛低的那边不能拿它顶替。
     # max_calls 同理：展开 1 条的那边不能顶替展开 5 条的。
-    # 给网页详情用的分享链接不算：同一篇贴了两条不同的分享链接（token 不一样），
-    # 发出去的主请求是同一个 ID，一轮之内照样只付一次钱。
+    # 给网页详情用的分享链接只算「有没有」，不算是哪一条：同一篇贴了两条不同的分享链接
+    # （token 不一样），发出去的主请求是同一个 ID，一轮之内照样只付一次钱。但带链接的
+    # 和不带的不能共用：不带的那一行换不了网页详情，主接口 400 时它取回来的「没查成」
+    # 会被带链接的那一行照抄，那条能用的分享链接一次都没试过（Codex 审查 PR 163）。
     return tuple((c.platform, c.purpose,
-                  tuple(sorted((k, v) for k, v in c.arguments.items()
-                               if k != SHARE_URL)),
+                  tuple(sorted((k, True if k == SHARE_URL else v)
+                               for k, v in c.arguments.items())),
                   c.min_count, c.max_calls)
                  for c in calls)
 

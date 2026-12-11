@@ -951,7 +951,9 @@ class TestSharedResultsCountOnceInTheBreaker(SharingTest):
             on_get=self.by_path(comments=test_failover.tikhub_empty_shell,
                                 detail=test_failover.tikhub_hidden_detail),
             on_post=lambda i: self.fail("GONE 不降级"),
-            rows=[xhs("a"), xhs("b", token="2"), xhs("c", token="3")])
+            # 三条都带 token（各不相同）：带不带分享链接要算进指纹（能不能换网页详情），
+            # 是哪一条不算，三行照样只取一次。
+            rows=[xhs("a", token="1"), xhs("b", token="2"), xhs("c", token="3")])
         self.assertEqual(len(self.get_calls), 2)
         self.assertFalse(report.breaker_tripped)
         self.assertEqual(report.breaker_attempted, 1)
