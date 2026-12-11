@@ -62,9 +62,13 @@ def render() -> str:
     from xhsearch import channels, standby
     switch = standby.View(state=standby.State(enabled=False), platforms=("xhs", "douyin"))
     streak = channels.FailingStreak(runs=3, rows=12, since=1756200000.0)
+    # 「巡查卡住了」那条（2026-12-11 加）也进来，守同样几条。
+    trouble = channels.Trouble(cause=channels.CAUSE_QUOTA, channel="tikhub", platforms=("xhs",),
+                               detail="[quota/402] 余额不足", runs=3, since=1756200000.0, rows=12)
     return panel_view.overview_page(
         overview=ov, error="", fetched_at=1756209600.0, config=cfg,
-        balances=bal, runway=rw, runs=[FakeRun()], standby=switch, streak=streak)
+        balances=bal, runway=rw, runs=[FakeRun()], standby=switch, streak=streak,
+        trouble=trouble)
 
 
 # tokens/palette.json v5.1 的 screen 节（light + dark）+ brand 节 + 中性值。

@@ -72,6 +72,9 @@ class Failure(Enum):
 
 # 整批必须立刻停下的错误。
 FATAL = frozenset({Failure.AUTH, Failure.QUOTA})
+# 一家通道本轮早些时候因为 Key / 余额停了，后面的请求不再发、沿用那次的原话时，在原话后面接这一句
+# （runner._call）。面板靠去掉它认出「这句原话是哪一家停用时说的」（channels.run_cause）。
+EARLIER_OFF_NOTE = "（这一家本轮早些时候已停用，没再发请求）"
 # 值得退避重试的错误。
 RETRYABLE = frozenset({Failure.RATE_LIMIT, Failure.TRANSPORT})
 

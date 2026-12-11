@@ -144,6 +144,14 @@ class Outcome:
     # 权威信号不参与小样本熔断：那是有契约的死讯，不是启发式误判，
     # 否则一张只有三行、三条都真被删了的表会永远等不到「已失效」。
     failure_definitive: bool = False
+    # 「刷新失败」那一种（取不到内容、又不是确认没了）是哪一类错：transport / rate_limit / unknown…
+    # 表级事件按它数（failed_kinds），面板「连着几轮全部刷新失败」那条据此说是连不上还是别的。
+    failure_kind: str = ""
+    # 这一行本轮一个回答都没拿到（取不到内容那一支）。状态不一定是「刷新失败」：旧版疑似受限的行
+    # 会保住「疑似受限」。面板认「数据通道好了」只认真拿到回答的行（answered_rows），靠它把这种行剔掉。
+    no_answer: bool = False
+    # 这一行是哪个平台的（xhs / douyin）。面板认「这个平台好了」只认这个平台自己拿到的回答。
+    platform: str = ""
     # 真正写进「最近检查时间」的那个时刻（UTC）。None = 这一行本轮不推进时间戳
     # （顺延、冷却、熔断作废）。日志逐行打印的就是它——日志和表对得上，
     # 全靠这里和 fields[last_updated] 是同一个值。
@@ -192,6 +200,9 @@ class RunReport:
     # 本轮判定为不可用的平台（COR-004）：{平台: 原因}。
     # 一个平台的通道全倒不该让另一个平台的健康行也停摆。
     dead_platforms: dict[str, str] = field(default_factory=dict)
+    # 本轮因为 Key 失效 / 余额不足停掉的通道：{通道: "[quota/402] 原话"}（见 Disabled）。
+    # 跨表共享的那一份，所以后面的表也带着第一张表撞到的原因。
+    disabled_channels: dict[str, str] = field(default_factory=dict)
     # 预算触顶的原因（SUP-001）。非空 = 还有行没轮到，但它们完全没被写过。
     budget_stopped: str = ""
     # 上游限流（退避一次再试仍是 429、手里没有数据、没花钱）而顺延的行数。这些行一个字
@@ -282,6 +293,73 @@ class RunReport:
         if self.aborted_reason:
             line += f"\n⚠ 提前中止：{self.aborted_reason}"
         return line
+
+
+class Disabled(set):
+    """本轮停用的通道（整家写名字，只停一个平台写 `providers.scoped(名字, 平台)`），
+    外加**为什么停的**：`why = {名字: protocol.Err}`，只记 Key 失效 / 余额不足那种整家停用的。
+
+    2026-12-11：TikHub 余额不足，第一张表还写着「[quota/402] 余额不足」，后面几张表因为这一家
+    已经停了，只剩一句「[auth/no_channel] key 没配，或本轮全部失效」——面板和日志都分不出是钱的事
+    还是 Key 的事，也就不知道该充值还是该开备用通道。记下第一次的原话，后面原样沿用。
+    普通 `set` 照样能传进来（只是不记原因）。"""
+
+    def __init__(self, *names):
+        super().__init__(*names)
+        self.why: dict = {}
+
+
+def _switch_off(disabled: set, name: str, result: protocol.Err) -> None:
+    """这一家本轮别再用了，顺手记下第一次是为什么（见 Disabled）。"""
+    disabled.add(name)
+    why = getattr(disabled, "why", None)
+    if isinstance(why, dict):
+        why.setdefault(name, result)
+
+
+def _earlier_cause(disabled: set, channels: Any, platform: str,
+                   keys: dict) -> Optional[protocol.Err]:
+    """这个平台配着 Key 的通道里，本轮因为 Key / 余额停掉的那一家的原话（按通道顺序取第一家）。"""
+    why = getattr(disabled, "why", None)
+    if not why:
+        return None
+    for name in channels.for_platform(platform):
+        if keys.get(name) and name in why:
+            return why[name]
+    return None
+
+
+def failed_kinds(report: "RunReport") -> dict:
+    """这张表「刷新失败」的行按错误类别数：{"transport": 12, "unknown": 1}。"""
+    kinds: dict = {}
+    for outcome in report.outcomes:
+        if outcome.failure_kind:
+            kinds[outcome.failure_kind] = kinds.get(outcome.failure_kind, 0) + 1
+    return kinds
+
+
+# 拿到了回答才会落成的几种状态。冷却跳过、留待下一轮、跳过、同篇未刷到、刷新失败都不算。
+ANSWERED_STATUSES = frozenset({STATUS_OK, STATUS_SUSPECT, STATUS_GONE})
+
+
+def answered_rows(report: "RunReport") -> int:
+    """这张表本轮真问到数据通道、拿到回答的行数（面板据此认「通道好了」，channels.run_trouble）。"""
+    return sum(answered_by_platform(report).values())
+
+
+def answered_by_platform(report: "RunReport") -> dict:
+    """同上，按平台分开：{"xhs": 3}。小红书卡住了，抖音刷成了几行不算小红书好了。"""
+    by: dict = {}
+    for o in report.outcomes:
+        if o.status in ANSWERED_STATUSES and not o.no_answer:
+            by[o.platform] = by.get(o.platform, 0) + 1
+    return by
+
+
+def disabled_reasons(disabled: Optional[set]) -> dict:
+    """`{通道: "[quota/402] 原话（request_id=…）"}`：写进表级事件，面板据此说清是哪一家、什么原因。"""
+    why = getattr(disabled, "why", None) or {}
+    return {name: str(err) for name, err in sorted(why.items())}
 
 
 class _Abort(Exception):
@@ -778,6 +856,12 @@ def _call(
                 "请在表里贴含数字 ID 的完整链接，或配置 SOCIALDATAX_API_KEY 并在面板"
                 "「余额」那一栏打开 SocialDataX 备用通道（它直接吃短链和分享文案）",
             )
+        cause = _earlier_cause(disabled, settings.channels, call.platform, keys)
+        if cause is not None:
+            # 本轮早些时候某家已经因为 Key / 余额停了：原样沿用那次的原话（类别、错误码、
+            # request_id 都不变），不再笼统说成「key 没配」。
+            return replace(cause, message=f"{cause.message}{protocol.EARLIER_OFF_NOTE}",
+                           definitive=True)
         return protocol.Err(
             protocol.Failure.AUTH, "no_channel",
             f"{call.platform} 没有可用的数据通道了（key 没配，或本轮全部失效）",
@@ -814,7 +898,7 @@ def _call(
         if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA):
             # 这家这一轮别再用了：600 行 × 每行都撞一次同样的 401，
             # 既慢又会把限流打出来。
-            disabled.add(name)
+            _switch_off(disabled, name, result)
         elif watch is not None:
             if billed and result.code in providers.CONTRACT_CODES:
                 # 收了钱、回的东西却认不出来。连续够数、而且后面还有一家能接，
@@ -1569,7 +1653,7 @@ def refresh(
     # 本轮已经确认不可用的通道（Key 失效、余额耗尽）。多线程共享，
     # 但只做「加一个字符串」这一种写入，GIL 下天然安全，不值得上锁。
     if disabled is None:
-        disabled = set()
+        disabled = Disabled()
     tally: dict[str, int] = {}
     # tally / report 计数的读-改-写要过这把锁（见 _fetch_one.attempt）。
     lock = threading.Lock()
@@ -2260,6 +2344,8 @@ def refresh(
             )
             if was_suspect:
                 outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
+            outcome.failure_kind = error.kind.value if error else ""
+            outcome.no_answer = True
             if stop_archived:
                 outcome.fields[f.consecutive_failures] = 0
             # ⚠️ 刻意不涨「连续失败次数」（上面已归档的那条只清零）：超时、5xx、限流这类失败对
@@ -2452,7 +2538,9 @@ def refresh(
 
     def dispatch(row: Row) -> Outcome:
         try:
-            return _clear_old_post_strikes(row, guarded(row), settings)
+            outcome = _clear_old_post_strikes(row, guarded(row), settings)
+            outcome.platform = getattr(getattr(row, "parsed", None), "platform", "") or ""
+            return outcome
         finally:
             claimed = owners.get(id(row))
             if claimed is not None:
@@ -2473,6 +2561,7 @@ def refresh(
                 f"{outcome.reason}".rstrip())
 
     report.dead_platforms = dict(dead_platforms)
+    report.disabled_channels = disabled_reasons(disabled)
     report.budget_stopped = budget.stopped_reason
     if dead_platforms:
         report.aborted_reason = "；".join(
@@ -2560,6 +2649,10 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "budget_stopped": report.budget_stopped,
         "rate_limited_rows": report.rate_limited_rows,
         "dead_platforms": dict(report.dead_platforms),
+        "disabled_channels": dict(report.disabled_channels),
+        "failed_kinds": failed_kinds(report),
+        "answered_rows": answered_rows(report),
+        "answered_by_platform": answered_by_platform(report),
         "aborted_reason": report.aborted_reason,
         "fatal": report.fatal,
         "points_balance": report.points_balance,

@@ -23,8 +23,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from . import board as board_mod, keep as keep_mod, panel_fonts, people as people_mod, \
-    strategy as strategy_mod, summary
+from . import board as board_mod, channels as channels_mod, keep as keep_mod, panel_fonts, \
+    people as people_mod, strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -5077,8 +5077,21 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
 
 
 def _run_row(run, offset_hours: float) -> str:
+    cause = channels_mod.run_cause(run) if run.finished else None
     if not run.finished:
         badge = "<span class='chip r'>没跑完</span>"
+    elif cause is not None and cause.cause in channels_mod.CHANNEL_CAUSES:
+        # 平台停了：直接写是哪一家、什么原因（「TikHub 余额不足（小红书）」），不写「退出码 1」；
+        # 几个平台停在不同原因上的，用「；」并排写。
+        groups = (cause, *cause.also)
+        # 限流多半自己会好；备用通道顶上了的巡查没停：这两种是黄的。
+        mild = all(g.cause == channels_mod.CAUSE_RATE or g.covered for g in groups)
+        detail = "\n".join(g.detail for g in groups if g.detail)
+        badge = (f"<span class='chip {'a' if mild else 'r'}' title='{_e(detail)}'>"
+                 f"{_e(cause.summary)}</span>")
+        if run.breaker_tripped:
+            # 熔断作废了一批结论：不能被「备用通道顶上了」这种黄字盖掉。
+            badge += " <span class='chip r'>已熔断</span>"
     elif run.error:
         badge = f"<span class='chip r'>{_e(run.error)}</span>"
     elif run.breaker_tripped:
@@ -5382,9 +5395,12 @@ def _streak_note(streak, view, offset_hours: float = 8.0) -> str:
         return ""
     since = (f"自 {_e(_stamp(int(streak.since * 1000), offset_hours))} 起，"
              if streak.since else "")
+    likely = getattr(streak, "likely", "")
+    why = (f"看错误类型，<b>多是{_e(likely)}</b>。" if likely else
+           "这不像是哪几条帖子的问题，多半是数据通道出了事"
+           "（2026-11-28 那次就是 TikHub 对每个请求都回 400）。")
     head = (f"<b>{since}最近 {streak.runs} 轮处理的 {streak.rows} 行全部「刷新失败」</b>，"
-            "一行都没取成功。这不像是哪几条帖子的问题，多半是数据通道出了事"
-            "（2026-11-28 那次就是 TikHub 对每个请求都回 400）。"
+            f"一行都没取成功。{why}"
             "具体原因看下面「运行历史」和待办里那几行的诊断信息。")
     if view is not None and view.relevant and not view.state.enabled:
         if view.writable:
@@ -5400,6 +5416,53 @@ def _streak_note(streak, view, offset_hours: float = 8.0) -> str:
     else:
         act = ""
     return (f"<div class=problem>{_icon('alert-circle')}<span>{head}{act}</span></div>")
+
+
+def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) -> str:
+    """「巡查卡住了」那条告警带（channels.run_trouble）：卡在哪一家、什么原因、该做什么。
+
+    2026-12-11 那次：TikHub 余额不足，小红书一行都没刷，Railway 每一轮发一封「崩溃」邮件，
+    看不出是钱、Key 还是连不上，也就不知道要不要开备用通道。原因其实在日志里，这里把它摆到最上面。
+    余额区那条「发不出请求了」已经在说同一家没钱时不重复说。
+    """
+    if trouble is None:
+        return ""
+    if not trouble.also and trouble.cause == channels_mod.CAUSE_QUOTA and any(
+            o.channel == trouble.channel and o.role == "primary" for o in (outages or [])):
+        return ""
+    bits = []
+    if trouble.where:
+        bits.append(trouble.where)
+    if trouble.since:
+        bits.append(f"自 {_e(_stamp(int(trouble.since * 1000), offset_hours))} 起")
+    bits.append(f"连着 {trouble.runs} 轮" if trouble.runs > 1 else "最近一轮")
+    if trouble.rows:
+        bits.append(f"{trouble.rows} 行没刷、留到下一轮")
+    lead = "" if trouble.covered else "巡查卡住了："
+    head = f"<b>{lead}{_e(trouble.title)}</b>（{'，'.join(bits)}）。"
+    act = f"<div style='margin-top:6px'>{_e(trouble.advice)}</div>"
+    for other in trouble.also:
+        # 同一轮别的平台停在别的原因上：各说各的，不并进上面那句。
+        act += (f"<div style='margin-top:6px'>另外：<b>{_e(other.label)}</b>。"
+                f"{_e(other.advice)}</div>")
+    if (trouble.any_standby_helps and standby is not None and standby.relevant):
+        if not standby.state.enabled:
+            button = _standby_button(standby, enabled=True, primary=False)
+            act += ("<div style='margin-top:6px'>SocialDataX 备用通道现在关着。"
+                    + ("等不及的话可以先打开它顶上（另外计费，到账后再关）：" + button if button
+                       else f"面板上改不了：{_e(standby.why_locked)}") + "</div>")
+        else:
+            act += ("<div style='margin-top:6px'>SocialDataX 备用通道<b>已经开着</b>，还是停了："
+                    "它也没顶上，看下面余额区它那一家报的是什么。</div>")
+    elif (trouble.covered and standby is not None and standby.relevant
+          and standby.state.enabled):
+        button = _standby_button(standby, enabled=False, primary=False)
+        if button:
+            act += f"<div style='margin-top:6px'>修好以后在这里关：{button}</div>"
+    said = "".join(f"<div class=muted style='margin-top:6px'>原话：{_e(t.detail)}</div>"
+                   for t in (trouble, *trouble.also) if t.detail)
+    box = "note" if trouble.covered and not trouble.also else "problem"
+    return (f"<div class={box}>{_icon('alert-circle')}<span>{head}{act}{said}</span></div>")
 
 
 def _outage_note(outages, standby=None) -> str:
@@ -5664,7 +5727,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   balances=None, balance_error: str = "", runway=None,
                   outages=None, offset_hours: float = 8.0,
                   resolvable: bool = False, reports=None,
-                  standby=None, streak=None, keep_enabled: bool = False,
+                  standby=None, streak=None, trouble=None, keep_enabled: bool = False,
                   risk_tag: str = Tags.risk, manual_html: str = "",
                   manual_count: str = "") -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
@@ -5826,7 +5889,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       <h1>内容监控面板</h1>
       <p class=lede>{lede}</p>
     </header>
-    {_outage_note(outages or [], standby)}{_streak_note(streak, standby, offset_hours)}{stale_note}{domain_note}
+    {_outage_note(outages or [], standby)}{_trouble_note(trouble, outages or [], standby, offset_hours)}{_streak_note(streak, standby, offset_hours)}{stale_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,
