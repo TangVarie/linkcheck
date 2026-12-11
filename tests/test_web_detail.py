@@ -223,14 +223,13 @@ class TestContractWatch(WebDetailTest):
         """同平台的评论接口每行都好好的，也不能把网页详情的连续失败清零。"""
         limit = self.settings.safety.contract_failures_before_disable
         report = self.run_rows(limit + 2, keys=KEYS)
-        self.assertEqual(report.contract_trips, [(providers.TIKHUB, runner.WEB_DETAIL_WATCH)])
+        self.assertEqual(report.contract_trips, [(providers.TIKHUB, "xhs", providers.DETAIL_WEB)])
         # 够数以后只停网页这一步：评论、app_v2 详情照旧走 TikHub，详情没查成直接备胎。
         self.assertEqual(self.paths(),
                          ["comments", "detail", "web"] * limit + ["comments", "detail"] * 2)
         self.assertEqual(len(self.post_calls), limit + 2)
         self.assertTrue(all("detail" in url for url in self.post_calls))
-        self.assertIn(f"tikhub 的{runner.WEB_DETAIL_WATCH}接口连续返回认不出的响应",
-                      report.summary())
+        self.assertIn("tikhub 的 xhs 网页详情接口连续返回认不出的响应", report.summary())
         self.assertTrue(all(o.status == runner.STATUS_OK for o in report.outcomes))
 
     def test_without_a_backup_it_keeps_trying(self):
@@ -257,6 +256,133 @@ class TestContractWatch(WebDetailTest):
             rows=[token_row(f"rec{n}") for n in range(1, 2 * limit)])
         self.assertEqual(report.contract_trips, [])
         self.assertEqual(sum("web" == p for p in self.paths()), 2 * limit - 1)
+
+    def test_once_the_backup_is_gone_web_is_tried_again(self):
+        """网页接口停了、后来备胎也停了（Key / 余额）：再躲着它，详情这一步就一家都不剩。
+        和「没有备胎就不停」同一个道理，照旧试它。"""
+        off = runner.Disabled({providers.scoped(providers.TIKHUB, "xhs", providers.DETAIL_WEB)})
+        self.run_with(on_get=self.by_web(web_ok), on_post=lambda i: sdx_ok_detail(),
+                      keys=KEYS, rows=[token_row()], disabled=off)
+        self.assertEqual(self.paths(), ["comments", "detail"])
+        self.assertEqual(len(self.post_calls), 1, "备胎还在：网页接口照旧跳过")
+
+        self.get_calls.clear()
+        self.post_calls.clear()
+        off.add(providers.SOCIALDATAX)
+        report = self.run_with(on_get=self.by_web(web_ok),
+                               on_post=lambda i: self.fail("备胎已经停了"),
+                               keys=KEYS, rows=[token_row()], disabled=off)
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+        self.assertFalse(report.outcomes[0].suspect)
+
+    def by_web(self, web):
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return tikhub_one_author_comment()
+            if "web_v3/fetch_note_detail" in url:
+                return web()
+            return tikhub_err(400, "请求失败，请重试")
+        return answer
+
+
+def app_drift() -> transport.Response:
+    """app_v2 详情 HTTP 200、成功信封，data 却是认不出的形状：扣了钱的 unexpected_shape。"""
+    return transport.Response(200, "application/json",
+                              json.dumps({"code": 200, "data": {"weird": 1}}), "th-2")
+
+
+def comments_drift() -> transport.Response:
+    """评论接口 HTTP 200、成功信封，data 却不是对象：扣了钱的 no_data。"""
+    return transport.Response(200, "application/json",
+                              json.dumps({"code": 200, "data": "upstream changed"}), "th-1")
+
+
+SDX_XHS = 0.10
+
+
+class TestOneEndpointDrifts(WebDetailTest):
+    """同一平台上只有一个端点改版，另一个照常（2026-12 复现）。
+
+    看门狗以前按（通道, 平台）数：同一行的评论接口一成功，就把详情刚记的那一笔清零，
+    永远数不到门槛。备胎开着的部署 6 行付了 6 次 TikHub 详情 + 6 次备胎详情，一次都没停。
+    现在一个端点一格，停也只停坏掉的那一步：评论照旧走 TikHub（置顶 / 作者 / IP 备胎不给）。
+    """
+
+    def run_rows(self, count, *, keys, comments=tikhub_one_author_comment, detail=app_drift,
+                 **kwargs):
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return comments()
+            if "web_v3/fetch_note_detail" in url:
+                self.fail("扣了钱的失败不该再换网页接口")
+            return detail()
+
+        def backup(i):
+            return sdx_ok_comments() if "comment" in self.post_calls[i] else sdx_ok_detail()
+
+        return self.run_with(on_get=answer, on_post=backup, keys=keys,
+                             rows=[token_row(f"rec{n}") for n in range(1, count + 1)], **kwargs)
+
+    def test_detail_drift_trips_detail_only(self):
+        limit = self.settings.safety.contract_failures_before_disable
+        report = self.run_rows(limit + 3, keys=KEYS)
+        self.assertEqual(report.contract_trips, [(providers.TIKHUB, "xhs", "detail")])
+        # 够数以后详情直接走备胎、不再付 TikHub；评论每行照旧走 TikHub。
+        self.assertEqual(self.paths(), ["comments", "detail"] * limit + ["comments"] * 3)
+        self.assertEqual(len(self.post_calls), limit + 3)
+        self.assertTrue(all("comment" not in url for url in self.post_calls))
+        self.assertTrue(all(o.status == runner.STATUS_OK for o in report.outcomes))
+        self.assertAlmostEqual(report.cost_yuan,
+                               (limit + 3 + limit) * TIKHUB_XHS + (limit + 3) * SDX_XHS)
+        # 停了以后直接走备胎不算「降级」：降级率是看主通道健康度的那个数。
+        self.assertEqual(report.failovers, limit)
+        summary = report.summary()
+        self.assertIn("tikhub 在 xhs 的详情接口上连续返回认不出的响应", summary)
+        self.assertIn("本轮剩下的 xhs 行详情直接走备胎，别的接口不跟着停", summary)
+
+    def test_without_a_backup_nothing_is_switched_off(self):
+        limit = self.settings.safety.contract_failures_before_disable
+        report = self.run_rows(limit + 3, keys=TIKHUB_ONLY)
+        self.assertEqual(report.contract_trips, [])
+        self.assertEqual(self.paths(), ["comments", "detail"] * (limit + 3))
+        self.assertEqual(self.post_calls, [])
+        self.assertFalse(report.fatal)
+
+    def test_comments_drift_trips_comments_only(self):
+        """反过来也一样：评论接口改版、详情照常，停评论，详情留在 TikHub。"""
+        limit = self.settings.safety.contract_failures_before_disable
+        report = self.run_rows(limit + 2, keys=KEYS, comments=comments_drift,
+                               detail=tikhub_ok_detail)
+        self.assertEqual(report.contract_trips, [(providers.TIKHUB, "xhs", "comments")])
+        self.assertEqual(self.paths(), ["comments", "detail"] * limit + ["detail"] * 2)
+        self.assertEqual(len(self.post_calls), limit + 2)
+        self.assertTrue(all("comment" in url for url in self.post_calls))
+        self.assertIn("本轮剩下的 xhs 行评论直接走备胎，别的接口不跟着停", report.summary())
+
+    def test_once_the_backup_is_gone_detail_goes_back_to_tikhub(self):
+        """详情停了、后来备胎也停了（Key / 余额）：照旧打 TikHub，不能报成「没有通道」。"""
+        off = runner.Disabled({providers.scoped(providers.TIKHUB, "xhs", "detail"),
+                               providers.SOCIALDATAX})
+        report = self.run_rows(2, keys=KEYS, detail=tikhub_ok_detail, disabled=off)
+        self.assertEqual(self.paths(), ["comments", "detail"] * 2)
+        self.assertEqual(self.post_calls, [])
+        self.assertFalse(report.fatal)
+        self.assertTrue(all(o.status == runner.STATUS_OK for o in report.outcomes))
+
+    def test_budget_reserves_the_route_that_will_be_taken(self):
+        """预算预留（悲观口径）和 _call 实际走的一样：详情停了就不再为 TikHub 详情留钱。"""
+        row = token_row()
+
+        def worst(keys, *off):
+            return rows.estimate_yuan([row], self.settings, NOW, keys=keys,
+                                      disabled=runner.Disabled(set(off)), worst_case=True)
+
+        detail_off = providers.scoped(providers.TIKHUB, "xhs", "detail")
+        self.assertAlmostEqual(worst(KEYS) - worst(KEYS, detail_off), TIKHUB_XHS)
+        self.assertAlmostEqual(worst(KEYS, detail_off, providers.SOCIALDATAX),
+                               worst(TIKHUB_ONLY))
 
 
 class TestWhenNotToSwitch(WebDetailTest):

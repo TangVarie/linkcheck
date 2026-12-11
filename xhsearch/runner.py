@@ -218,7 +218,8 @@ class RunReport:
     shared_rows: int = 0
     # 「发出去了、没拿到回答」又按已扣费记了账的请求数（见 runner._call_once）。
     unanswered: int = 0
-    # 本轮因为「收了钱、回的东西认不出来」连续够数而在某个平台上停掉的通道。
+    # 本轮因为「收了钱、回的东西认不出来」连续够数而停掉的那一步：（通道, 平台, 用途），
+    # 只停这一种调用，同平台别的接口照旧（见 ContractWatch）。
     contract_trips: list = field(default_factory=list)
 
     @property
@@ -285,14 +286,17 @@ class RunReport:
         if self.unanswered:
             line += (f"\n⏳ {self.unanswered} 次请求发出去后没拿到回答（超时/断开），"
                      "这家失败也收费，已按扣费记账")
-        for name, platform in self.contract_trips:
-            if platform == WEB_DETAIL_WATCH:
-                line += (f"\n🧯 {name} 的{platform}接口连续返回认不出的响应（照样扣费），"
+        for name, platform, purpose in self.contract_trips:
+            if purpose == providers.DETAIL_WEB:
+                line += (f"\n🧯 {name} 的 {platform} 网页详情接口连续返回认不出的响应（照样扣费），"
                          "本轮剩下的行主接口没查成就直接走备胎、不再试它——多半是上游改版，"
                          "查一下 providers.py")
                 continue
-            line += (f"\n🧯 {name} 在 {platform} 上连续返回认不出的响应（照样扣费），"
-                     f"本轮剩下的 {platform} 行直接走备胎——多半是上游改版，查一下 providers.py")
+            # 只停了这一种调用（ContractWatch）：同平台别的接口照旧走这家，别写成整个平台。
+            step = CONTRACT_STEPS.get(purpose, purpose)
+            line += (f"\n🧯 {name} 在 {platform} 的{step}接口上连续返回认不出的响应（照样扣费），"
+                     f"本轮剩下的 {platform} 行{step}直接走备胎，别的接口不跟着停"
+                     "——多半是上游改版，查一下 providers.py")
         for platform, reason in sorted(self.dead_platforms.items()):
             line += f"\n⚠ {platform} 平台本轮无可用通道：{reason[:150]}"
         if self.aborted_reason:
@@ -300,8 +304,14 @@ class RunReport:
         return line
 
 
+# 运行摘要里契约看门狗那一行怎么称呼被停的那一步（RunReport.summary）。没登记的用途照写原名。
+CONTRACT_STEPS = {"comments": "评论", "detail": "详情", providers.REPLIES: "楼中楼",
+                  providers.SEARCH: "搜索"}
+
+
 class Disabled(set):
-    """本轮停用的通道（整家写名字，只停一个平台写 `providers.scoped(名字, 平台)`），
+    """本轮停用的通道（整家写名字；契约看门狗只停一个平台上的一种调用，写
+    `providers.scoped(名字, 平台, 用途)`，见 ContractWatch），
     外加**为什么停的**：`why = {名字: protocol.Err}`，只记 Key 失效 / 余额不足那种整家停用的。
 
     2026-12-11：TikHub 余额不足，第一张表还写着「[quota/402] 余额不足」，后面几张表因为这一家
@@ -710,7 +720,13 @@ class FetchShare:
 class ContractWatch:
     """盯着「收了钱、回的东西却认不出来」的通道（见 Safety.contract_failures_before_disable）。
 
-    按（通道, 平台）分开数**连续**次数：某一次正常解析出来了就清零。
+    按（通道, 平台, 用途）分开数**连续**次数：这一格正常解析出来了就清零。用途和端点
+    一一对应（providers.TIKHUB_PATHS 的键），所以是一个端点一格，别的端点成功清不掉它。
+    以前按（通道, 平台）数：同一行的小红书评论接口每次都成功，把详情接口刚记的那一笔
+    清掉，详情接口改版时永远数不到门槛，备胎开着的部署每行付两家的详情钱。
+    停也按这一格停（providers.scoped(通道, 平台, 用途)）：只停坏掉的那一步，评论照旧走
+    主通道（置顶 / 作者 / IP 这些字段备胎不给）。
+
     整次运行共用一份（和 disabled 一样跨表），否则多表部署里每张表三五行，
     永远数不到门槛。
     """
@@ -718,28 +734,29 @@ class ContractWatch:
     def __init__(self, limit: int):
         self._limit = max(0, int(limit or 0))
         self._lock = threading.Lock()
-        self._streak: dict[tuple[str, str], int] = {}
-        # 本轮被停掉的（通道, 平台），按发生顺序。报表从这里取。
-        self.tripped: list[tuple[str, str]] = []
+        self._streak: dict[tuple[str, str, str], int] = {}
+        # 本轮被停掉的（通道, 平台, 用途），按发生顺序。报表从这里取。
+        self.tripped: list[tuple[str, str, str]] = []
 
-    def strike(self, name: str, platform: str) -> bool:
+    def strike(self, name: str, platform: str, purpose: str) -> bool:
         """记一次。返回 True = 连续次数够门槛了（调用方决定停不停）。"""
         if not self._limit:
             return False
+        key = (name, platform, purpose)
         with self._lock:
-            count = self._streak.get((name, platform), 0) + 1
-            self._streak[(name, platform)] = count
+            count = self._streak.get(key, 0) + 1
+            self._streak[key] = count
             return count >= self._limit
 
-    def trip(self, name: str, platform: str) -> None:
+    def trip(self, name: str, platform: str, purpose: str) -> None:
         """真的停掉了才记一笔——没有备胎、没停的那种不算，报表里不该出现。"""
         with self._lock:
-            if (name, platform) not in self.tripped:
-                self.tripped.append((name, platform))
+            if (name, platform, purpose) not in self.tripped:
+                self.tripped.append((name, platform, purpose))
 
-    def clear(self, name: str, platform: str) -> None:
+    def clear(self, name: str, platform: str, purpose: str) -> None:
         with self._lock:
-            self._streak.pop((name, platform), None)
+            self._streak.pop((name, platform, purpose), None)
 
 
 def _was_billed(provider_name: str, result: protocol.Result) -> bool:
@@ -825,6 +842,19 @@ def _call_once(
     return result, max(1, response.attempts), unanswered
 
 
+def _order(call: ToolCall, keys: dict[str, str], settings: Settings,
+           disabled: set[str]) -> list[str]:
+    """这一次调用实际按什么顺序去打：有 Key、本轮没停、吃这种参数形态（TikHub 的抖音端点
+    只收数字 aweme_id，不吃链接——图文、视频共用同一对端点，形态无关，问题只在参数不能是
+    URL），契约看门狗只停了这一步的那家往后让（providers.skip_tripped）。
+
+    _call 按它打，_fetch_one 拿它的第一家当「降级」的基准，两边对得上。
+    """
+    able = [n for n in providers.usable_order(settings.channels, call.platform, keys, disabled)
+            if providers.get_provider(n).can_handle(call.platform, call.purpose, call.arguments)]
+    return providers.skip_tripped(able, call.platform, call.purpose, disabled)
+
+
 def _call(
     call: ToolCall,
     keys: dict[str, str],
@@ -844,12 +874,7 @@ def _call(
     半夜 TikHub 余额见底不再意味着整晚的监控全丢。
     """
     usable = providers.usable_order(settings.channels, call.platform, keys, disabled)
-    # 再按「这家吃不吃这种参数形态」过滤：TikHub 的抖音端点只收数字 aweme_id，
-    # 不吃链接（图文、视频共用同一对端点，形态无关——问题只在参数不能是 URL）。
-    order = [
-        n for n in usable
-        if providers.get_provider(n).can_handle(call.platform, call.purpose, call.arguments)
-    ]
+    order = _order(call, keys, settings, disabled)
     if not order:
         if usable:
             # 有通道、但都不吃这种链接形态：这是行级问题（比如抖音短链提不出 ID），
@@ -896,28 +921,29 @@ def _call(
 
         if isinstance(result, protocol.Ok):
             if watch is not None:
-                watch.clear(name, call.platform)
+                watch.clear(name, call.platform, call.purpose)
             return result
 
         if _web_detail_applies(name, call, result, billed, unanswered):
-            web_off = providers.scoped(name, WEB_DETAIL_WATCH)
-            if web_off in disabled:
+            web_off = providers.scoped(name, call.platform, providers.DETAIL_WEB)
+            if web_off in disabled and index < len(order) - 1:
+                # 停了也只在后面还有人接时才跳过它（理由同 providers.skip_tripped）。
                 result = replace(result, also_tried=WEB_DETAIL_OFF)
             else:
                 result, web, web_billed = _web_detail(name, keys[name], call, result, price,
                                                       spend, deadline=deadline, timeout=timeout)
                 if watch is not None and web is not None:
                     # 网页那一次自己记账：收了钱却回认不出来的东西，记一笔契约失败（下面那一段
-                    # 看的是 app_v2 那一次，400 没扣钱，数不到它）。单独数、只停网页这一步：
-                    # 同一平台的评论接口每行都正常，和它共用一个计数就永远数不到门槛；停整个
-                    # 平台又会把好好的评论也推到少字段的备胎上。不停的话，网页接口改版时开着
-                    # 备胎的部署每行都付两家的钱（Codex 审查）。
+                    # 看的是 app_v2 那一次，400 没扣钱，数不到它）。它是另一个端点，自己一格
+                    # （用途 DETAIL_WEB），停也只停网页这一步：评论、app_v2 详情照旧走主通道。
+                    # 不停的话，网页接口改版时开着备胎的部署每行都付两家的钱（Codex 审查）。
                     if isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE:
-                        watch.clear(name, WEB_DETAIL_WATCH)
+                        watch.clear(name, call.platform, providers.DETAIL_WEB)
                     elif web_billed and web.code in providers.CONTRACT_CODES:
-                        if watch.strike(name, WEB_DETAIL_WATCH) and index < len(order) - 1:
+                        if (watch.strike(name, call.platform, providers.DETAIL_WEB)
+                                and index < len(order) - 1):
                             disabled.add(web_off)
-                            watch.trip(name, WEB_DETAIL_WATCH)
+                            watch.trip(name, call.platform, providers.DETAIL_WEB)
             if isinstance(result, protocol.Ok):
                 return result
             if result.kind is protocol.Failure.GONE:
@@ -933,14 +959,15 @@ def _call(
         elif watch is not None:
             if billed and result.code in providers.CONTRACT_CODES:
                 # 收了钱、回的东西却认不出来。连续够数、而且后面还有一家能接，
-                # 就只在**这个平台上**停掉它：上游改版的时候每一行都会这样，
-                # 再打下去是每行白付一份主通道的钱，数据照样从备胎来。
-                if watch.strike(name, call.platform) and index < len(order) - 1:
-                    disabled.add(providers.scoped(name, call.platform))
-                    watch.trip(name, call.platform)
+                # 就只停**这个平台上的这一种调用**（这一个端点）：上游改版的时候每一行都会
+                # 这样，再打下去是每行白付一份主通道的钱，数据照样从备胎来。同平台别的
+                # 端点不跟着停——小红书详情坏了，评论照样要从主通道拿置顶 / 作者 / IP。
+                if watch.strike(name, call.platform, call.purpose) and index < len(order) - 1:
+                    disabled.add(providers.scoped(name, call.platform, call.purpose))
+                    watch.trip(name, call.platform, call.purpose)
             elif result.kind is protocol.Failure.GONE:
-                # 看得懂的「没了」也说明这家的契约是好的。
-                watch.clear(name, call.platform)
+                # 看得懂的「没了」也说明这一个端点的契约是好的。
+                watch.clear(name, call.platform, call.purpose)
         if result.kind not in providers.FAILOVER_KINDS or index == len(order) - 1:
             return result
         # 换下一家。上面已经把这笔（如果被计费了的话）记进账了。
@@ -953,9 +980,8 @@ def _call(
 # 限流、Key / 余额（换同一家的另一个端点一样撞墙）、「没了」（那是回答，不是没查成）都不换。
 _WEB_DETAIL_KINDS = frozenset({protocol.Failure.TRANSPORT, protocol.Failure.UNKNOWN})
 
-# 契约看门狗给网页详情单独记的那一格（ContractWatch 的「平台」位、disabled 里的
-# providers.scoped(通道, 它)）。和平台名不同，停它不会停掉同平台的评论 / app_v2 详情。
-WEB_DETAIL_WATCH = "xhs 网页详情"
+# 网页详情被契约看门狗停掉以后（ContractWatch 里用途 providers.DETAIL_WEB 那一格），
+# app_v2 详情没查成时不再试它，诊断信息里接这一句。
 WEB_DETAIL_OFF = ("网页详情接口本轮已停用（前面连续几次收了钱、回的东西却认不出来，"
                   "多半是上游改版）")
 
@@ -1186,10 +1212,8 @@ def _fetch_calls(
         # disabled 必须一起传进来：主通道在本轮早些时候已经被判死之后，
         # 后面每一行都直接走备胎，那不是「这一行发生了降级」。漏传它会让
         # 降级次数被持续高估——而降级率正是判断主通道健康度的那个指标。
-        candidates = [
-            n for n in providers.usable_order(settings.channels, c.platform, keys, disabled)
-            if providers.get_provider(n).can_handle(c.platform, c.purpose, c.arguments)
-        ]
+        # 契约看门狗只停了这一步的那家同理（_order）：停了以后详情直接走备胎，不是降级。
+        candidates = _order(c, keys, settings, disabled)
         expected = candidates[0] if candidates else ""
         result = _call(c, keys, settings, deadline=deadline, timeout=timeout,
                        disabled=disabled, spend=spend, watch=watch)
