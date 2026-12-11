@@ -633,13 +633,24 @@ def _answered(run: Any, platforms: Optional[frozenset] = None) -> int:
 
 
 def _scope(trouble: Trouble) -> Optional[frozenset]:
-    """哪几个平台好了才算这件事过去了；说不出平台的（限流、程序出错）看全部。"""
-    platforms = frozenset(p for t in (trouble, *trouble.also) for p in t.platforms)
-    return platforms or None
+    """这一组：哪几个平台好了才算过去了；说不出平台的（限流、程序出错）看全部。"""
+    return frozenset(trouble.platforms) or None
 
 
 def _key(trouble: Trouble) -> tuple:
     return (trouble.cause, trouble.channel, trouble.covered)
+
+
+def _still_open(trouble: Trouble, fine_runs: list) -> Optional[Trouble]:
+    """比它新的没事的轮里，每一组**各自**看自己的平台有没有拿到回答；好了的那组拿掉，剩下的照旧说。
+    小红书 TikHub 没钱、抖音 SocialDataX Key 坏了，后来只有小红书刷成了：抖音那组还在。"""
+    groups = [t for t in (trouble, *trouble.also)
+              if not any(_answered(run, _scope(t)) > 0 for run in fine_runs)]
+    if not groups:
+        return None
+    if groups[0] is trouble and len(groups) == 1 + len(trouble.also):
+        return trouble
+    return replace(groups[0], rows=trouble.rows, also=tuple(groups[1:]))
 
 
 def run_trouble(runs: Any) -> Optional[Trouble]:
@@ -668,15 +679,15 @@ def run_trouble(runs: Any) -> Optional[Trouble]:
             if newer_fine:
                 if cause.cause not in CHANNEL_CAUSES:
                     return None
-                scope = _scope(cause)
-                if any(_answered(r, scope) > 0 for r in newer_fine):
+                cause = _still_open(cause, newer_fine)
+                if cause is None:
                     return None
             found = cause
         elif cause is None:
             if _answered(run, _scope(found)) > 0:
                 break
             continue
-        elif _key(cause) != _key(found):
+        elif _key(found) not in {_key(t) for t in (cause, *cause.also)}:
             break
         count += 1
         rows += cause.rows

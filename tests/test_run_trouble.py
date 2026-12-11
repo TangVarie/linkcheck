@@ -369,6 +369,27 @@ class TestRunTrouble(unittest.TestCase):
         trouble = channels.run_trouble([_quota_run(400.0), douyin_ok, _quota_run(200.0)])
         self.assertEqual((trouble.runs, trouble.since), (2, 200.0))
 
+    def test_each_group_clears_on_its_own(self):
+        """Codex #158 第五轮：小红书 TikHub 没钱 + 抖音 SocialDataX Key 坏了，后来只有小红书刷成了——
+        抖音那组还得留着。"""
+        sdx = "[auth/1401] 无效的 API Key"
+        both = _run(_table({"xhs": QUOTA_402, "douyin": sdx}, {"tikhub": QUOTA_402, "socialdatax": sdx},
+                           counts={"留待下一轮": 5}), started=200.0, exit_code=1)
+        xhs_ok = _run(_table(counts={"正常": 3}, answered={"xhs": 3}), started=300.0)
+        left = channels.run_trouble([xhs_ok, both])
+        self.assertEqual((left.cause, left.channel, left.platforms, left.also),
+                         (channels.CAUSE_AUTH, "socialdatax", ("douyin",), ()))
+        self.assertEqual((left.runs, left.since), (1, 200.0))
+        # 更早一轮也是这两组：剩下的那组接着往前数
+        left = channels.run_trouble([xhs_ok, both, _run(*both.tables, started=100.0, exit_code=1)])
+        self.assertEqual((left.channel, left.runs, left.since), ("socialdatax", 2, 100.0))
+        # 抖音也刷成了：都过去了
+        dy_ok = _run(_table(counts={"正常": 1}, answered={"douyin": 1}), started=400.0)
+        self.assertIsNone(channels.run_trouble([dy_ok, xhs_ok, both]))
+        # 没有更新的轮：两组都在
+        whole = channels.run_trouble([both])
+        self.assertEqual((whole.channel, [t.channel for t in whole.also]), ("tikhub", ["socialdatax"]))
+
     def test_standby_covering_is_its_own_note(self):
         """开了备用通道以后：巡查没停，但 TikHub 还是没钱——不消失，改说「由 SocialDataX 顶上」。"""
         covered = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 6},
