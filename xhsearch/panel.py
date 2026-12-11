@@ -64,6 +64,7 @@ from . import brand_views
 from . import directions, directions_view, manual_numbers, period_check, period_view
 from . import rising, rising_view
 from . import after_burst, after_burst_view
+from . import milestones, milestones_view
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -3629,6 +3630,22 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.log_message("「近 %d 天有没有冒头的帖」算不出来：%s", rising.window_days(), name)
             return None, name
 
+    def _milestones(self, board, overview, periods):
+        """「项目要事」的节点和指标（飞轮更新第 2 步）：(milestones.Result 或 None, 出错时的类名)。表那一份是 Feed
+        后台读的（notes_view，和搜索指数同一趟），执行期和「自己查」同一份（periods，None = 还没读到），篇数、爆贴这些
+        用面板缓存（overview）现算；都是这一刻已经在内存里的，不另读飞书。没接登记表、只带 view() 的假 Feed = (None, "")；
+        表没建是 state=off（页面一个字不多）。出错只记类名，不带表里的字。"""
+        notes_view = getattr(getattr(self.deps, "manual", None), "notes_view", None)
+        if board is None or not callable(notes_view):
+            return None, ""
+        try:
+            return milestones.build(notes_view(), overview, self.deps.settings or Settings(), board.projects,
+                                    periods, now_ms=board.as_of_ms), ""
+        except Exception as exc:                                # noqa: BLE001
+            name = type(exc).__name__
+            self.log_message("「项目要事」的节点和指标算不出来：%s", name)
+            return None, name
+
     def _summary_block(self, question: str, failed: str, lines, result) -> tuple:
         """页头「复制小结」里的一块（PR-5b）：(这一块的问题, [(项目名, 那一句)])，用这一块自己的 summary_lines、
         和页面上那一块同一份结果，句子不另拼。页面上这一块是「没算出来」那一句（failed 有类名）= (问题, None)；
@@ -3653,6 +3670,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 是块③分好的组（4c），所以块②的页面也等块③算完再拼；块③没算出来，块②图上只画投流记录的竖线。
         period_html, period_head, ended, periods, direction_html = "", "", (), None, ""
         rising_html, after_html, summary_blocks = "", "", []
+        notes_head, notes_note, notes_rows = "", "", None
         if board is not None:
             result, period_failed = self._this_period(board, overview)
             if not period_failed:
@@ -3682,13 +3700,19 @@ class PanelHandler(BaseHTTPRequestHandler):
                                     after),
                 self._summary_block(directions_view.BLOCK_TITLE, direction_failed, directions_view.summary_lines,
                                     by_direction)]
+            # 「项目要事」（飞轮更新第 2 步）：页头「14 天内要到的」、项目条进度那一行。表没建三样都是空串。
+            notes, notes_failed = self._milestones(board, overview, periods)
+            notes_head = milestones_view.head(notes, bool(notes_failed))
+            notes_note = milestones_view.strip_note(notes)
+            notes_rows = milestones_view.progress_rows(notes)
         return panel_view.strategy_page(
             board=board, error=error, fetched_at=fetched_at,
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
             period_html=period_html, period_head=period_head, ended=ended, periods=periods,
             direction_html=direction_html, rising_html=rising_html, after_html=after_html,
-            summary_blocks=summary_blocks)
+            summary_blocks=summary_blocks, notes_head=notes_head, notes_note=notes_note,
+            notes_rows=notes_rows)
 
     def _search_daily_view(self) -> Optional[dict]:
         """日检结果（只拿内存里那一份，不等飞书）。None = 没接登记表。"""
@@ -3709,12 +3733,32 @@ class PanelHandler(BaseHTTPRequestHandler):
         period = self._this_period(board, overview)
         periods = self._read_periods(period[0])
         by_direction = self._by_direction(board, overview, periods)
-        return {"error": error, "fetched_at": fetched_at, **payload,
-                "search_daily": search_daily,
-                "this_period": self._this_period_json(board, overview, period),
-                "by_direction": self._by_direction_json(board, overview, periods, by_direction),
-                "rising": self._rising_json(board, by_direction[0], periods),
-                "after_burst": self._after_burst_json(board, overview, period[0], by_direction[0])}
+        out = {"error": error, "fetched_at": fetched_at, **payload,
+               "search_daily": search_daily,
+               "this_period": self._this_period_json(board, overview, period),
+               "by_direction": self._by_direction_json(board, overview, periods, by_direction),
+               "rising": self._rising_json(board, by_direction[0], periods),
+               "after_burst": self._after_burst_json(board, overview, period[0], by_direction[0])}
+        self._notes_json(out, board, overview, periods)
+        return out
+
+    def _notes_json(self, out: dict, board, overview, periods) -> None:
+        """「项目要事」的节点和指标（飞轮更新第 2 步）：表建了才加 `notes_head`，项目条每个项目多一个 `progress`
+        （这一行下面没摆进度是 null）；表没建、没接登记表一个键都不加，回包和加它以前一字不差。别的键不动。"""
+        found, failed = self._milestones(board, overview, periods)
+        try:
+            head = milestones.head_json(found, bool(failed))
+            if head is None:
+                return
+            progress = found.progress if found is not None and found.state == milestones.READY else {}
+            lines = [dict(line, progress=milestones.progress_json(progress.get(line.get("table_id"))))
+                     for line in out.get("projects") or []]
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("/api/strategy notes_head 拼不出来：%s", type(exc).__name__)
+            head, lines = milestones.head_json(None, True), [dict(line, progress=None)
+                                                              for line in out.get("projects") or []]
+        out["notes_head"] = head
+        out["projects"] = lines
 
     def _after_burst_json(self, board, overview, this_period, by_direction) -> Optional[list]:
         """/api/strategy 的 `after_burst`（键见 after_burst.as_json）：一个项目一条，只有数和日子。流量看板还没读出来、

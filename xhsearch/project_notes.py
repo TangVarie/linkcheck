@@ -9,6 +9,9 @@ manual_numbers.py，每一列怎么填见 docs/表结构.md §八）。这里只
 * 给策略页的几个小查询（第 2、3 步用；这一步策略页一个字不变）：某个代号几天内要到的节点（`upcoming`）、
   指标（`metrics`）、最近一条方向和它上一条（`directions`）、某一类最近一行是几天前（`days_since`、`stale`）、
   最近几天的发现和知识（`recent`）。
+* 指标的进度（第 2 步加，策略页页头「14 天内要到的」和项目条进度那一行用，拼在 milestones.py）：哪几个指标名系统
+  自己数（`auto_metric`）、同一个指标取最后写的那一行（`latest_metrics`）、时间过了几成（`time_share`、`tenths`）、
+  比时间慢没有（`behind`）。
 
 项目代号的认法和搜索指数表一字不差（period_check.normalize_code、codes_of）。「今天」一律由调用方给（北京时间）。
 日期认的写法和搜索指数表一样（`2026-12-20`、`2026/12/20`、`2026年12月20日`、`20261220`，日期列给的毫秒时间戳），
@@ -24,6 +27,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any, Iterable, Optional, Union
 
 from . import period_check
@@ -304,3 +308,50 @@ def recent(notes: Iterable[Note], code: str, today: date, days: int = RECENT_DAY
     同一天后写的在前。日期在今天以后的不在里面。"""
     start = today - timedelta(days=days)
     return sorted((n for n in of(notes, code, kinds) if start <= n.day <= today), key=_order, reverse=True)
+
+
+# ---------- 指标的进度（第 2 步加：策略页页头「14 天内要到的」、项目条进度那一行）----------
+
+# 系统自己数的指标：「内容」写的是这几个名字（空白、全角半角、英文大小写不算）就按流量看板的数自动数，
+# 写成「爆帖」也算爆贴；别的名字只摆目标，写「自己核」。值是归到哪一种（milestones 按它数）。
+AUTO_METRICS = {"篇数": "篇数", "爆贴": "爆贴", "爆帖": "爆贴", "大爆": "大爆", "置顶": "置顶"}
+_AUTO = {_SAME.sub("", period_check._nfkc(name)).casefold(): kind for name, kind in AUTO_METRICS.items()}
+# 完成几成比时间过了几成低多少以上算「比时间慢」（正好 15 个点不算）。这条线先这么定，回看时再调。
+SLOW_POINTS = Fraction(15, 100)
+
+
+def auto_metric(text: Any) -> str:
+    """指标名 → 系统自己数的那一种（篇数 / 爆贴 / 大爆 / 置顶）；别的名字是空串（自己核）。"""
+    return _AUTO.get(_same_text(_text(text)), "")
+
+
+def latest_metrics(notes: Iterable[Note], code: str) -> list:
+    """和 `metrics` 一样（同一个指标只留表里最后一行，按截止日排），只是系统自己数的那几种按种类算同一个：
+    「爆贴」「爆帖」各写了一行，也是后写的那一行算数。"""
+    latest: dict = {}
+    for note in of(notes, code, (METRIC,)):
+        latest[auto_metric(note.text) or _same_text(note.text)] = note
+    return sorted(latest.values(), key=_order)
+
+
+def time_share(today: date, start: Optional[date], end: Optional[date]) -> Optional[Fraction]:
+    """从 `start` 到 `end`，到今天过了几成：(今天 − start) / (end − start)，截在 0～1。
+    两头缺一头、或者 end 不晚于 start（这一段算不出来）是 None。"""
+    if start is None or end is None or end <= start:
+        return None
+    return min(Fraction(1), max(Fraction(0), Fraction((today - start).days, (end - start).days)))
+
+
+def tenths(share: Fraction) -> int:
+    """几成：四舍五入到整成（0～10）。"""
+    return int(share * 10 + Fraction(1, 2))
+
+
+def behind(actual: Union[int, float], target: Union[int, float], share: Fraction) -> bool:
+    """完成几成（实际 / 目标，做超了也只算做完）比时间过了几成低 15 个点以上：是「比时间慢」。
+    正好 15 个点不算；目标不是正数的算已经做到。"""
+    goal = Fraction(str(target))
+    if goal <= 0:
+        return False
+    done = min(Fraction(1), Fraction(str(actual)) / goal)
+    return share - done > SLOW_POINTS

@@ -262,7 +262,8 @@ class TestPurity(unittest.TestCase):
                 else:
                     modules.add(node.module)
         self.assertEqual(local, {"period_check"})
-        self.assertLessEqual(modules, {"__future__", "re", "dataclasses", "datetime", "decimal", "typing"})
+        self.assertLessEqual(modules, {"__future__", "re", "dataclasses", "datetime", "decimal", "fractions",
+                                       "typing"})
 
 
 # ---------- 建表 ----------

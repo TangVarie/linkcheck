@@ -1,5 +1,6 @@
 """「项目要事」表接进面板服务（飞轮更新第 1 步）：建表那条路（POST /api/projects/notes_table）、监控面板
-「搜索指数」那一块下面的那一小块，和策略面板**一个字不变**（表在不在、填没填，/strategy 逐字节一样）。
+「搜索指数」那一块下面的那一小块；第 2 步起策略面板读它：表没建时 /strategy、/api/strategy 和加它以前逐字节一样，
+填了只多页头那一句、项目条下面那一行和两个 JSON 键，空着、读挂了、算挂了各只多一句灰字。
 
 和 tests/test_manual_panel.py 一个做法：真起一个本机 HTTP 服务，Projects 用真的那个类，只把飞书换成假的；
 transport._perform 换成一调就报错的，哪一步漏了假的就在这里炸，不会真去连飞书。
@@ -12,7 +13,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from xhsearch import manual_numbers, panel, panel_view, summary, transport
+from xhsearch import feishu, manual_numbers, milestones, panel, panel_view, summary, transport
 from tests.test_manual_numbers import CHAT, Clock, FakeWorkspace
 from tests.test_manual_panel import GOOD_PASSWORD, SettingsMemory, no_network
 from tests.test_project_notes import row
@@ -175,29 +176,109 @@ class TestNotesTableOverHttp(unittest.TestCase):
         # 侧栏「搜索指数」的数只数搜索指数那一块。
         self.assertNotIn("<span class=cnt>1</span></a>", html.split("data-sec='s-index'", 1)[1].split("</a>", 1)[0] + "</a>")
 
-    def test_the_strategy_page_is_byte_identical_with_or_without_the_table(self):
+    def _strategy(self, cookie):
+        with mock.patch.object(panel, "datetime", FrozenDatetime):
+            return self._call("/strategy", headers=cookie), self._call("/api/strategy", headers=cookie)
+
+    def _before_notes(self, cookie):
+        """加「项目要事」以前的样子：Feed 没有 notes_view（第 1 步以前的 Feed、测试里只带 view() 的假 Feed 都这样）。"""
+        with mock.patch.object(manual_numbers.Feed, "notes_view", None):
+            return self._strategy(cookie)
+
+    def _with_rows(self, headers, rows):
+        self._post("manual_table", headers)
+        self._run_jobs()
+        self._post("notes_table", headers)
+        app = self.workspace.bases[0]
+        table_id = json.loads(self.store.values[manual_numbers.NOTES_KEY])["table_id"]
+        table = self.workspace.table(app, table_id)
+        table.rows = rows
+        self._run_jobs()
+        return table
+
+    def test_the_strategy_page_is_byte_identical_while_the_table_is_missing(self):
         headers = self._login()
         cookie = {"Cookie": headers["Cookie"]}
         self._post("manual_table", headers)
         self._run_jobs()
-        with mock.patch.object(panel, "datetime", FrozenDatetime):
-            before = self._call("/strategy", headers=cookie)
-            before_api = self._call("/api/strategy", headers=cookie)
-        self.assertEqual(before[0], 200)
-        self._post("notes_table", headers)
-        app = self.workspace.bases[0]
-        table_id = json.loads(self.store.values[manual_numbers.NOTES_KEY])["table_id"]
-        self.workspace.table(app, table_id).rows = [
+        page, api = self._strategy(cookie)
+        self.assertEqual(page[0], 200)
+        self.assertEqual(api[0], 200)
+        self.assertEqual(self.feed.notes_view().state, "missing")
+        self.assertEqual((page, api), self._before_notes(cookie), "/strategy、/api/strategy 逐字节一样")
+        self.assertNotIn("项目要事", page[1])
+        self.assertNotIn("14 天内要到的", page[1])
+        self.assertNotIn("notes_head", json.loads(api[1]))
+
+    def test_rows_add_the_head_line_and_two_json_keys_only(self):
+        headers = self._login()
+        cookie = {"Cookie": headers["Cookie"]}
+        self._with_rows(headers, [
             row(1), row(2, 类别="指标", 内容="爆贴", 目标="10", 日期="12-31"),
-            row(3, 类别="方向", 内容="示例方向甲", 日期="12-08"), row(4, 类别=None)]
-        self._run_jobs()
+            row(3, 类别="方向", 内容="示例方向甲", 日期="12-08"), row(4, 类别=None)])
         self.assertEqual(self.feed.notes_view().row_count, 4)
-        with mock.patch.object(panel, "datetime", FrozenDatetime):
-            after = self._call("/strategy", headers=cookie)
-            after_api = self._call("/api/strategy", headers=cookie)
-        self.assertEqual(after, before)
-        self.assertEqual(after_api, before_api)
-        self.assertNotIn("项目要事", after[1])
+        (status, html), (_, body) = self._strategy(cookie)
+        (_, before_html), (_, before_body) = self._before_notes(cookie)
+        self.assertEqual(status, 200)
+        head = "<p class=strat-answer>14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天</p>"
+        self.assertEqual(html.count(head), 1, "复制小结里不带")
+        # 项目条 DEMO_phase1 那一行下面多一行进度：假的登记表里没设执行期，只说一句、不写 0。
+        progress = "<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了</td></tr>"
+        self.assertEqual(html.count(progress), 1)
+        self.assertEqual(html.replace(head, "").replace(progress, ""), before_html, "除了这两处，页面一个字不变")
+        out, before = json.loads(body), json.loads(before_body)
+        notes_head = out.pop("notes_head")
+        self.assertEqual((notes_head["state"], notes_head["days"]), ("ready", 14))
+        self.assertEqual([(i["code"], i["date"], i["kind"], i["days_left"]) for i in notes_head["items"]],
+                         [("DEMO", "2026-12-20", "node", 12)])
+        for line in out["projects"]:
+            self.assertIn("progress", line)
+            line.pop("progress")
+        self.assertEqual(out, before, "别的键一个不动")
+
+    def test_an_empty_table_is_one_grey_line(self):
+        headers = self._login()
+        cookie = {"Cookie": headers["Cookie"]}
+        self._with_rows(headers, [])
+        (_, html), (_, body) = self._strategy(cookie)
+        (_, before_html), _ = self._before_notes(cookie)
+        self.assertEqual(html.count("项目要事"), 1)
+        self.assertNotIn("14 天内要到的", html)
+        self.assertEqual(json.loads(body)["notes_head"], {"state": "empty", "days": 14, "items": []})
+        self.assertIn("<p class=sub>项目要事表还空着</p><div class='tablewrap strat-wrap'>", html, "项目条正上面")
+        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", ""), before_html)
+
+    def test_a_read_error_is_one_grey_line(self):
+        headers = self._login()
+        cookie = {"Cookie": headers["Cookie"]}
+        table = self._with_rows(headers, [row(1)])
+        table.fail = feishu.FeishuError(1254000, "WrongRequestBody")
+        table.meta = None                  # 列读不到 = 当没缺：照原来的错报（不是「缺了列」那一种）
+        self.feed.prime(force=True)
+        self._run_jobs()
+        self.assertTrue(self.feed.notes_view().error)
+        (_, html), (_, body) = self._strategy(cookie)
+        (_, before_html), _ = self._before_notes(cookie)
+        grey = "<p class=strat-answer><span class=muted>项目要事这次没读到</span></p>"
+        self.assertEqual(html.replace(grey, ""), before_html)
+        self.assertNotIn("示例节点一", html, "读挂了不摆上一趟的行")
+        self.assertEqual(json.loads(body)["notes_head"], {"state": "error", "days": 14, "items": []})
+
+    def test_a_failure_logs_only_the_class_name(self):
+        headers = self._login()
+        cookie = {"Cookie": headers["Cookie"]}
+        self._with_rows(headers, [row(1)])
+        logged = []
+        with mock.patch.object(panel.PanelHandler, "log_message",
+                               lambda self, fmt, *args: logged.append(fmt % args)), \
+                mock.patch.object(milestones, "build", side_effect=ValueError("示例节点一")):
+            (_, html), (_, body) = self._strategy(cookie)
+        self.assertIn("<p class=strat-answer><span class=muted>项目要事这次没算出来</span></p>", html)
+        self.assertEqual(json.loads(body)["notes_head"], {"state": "failed", "days": 14, "items": []})
+        notes_logs = [line for line in logged if "项目要事" in line]
+        self.assertEqual(len(notes_logs), 2, logged)
+        self.assertTrue(all(line.endswith("ValueError") for line in notes_logs), notes_logs)
+        self.assertFalse(any("示例节点一" in line for line in logged))
 
 
 class TestScript(unittest.TestCase):
