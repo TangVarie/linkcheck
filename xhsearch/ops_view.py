@@ -771,12 +771,16 @@ _OPS_SCRIPT = r"""
     var save = box.querySelector("[data-draft-save]");
     if (!nodes.length && !metrics.length) save.hidden = true;
     else save.addEventListener("click", function(){ draftSave(box, save); });
-    box.querySelector("[data-draft-close]").addEventListener("click", function(){ slot.textContent = ""; });
+    box.querySelector("[data-draft-close]").addEventListener("click", function(){
+      if (slot.getAttribute("aria-busy") === "true") return;                // 正在存：不让拿掉
+      slot.textContent = "";
+    });
     box.querySelector("[data-draft-again]").addEventListener("click", function(){ draftAsk(slot, record, i, true); });
     slot.appendChild(box);
   }
   // 存：只交勾上的；要填的格子（指标的截止日、目标，事项、内容）空着就标红、不发。全存上了整页刷新；
-  // 没全存上的：存上了的那几行拿掉，没存上的留着、后面写为什么。
+  // 没全存上的：存上了的那几行拿掉，没存上的留着、后面写为什么。存的时候这一块锁住（aria-busy）：「重新读一遍」、
+  // 文件那一行的按钮、「不要了」都不能把草稿换掉，免得同几行又交一次、存成两份（codex review on lc#161）。
   function draftSave(box, save){
     var out = box.querySelector(".out"), picked = [], items = [], missing = 0;
     Array.prototype.forEach.call(box.querySelectorAll("tr[data-kind]"), function(tr){
@@ -795,8 +799,15 @@ _OPS_SCRIPT = r"""
     });
     if (!items.length) { out.textContent = DRAFT.unpicked; return; }
     if (missing) { out.textContent = DRAFT.missing; return; }
-    var code = codeOf(box);
-    save.disabled = true;
+    var code = codeOf(box), slot = box.parentNode;
+    var others = [box.querySelector("[data-draft-again]"), box.querySelector("[data-draft-close]")];
+    function lock(on){
+      save.disabled = on;
+      others.forEach(function(b){ if (b) b.disabled = on; });
+      if (!slot) return;
+      if (on) slot.setAttribute("aria-busy", "true"); else slot.removeAttribute("aria-busy");
+    }
+    lock(true);
     out.textContent = DRAFT.saving;
     call("/api/ops/add_many", {code: code, items: items})
     .then(function(res){
@@ -806,7 +817,7 @@ _OPS_SCRIPT = r"""
         location.reload();
         return;
       }
-      save.disabled = false;
+      lock(false);
       var results = j.results || [];
       picked.forEach(function(tr, k){
         var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
@@ -815,7 +826,7 @@ _OPS_SCRIPT = r"""
       });
       out.textContent = j.message || j.error || DRAFT.net;
     }).catch(function(){
-      save.disabled = false;
+      lock(false);
       out.textContent = DRAFT.net;
     });
   }

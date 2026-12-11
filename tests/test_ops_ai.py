@@ -240,6 +240,17 @@ class TestFileText(unittest.TestCase):
                 ops_ai.docx_text(data)
             self.assertEqual(str(ctx.exception), ops_ai.BAD_DOCX)
 
+    def test_docx_damaged_compressed_body(self):
+        # 目录是好的、word/document.xml 压缩的那一段坏了：解压时 zlib.error，也说读不出（不是 500）
+        data = bytearray(DOCX)
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as archive:
+            info = archive.getinfo("word/document.xml")
+        start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        data[start:start + 4] = b"\xff\xff\xff\xff"
+        with self.assertRaises(ops_ai.Unreadable) as ctx:
+            ops_ai.docx_text(bytes(data))
+        self.assertEqual(str(ctx.exception), ops_ai.BAD_DOCX)
+
     def test_docx_unzipped_guard(self):
         data = docx(para("示例"), extra={"word/media/big.bin": b"0" * 5000})
         with mock.patch.object(ops_ai, "DOCX_UNZIPPED_MAX", 4000), self.assertRaises(ops_ai.Unreadable) as ctx:
@@ -1079,6 +1090,7 @@ var document = {documentElement: {dataset: {}}, body: body,
   createTextNode: function(t){ var e = new El("#text"); e._text = t; return e; }};
 function fetch(url, opts){ calls.push({url: url, token: opts.headers["X-Panel-Token"], body: JSON.parse(opts.body)});
   var r = replies.shift(); if (!r) return Promise.reject(new Error("no reply"));
+  if (r.hold) return new Promise(function(){});
   return Promise.resolve({ok: r.ok, json: function(){ return Promise.resolve(r.j); }}); }
 function tick(){ return new Promise(function(res){ setTimeout(res, 0); }); }
 function q(sel, from){ return (from || body).querySelector(sel); }
@@ -1231,6 +1243,45 @@ class TestDraftScript(unittest.TestCase):
         self.assertEqual(got["unavailable"][1], ["不要了"])
         self.assertEqual(got["empty"], [ops_ai.FOUND_NONE, ["不要了", "重新读一遍"], 0])
         self.assertEqual(got["closed"], 0)
+
+    def test_pending_save_locks_the_draft(self):
+        # 存还没回来：「重新读一遍」、文件那一行的按钮、「不要了」都不能把草稿换掉，不会再交第二次（codex review on lc#161）
+        steps = self.OPEN + """
+        q("[name=day]", q("tr[data-kind=指标]", slot())).value = "2026-12-31";
+        q("[data-draft-save]", slot()).fire("click");
+        await tick();
+        q("[data-draft-again]", slot()).fire("click");
+        q("button[data-ops-draft]").fire("click");
+        q("[data-draft-close]", slot()).fire("click");
+        await tick(); await tick();
+        report.urls = calls.map(function(c){ return c.url; });
+        report.busy = slot().getAttribute("aria-busy");
+        report.rowsLeft = rows().length;
+        report.disabled = ["[data-draft-save]", "[data-draft-again]", "[data-draft-close]"].map(function(s){
+          return !!q(s, slot()).disabled; });
+        """
+        got = self.run_page(steps, [{"ok": True, "j": DRAFT_OK}, {"hold": True}])
+        self.assertEqual(got["urls"], ["/api/ops/draft", "/api/ops/add_many"])
+        self.assertEqual(got["busy"], "true")
+        self.assertEqual(got["rowsLeft"], 2, "草稿还在，没被换掉也没被拿掉")
+        self.assertEqual(got["disabled"], [True, True, True])
+
+    def test_failed_save_unlocks_the_draft(self):
+        steps = self.OPEN + """
+        q("[name=day]", q("tr[data-kind=指标]", slot())).value = "2026-12-31";
+        q("[data-draft-save]", slot()).fire("click");
+        await tick(); await tick();
+        report.busy = slot().getAttribute("aria-busy");
+        report.disabled = ["[data-draft-save]", "[data-draft-again]", "[data-draft-close]"].map(function(s){
+          return !!q(s, slot()).disabled; });
+        q("[data-draft-again]", slot()).fire("click");
+        await tick(); await tick();
+        """
+        got = self.run_page(steps, [{"ok": True, "j": DRAFT_OK}, {"ok": False, "j": {"error": "网络不通"}},
+                                    {"ok": True, "j": DRAFT_OK}])
+        self.assertIsNone(got["busy"])
+        self.assertEqual(got["disabled"], [False, False, False])
+        self.assertEqual(got["calls"][2]["body"], {"record": "recF1", "i": 0, "force": True})
 
     def test_read_again_forces(self):
         steps = self.OPEN + """

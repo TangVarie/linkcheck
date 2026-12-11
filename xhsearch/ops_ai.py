@@ -35,6 +35,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -185,7 +186,7 @@ def _walk(element, lines: list) -> None:
 
 def docx_text(data: bytes) -> str:
     """.docx → 字（段落 + 表格每一格）。只用标准库：zipfile 解开 `word/document.xml` 再读。解压后超过 200 MB、
-    打不开、不是 Word、带 DOCTYPE（正常的 Word 不会有，免得被实体撑爆）都抛 Unreadable。"""
+    打不开、压缩的正文坏了、不是 Word、带 DOCTYPE（正常的 Word 不会有，免得被实体撑爆）都抛 Unreadable。"""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(info.file_size for info in archive.infolist()) > DOCX_UNZIPPED_MAX:
@@ -198,8 +199,8 @@ def docx_text(data: bytes) -> str:
                 xml = handle.read(DOCX_UNZIPPED_MAX + 1)
     except Unreadable:
         raise
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, NotImplementedError,
-            ValueError) as exc:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, OSError, EOFError, RuntimeError,
+            NotImplementedError, ValueError) as exc:     # zlib.error：目录好、压缩的正文坏了（codex review on lc#161）
         raise Unreadable(BAD_DOCX) from exc
     if len(xml) > DOCX_UNZIPPED_MAX:
         raise Unreadable(DOCX_TOO_BIG)
