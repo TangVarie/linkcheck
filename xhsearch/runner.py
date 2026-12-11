@@ -30,7 +30,7 @@ from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
                    format_resolved_id, mark_kept, share_key, drop_old_post_stamps,
                    gone_check_call, gone_check_needed, gone_check_reserve,
-                   hidden_check_needed, hidden_check_reserve)
+                   hidden_check_needed, hidden_check_reserve, web_detail_requests)
 from .rows import post_aliases as rows_post_aliases
 from .rows import post_key as rows_post_key
 # 状态常量定义在 rows.py（选行也要认它），这里原样再导出，调用方照旧写 runner.STATUS_*。
@@ -2253,6 +2253,9 @@ def refresh(
                 channels = len(providers.usable_order(settings.channels, platform, keys,
                                                       disabled))
                 reserved_calls = sum(c.requests for c in planned) * max(1, channels)
+                # 小红书详情在 TikHub 上没查成时多发的那一次网页详情（_web_detail）。
+                reserved_calls += sum(web_detail_requests(c, settings, keys, disabled)
+                                      for c in planned)
                 # 小红书评论接口回空壳时当场确认的那一次 detail（只有第一次看到死讯的行
                 # 才发，见 rows.gone_check_needed）：活帖不发，但预留时不知道这篇还在不在。
                 # 空壳只有 TikHub 会回：本轮用不上 TikHub 的（只配备胎、TikHub 已判死）不预留。

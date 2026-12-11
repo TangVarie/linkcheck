@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
 
 from xhsearch import links, providers, rows, runner, transport
 from xhsearch.protocol import Failure
@@ -385,6 +386,73 @@ class TestOneEndpointDrifts(WebDetailTest):
                                worst(TIKHUB_ONLY))
 
 
+class TestSharedNote(WebDetailTest):
+    def test_tokenless_row_first_does_not_hide_the_share_link(self):
+        """同一篇先登记了不带 token 的长链、后登记了分享链接（Codex 审查 PR 163）：
+        带链接的那一行自己去取、换网页详情查到了私密，不照抄前一行的「没查成」。"""
+        def answer(i):
+            url = self.get_calls[i]
+            if "get_note_comments" in url:
+                return tikhub_one_author_comment()
+            if "web_v3/fetch_note_detail" in url:
+                return web_private()
+            return tikhub_err(400, "请求失败，请重试")
+
+        bare = bare_row("rec1")
+        token = replace(token_row("rec1"), record_id="rec2")
+        report = self.run_with(on_get=answer, on_post=lambda i: self.fail("不该降级到备胎"),
+                               rows=[bare, token], keys=TIKHUB_ONLY)
+        first, second = report.outcomes
+        self.assertEqual(self.paths(), ["comments", "detail", "comments", "detail", "web"])
+        self.assertFalse(first.suspect)
+        self.assertIn("换不了网页详情接口", self.reason(first))
+        self.assertTrue(second.suspect)
+        self.assertIn("当前内容无法展示", self.reason(second))
+
+
+class TestCallLimit(WebDetailTest):
+    """MAX_CALLS_PER_RUN 记的是实际发出的请求：网页详情那一次也要先留出来（Codex 审查 PR 163）。"""
+
+    def run_limited(self, limit):
+        self.settings.budget.max_calls_per_run = limit
+        return self.run_three(comments=tikhub_one_author_comment,
+                              detail=lambda: tikhub_err(400, "请求失败，请重试"), web=web_ok)
+
+    def test_not_enough_room_for_the_web_request_defers_the_row(self):
+        report = self.run_limited(2)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_DEFERRED)
+        self.assertEqual(self.get_calls, [])
+
+    def test_room_for_it_runs_as_usual(self):
+        report = self.run_limited(3)
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertEqual(self.paths(), ["comments", "detail", "web"])
+
+    def test_bare_link_reserves_no_web_request(self):
+        """凑不出网页详情参数的行不会发它，也不为它留。"""
+        self.settings.budget.max_calls_per_run = 2
+        report = self.run_three(comments=tikhub_one_author_comment,
+                                detail=lambda: tikhub_err(400, "请求失败，请重试"),
+                                web=lambda: self.fail("凑不出参数就不该发"), row=bare_row())
+        [outcome] = report.outcomes
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertEqual(self.paths(), ["comments", "detail"])
+
+    def test_reserve_counts(self):
+        from xhsearch.config import Settings
+        settings = Settings()
+        settings.visibility_check = True
+        detail = next(c for c in rows.plan_calls(token_row(), settings, NOW)
+                      if c.purpose == "detail")
+        self.assertEqual(rows.web_detail_requests(detail, settings, KEYS, set()), 1)
+        self.assertEqual(rows.web_detail_requests(detail, settings, {"socialdatax": "s"}, set()), 0)
+        self.assertEqual(rows.web_detail_requests(detail, settings, KEYS, {"tikhub:xhs"}), 0)
+        bare = next(c for c in rows.plan_calls(bare_row(), settings, NOW) if c.purpose == "detail")
+        self.assertEqual(rows.web_detail_requests(bare, settings, KEYS, set()), 0)
+
+
 class TestWhenNotToSwitch(WebDetailTest):
     def test_billed_app_v2_failure_does_not_pay_twice(self):
         """app_v2 HTTP 200 里层报错（扣了钱）：不再发网页详情，预算没给第二次 TikHub 留钱。"""
@@ -496,6 +564,16 @@ class TestRows(unittest.TestCase):
         detail = next(c for c in calls_a if c.purpose == "detail")
         self.assertEqual(detail.arguments[providers.SHARE_URL], links.xhs_share_url(a.link_cell))
         self.assertEqual(rows.share_key(calls_a), rows.share_key(calls_b))
+
+    def test_link_and_no_link_do_not_share(self):
+        """同一篇，一行是不带 token 的长链、一行能换网页详情：不能共用一次取数。"""
+        from xhsearch.config import Settings
+        settings = Settings()
+        settings.visibility_check = True
+        bare = bare_row("rec1")
+        token = replace(token_row("rec1"), record_id="rec2")
+        self.assertNotEqual(rows.share_key(rows.plan_calls(bare, settings, NOW)),
+                            rows.share_key(rows.plan_calls(token, settings, NOW)))
 
     def test_bare_link_has_no_share_link(self):
         from xhsearch.config import Settings
