@@ -409,7 +409,7 @@ def _flags(payload: Any) -> dict[str, Any]:
 
     EveryInfra 的评论行带着 `is_author` 键、值却全是 null（它自己说 null = 没拿到），
     只看键在不在会把「没拿到」当成「有」。"""
-    pinned = author = author_null = ip = ip_null = 0
+    pinned = author = author_null = author_liked = ip = ip_null = 0
     for node in _walk(payload):
         # 几个数组都收（和 xhsearch/providers.py 的 _tag_types 一样）：只取第一个非空的，
         # show_tags 里有作者、置顶在 show_tags_v2 里时会把置顶漏掉。
@@ -419,10 +419,13 @@ def _flags(payload: Any) -> dict[str, Any]:
         if "user_top" in types or node.get("is_pinned") is True or node.get("pinned") is True \
                 or node.get("stick_position") == 1 or node.get("is_top") is True:
             pinned += 1
-        if "is_author" in types or node.get("is_author") is True or node.get("liked_by_author") is True:
+        if "is_author" in types or node.get("is_author") is True:
             author += 1
         elif "is_author" in node and node.get("is_author") is None:
             author_null += 1
+        # 「作者赞过」是另一回事：读者的评论被作者点了赞，不是作者自己写的。单独数。
+        if node.get("liked_by_author") is True:
+            author_liked += 1
         if "ip_location" in node:
             if node.get("ip_location"):
                 ip += 1
@@ -433,6 +436,8 @@ def _flags(payload: Any) -> dict[str, Any]:
         out["置顶"] = pinned
     if author or author_null:
         out["作者本人"] = f"{author} 条为真" + (f"，{author_null} 条是 null（没拿到）" if author_null else "")
+    if author_liked:
+        out["作者赞过"] = author_liked
     if ip or ip_null:
         out["IP属地"] = f"{ip} 条有值" + (f"，{ip_null} 条为空" if ip_null else "")
     return out
@@ -543,11 +548,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"\n计划 {len(calls)} 次调用，最多约 ¥{total:.2f}（失败不收费的家实际更少）")
     for c in calls:
         print(f"  {c.vendor:11} {c.post.label:8} {c.what:16} ≈¥{c.cost_cny:.3f}")
+    if not calls:
+        # 选的厂商都跳过了（比如 justoneapi 没 Key）、或者选的组合没有一家能测：什么都不发、不存。
+        print("\n一次调用都没排上，什么都不发。")
+        return 0
     if not args.yes:
         print("\n没带 --yes，只打计划。")
         return 0
 
     out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
     summary = []
     for c in calls:
         result = send(c)
