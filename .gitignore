@@ -6,3 +6,6 @@ __pycache__/
 *.db
 probe_endpoint_raw.json
 exports/
+
+# tools/probe_vendors.py 的原始返回（含真实帖子内容，不进仓库）
+vendor_probe/
