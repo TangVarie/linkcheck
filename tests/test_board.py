@@ -10,7 +10,7 @@
 * 看板是一个筛选（2026-12-08 运营定）：时间范围按发布时间，可以选最近几天、不限（days=all）、
   或者从哪天到哪天（北京时间日期含头含尾，填了日期就不看最近几天）；限了时间又算不出发布时间的不算，
   单说几篇。查询串里什么时间都没写 = 按各项目执行期（2026-12-10 起，见 test_board_periods.py），
-  没存执行期的项目看最近 30 天（含今天）；
+  没填执行期的项目算已结束、不限时间（2026-12-11 起）；
 * 一列一个项目；没勾项目时这段时间一篇都没有的不摆，页面下面点名；勾了的照摆；
 * 看板上一格的数字点过去，数据大库筛出来的正好是那几篇（时间、项目、分类同一套查询串）；
 * 唯一存的是各项目执行期（「面板设置」board.periods，见 test_board_periods.py）；路由都要登录；
@@ -196,18 +196,22 @@ class TestUnwatched(unittest.TestCase):
 # ---------------------------------------------------------------- 时间范围、项目
 
 class TestTimeRange(unittest.TestCase):
-    def test_default_is_the_last_30_days_including_today(self):
-        # 今天 12-08：最近 30 天 = 11-09 0 点到 12-08 23:59（北京时间）
+    def test_last_30_days_including_today(self):
+        # 今天 12-08：最近 30 天 = 11-09 0 点到 12-08 23:59（北京时间）。BoardQuery() 就是统一的最近 30 天
         p = project([row("a", 1, publish=bj(11, 9, 0, 0)),      # 第一天 0 点：算
                      row("b", 2, publish=bj(11, 8, 23, 59)),    # 前一天：不算
                      row("c", 3, publish=bj(12, 8, 23, 59))])   # 今天最后一分钟：算
         self.assertEqual(sorted(x.record_id for x in build(p).columns[0].posts), ["a", "c"])
-        # 查询串里什么时间都没写 = 按各项目执行期；没存执行期的项目就是这最近 30 天
+        # 查询串里什么时间都没写 = 按各项目执行期；没填执行期的项目（已结束）不限时间
         query, problems = board.parse_board_query({})
-        self.assertEqual((query, problems), (board.BoardQuery(per_project=True), []))
-        self.assertEqual((query.days, query.limited), (board.DEFAULT_DAYS, True))
+        self.assertEqual((query, problems), (board.BoardQuery(per_project=True, unset_all=True), []))
+        self.assertEqual((query.limited, query.window(NOW_MS), query.time_params()), (False, (None, None), []))
+        self.assertEqual(query.range_text(NOW_MS), "不限时间")
+        # 策略面板直接拼的 BoardQuery(per_project=True)（不带 unset_all）：没设的照旧最近 30 天
+        strategy = board.BoardQuery(per_project=True)
+        self.assertEqual((strategy.limited, strategy.time_params(), strategy.range_text(NOW_MS)),
+                         (True, [("days", "30")], "最近 30 天（11.9-12.8）"))
         self.assertEqual(board.DEFAULT_DAYS, 30)
-        self.assertEqual(query.range_text(NOW_MS), "最近 30 天（11.9-12.8）")
         self.assertEqual(board.parse_board_query({"days": ["7"]})[0].range_text(NOW_MS),
                          "最近 7 天（12.2-12.8）")
 
@@ -473,7 +477,8 @@ class TestExports(unittest.TestCase):
     def test_tsv_for_pasting(self):
         result = board.build(two_projects(), Settings(), board.BoardQuery(), now_ms=NOW_MS)
         lines = board.board_tsv(result, Settings()).split("\n")
-        # 左上角是时间范围；项目A 的 a3 是 11-01 发的，不在最近 30 天里
+        # 第一行：都没填执行期 = 都是已结束；下面左上角是时间范围（项目A 的 a3 是 11-01 发的，不在最近 30 天里）
+        self.assertEqual(lines.pop(0).split("\t"), ["项目状态", "已结束", "已结束"])
         self.assertEqual(lines[0].split("\t"), ["最近 30 天（11.9-12.8）", "项目A", "项目B"])
         self.assertEqual(lines[1].split("\t"), ["这段时间发的帖子", "4", "1"])
         self.assertEqual(lines[3].split("\t")[0], "其中 已失效（帖子被删除 / 隐藏）")
@@ -484,7 +489,7 @@ class TestExports(unittest.TestCase):
         result = build(project([row("r1", 1)], label="=1+1"),
                        project([row("r2", 1)], label="@项目", table_id="tblB"))
         lines = board.board_tsv(result, Settings()).split("\n")
-        self.assertEqual(lines[0].split("\t")[1:], ["'=1+1", "'@项目"])
+        self.assertEqual(lines[1].split("\t")[1:], ["'=1+1", "'@项目"])
         for line in lines:
             for cell in line.split("\t"):
                 self.assertFalse(cell.startswith(board._FORMULA_LEAD), cell)
@@ -665,9 +670,13 @@ class TestRoutes(unittest.TestCase):
         self.assertIn("<body data-csrf=\"\">", body)  # 没接执行期：什么都存不了，不带令牌
         self.assertIn("最近 30 天", visible_text(body))
         payload = json.loads(self._call("/api/board", headers=auth)[1])
-        # 默认按各项目执行期（查询串什么时间都不带）；一个都没设 = 都看最近 30 天
+        # 默认按各项目执行期（查询串什么时间都不带）；一个都没填 = 都是已结束、不限时间
         self.assertEqual((payload["range"], payload["query"], payload["problems"], payload["per_project"]),
-                         ("最近 30 天（11.9-12.8）", [], [], True))
+                         ("不限时间", [], [], True))
+        self.assertEqual((payload["columns"][0]["group"], payload["columns"][0]["cells"]["all"]),
+                         ("ended", {"count": 4, "frozen": 2}))
+        payload = json.loads(self._call("/api/board?days=30", headers=auth)[1])
+        self.assertEqual(payload["range"], "最近 30 天（11.9-12.8）")
         cells = payload["columns"][0]["cells"]
         self.assertEqual(cells["all"], {"count": 3, "frozen": 1})
         self.assertEqual(cells["dead"], {"count": 2, "frozen": 1})
@@ -711,12 +720,11 @@ class TestRoutes(unittest.TestCase):
         body = json.dumps({"base": None, "columns": [{"table_id": "tblA", "from": "2026-12-01"}]})
         status, _reply, _ = self._call("/api/board/columns", data=body.encode(), headers=csrf)
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(self._call("/api/board", headers=auth)[1])["range"],
-                         "最近 30 天（11.9-12.8）")
+        self.assertEqual(json.loads(self._call("/api/board", headers=auth)[1])["range"], "不限时间")
 
     def test_board_csv_follows_the_filter(self):
         _s, _l, auth, _t = self._login()
-        recent = self._call("/board.csv", headers=auth)[1]
+        recent = self._call("/board.csv?days=30", headers=auth)[1]
         everything = self._call("/board.csv?days=all", headers=auth)[1]
         self.assertTrue(recent.startswith("\ufeff时间范围,分类,"))
         self.assertNotIn("S-1004", recent)

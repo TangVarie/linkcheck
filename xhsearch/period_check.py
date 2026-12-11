@@ -716,7 +716,8 @@ CARD_INDEX = "搜索指数日均"
 CARD_POSTS = "本期帖子"
 CARD_WORDS = "品类对照词"
 POSTS_SAME = "和流量看板这一期那一格同一个数"
-POSTS_SAME_RECENT = "和流量看板那一格同一个数"
+# 没填执行期的：流量看板默认按不限时间摆（2026-12-11），对得上的是选「最近 30 天」那一格。
+POSTS_SAME_RECENT = f"和流量看板选「{RECENT}」那一格同一个数"
 # 「本期帖子」卡片第二行：这一段里的投流记录（`_boosts`）。只摆数，判词、句子不看它。
 BOOST_COUNT = "投流记录 {k} 次"
 BOOST_NO_COLUMNS = "表里没有投流列"

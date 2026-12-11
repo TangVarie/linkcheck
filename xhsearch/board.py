@@ -7,15 +7,19 @@
 看板一列一个项目。时间范围是页面上的筛选条件（`BoardQuery`）。**默认按各项目自己的执行期**
 （2026-12-10 运营要回来：「每个项目需要分开选时间……HATHERINE、TUGE各选自己的执行期，后期每次看面板
 就是默认这个时间」）：执行期存在「面板设置」`board.periods` 那一格（`Period`，每个项目一段，只有
-开始、结束两个日期，在看板页面最下面改），没设的项目看最近 30 天。也可以换成统一的最近几天、不限、
-或者从哪天到哪天，所有项目按同一段算；点「按各项目执行期」回来。
+开始、结束两个日期，在看板页面最下面改）。也可以换成统一的最近几天、不限、或者从哪天到哪天，
+所有项目按同一段算；点「按各项目执行期」回来。
 
-**进行中 / 已结束**（同一天运营加：「流量看板分开已结束项目和正在进行中的项目」）：执行期的结束日期
-早于今天（北京时间）就是已结束，其余（没设执行期、没填结束日期、还没到结束那天）都是进行中。
-看板上进行中的项目在左、已结束的在右，表头上分开写。
+**进行中 / 已结束看填没填执行期**（2026-12-11 运营改：「以是否填执行期日期区分进行中和结束的项目……
+没填执行期的项目默认为已结束项目，默认统计是不限时间+挪到最右边」，因为有补发、有的项目时间跨度很长，
+结束了的项目要看全部帖子）：填了（开始、结束至少一个）= 进行中，按那一段数；没填 = 已结束，按各项目执行期
+时**不限时间**（`BoardQuery.unset_all`）。看板上进行中的项目在左、已结束的在右，表头上分开写。
+项目结束了就在看板最下面把它的执行期清空。12-10 那一版按结束日期早于今天分、没设的看最近 30 天，换掉了。
+策略面板（directions、period_check）照旧：调 `BoardQuery(per_project=True)` 不带 unset_all，没设的看最近
+30 天，`Period.ended`（结束日期早于今天）也只有它们在用。
 
 （2026-12-08 上线时存过一版执行期，一个项目可以分几期、手动分组，运营说太复杂撤了；那一格
-`board.columns` 没人读了。这一版每个项目一段，分组按结束日期自己算。）
+`board.columns` 没人读了。这一版每个项目一段，分组看填没填。）
 
 口径（2026-12-08 运营定）：
 
@@ -73,8 +77,11 @@ _TABLE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GROUP_CURRENT = "current"
 GROUP_ENDED = "ended"
 GROUP_NAMES = {GROUP_CURRENT: "进行中", GROUP_ENDED: "已结束"}
+# 流量看板按各项目执行期时，没填执行期的项目（已结束）写这个。
+ENDED_RANGE = "不限时间"
 
-# 看板默认看最近几天（含今天），和页面上「最近几天」那几个选项。没设执行期的项目也看这么多天。
+# 「最近几天」默认的天数（含今天）：查询串里 days 看不懂时按它，策略面板没设执行期的项目也看这么多天
+# （流量看板按各项目执行期时，没填的不限时间，见 ENDED_RANGE）。
 DEFAULT_DAYS = 30
 BOARD_DAYS = (7, 14, 30, 60, 90)
 ALL_TIME = "all"          # 查询串 days=all：不限时间
@@ -209,7 +216,8 @@ class Period:
         return _span_text(parse_day(self.start), parse_day(self.end), this_year)
 
     def ended(self, now_ms: int) -> bool:
-        """结束日期早于今天（北京时间）= 已结束。没填结束日期的一直算进行中。"""
+        """结束日期早于今天（北京时间）。**流量看板不用它分组**（看板看填没填，见 build）；
+        策略面板（period_check）用它说「这一期结束了没有」。"""
         end = parse_day(self.end)
         return end is not None and end < today(now_ms)
 
@@ -286,20 +294,32 @@ def save_value(current: Any, payload: Any, known: dict, now_ms: int) -> dict:
 class BoardQuery:
     """看板的筛选：时间范围和项目（空 = 所有这段时间有帖子的项目）。
 
-    per_project = 按各项目自己的执行期（默认；查询串里什么时间都没写）：每一列各算各的，
-    没设执行期的看最近 DEFAULT_DAYS 天。为假时所有项目按同一段：days / start / end。"""
+    per_project = 按各项目自己的执行期（默认；查询串里什么时间都没写）：每一列各算各的。没填执行期的
+    项目：unset_all 为真（流量看板，parse_board_query 给的）= 不限时间；为假（策略面板直接拼的
+    `BoardQuery(per_project=True)`）= 最近 DEFAULT_DAYS 天。per_project 为假时所有项目按同一段：
+    days / start / end。下面 window / range_text / time_params / limited 说的都是「没按自己执行期数的
+    那几列」用的那一段。"""
 
     days: Optional[int] = DEFAULT_DAYS      # 最近 N 天（含今天）；None + 没有日期 = 不限
     start: str = ""                         # 从哪天到哪天（北京时间，含头含尾）；填了就不看 days
     end: str = ""
     tables: tuple = ()
     per_project: bool = False
+    unset_all: bool = False                 # 按各项目执行期时，没填执行期的不限时间
+
+    @property
+    def _unset_open(self) -> bool:
+        return self.per_project and self.unset_all
 
     @property
     def limited(self) -> bool:
-        return self.per_project or bool(self.days or self.start or self.end)
+        if self.per_project:
+            return not self.unset_all
+        return bool(self.days or self.start or self.end)
 
     def window(self, now_ms: int) -> tuple[Optional[int], Optional[int]]:
+        if self._unset_open:
+            return None, None
         if self.start or self.end:
             return window_ms(parse_day(self.start), parse_day(self.end))
         if self.days:
@@ -310,6 +330,8 @@ class BoardQuery:
     def range_text(self, now_ms: int) -> str:
         """「最近 30 天（11.9-12.8）」「11.13-12.8」「11.13 以后」「不限时间」。"""
         year = today(now_ms).year
+        if self._unset_open:
+            return ENDED_RANGE
         if self.start or self.end:
             return _span_text(parse_day(self.start), parse_day(self.end), year)
         if self.days:
@@ -321,9 +343,10 @@ class BoardQuery:
     def time_params(self) -> list[tuple[str, str]]:
         """时间那几样的查询串。看板和数据大库认同一套（days / from / to），数字点过去时间对得上；
         不限 = 什么都不带（数据大库没写时间就是不限）。按各项目执行期时每一列各带各的
-        （BoardColumn.time_params），这里给的是没设执行期的那种：最近 DEFAULT_DAYS 天。"""
+        （BoardColumn.time_params），这里给的是没设执行期的那种：流量看板不限（什么都不带），
+        策略面板最近 DEFAULT_DAYS 天。"""
         if self.per_project:
-            return [("days", str(DEFAULT_DAYS))]
+            return [] if self.unset_all else [("days", str(DEFAULT_DAYS))]
         if self.start or self.end:
             return [(k, v) for k, v in (("from", self.start), ("to", self.end)) if v]
         return [("days", str(self.days))] if self.days else []
@@ -366,7 +389,7 @@ def parse_board_query(params: dict) -> tuple[BoardQuery, list[str]]:
     if start or end:
         days = None
     return BoardQuery(days=days, start=start, end=end, tables=tuple(tables[:200]),
-                      per_project=per_project), problems
+                      per_project=per_project, unset_all=per_project), problems
 
 
 def board_params(query: BoardQuery) -> list[tuple[str, str]]:
@@ -551,8 +574,8 @@ class BoardColumn:
     cells: dict = field(default_factory=dict)
     latest_checked_ms: Optional[int] = None
     period: Period = field(default_factory=Period)  # 存着的执行期（没设 = 两头空）
-    group: str = GROUP_CURRENT      # 进行中 / 已结束（执行期的结束日期早于今天）
-    range_text: str = ""            # 这一列实际数的是哪段发布时间（「11.13-12.8」「最近 30 天（…）」）
+    group: str = GROUP_CURRENT      # 进行中（填了执行期）/ 已结束（没填）
+    range_text: str = ""            # 这一列实际数的是哪段发布时间（「11.13-12.8」「不限时间」「最近 7 天（…）」）
     time_params: list = field(default_factory=list)  # 点数字去数据大库带的时间（days / from / to）
     own_period: bool = False        # 这一列按它自己的执行期数（按各项目执行期、而且设了）
 
@@ -576,6 +599,8 @@ class Board:
     @property
     def range_text(self) -> str:
         if self.uses_periods:
+            if self.query.unset_all:
+                return f"各项目执行期（没填的{ENDED_RANGE}）"
             return f"各项目执行期（没设的看最近 {DEFAULT_DAYS} 天）"
         return self.query.range_text(self.as_of_ms)
 
@@ -594,7 +619,7 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
           now_ms: int, periods: Optional[dict] = None) -> Board:
     """一列一个项目。勾了项目就摆勾的那几个；没勾就摆所有这段时间有帖子的（读表失败的也摆，写明），
     一篇都没有的在页面下面点名。periods = 存着的各项目执行期（stored_periods）：按各项目执行期时
-    每一列按自己那段算；不管按哪种时间，结束日期早于今天的项目都排到「已结束」。"""
+    每一列按自己那段算。不管按哪种时间，填了执行期的是「进行中」，没填的是「已结束」、排在右边。"""
     query = query or BoardQuery()
     periods = periods or {}
     wanted = set(query.tables)
@@ -609,13 +634,15 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
             start_ms, end_ms = period.window()
             range_text = period.text(this_year)
             time_params = [(k, v) for k, v in (("from", period.start), ("to", period.end)) if v]
+            limited = True
         else:
             start_ms, end_ms = query.window(now_ms)
             range_text = query.range_text(now_ms)
             time_params = query.time_params()
+            limited = query.limited
         everything = posts_of(project, settings)
         posts = [p for p in everything if p.in_window(start_ms, end_ms)]
-        no_time = sum(p.publish_ms is None for p in everything) if query.limited else 0
+        no_time = sum(p.publish_ms is None for p in everything) if limited else 0
         # 算不出发布时间的也摆出来（格子是 0，下面说几篇没算），不当成「一篇都没有」藏掉
         if not wanted and not posts and not no_time and not project.error:
             empty.append(project.label)
@@ -627,7 +654,7 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
             no_time=no_time,
             dead_but_risk=sum(p.dead_but_risk for p in posts),
             latest_checked_ms=project.latest_checked_ms, period=period,
-            group=GROUP_ENDED if period.ended(now_ms) else GROUP_CURRENT,
+            group=GROUP_CURRENT if period.is_set else GROUP_ENDED,
             range_text=range_text, time_params=time_params, own_period=own)
         for cat, _, _ in board_rows(settings):
             known = not project.error and (
@@ -960,7 +987,7 @@ def column_json(col: BoardColumn, settings: Settings) -> dict:
 def board_json(board: Board, settings: Settings) -> dict:
     start_ms, end_ms = board.query.window(board.as_of_ms)
     return {"as_of_ms": board.as_of_ms, "range": board.range_text,
-            "per_project": board.query.per_project,
+            "per_project": board.query.per_project, "unset_all": board.query.unset_all,
             "periods": {t: p.as_json() for t, p in board.periods.items()},
             "query": board_params(board.query), "from_ms": start_ms, "until_ms": end_ms,
             "rows": [{"key": c, "label": l, "sub": s} for c, l, s in board_rows(settings)],

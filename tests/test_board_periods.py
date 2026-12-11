@@ -1,13 +1,14 @@
-"""流量看板 · 各项目执行期 + 进行中 / 已结束（2026-12-10 运营要的）。
+"""流量看板 · 各项目执行期 + 进行中 / 已结束（2026-12-10 运营要的，12-11 改了分组）。
 
 全是编的数据：项目叫「项目A / 项目B / 项目C」，表是 tblA / tblB / tblC。不起真的飞书。
 
 钉的几件事：
 * 一个项目存**一段**执行期（「面板设置」board.periods：{"at", "periods": {表: {from, to}}}）；
   存的时候只改请求里带的那几个项目，两格都清空 = 删掉；base 对不上（别人刚改过）拦下；
-* 看板默认（查询串里什么时间都没写）每一列按自己那段数，没设的看最近 30 天；
+* 看板默认（查询串里什么时间都没写）每一列按自己那段数；没填执行期的不限时间（全部帖子）；
   上面选了「最近几天 / 不限 / 某几天」就所有项目按同一段（各项目执行期只用来分组）；
-* 结束日期早于今天（北京时间）= 已结束，排在右边；没设、没填结束日期 = 进行中；
+* 填了执行期（哪怕只填一头、哪怕结束日期过了）= 进行中，在左边；
+  没填 = 已结束，排在最右边（12-11：有补发、跨度长的项目结束了要看全部帖子）；
 * 看板上一格的数字点过去，数据大库筛出来的正好是那几篇（用那一列自己的时间）；
 * 存执行期要登录、要 CSRF 头，只写「面板设置」那一格：不写业务表、不多读。
 """
@@ -30,13 +31,13 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import F, NOW, FrozenDatetime, SpyTable, rec, visible_text, xhs
 
 PERIODS = {
-    "tblA": board.Period("2026-11-13", "2026-12-08"),   # 今天（12-08）结束：还在进行中
-    "tblB": board.Period("2026-11-01", "2026-11-20"),   # 已结束
+    "tblA": board.Period("2026-11-13", "2026-12-08"),   # 今天（12-08）结束
+    "tblB": board.Period("2026-11-01", "2026-11-20"),   # 结束日期过了：填着就还是进行中
 }
 
 
 def three_projects():
-    """面板上的顺序：B（已结束）、A、C（没设执行期）。"""
+    """面板上的顺序：B、A、C（C 没填执行期 = 已结束）。"""
     b = project([row("b1", 1, publish=bj(11, 5), tags=["爆贴"]),       # B 的执行期里
                  row("b2", 2, publish=bj(12, 3))],                     # B 的执行期外（虽然在最近 30 天里）
                 label="项目B", table_id="tblB")
@@ -44,8 +45,8 @@ def three_projects():
                  row("a2", 2, publish=bj(11, 12, 23, 59)),             # 前一分钟：不算
                  row("a3", 3, publish=bj(12, 8, 23, 59), status="已失效")],
                 label="项目A", table_id="tblA")
-    c = project([row("c1", 1, publish=bj(11, 9, 0, 0)),               # 最近 30 天第一天：算
-                 row("c2", 2, publish=bj(11, 8, 23, 59))],             # 前一天：不算
+    c = project([row("c1", 1, publish=bj(11, 9, 0, 0)),               # 最近 30 天第一天
+                 row("c2", 2, publish=bj(11, 8, 23, 59))],             # 前一天：没填执行期，也算
                 label="项目C", table_id="tblC")
     return overview(b, a, c)
 
@@ -166,19 +167,26 @@ class TestPerProjectBoard(unittest.TestCase):
         by_table = {c.table_id: c for c in result.columns}
         self.assertEqual(ids(by_table["tblA"]), ["a1", "a3"])
         self.assertEqual(ids(by_table["tblB"]), ["b1"])
-        self.assertEqual(ids(by_table["tblC"]), ["c1"])          # 没设：最近 30 天
+        self.assertEqual(ids(by_table["tblC"]), ["c1", "c2"])    # 没填：不限时间
         self.assertEqual(by_table["tblA"].cells[board.CAT_SUPER].count, 1)
         self.assertEqual((by_table["tblA"].range_text, by_table["tblB"].range_text, by_table["tblC"].range_text),
-                         ("11.13-12.8", "11.1-11.20", "最近 30 天（11.9-12.8）"))
-        self.assertEqual([c.own_period for c in result.columns], [True, False, True])
+                         ("11.13-12.8", "11.1-11.20", "不限时间"))
+        self.assertEqual([c.own_period for c in result.columns], [True, True, False])
         self.assertTrue(result.uses_periods)
-        self.assertEqual(result.range_text, "各项目执行期（没设的看最近 30 天）")
+        self.assertEqual(result.range_text, "各项目执行期（没填的不限时间）")
 
-    def test_current_on_the_left_ended_on_the_right(self):
+    def test_filled_on_the_left_unfilled_on_the_right(self):
         result = build()
+        # B 的结束日期早就过了：填着就是进行中，按面板上的顺序摆
         self.assertEqual([(c.label, c.group) for c in result.columns],
-                         [("项目A", "current"), ("项目C", "current"), ("项目B", "ended")])
-        self.assertEqual([c.label for c in result.group_columns(board.GROUP_ENDED)], ["项目B"])
+                         [("项目B", "current"), ("项目A", "current"), ("项目C", "ended")])
+        self.assertEqual([c.label for c in result.group_columns(board.GROUP_ENDED)], ["项目C"])
+
+    def test_one_end_filled_is_current(self):
+        for period in (board.Period("2026-11-01", ""), board.Period("", "2026-11-20")):
+            result = build(periods={"tblC": period})
+            self.assertEqual({c.table_id: c.group for c in result.columns},
+                             {"tblA": "ended", "tblB": "ended", "tblC": "current"}, period)
 
     def test_a_shared_time_range_still_groups_by_period(self):
         query, _ = board.parse_board_query({"days": ["7"]})
@@ -190,18 +198,25 @@ class TestPerProjectBoard(unittest.TestCase):
         self.assertEqual(ids(by_table["tblB"]), ["b2"])          # 执行期外的也算：所有项目按同一段
         self.assertNotIn("tblC", by_table)                        # 这 7 天一篇都没有：不摆
         self.assertEqual(result.empty, ["项目C"])
-        self.assertEqual([c.label for c in result.columns], ["项目A", "项目B"])
-        self.assertEqual(by_table["tblB"].group, board.GROUP_ENDED)
+        self.assertEqual([(c.label, c.group) for c in result.columns], [("项目B", "current"), ("项目A", "current")])
         self.assertEqual(by_table["tblB"].time_params, [("days", "7")])
+        # 选「不限」：C 摆出来，还是已结束、在最右边
+        query, _ = board.parse_board_query({"days": ["all"]})
+        result = build(query)
+        self.assertEqual(result.range_text, "不限时间")
+        self.assertEqual([(c.label, c.group) for c in result.columns],
+                         [("项目B", "current"), ("项目A", "current"), ("项目C", "ended")])
+        self.assertTrue(all(c.time_params == [] for c in result.columns))
 
-    def test_nothing_stored_is_the_last_30_days_everywhere(self):
+    def test_nothing_stored_is_all_ended_and_all_time(self):
         for periods in (None, {}):
             result = build(periods=periods)
             self.assertFalse(result.uses_periods)
-            self.assertEqual(result.range_text, "最近 30 天（11.9-12.8）")
-            self.assertEqual({c.group for c in result.columns}, {board.GROUP_CURRENT})
+            self.assertEqual(result.range_text, "不限时间")
+            self.assertEqual({c.group for c in result.columns}, {board.GROUP_ENDED})
             self.assertEqual([c.label for c in result.columns], ["项目B", "项目A", "项目C"])  # 面板上的顺序
-            self.assertTrue(all(c.time_params == [("days", "30")] for c in result.columns))
+            self.assertEqual(ids({c.table_id: c for c in result.columns}["tblA"]), ["a1", "a2", "a3"])
+            self.assertTrue(all(c.time_params == [] for c in result.columns))
 
     def test_periods_of_tables_not_on_the_panel_are_ignored(self):
         result = build(periods={**PERIODS, "tblGone": board.Period("2026-01-01", "2026-01-31")})
@@ -223,15 +238,18 @@ class TestPerProjectBoard(unittest.TestCase):
         col = {c.table_id: c for c in build().columns}["tblB"]
         self.assertEqual(board.data_link("tblB", per_project(), board.CAT_HOT, col.time_params),
                          "/data?t=tblB&from=2026-11-01&to=2026-11-20&cat=hot")
+        col = {c.table_id: c for c in build().columns}["tblC"]
+        self.assertEqual(board.data_link("tblC", per_project(), board.CAT_HOT, col.time_params),
+                         "/data?t=tblC&cat=hot")                 # 没填：不带时间
 
     def test_copy_numbers_say_which_group_and_which_dates(self):
         lines = board.board_tsv(build(), Settings()).splitlines()
         self.assertEqual(lines[0], "项目状态\t进行中\t进行中\t已结束")
-        self.assertEqual(lines[1], "各项目执行期（没设的看最近 30 天）\t项目A\t项目C\t项目B")
-        self.assertEqual(lines[2], "发布时间\t11.13-12.8\t最近 30 天（11.9-12.8）\t11.1-11.20")
-        # 没存执行期：和以前一样，第一行就是表头
+        self.assertEqual(lines[1], "各项目执行期（没填的不限时间）\t项目B\t项目A\t项目C")
+        self.assertEqual(lines[2], "发布时间\t11.1-11.20\t11.13-12.8\t不限时间")
+        # 没存执行期：全是已结束、不限时间
         plain = board.board_tsv(build(periods={}), Settings()).splitlines()
-        self.assertEqual(plain[0], "最近 30 天（11.9-12.8）\t项目B\t项目A\t项目C")
+        self.assertEqual(plain[:2], ["项目状态\t已结束\t已结束\t已结束", "不限时间\t项目B\t项目A\t项目C"])
 
     def test_csv_rows_carry_their_column_dates(self):
         text = board.board_csv(build(), Settings())
@@ -240,12 +258,15 @@ class TestPerProjectBoard(unittest.TestCase):
 
     def test_json(self):
         data = board.board_json(build(), Settings())
-        self.assertEqual((data["per_project"], data["range"]), (True, "各项目执行期（没设的看最近 30 天）"))
+        self.assertEqual((data["per_project"], data["unset_all"], data["range"]),
+                         (True, True, "各项目执行期（没填的不限时间）"))
         self.assertEqual(data["periods"], {"tblA": {"from": "2026-11-13", "to": "2026-12-08"},
                                            "tblB": {"from": "2026-11-01", "to": "2026-11-20"}})
         cols = {c["table_id"]: c for c in data["columns"]}
         self.assertEqual((cols["tblB"]["group"], cols["tblB"]["range"], cols["tblB"]["own_period"]),
-                         ("ended", "11.1-11.20", True))
+                         ("current", "11.1-11.20", True))
+        self.assertEqual((cols["tblC"]["group"], cols["tblC"]["range"], cols["tblC"]["own_period"]),
+                         ("ended", "不限时间", False))
         self.assertEqual(cols["tblC"]["period"], {"from": "", "to": ""})
 
 
@@ -258,25 +279,25 @@ class TestPage(unittest.TestCase):
                       "<th scope=colgroup colspan=2>进行中（2 个项目）</th>"
                       "<th scope=colgroup colspan=1 class=ended-first>已结束（1 个项目）</th></tr>", html)
         self.assertIn("<th scope=col>项目A<span class=rng>11.13-12.8</span></th>", html)
-        self.assertIn("<th scope=col class='ended-first ended'>项目B<span class=rng>11.1-11.20</span></th>", html)
+        self.assertIn("<th scope=col>项目B<span class=rng>11.1-11.20</span></th>", html)
+        self.assertIn("<th scope=col class='ended-first ended'>项目C<span class=rng>不限时间</span></th>", html)
         # 已结束那一列每一格左边都有那道线
-        self.assertIn("<td class=ended-first><a href='/data?t=tblB&amp;from=2026-11-01&amp;to=2026-11-20'", html)
+        self.assertIn("<td class=ended-first><a href='/data?t=tblC'", html)
         self.assertIn("<td class='ended-first zero'>0</td>", html)
-        self.assertIn("各项目执行期（没设的看最近 30 天）", visible_text(html))
+        self.assertIn("各项目执行期（没填的不限时间）", visible_text(html))
 
     def test_no_group_row_when_nothing_ended(self):
-        html = page(build(periods={"tblA": PERIODS["tblA"]})).split("</style>")[1]
+        html = page(build(periods={**PERIODS, "tblC": board.Period("2026-11-01", "")})).split("</style>")[1]
         self.assertNotIn("bd-group", html)
         self.assertNotIn("ended-first", html)
 
     def test_all_ended_has_a_header_but_no_divider(self):
-        ended = {t: board.Period("2026-10-01", "2026-12-01") for t in ("tblA", "tblB", "tblC")}
-        html = page(build(periods=ended)).split("</style>")[1]
+        html = page(build(periods={})).split("</style>")[1]
         self.assertIn("<th scope=colgroup colspan=3>已结束（3 个项目）</th>", html)
         self.assertNotIn("ended-first", html)
 
     def test_shared_range_has_no_per_column_dates(self):
-        html = page(build(board.parse_board_query({"days": ["7"]})[0]))
+        html = page(build(board.parse_board_query({"days": ["all"]})[0]))
         self.assertNotIn("class=rng", html)
         self.assertIn("bd-group", html)                           # 分组照分
         self.assertIn("<a class=act href='/board'>按各项目执行期</a>", html)
@@ -291,14 +312,14 @@ class TestPage(unittest.TestCase):
         html = page(build(), editable=True, csrf="tok", periods_base=1234)
         self.assertIn('<body data-csrf="tok">', html)
         self.assertIn("<form id=bdPeriods data-base='1234'>", html)
-        self.assertIn("设置各项目执行期（2 个项目设了）", html)
+        self.assertIn("设置各项目执行期（2 个项目填了）", html)
         self.assertIn("<tr data-table='tblA'><th scope=row>项目A</th>"
                       "<td><input type=date data-k=from value='2026-11-13' data-orig='2026-11-13' "
                       "aria-label='项目A 开始'></td>", html)
         rows = {t: html.split(f"<tr data-table='{t}'>")[1].split("</tr>")[0] for t in ("tblA", "tblB", "tblC")}
         self.assertIn("<td class=st>进行中</td>", rows["tblA"])
-        self.assertIn("<td class=st>已结束</td>", rows["tblB"])
-        self.assertIn("<td class=st>没设</td>", rows["tblC"])
+        self.assertIn("<td class=st>进行中</td>", rows["tblB"])     # 结束日期过了也是
+        self.assertIn("<td class=st>没填（已结束）</td>", rows["tblC"])
         self.assertIn("value='' data-orig=''", rows["tblC"])
         # 没存过：base 空着（脚本发 null）
         self.assertIn("<form id=bdPeriods data-base=''>", page(build(periods={}), editable=True, csrf="t"))
@@ -316,7 +337,7 @@ class TestPage(unittest.TestCase):
         self.assertIn("面板没接上登记表，执行期存不了", html)
         html = page(build(periods={}), editable=True, csrf="t", periods_error="读执行期设置失败：boom")
         self.assertNotIn("<form id=bdPeriods", html)
-        self.assertIn("读执行期设置失败：boom。先按「都没设」摆", html)
+        self.assertIn("读执行期设置失败：boom。看板先按「都没填」摆", html)
 
 
 @unittest.skipUnless(shutil.which("node"), "没装 node")
@@ -470,18 +491,20 @@ class TestRoutes(unittest.TestCase):
         auth, csrf = self._auth()
         tid = self._table_id()
         before = json.loads(self._call("/api/board", headers=auth)[1])
-        self.assertEqual(before["columns"][0]["cells"]["all"]["count"], 1)    # 最近 30 天：只有 r1
-        body = json.dumps({"base": None, "periods": {tid: {"from": "2026-10-01", "to": "2026-12-31"}}}).encode()
+        # 没填：已结束、不限时间，r1（3 天前）和 r4（40 天前）都算
+        self.assertEqual((before["columns"][0]["group"], before["columns"][0]["range"],
+                          before["columns"][0]["cells"]["all"]["count"]), ("ended", "不限时间", 2))
+        body = json.dumps({"base": None, "periods": {tid: {"from": "2026-11-01", "to": "2026-12-31"}}}).encode()
         saves = self.holder.saves
         self.assertEqual(self._call("/api/board/periods", data=body, headers=auth)[0], 403)   # 没 CSRF 头
         self.assertEqual(self.holder.saves, saves)
         status, reply = self._call("/api/board/periods", data=body, headers=csrf)
         self.assertEqual(status, 200, reply)
         reply = json.loads(reply)
-        self.assertEqual(reply["periods"], {tid: {"from": "2026-10-01", "to": "2026-12-31"}})
+        self.assertEqual(reply["periods"], {tid: {"from": "2026-11-01", "to": "2026-12-31"}})
         after = json.loads(self._call("/api/board", headers=auth)[1])
-        self.assertEqual((after["columns"][0]["range"], after["columns"][0]["cells"]["all"]["count"]),
-                         ("10.1-12.31", 2))
+        self.assertEqual((after["columns"][0]["group"], after["columns"][0]["range"],
+                          after["columns"][0]["cells"]["all"]["count"]), ("current", "11.1-12.31", 1))
         self.assertEqual(after["periods_error"], "")
         page_html = self._call("/board", headers=auth)[1]
         self.assertIn(f"<form id=bdPeriods data-base='{reply['stored_at']}'>", page_html)
