@@ -45,6 +45,35 @@ class TestArguments(unittest.TestCase):
             dry_run("--xhs", f"a={NOTE}", "--latest-on", "typo")
 
 
+class TestPosts(unittest.TestCase):
+    def test_douyin_link_forms_the_main_program_knows(self):
+        """?modal_id= 这种主程序认得的形态，脚本也要认出 ID，不然那篇的调用会被悄悄跳过。"""
+        post = pv.parse_post("douyin", "d=https://www.douyin.com/jingxuan?modal_id=7683833454756102145")
+        self.assertEqual(post.post_id, "7683833454756102145")
+
+    def test_xhs_link_forms(self):
+        for link in (NOTE, NOTE.replace("/explore/", "/discovery/item/") + "?xsec_token=x",
+                     NOTE.replace("/explore/", "/item/"), "6740e5a0000000000703a1b2"):
+            self.assertEqual(pv.parse_post("xhs", f"a={link}").post_id, "6740e5a0000000000703a1b2", link)
+
+    def test_a_name_that_cannot_be_a_file_name_is_refused_before_sending(self):
+        for bad in ("public/private", "a\\b", "..", ".hidden", "a:b"):
+            with self.assertRaises(SystemExit, msg=bad):
+                pv.parse_post("xhs", f"{bad}={NOTE}")
+        self.assertEqual(pv.parse_post("xhs", f"置顶帖={NOTE}").label, "置顶帖")
+
+
+class TestCommentCount(unittest.TestCase):
+    def test_tag_arrays_and_replies_are_not_counted_as_the_page(self):
+        """置顶评论的 show_tags_v2 里两个对象都带 text（真实响应形态，见 test_providers.PINNED_COMMENT），
+        楼中楼也带 content：这一页只有一条评论。"""
+        from tests.test_providers import PINNED_COMMENT
+        comment = dict(PINNED_COMMENT, sub_comments=[{"content": "回复1"}, {"content": "回复2"},
+                                                     {"content": "回复3"}])
+        result = pv.Result(call=None, status=200, payload={"data": {"comments": [comment]}})
+        self.assertEqual(pv.digest(result)["这一页评论条数"], 1)
+
+
 class TestEmptyPlan(unittest.TestCase):
     def test_nothing_to_send_ends_cleanly_without_writing(self):
         """选的组合一家都测不了（EveryInfra 没有网页详情）：带 --yes 也正常结束、不建目录。"""

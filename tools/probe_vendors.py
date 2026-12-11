@@ -51,6 +51,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+# 认帖子 ID 和主程序用同一套（xhsearch.links）：抖音的 ?modal_id=、/share/slides/ 这些形态
+# 主程序认得，这里自己写一份正则就会漏，漏了 plan() 会悄悄把那篇的调用全跳过（Codex 审查 PR 160）。
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from xhsearch.links import douyin_id_in_url, xhs_id_in_url  # noqa: E402
+
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 PLACEHOLDER = "proxy-injected-placeholder"
@@ -87,9 +92,11 @@ PRICE_CNY = {
 
 WHATS = ("comments", "comments_latest", "detail", "detail_web")
 
-_XHS_ID = re.compile(r"(?:/explore/|/discovery/item/|/item/)([0-9a-f]{24})")
 _BARE_XHS_ID = re.compile(r"^[0-9a-f]{24}$")
-_DY_ID = re.compile(r"/(?:video|note)/(\d{8,})")
+# 主程序不认、这个脚本以前认的一种：.../item/<ID>（不带 discovery）。留着，免得原来能测的链接测不了。
+_XHS_ITEM_ID = re.compile(r"/item/([0-9a-f]{24})")
+# 帖子名字要进文件名：斜杠、反斜杠、Windows 不认的字符、开头的点都不行。
+_UNSAFE_LABEL = re.compile(r'[/\\:*?"<>|\x00-\x1f]')
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{40,}")
 
 
@@ -151,15 +158,20 @@ def parse_post(platform: str, spec: str) -> Post:
     label, _, given = spec.partition("=")
     if not given:
         raise SystemExit(f"--{platform} 要写成 名字=链接：{spec!r}")
-    post = Post(platform, label.strip(), given.strip())
+    label = label.strip()
+    if not label or label.startswith(".") or _UNSAFE_LABEL.search(label):
+        # 名字进文件名：带斜杠的要到付完钱、写文件时才报错，那份返回就丢了。发请求之前拦下。
+        raise SystemExit(f"--{platform} 的名字 {label!r} 不能当文件名（不要斜杠、冒号、引号这些）")
+    post = Post(platform, label, given.strip())
     target = post.given
     if platform == "xhs":
         if "xhslink." in target:
             post.short = True
             target = _location(target) or target
-        found = _XHS_ID.search(target)
+        item = _XHS_ITEM_ID.search(target)
+        found = xhs_id_in_url(target) or (item.group(1) if item else None)
         if found:
-            post.post_id = found.group(1)
+            post.post_id = found
         elif _BARE_XHS_ID.match(target):
             post.post_id = target
         if post.post_id:
@@ -168,9 +180,9 @@ def parse_post(platform: str, spec: str) -> Post:
         if "v.douyin.com" in target:
             post.short = True
             target = _location(target) or target
-        found = _DY_ID.search(target)
+        found = douyin_id_in_url(target)
         if found:
-            post.post_id = found.group(1)
+            post.post_id = found
         elif target.isdigit():
             post.post_id = target
         if post.post_id:
@@ -380,6 +392,13 @@ def outline(value: Any, path: str = "$", out: Optional[list[str]] = None, depth:
 _COUNT_KEYS = ("comment_count", "comments_count", "commentCount", "comment_total",
                "item_comment_total", "post_comment_count", "total")
 _TEXT_KEYS = ("content", "text")
+# 不是「这一页的评论」的数组：标签（置顶评论的 show_tags_v2 里两个对象都带 text）、
+# 楼中楼（挂在某一条评论底下的回复）。算进去会把「这一页几条」数错。
+_NOT_COMMENT_LISTS = frozenset({
+    "show_tags", "show_tags_v2", "comment_tags", "tags", "at_users", "mentioned_users",
+    "sub_comments", "reply_comments", "replies", "reply_comment", "children", "images",
+    "pictures", "image_list", "text_extra",
+})
 
 
 def _walk(value: Any):
@@ -395,7 +414,9 @@ def _walk(value: Any):
 def _comment_lists(payload: Any) -> list[list[dict]]:
     lists = []
     for node in _walk(payload):
-        for v in node.values():
+        for key, v in node.items():
+            if key in _NOT_COMMENT_LISTS:
+                continue
             if (isinstance(v, list) and v and all(isinstance(i, dict) for i in v)
                     and any(any(k in i for k in _TEXT_KEYS) for i in v)):
                 lists.append(v)
