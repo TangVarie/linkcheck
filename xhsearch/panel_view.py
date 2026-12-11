@@ -6071,12 +6071,17 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
             f"<td class=c-new>{_new_cell(p, settling)}</td>{when}</tr>")
 
 
-def _strat_lines(lines, now_ms: int, offset_hours: float, settling: bool = False) -> str:
+def _strat_lines(lines, now_ms: int, offset_hours: float, settling: bool = False,
+                 extra: Optional[dict] = None) -> str:
+    """项目条。`extra`：{table_id: 紧跟在这个项目那一行后面的一行 <tr>}（「项目要事」的进度那一行，
+    milestones_view.progress_rows 拼好的）；不给就和加它以前一字不差。"""
     head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
             "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
             "<th class=right>其中置顶掉了</th><th>失效 · 风控（全表，同日报）</th>"
             "<th>比上次结算新出现</th><th>最近查到</th></tr>")
-    rows = "".join(_strat_line(p, now_ms, offset_hours, settling) for p in lines)
+    extra = extra or {}
+    rows = "".join(_strat_line(p, now_ms, offset_hours, settling) + extra.get(p.table_id, "")
+                   for p in lines)
     return (f"<div class='tablewrap strat-wrap'><table class='strat strat-strip'><thead>{head}</thead>"
             f"<tbody>{rows}</tbody></table></div>")
 
@@ -6953,7 +6958,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
                   ended=(), periods: Optional[dict] = None, direction_html: str = "",
-                  rising_html: str = "", after_html: str = "", summary_blocks=()) -> str:
+                  rising_html: str = "", after_html: str = "", summary_blocks=(),
+                  notes_head: str = "", notes_note: str = "", notes_rows: Optional[dict] = None) -> str:
     """/strategy 整页。所有来自飞书的字一律 _e；链接只放行 http(s)。
     不嵌 CSRF 令牌（<body data-csrf> 留空）：这一页没有要它的请求，「退出」是普通表单。
     `search_daily_html`：「搜索可见（每天一次）」那一块，search_daily_view.section 拼好的（只看）。
@@ -6971,7 +6977,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     块④前面，也只在读到流量看板以后放；空着时整页和加它以前一字不差。
     `summary_blocks`：页头「复制小结」里块①～④那几行（PR-5b），[(这一块的问题, [(项目名, 那一句)] 或 None)]，
     照页面顺序，panel 用各块的 summary_lines 拼好（和页面上那一句同一份），写法见 _strat_summary。
-    按钮和它复制的那段字只在读到流量看板以后放。"""
+    按钮和它复制的那段字只在读到流量看板以后放。
+    `notes_head` / `notes_note` / `notes_rows`：「项目要事」的节点和指标（飞轮更新第 2 步，milestones_view 拼好的）：
+    第一句「今天要你定的」下面那一句「14 天内要到的」、项目条上面那句灰字（表还空着）、项目条每个项目下面多的那一行
+    （{table_id: <tr>}）。三样都空着时整页和加它们以前一字不差；「复制小结」不带它们。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -6990,7 +6999,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
     decide = _strat_decide(board, settings, ended) if board is not None else ""
-    answer = (decide + _strat_answer(board)) if board is not None else ""
+    answer = (decide + notes_head + _strat_answer(board)) if board is not None else ""
     # 「复制小结」（PR-5b）：按钮接在小标那一行末尾（不在标题和第一句中间另占一行），复制下面那个藏着的 textarea，
     # 用的是这一页现成的 data-copy 脚本（浏览器不让自动复制时把它摊开、选中）。不发请求、不存。
     copy = ""
@@ -7024,7 +7033,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
-    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling)
+    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling, notes_rows)
              if board.projects
              else f"<div class=empty>{_icon('inbox')}近 30 天没有哪个项目发过帖。</div>")
     douyin = "".join(
@@ -7098,6 +7107,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"<b>整行浅红</b>：有行比这张表自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查，"
         "这一行的数先别用。</p>"
         f"{_new_note(board, offset_hours)}"
+        f"{notes_note}"
         f"{strip}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
     inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
