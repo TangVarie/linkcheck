@@ -85,33 +85,40 @@ class TestStates(unittest.TestCase):
 
     def test_no_registry(self):
         html, count = section(None)
-        self.assertIn(e("没开：要先配 FEISHU_REGISTRY（表的位置记在登记表那个 base 的「面板设置」里）。"),
-                      html)
+        self.assertIn(e("没开：面板还没接上飞书里的登记表（表建在哪要记在那里），找技术配。"), html)
+        self.assertNotIn("FEISHU_REGISTRY", html)
         self.assertNotIn(BUTTON, html)
         self.assertEqual(count, "")
 
     def test_not_created_offers_the_button(self):
         html, count = section(snap("missing", location=None))
-        self.assertIn(e("表还没建。点下面的按钮建一张：飞书里会多一个「linkcheck · 人工填的数」，"
-                        "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知）。"), html)
-        self.assertIn(f"<button type=button class=sm {BUTTON}>建「搜索指数」表</button>", html)
+        self.assertIn(e("表还没建：监控投流每周贴的数没地方放。点下面的按钮建一张。"), html)
+        # 点了会怎样（会开权限、群里会收到通知）写在按钮旁边，不用点开确认框才知道（12-12 界面小改排期第 5 行）。
+        self.assertIn(f"<p class=why><button type=button class=sm {BUTTON}>建「搜索指数」表</button>"
+                      "<span>点了会在飞书里建一个多维表格「linkcheck · 人工填的数」，按「新建的表给谁开权限」"
+                      "开给同样的人和群，群里会收到一条飞书通知。</span></p>", html)
         self.assertIn("id=manualOut", html)
         self.assertEqual(count, "")
 
     def test_deleted_offers_to_build_again(self):
         html, _ = section(snap("deleted"))
-        self.assertIn(e("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
-                        "之前贴的数要重贴。"), html)
-        # 原来那个 base 开过权限：按钮带 again，确认框说权限沿用、不发通知（panel_view._SCRIPT）。
-        self.assertIn(f"<button type=button class=sm {BUTTON}=again>重新建一张</button>", html)
+        self.assertIn(e("表找不到了（在飞书里被删了？），点下面的按钮再建一张。"), html)
+        # 原来那个 base 开过权限：按钮带 again，确认框和按钮旁那句都说权限照旧、不发通知（panel_view._SCRIPT）。
+        self.assertIn(f"<button type=button class=sm {BUTTON}=again>重新建一张</button>"
+                      f"<span>{e(pv.WHY_AGAIN)}</span>", html)
+        self.assertIn("权限照旧，不再发通知", pv.WHY_AGAIN)
         html, _ = section(snap("deleted", location=dict(LOC, shared=False)))
-        self.assertIn(f"{BUTTON}=again-share>重新建一张</button>", html, "没开过权限的，这一次会开、会发通知")
+        self.assertIn(f"{BUTTON}=again-share>重新建一张</button><span>{e(pv.WHY_AGAIN_SHARE)}</span>", html,
+                      "没开过权限的，这一次会开、会发通知")
+        self.assertIn("群里会收到一条飞书通知", pv.WHY_AGAIN_SHARE)
+        self.assertNotIn("base", html.replace("/base/", ""))
 
     def test_a_table_without_access_yet_says_so_and_offers_to_share(self):
         html, count = section(snap(rows=week(), location=dict(LOC, shared=False)))
         self.assertIn("<div class='problem'>", html)
-        self.assertIn(e("表建好了，但权限还没开：点下面的按钮再开一次（群里会收到一条飞书通知）。"), html)
-        self.assertIn(f"<button type=button class=sm {BUTTON}=share>开权限</button>", html)
+        self.assertIn(e("表建好了，但权限还没开：别人在飞书里还打不开这张表。"), html)
+        self.assertIn(f"<button type=button class=sm {BUTTON}=share>开权限</button>"
+                      "<span>点了会按「新建的表给谁开权限」开给同样的人和群，群里会收到一条飞书通知。</span>", html)
         self.assertEqual(count, "")
         self.assertNotIn(f"{BUTTON}=share", section(snap(rows=week()))[0])
 
@@ -132,7 +139,8 @@ class TestStates(unittest.TestCase):
         html, _ = section(snap("loading", location=None, read_at=None))
         self.assertIn("正在读表，几秒后刷新。", html)
         html, _ = section(snap("error", location=None, read_at=None, error="FeishuError"))
-        self.assertIn("这一趟没读到表（FeishuError）；1 分钟后再读。", html)
+        self.assertIn("这一趟没读到表；1 分钟后再读。", html)
+        self.assertNotIn("FeishuError", html, "不露错误名（共通第 4 条）")
 
     def test_the_button_only_shows_when_there_is_no_table_or_no_access(self):
         with_button = {s for s in ("missing", "broken", "deleted", "loading", "error", "ready")
@@ -168,7 +176,8 @@ class TestStates(unittest.TestCase):
 
     def test_a_failed_read_keeps_the_last_copy(self):
         html, _ = section(snap(rows=week(), error="FeishuError"))
-        self.assertRegex(html, r"这一趟没读到表（FeishuError），下面是 .+ 读的那份；1 分钟后再读。")
+        self.assertRegex(html, r"这一趟没读到表，下面是 .+ 读的那份；1 分钟后再读。")
+        self.assertNotIn("FeishuError", html)
         self.assertIn("mn-table", html)
 
     def test_no_codes_on_the_panel(self):
@@ -283,7 +292,7 @@ class TestCreatedReceipt(unittest.TestCase):
         html, _ = section(snap(created=self.receipt()))
         self.assertRegex(html, r"建好了：<a href='https://demo\.example\.cn/base/bascnDEMO1\?table=tblIDX1'[^>]*>"
                                r"linkcheck · 人工填的数 › 搜索指数</a>。群 示例运营群 可编辑。"
-                               r"这个 base 里还有一张飞书自动建的默认表，别往那张里贴。")
+                               r"这个多维表格里还有一张飞书自动建的默认表，别往那张里贴。")
         html, _ = section(snap(rows=week(), created=self.receipt()))
         self.assertNotIn("建好了：", html)
 
@@ -294,7 +303,7 @@ class TestCreatedReceipt(unittest.TestCase):
     def test_a_rebuilt_table_keeps_the_access_of_the_base(self):
         """「重新建一张」：base 早开过权限，这次没开、没发通知——不能说「没开给别人」。"""
         html, _ = section(snap(created=self.receipt(state="recreated", shared=[], shared_now=False)))
-        self.assertIn(e("权限沿用原来那个 base 的（还是同一个 base，这次没再开、没发通知）"), html)
+        self.assertIn(e("权限照旧（还是原来那个多维表格，这次没再开、没发通知）"), html)
         self.assertNotIn(e(pv.NOBODY), html)
         self.assertIn("建好了：", html)
 

@@ -16,7 +16,7 @@
 面板上的项目代号是项目名第一个 `_ - 空格 ·` 前面那一段（period_check.project_code），项目名没有分隔符的（全中文、
 「DEMOX第一期」）代号就是整个名字；写作台只认 `[A-Z0-9]{1,32}` 的代号。所以每个面板代号另有一个**写作台代号**
 （`link_of`）：① 人在运营面板上对上的（存在「面板设置」`ops.desk_codes`：{面板代号: 写作台代号}，`link` 写）；
-② 没对上过、面板代号本身就是大写字母和数字的，就用它；③ 都不是 = 还没对上。交文件、「重新交给后台」、读整理结果
+② 没对上过、面板代号本身就是大写字母和数字的，就用它；③ 都不是 = 还没对上。交文件、「重新交给写作台」、读整理结果
 都按写作台代号问写作台；还没对上的根本不问（文件照存，说一句先对上）。几个面板代号对上同一个写作台代号的，读整理结果
 只问一次。没对上的给一个建议（`suggest_desk_code`，只建议、从不自己存）。「项目要事」表、策略面板照旧用面板代号。
 
@@ -26,7 +26,7 @@
 ## AI 找节点和指标（12-11 晚加，模型那一头在 ops_ai.py）
 
 `draft`（POST /api/ops/draft `{record, i}`）：这一行（只认「项目要事」表里的方向 / 知识行）第 i 个原文件照
-「重新交给后台」那样从飞书取回来 → 读成字（.md / .txt / .docx 本地读，.pdf 交写作台读）→ 问 AI → 回草稿，**不存**。
+「重新交给写作台」那样从飞书取回来 → 读成字（.md / .txt / .docx 本地读，.pdf 交写作台读）→ 问 AI → 回草稿，**不存**。
 没配 `DEEPSEEK_API_KEY`（`ai` 是 None）回 unavailable，不去飞书取文件。日志一行：写作台代号或「-」、字数、
 几个节点几个指标几条对不上、状态。
 `add_many`（POST /api/ops/add_many `{code, items}`）：人勾好、改好的那几条一次交过来（最多 30 条）。每条照「加一条」
@@ -66,30 +66,33 @@ MAX_BATCH = 30
 EDIT_KINDS = (pn.NODE, pn.METRIC, pn.DIRECTION, pn.KNOWLEDGE)
 
 # 写作台那一步的几句（页面原样显示，浏览器那边用 textContent，不当 HTML）。
-DESK_OFF = "文件已存，后台 AI 整理还没接上"
-DESK_FAILED = "文件已存，交给后台没成功，过几分钟在这一行点「重新交给后台」"
-DESK_FAILED_NO_FILE = "这一行记下了，但原文件没存进飞书、交给后台也没成功：过几分钟重新上传一次"
-DESK_DONE = "已交给后台，几分钟后整理好"
+# 页面上「后台」一律叫「写作台」（12-12 界面小改排期第 10 行）；写作台回的原话里的「后台」也换掉（`desk_words`）。
+DESK_OFF = "文件已存，写作台还没接上，这次不会整理成背景卡"
+# 交给写作台算「交上了」的两种（页面上那句话成功的样子、几秒后淡出）；别的都带 stay 留着。
+DELIVERED = (ops_desk.QUEUED, ops_desk.DUPLICATE)
+DESK_FAILED = "文件已存，交给写作台没成功：过几分钟在这一行点「重新交给写作台」"
+DESK_FAILED_NO_FILE = "这一行记下了，但原文件没存进飞书、交给写作台也没成功：过几分钟重新上传一次"
+DESK_DONE = "已交给写作台，几分钟后整理成背景卡，在这个项目顶上看"
 FILE_NOT_STORED = "原文件没存进飞书（这一行照样记下了）"
 NO_FILES_COLUMN = "表里缺「附件」列，原文件没存进飞书：先在这一页点「补上「附件」列」"
-ROW_FAILED = "这一行没写进「项目要事」表（飞书报错 {code}），文件没交给后台：过一会儿再传一次"
+ROW_FAILED = "这一行没写进「项目要事」表（飞书报错 {code}），文件没交给写作台：过一会儿再传一次"
 WRITE_FAILED = "没写进「项目要事」表（飞书报错 {code}）：过一会儿再试"
 DOWNLOAD_FAILED = "原文件没从飞书取回来（飞书报错 {code}）：过几分钟再点一次"
 NOT_READY = "「项目要事」表还没读到，过几秒刷新再试"
 NO_TABLE = "「项目要事」表还没建：先点「建「项目要事」表」"
 NO_ROW = "这一行找不到了（可能刚被删了）：刷新页面再试"
 NO_PROJECTS = "面板还没读到项目列表，过几秒刷新再试"
-DESK_NOT_CONNECTED = "后台 AI 整理还没接上：文件已存，接上以后要重新上传一次"
+DESK_NOT_CONNECTED = "写作台还没接上：文件已存，接上以后要重新上传一次"
 # 写作台代号（见模块说明）。
 DESK_CODES_KEY = panel_settings.KEY_DESK_CODES
 DESK_CODE = ops_desk.DESK_CODE
-NOT_LINKED = "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给后台」。"
+NOT_LINKED = "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给写作台」。"
 NOT_LINKED_NO_FILE = ("这一行记下了，但原文件没存进飞书；这个项目也还没对上写作台代号："
                       "在这一块上面选好代号，再重新上传一次。")
 CODES_UNREAD = "这次没读到写作台的代号表：过一会儿刷新再选"
 CODE_NOT_LISTED = "写作台的代号表里没有「{code}」：从下拉里选一个"
 CODE_BAD = "写作台代号只有大写字母和数字：从下拉里选一个"
-LINK_NO_DESK = "后台 AI 整理还没接上，没法对写作台代号"
+LINK_NO_DESK = "写作台还没接上，没法对写作台代号"
 LINKED = "对上了：{code}"
 UNLINKED = "解除了"
 LINK_FAILED = "没存上（飞书报错 {code}）：过一会儿再试"
@@ -160,6 +163,13 @@ def clean_links(raw: Any) -> dict:
         return {}
     return {key: value for key, value in raw.items()
             if isinstance(key, str) and key and isinstance(value, str) and DESK_CODE.fullmatch(value)}
+
+
+def desk_words(text: str) -> str:
+    """写作台回的原话（「已交给后台：1 个写作台项目，几分钟后整理好」）照原样上页面，只把「后台」「后台 AI」换成
+    「写作台」：运营面板上同一个东西只有一个叫法（12-12 界面小改排期第 10 行）。"""
+    text = (text or "").replace("交给了后台", "交上去了")      # 「1 个写作台项目交给了后台」→「…交上去了」
+    return text.replace("后台 AI ", "写作台").replace("后台 AI", "写作台").replace("后台", "写作台")
 
 
 def link_of(code: str, mapping: dict) -> Link:
@@ -369,7 +379,7 @@ def parse_upload(payload: dict, codes, today: date) -> Upload:
     if has_paste:
         text = pasted.strip()
         if len(text) > MAX_PASTE_CHARS:
-            raise Invalid(f"粘贴的文字有 {len(text)} 字，后台一次最多收 4 万字，请删减后再传")
+            raise Invalid(f"粘贴的文字有 {len(text)} 字，写作台一次最多收 4 万字，请删减后再传")
         data = text.encode("utf-8")
         if len(data) > MAX_FILE_BYTES:
             raise Invalid("粘贴的文字超过 10 MB")
@@ -455,7 +465,8 @@ class Ops:
     # —— 动作 ——
 
     def act(self, action: str, payload: dict, *, labels, closed, now_ms: int) -> dict:
-        """面板 POST /api/ops/<action> 交过来的。回 {"ok": True, "message": …}；表单不对抛 Invalid，飞书没成抛 Failed。"""
+        """面板 POST /api/ops/<action> 交过来的。回 {"ok": True, "message": …}（upload / resend 没交上写作台、
+        原文件没存上时多带 "stay": True，页面上那句话不淡出）；表单不对抛 Invalid，飞书没成抛 Failed。"""
         today = period_check.beijing_today(now_ms)
         if action == "add":
             return self.add(payload, labels, today)
@@ -570,10 +581,13 @@ class Ops:
             raise Failed(ROW_FAILED.format(code=exc.code)) from exc
         self.feed.notes_reload()
         desk_code = self._desk_code(up.code) if self.desk is not None else ""
-        message = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token))
+        message, delivered = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data,
+                                          stored=bool(token))
         self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → 行已建，"
                   f"附件{'存上了' if token else '没存'}")
         result = {"ok": True, "message": "；".join([*notes, message])}
+        if notes or not delivered:
+            result["stay"] = True
         rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
         if self.ai is not None and token and rid:
             # 传完那句话后面直接给「AI 找节点和指标」（原文件存进飞书了才给：AI 读的是飞书里那一份）。
@@ -581,27 +595,30 @@ class Ops:
         return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
-                stored: bool) -> str:
-        """④⑤ 按写作台代号交给写作台，回页面上那句话。写作台没接上、这个项目还没对上写作台代号：不交，说一句。"""
+                stored: bool) -> tuple[str, bool]:
+        """④⑤ 按写作台代号交给写作台，回（页面上那句话, 交上了没有）。写作台没接上、这个项目还没对上写作台代号：
+        不交，说一句。写作台回「交上了」（queued）或「这份之前传过」（duplicate，上一次其实交成了）才算交上了；
+        别的（没接上、没对上、只存上一部分、写作台不收、没交成）回给页面时带 `stay`，那句话留着不淡出，
+        等人看见、照着做。"""
         if self.desk is None:
-            return DESK_OFF
+            return DESK_OFF, False
         if not desk_code:
-            return NOT_LINKED if stored else NOT_LINKED_NO_FILE
+            return (NOT_LINKED if stored else NOT_LINKED_NO_FILE), False
         sub = self.desk.submit(desk_code, kind, day.isoformat(), note, filename, data)
         if sub.outcome in ops_desk.ANSWERED:
-            return sub.message or DESK_DONE
+            return desk_words(sub.message) or DESK_DONE, sub.outcome in DELIVERED
         if sub.outcome == ops_desk.REJECTED:
-            return sub.message
-        return DESK_FAILED if stored else DESK_FAILED_NO_FILE
+            return desk_words(sub.message), False
+        return (DESK_FAILED if stored else DESK_FAILED_NO_FILE), False
 
     def resend(self, payload: dict, labels, closed, today: date) -> dict:
-        """「重新交给后台」：把这一行的原文件从飞书取回来，再交一次写作台。"""
+        """「重新交给写作台」：把这一行的原文件从飞书取回来，再交一次写作台。"""
         rid = record_id(payload)
         snapshot = self._snapshot()
         table = self._table(snapshot)
         note = self._note(snapshot, rid, labels, closed, today)
         if note.kind not in FILE_KINDS:
-            raise Invalid("只有方向、知识的行能重新交给后台")
+            raise Invalid("只有方向、知识的行能重新交给写作台")
         if not note.files:
             raise Invalid("这一行没有原文件：重新上传一次")
         if self.desk is None:
@@ -616,16 +633,19 @@ class Ops:
             self._log(f"[运营面板] 重新交给后台：{desk_code} → 原文件没取回来（飞书报错 {exc.code}）")
             raise Failed(DOWNLOAD_FAILED.format(code=exc.code)) from exc
         text = "" if att.name and note.text == att.name else note.text
-        message = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day), data,
-                               stored=True)
-        return {"ok": True, "message": message}
+        message, delivered = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day),
+                                          data, stored=True)
+        result = {"ok": True, "message": message}
+        if not delivered:
+            result["stay"] = True
+        return result
 
     # —— AI 找节点和指标（12-11 晚加）——
 
     def draft(self, payload: dict, labels, closed, today: date) -> dict:
         """`POST /api/ops/draft` `{record, i, force?}`：这一行第 i 个原文件 → AI 草拟的节点和指标（不存）。
         回 ops_ai.Drafts.draft 那个样子；读不成字回 {status: no_text / unavailable / error, message}。
-        行不对、不是方向 / 知识、没有这个文件抛 Invalid；从飞书取文件没成抛 Failed（和「重新交给后台」一样）。"""
+        行不对、不是方向 / 知识、没有这个文件抛 Invalid；从飞书取文件没成抛 Failed（和「重新交给写作台」一样）。"""
         rid = record_id({"record_id": payload.get("record")})
         index = payload.get("i", 0)
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 20:
