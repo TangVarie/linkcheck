@@ -4957,17 +4957,30 @@ class PanelServer(ThreadingHTTPServer):
         super().__init__(address, PanelHandler)
 
 
+def _table_key(table: Any) -> tuple:
+    """同一张表的同一条汇总在两份日志里长得一样：表名、行数、各状态行数。"""
+    counts = getattr(table, "counts", None) or {}
+    return (getattr(table, "label", ""), getattr(table, "rows", 0),
+            tuple(sorted((str(k), str(v)) for k, v in counts.items())))
+
+
 def _merge_runs(recent: list, deep: list) -> list:
     """原始日志那份（最近、带收尾）和只有表级汇总那份（往前深）合成一串，最近的排前面。
 
-    同一轮两份都有：以原始日志那份为准；它的表比表级那份少（500 行截在这一轮中间），表用表级那份。
+    同一轮两份都有：以原始日志那份为准，表级那份里有、它没有的表补进来（500 行截在这一轮中间）。
+    按表认，不按张数整份换：表级那份 TTL 长，可能是这一轮早些时候的样子——有前面几张（全失败），
+    没有后面刚跑完的那张（刷成了）；整份换掉会把恢复丢了，凭空拼出一条故障。
     """
     by_id = {run.run_id: run for run in deep}
     merged = []
     for run in recent:
         other = by_id.pop(run.run_id, None)
-        if other is not None and len(other.tables) > len(run.tables):
-            run = dataclasses.replace(run, tables=list(other.tables))
+        if other is not None:
+            have = {_table_key(t) for t in run.tables}
+            missing = [t for t in other.tables if _table_key(t) not in have]
+            if missing:
+                # 缺的是被截掉的开头那几张：排在前面，和这一轮里发出来的先后一致。
+                run = dataclasses.replace(run, tables=missing + list(run.tables))
         merged.append(run)
     merged.extend(by_id.values())
     merged.sort(key=lambda r: (r.started_at or 0.0, r.run_id), reverse=True)

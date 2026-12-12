@@ -292,6 +292,19 @@ class TestDeepHistory(unittest.TestCase):
         self.assertEqual(len(merged[0].tables), 2)
         self.assertEqual(merged[0].ended_at, cut.ended_at)
 
+    def test_a_stale_deep_copy_does_not_drop_a_recovery(self):
+        """表级那份是这一轮早些时候的样子（A、B 两张全失败），原始日志那份截掉了开头、只有后面刷成的 C：
+        合起来三张都在，C 刷成了，就不能凭空拼出一条故障。"""
+        import dataclasses
+        a = dataclasses.replace(_table(failed=2, answered={}, detail=[_detail(2)]), label="A")
+        b = dataclasses.replace(_table(failed=2, answered={}, detail=[_detail(2)]), label="B")
+        c = dataclasses.replace(_table(others=2, answered={"xhs": 2}), label="C")
+        recent = [_run(400.0, c)]
+        deep = [_run(400.0, a, b), _xhs_down(300.0), _xhs_down(200.0)]
+        merged = panel._merge_runs(recent, deep)
+        self.assertEqual([t.label for t in merged[0].tables], ["A", "B", "C"])
+        self.assertEqual(channels.failing_streaks(merged), [])
+
     def test_the_deep_feed_asks_railway_for_table_events_only(self):
         asked = []
 
