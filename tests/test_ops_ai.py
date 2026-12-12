@@ -1053,6 +1053,10 @@ El.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
 El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
 El.prototype.fire = function(t){ (this.listeners[t] || []).forEach(function(f){ f({preventDefault: function(){}}); }); };
 El.prototype.focus = function(){}; El.prototype.select = function(){};
+var scrolled = [];
+El.prototype.scrollIntoView = function(o){ scrolled.push({id: this.attrs.id || "", block: o && o.block}); };
+var asked = [];
+function confirm(text){ asked.push(text); return true; }
 function parseSel(sel){ var m = /^([a-z0-9]*)(?:\.([\w-]+))?(?:\[([\w-]+)(?:=([^\]]*))?\])?$/.exec(sel);
   if (!m) return null; return {tag: m[1], cls: m[2], attr: m[3], val: m[4] === undefined ? undefined : m[4].replace(/^['"]|['"]$/g, "")}; }
 function matches(el, s){ if (!s || el.tagName === "#TEXT") return false;
@@ -1108,7 +1112,7 @@ __SCRIPT__
 (async function(){
   var report = {};
   __STEPS__
-  report.calls = calls; report.reloaded = reloaded;
+  report.calls = calls; report.reloaded = reloaded; report.scrolled = scrolled; report.asked = asked;
   report.said = JSON.parse(stored["linkcheck.ops.say"] || "null");
   console.log(JSON.stringify(report));
 })().catch(function(e){ console.log(JSON.stringify({crash: String(e && e.stack || e)})); });
@@ -1178,7 +1182,7 @@ class TestDraftScript(unittest.TestCase):
             {"kind": "节点", "day": "2026-12-20", "text": "交第一版方向给品牌"},
             {"kind": "指标", "day": "2026-12-31", "text": "爆贴（原话：爆文）", "target": "10 篇"}]}})
         self.assertTrue(got["reloaded"])
-        self.assertEqual(got["said"], {"code": "DEMO", "text": "存进表了：1 个节点、1 个指标。"})
+        self.assertEqual(got["said"], {"code": "DEMO", "text": "存进表了：1 个节点、1 个指标。", "at": "out-DEMO-draft"})
 
     def test_only_ticked_rows_go_and_none_ticked_sends_nothing(self):
         steps = self.OPEN + """
@@ -1302,13 +1306,105 @@ class TestDraftScript(unittest.TestCase):
         await tick(); await tick();
         """
         got = self.run_page(steps, [{"ok": True, "j": DRAFT_OK}], stored={"linkcheck.ops.say": json.dumps(
-            {"code": "DEMO", "text": "已交给后台", "draft": {"record": "recNEW", "i": 0}}, ensure_ascii=False)})
+            {"code": "DEMO", "text": "已交给写作台", "draft": {"record": "recNEW", "i": 0}}, ensure_ascii=False)})
         self.assertEqual(got["where"], "say-DEMO")
         self.assertEqual(got["calls"][0]["body"], {"record": "recNEW", "i": 0, "force": False})
+
+
+    def test_after_upload_the_offer_sits_under_the_upload_button(self):
+        """刷新回来那句话摆回「上传」按钮下面；带着「AI 找节点和指标」按钮的不标 ok（不淡出，按钮还要点）。"""
+        steps = """
+        var offer = q("button[data-ops-draft=recNEW]");
+        report.where = offer && offer.parentNode.attrs.id;
+        report.state = document.getElementById("out-DEMO-up").getAttribute("data-state");
+        """
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "DEMO", "text": "已交给写作台", "at": "out-DEMO-up", "draft": {"record": "recNEW", "i": 0}},
+            ensure_ascii=False)})
+        self.assertEqual(got["where"], "out-DEMO-up")
+        self.assertIsNone(got["state"])
 
     def test_network_failure(self):
         got = self.run_page(self.OPEN.replace("report.say = q(\"[data-draft-say]\", slot()).textContent;", ""), [])
         self.assertEqual(got["buttons"], ["再试一次", "不要了"])
+
+
+@unittest.skipUnless(shutil.which("node"), "没装 node")
+class TestResultScript(unittest.TestCase):
+    """操作结果写在哪（12-12 排期第 9 行）：写在刚点的按钮 / 那一行下面，滚到眼前；成功的淡出（data-state=ok），
+    没成的标红留着（data-state=error），下一次操作开始才清；页面顶上那一条（opsToast）同时说一遍。"""
+
+    run_page = TestDraftScript.run_page
+
+    def state(self, el_id):
+        return (f'report["{el_id}"] = {{text: document.getElementById("{el_id}").textContent, '
+                f'state: document.getElementById("{el_id}").getAttribute("data-state")}};\n')
+
+    def test_success_comes_back_under_the_button_and_scrolls_there(self):
+        steps = self.state("out-DEMO-up") + self.state("opsToast") + self.state("opsSay") + self.state("say-DEMO")
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "DEMO", "text": "已交给写作台：几分钟后整理成背景卡", "at": "out-DEMO-up"}, ensure_ascii=False)})
+        self.assertEqual(got["out-DEMO-up"], {"text": "已交给写作台：几分钟后整理成背景卡", "state": "ok"})
+        self.assertEqual(got["opsToast"], {"text": "已交给写作台：几分钟后整理成背景卡", "state": "ok"})
+        self.assertEqual(got["opsSay"], {"text": "", "state": None}, "不再写到页面顶上那一格")
+        self.assertEqual(got["say-DEMO"], {"text": "", "state": None})
+        self.assertIn({"id": "out-DEMO-up", "block": "center"}, got["scrolled"])
+        self.assertIsNone(got["said"], "读过就删，再刷新不会再说一遍")
+
+    def test_result_inside_the_finding_fold_opens_it(self):
+        steps = """
+        var d = document.getElementById("out-DEMO-finding").closest("details");
+        report.open = !!(d && d.open);
+        report.text = document.getElementById("out-DEMO-finding").textContent;
+        """
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "DEMO", "text": "记下了。", "at": "out-DEMO-finding"}, ensure_ascii=False)})
+        self.assertTrue(got["open"])
+        self.assertEqual(got["text"], "记下了。")
+
+    def test_place_gone_falls_back_to_the_project_then_the_page(self):
+        steps = self.state("say-DEMO") + self.state("opsSay")
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "DEMO", "text": "删了。", "at": "out-r-recGONE"}, ensure_ascii=False)})
+        self.assertEqual(got["say-DEMO"], {"text": "删了。", "state": "ok"})
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "GONE", "text": "删了。", "at": "out-r-recGONE"}, ensure_ascii=False)})
+        self.assertEqual(got["opsSay"], {"text": "删了。", "state": "ok"})
+
+    def test_delete_success_remembers_the_block_under_the_add_form(self):
+        steps = """
+        q("button[data-ops-delete=recN2]").fire("click");
+        await tick();
+        """
+        got = self.run_page(steps, [{"ok": True, "j": {"ok": True, "message": "删了。"}}])
+        self.assertEqual(got["asked"], ["删掉这一行？"])
+        self.assertEqual(got["calls"], [{"url": "/api/ops/delete", "token": "tok", "body": {"record_id": "recN2"}}])
+        self.assertTrue(got["reloaded"])
+        self.assertEqual(got["said"], {"code": "DEMO", "text": "删了。", "at": "out-DEMO-node"})
+
+    def test_failure_stays_under_the_row_until_the_next_operation(self):
+        steps = """
+        q("button[data-ops-resend=recF1]").fire("click");
+        await tick(); await tick();
+        """ + self.state("out-r-recF1") + self.state("opsToast") + """
+        report.again = q("button[data-ops-resend=recF1]").disabled;
+        report.reloadedBefore = reloaded;
+        q("button[data-ops-resend=recK1]").fire("click");
+        report.after = document.getElementById("out-r-recF1").textContent;
+        report.afterState = document.getElementById("out-r-recF1").getAttribute("data-state");
+        report.now = document.getElementById("out-r-recK1").textContent;
+        report.toastAfter = document.getElementById("opsToast").textContent;
+        """
+        got = self.run_page(steps, [{"ok": False, "j": {"error": "写作台这次没收：过几分钟再点一次"}}, {"hold": True}])
+        self.assertEqual(got["out-r-recF1"], {"text": "写作台这次没收：过几分钟再点一次", "state": "error"})
+        self.assertEqual(got["opsToast"], {"text": "写作台这次没收：过几分钟再点一次", "state": "error"})
+        self.assertIn({"id": "out-r-recF1", "block": "nearest"}, got["scrolled"])
+        self.assertFalse(got["again"], "没成：按钮放开，可以再点")
+        self.assertFalse(got["reloadedBefore"])
+        self.assertEqual(got["after"], "", "下一次操作开始：上一次没成的那句清掉")
+        self.assertIsNone(got["afterState"])
+        self.assertEqual(got["now"], "正在提交…")
+        self.assertEqual(got["toastAfter"], "")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import unicodedata
@@ -219,6 +220,15 @@ class OpsCase(unittest.TestCase):
 
 
 class TestChecks(unittest.TestCase):
+    def test_desk_words(self):
+        """写作台回的原话照说，只把「后台」换成页面上叫的「写作台」（12-12 排期第 10 行）。"""
+        self.assertEqual(ops.desk_words("已交给后台：1 个写作台项目，几分钟后整理好"),
+                         "已交给写作台：1 个写作台项目，几分钟后整理好")
+        self.assertEqual(ops.desk_words("1 个写作台项目交给了后台，1 个没存上"), "1 个写作台项目交上去了，1 个没存上")
+        self.assertEqual(ops.desk_words("后台 AI 正在整理"), "写作台正在整理")
+        self.assertEqual(ops.desk_words("存好了"), "存好了")
+        self.assertEqual(ops.desk_words(""), "")
+
     def test_day_forms(self):
         for text in ("2026-12-20", "2026/12/20", "2026年12月20日", "20261220", "12-20", "12月20日", "２０２６-１２-２０"):
             with self.subTest(text=text):
@@ -506,7 +516,8 @@ class TestUpload(OpsCase):
     def test_ok(self):
         self.make()
         result = self.act("upload", dict(self.PAYLOAD))
-        self.assertEqual(result, {"ok": True, "message": "已交给后台：1 个写作台项目，几分钟后整理好"})
+        self.assertEqual(result, {"ok": True, "message": "已交给写作台：1 个写作台项目，几分钟后整理好"},
+                         "写作台回的原话照说，「后台」换成「写作台」（ops.desk_words）")
         self.assertEqual(self.table.uploads, [("周会纪要.md", "# 示例方向\n正文".encode("utf-8"))])
         self.assertEqual(self.table.created, [[{"fields": {
             "日期": "2026-12-11", "项目代号": "DEMO", "类别": "方向", "内容": "主推示例方向乙",
@@ -528,7 +539,7 @@ class TestUpload(OpsCase):
         self.assertNotIn("附件", self.table.created[0][0]["fields"])
         self.assertEqual(len(self.desk.calls), 1)
         self.assertIn(ops.FILE_NOT_STORED, result["message"])
-        self.assertIn("已交给后台", result["message"])
+        self.assertIn("已交给写作台", result["message"])
 
     def test_no_files_column_skips_the_attachment(self):
         self.make(files_missing=True)
@@ -564,12 +575,14 @@ class TestUpload(OpsCase):
         self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], said)
 
     def test_desk_duplicate_and_partial_messages(self):
-        for outcome, said in ((ops_desk.DUPLICATE, "这份文件之前传过，没有重复整理"),
-                              (ops_desk.PARTIAL, "1 个写作台项目交给了后台，1 个没存上（原因看各项目的说明），过几分钟重新上传一次")):
+        for outcome, said, shown in (
+                (ops_desk.DUPLICATE, "这份文件之前传过，没有重复整理", "这份文件之前传过，没有重复整理"),
+                (ops_desk.PARTIAL, "1 个写作台项目交给了后台，1 个没存上（原因看各项目的说明），过几分钟重新上传一次",
+                 "1 个写作台项目交上去了，1 个没存上（原因看各项目的说明），过几分钟重新上传一次")):
             with self.subTest(outcome=outcome):
                 self.make(desk=FakeDesk(ops_desk.Submitted(outcome, said, 200)))
                 message = self.act("upload", dict(self.PAYLOAD))["message"]
-                self.assertEqual(message, said)
+                self.assertEqual(message, shown)
                 self.assertNotIn(ops.DESK_FAILED, message)
 
     def test_desk_timeout(self):
@@ -578,7 +591,7 @@ class TestUpload(OpsCase):
         self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.FAILED, "", 0)))
         self.table.fail["upload_media"] = feishu.FeishuError(-1, "timeout")
         self.assertIn(ops.DESK_FAILED_NO_FILE, self.act("upload", dict(self.PAYLOAD))["message"],
-                      "没有原文件就没有「重新交给后台」，不叫人去点它")
+                      "没有原文件就没有「重新交给写作台」，不叫人去点它")
 
     def test_desk_not_connected(self):
         self.make(desk=None)
@@ -598,13 +611,13 @@ class TestResend(OpsCase):
     def test_uses_the_extra_feishu_gave_first(self):
         self.make()
         result = self.act("resend", {"record_id": "recF1"})
-        self.assertEqual(result["message"], "已交给后台：1 个写作台项目，几分钟后整理好")
+        self.assertEqual(result["message"], "已交给写作台：1 个写作台项目，几分钟后整理好")
         self.assertEqual(self.table.downloads, [("boxOLD1", '{"from":"feishu"}')])
         self.assertEqual(self.desk.calls, [("DEMO", "方向", "2026-12-10", "主推示例方向甲", "周会纪要.docx",
                                             b"# old direction\n")])
 
     def test_already_handed_over_is_not_a_failure(self):
-        # 上一次其实交成了（只是回话慢），再点「重新交给后台」：写作台回 duplicate，页面上照它的原话说。
+        # 上一次其实交成了（只是回话慢），再点「重新交给写作台」：写作台回 duplicate，页面上照它的原话说。
         said = "这份文件之前传过，没有重复整理"
         self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.DUPLICATE, said, 200)))
         self.assertEqual(self.act("resend", {"record_id": "recF1"}), {"ok": True, "message": said})
@@ -848,7 +861,7 @@ class TestDeskRouting(CnCase):
     def test_upload_linked_goes_out_under_the_desk_code(self):
         self.make_cn(mapping={"示例乐园第一期": "SLLY"})
         result = self.act_cn("upload", dict(self.PAYLOAD, code="示例乐园第一期"))
-        self.assertEqual(result["message"], "已交给后台：1 个写作台项目，几分钟后整理好")
+        self.assertEqual(result["message"], "已交给写作台：1 个写作台项目，几分钟后整理好")
         self.assertEqual(self.desk.calls[0][:3], ("SLLY", "方向", "2026-12-11"))
         self.assertEqual(self.table.created[0][0]["fields"]["项目代号"], "示例乐园第一期", "表里还是面板代号")
         text = "\n".join(self.logs)
@@ -867,7 +880,7 @@ class TestDeskRouting(CnCase):
         self.assertEqual((len(self.table.uploads), len(self.table.created), self.desk.calls), (1, 1, []))
         self.assertEqual(self.table.created[0][0]["fields"]["附件"], [{"file_token": "boxNEW1"}])
         self.assertEqual(ops.NOT_LINKED,
-                         "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给后台」。")
+                         "文件已存。这个项目还没对上写作台代号，在这一块上面选好代号，再在这一行点「重新交给写作台」。")
 
     def test_upload_unlinked_without_the_file_stored(self):
         self.make_cn()
@@ -940,25 +953,77 @@ def page(rows=ROWS, *, desk=None, labels=LABELS, base=True, ai_on=False, **snap_
                          desk=desk, csrf="tok", ai_on=ai_on)
 
 
+def content(html):
+    """页面正文（顶栏下面那一块，不含样式表和脚本：那两样里本来就写着 primary、后台 这些字）。"""
+    start = html.index("<div class=content>")
+    return re.sub(r"<script\b.*?</script>", "", html[start:], flags=re.S)
+
+
+def primaries(html_part):
+    return re.findall(r"<button[^>]*class='[^']*\bprimary\b", html_part)
+
+
 class TestPage(unittest.TestCase):
     def test_no_registry(self):
         html = ops_view.page(notes=None, manual=None, labels=LABELS, now_ms=NOW_MS, desk=None)
         self.assertIn(period_view.NO_REGISTRY, html)
 
-    def test_table_not_created_only_the_sentence_and_the_button(self):
-        html = page((), state="missing")
-        self.assertIn(ops_view.NO_TABLE, html)
-        self.assertIn("<button type=button class=sm data-notes-create>建「项目要事」表</button>", html)
-        self.assertNotIn("p-DEMO", html)
-        html = page((), state="missing", base=False)
-        self.assertIn("<button type=button class=sm disabled>建「项目要事」表</button>", html)
-        self.assertIn(period_view.NOTES_NEED_BASE, html)
+    def test_table_not_created_and_it_can_be_built_now(self):
+        """表没建那一屏（12-12 排期第 5 行）：一张浅青提示卡；搜索指数表已经有了 → 卡里的按钮填色（这一屏唯一的填色
+        按钮），旁边一句建了会怎样（不另开权限、群里不会收到通知）。"""
+        body = content(page((), state="missing"))
+        self.assertIn(f"<div class=tip><p>{ops_view.NO_TABLE_WHAT}{ops_view.NO_TABLE_READY}</p>"
+                      "<p class=why><button type=button class='sm primary' data-notes-create data-out=opsTableOut>"
+                      f"建「项目要事」表</button><span>{ops_view.NO_TABLE_READY_WHY}</span></p>"
+                      "<div class=out id='opsTableOut' role=status aria-live=polite></div></div>", body)
+        self.assertIn("不另开权限，群里不会收到通知", ops_view.NO_TABLE_READY_WHY)
+        self.assertEqual(len(primaries(body)), 1, "这一屏只有这一个填色按钮")
+        self.assertNotIn("p-DEMO", body)
+        self.assertNotIn("base", body)
+
+    def test_table_not_created_and_the_search_index_table_is_not_there_yet(self):
+        """搜索指数表还没建：卡里三句（要什么表、为什么还不能建、谁去哪建），按钮灰着，旁边一句什么时候能点。"""
+        body = content(page((), state="missing", base=False))
+        self.assertIn(f"<div class=tip><p>{ops_view.NO_TABLE_WHAT}{ops_view.NO_TABLE_NEED}</p>"
+                      "<p class=why><button type=button class=sm disabled>建「项目要事」表</button>"
+                      f"<span>{ops_view.NO_TABLE_NEED_WHY}</span></p></div>", body)
+        self.assertEqual(ops_view.NO_TABLE_WHAT + ops_view.NO_TABLE_NEED,
+                         "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
+                         "它要和「搜索指数」表放在一起，而那张表还没建。"
+                         "请监控投流在监控面板「搜索指数」那一节建好，建好以后回到这里点下面的按钮。")
+        self.assertEqual(primaries(body), [], "点不了的不填色")
+        self.assertNotIn("data-notes-create", body)
+        self.assertNotIn("base", body)
+
+    def test_table_not_created_while_the_search_index_table_is_unread_or_broken(self):
+        feed = FakeFeed(snap((), state="missing"))
+        for manual, text, why in ((None, ops_view.NO_TABLE_WAIT, ops_view.NO_TABLE_WAIT_WHY),
+                                  (mn.Snapshot(state="loading"), ops_view.NO_TABLE_WAIT, ops_view.NO_TABLE_WAIT_WHY),
+                                  (mn.Snapshot(state="error", error="FeishuError"), ops_view.NO_TABLE_WAIT,
+                                   ops_view.NO_TABLE_WAIT_WHY),
+                                  (mn.Snapshot(state="broken"), ops_view.NO_TABLE_BROKEN,
+                                   ops_view.NO_TABLE_BROKEN_WHY)):
+            with self.subTest(state=getattr(manual, "state", None)):
+                body = content(ops_view.page(notes=feed.notes_view(), manual=manual, labels=LABELS, now_ms=NOW_MS,
+                                             desk=None))
+                self.assertIn(f"{ops_view.NO_TABLE_WHAT}{text}</p>", body)
+                self.assertIn(f"<button type=button class=sm disabled>建「项目要事」表</button><span>{why}</span>", body)
+                self.assertNotIn("FeishuError", body)
 
     def test_deleted_loading_error_missing_columns(self):
-        self.assertIn("data-notes-create=again", page((), state="deleted"))
+        deleted = content(page((), state="deleted"))
+        self.assertIn("<button type=button class=sm data-notes-create=again data-out=opsTableOut>重新建一张</button>"
+                      f"<span>{period_view.NOTES_WHY_AGAIN}</span>", deleted)
+        self.assertNotIn("base", deleted)
         self.assertIn(period_view.LOADING, page((), state="loading"))
-        self.assertIn("这一趟没读到表（FeishuError）", page((), state="error", error="FeishuError"))
+        failed = content(page((), state="error", error="FeishuError"))
+        self.assertIn("这一趟没读到表；1 分钟后再读。", failed)
+        self.assertNotIn("FeishuError", failed, "不露错误名")
         self.assertIn("表里找不到「类别」这一列", page((), missing=("类别",)))
+        broken = content(page((), state="broken"))
+        self.assertIn(ops_view.NOTES_BROKEN, broken)
+        self.assertNotIn("manual.project_notes", broken)
+        self.assertNotIn("base", broken)
 
     def test_empty_table_shows_every_project(self):
         html = page(())
@@ -987,7 +1052,8 @@ class TestPage(unittest.TestCase):
                       "目标照人写的原话摆；名字后面说系统自己数哪一样")
         self.assertIn("href='/ops/file?record=recF1&amp;i=0'", html)
         self.assertIn(">周会纪要.docx</a>", html)
-        self.assertEqual(html.count("data-ops-resend="), 2, "只有带原文件的两行有「重新交给后台」")
+        self.assertEqual(html.count("data-ops-resend="), 2, "只有带原文件的两行有「重新交给写作台」")
+        self.assertIn(">重新交给写作台</button>", html)
         self.assertIn("没存原文件", html)
         self.assertIn(ops_view.DELETE_WARNING, html)
         self.assertLess(html.index("主推示例方向甲"), html.index("只有说明没有文件"), "文件新的在前")
@@ -997,35 +1063,105 @@ class TestPage(unittest.TestCase):
 
     def test_upload_form(self):
         html = page()
-        self.assertIn("<form data-ops=upload>", html)
+        self.assertIn("<form data-ops=upload id='up-DEMO'>", html)
+        self.assertIn("<button type=submit class='sm primary'>上传</button></p>"
+                      "<div class=out id='out-DEMO-up' role=status aria-live=polite></div></form>", html)
+        self.assertIn("能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。", html)
+        self.assertNotIn("存成 .md", html)
         self.assertIn("accept='.pdf,.docx,.md,.txt'", html)
         self.assertIn("name=kind value='方向' checked", html)
         self.assertIn("type=date name=day value='2026-12-11'", html)
         self.assertIn("<textarea name=paste", html)
 
     def test_desk_not_connected(self):
+        """写作台没接上：文件那一小节说一句（文件照存、不会整理成背景卡），没有背景卡那一行。"""
         html = page(desk=None)
         self.assertIn(ops_view.DESK_OFF, html)
-        self.assertIn(ops_view.DESK_UNREAD, html)
+        self.assertNotIn(ops_view.DESK_UNREAD, html)
+        self.assertNotIn(ops_view.CARD, content(html).replace("背景卡不会跟着退", "").replace("整理成背景卡", ""))
 
     def test_desk_failed(self):
         html = page(desk={"DEMO": ops_desk.DeskStatus(ok=False), "DEMO2": ops_desk.DeskStatus(ok=False)})
         self.assertNotIn(ops_view.DESK_OFF, html)
         self.assertEqual(html.count(ops_view.DESK_UNREAD), 2)
+        self.assertEqual(ops_view.DESK_UNREAD, "背景卡：这次没读到写作台，暂时看不到（传文件不受影响），过 1 分钟刷新再看。")
 
     def test_desk_ok_card_is_escaped_and_keeps_its_newlines(self):
         html = page(desk={"DEMO": READY, "DEMO2": ops_desk.DeskStatus(ok=True, in_brief=True, projects=())})
         self.assertIn("<div class=out>第一行 &lt;script&gt;alert(1)&lt;/script&gt;\n第二行 &amp; 第三段</div>", html)
         self.assertNotIn("<script>alert(1)", html)
-        self.assertIn("<b>DEMO_示例项目&lt;b&gt;</b> · 整理好了 v3 · 12-12 10:09", html)
-        self.assertIn("<b>DEMO_二号</b> · 整理中", html)
-        self.assertIn("最近几版：v3 整理好了 · 12-12 10:09；v2 换下了 · 12-10 09:00", html)
-        self.assertIn(ops_view.IN_BRIEF_OFF, html)
-        self.assertIn(ops_view.IN_BRIEF_ON, html)
-        self.assertIn(ops_view.NO_DESK_PROJECT, html)
-        self.assertIn(f"<p class='mn-line'>{ops_view.CARD_GAPS}示例缺口&lt;i&gt;；上市日期</p>", html,
-                      "后台说还缺的资料照实列出来（转义）")
+        # 状态压成一句话；全文和最近几版折在「看全文」里（12-12 排期第 10 行）。
+        self.assertIn("<div class=mn-line>背景卡 · <b>DEMO_示例项目&lt;b&gt;</b>：整理好了（第 3 版，12-12 10:09）"
+                      "<details><summary>看全文</summary><div class=out>", html)
+        self.assertIn("</div><p class='mn-line muted'>最近几版：第 3 版 整理好了 · 12-12 10:09；"
+                      "第 2 版 换下了 · 12-10 09:00</p></details></div>", html)
+        self.assertIn("<div class=mn-line>背景卡 · <b>DEMO_二号</b>：正在整理，一般几分钟，过一会儿刷新再看</div>", html)
+        self.assertIn(ops_view.IN_BRIEF_OFF, block(html, "DEMO"))
+        self.assertNotIn(ops_view.IN_BRIEF_ON, html, "写作台上没有在写的项目：不说写手看不看得到")
+        self.assertIn(ops_view.NO_DESK_PROJECT, block(html, "DEMO2"))
+        self.assertIn(f"<p class='mn-line'>{ops_view.CARD_GAPS}示例缺口&lt;i&gt;；上市日期"
+                      " · <a href='#up-DEMO'>去传文件</a></p>", html, "写作台说还缺的资料照实列出来（转义），后面带去传文件")
         self.assertEqual(html.count(ops_view.CARD_GAPS), 1, "没缺口的卡不出这一行")
+        self.assertNotIn("AI 整理结果", html)
+        self.assertNotIn(" v3", content(html))
+
+    def test_card_sits_at_the_top_of_the_block(self):
+        """背景卡（还缺的资料也在里面）挪到项目名下面、代号那一行附近，不在块最底下。"""
+        html = page(desk={"DEMO": READY, "DEMO2": ops_desk.DeskStatus(ok=True, in_brief=True, projects=())})
+        part = block(html, "DEMO")
+        self.assertLess(part.index(ops_view.CARD_GAPS), part.index("<p class=addbox-t>节点</p>"))
+        self.assertLess(part.index("背景卡 · "), part.index("<p class=addbox-t>节点</p>"))
+
+    def test_card_states_in_one_sentence(self):
+        def state(card):
+            return ops_view._card_state(card)
+        self.assertEqual(state(ops_desk.Card(status="ready", version=3, at="2026-12-12T10:09:00+08:00")),
+                         "整理好了（第 3 版，12-12 10:09）")
+        self.assertEqual(state(ops_desk.Card(status="ready")), "整理好了")
+        self.assertEqual(state(ops_desk.Card(status="pending")), ops_view.CARD_BUILDING)
+        self.assertEqual(state(ops_desk.Card(status="failed")),
+                         "没整理成，写作台没说原因，在下面文件那一行点「重新交给写作台」再试一次")
+        self.assertEqual(state(ops_desk.Card(status="invalid", gaps=("示例缺口",))), "没整理成",
+                         "写作台说了还缺什么：下一行就是原因")
+        self.assertEqual(state(ops_desk.Card(status="")), ops_view.CARD_NONE)
+
+    def test_one_filled_button_per_project_and_it_is_upload(self):
+        """每个项目那一块只有「上传」一个填色按钮（12-12 排期第 11 行）；「删」是红字不填色，「加节点」「加指标」是灰的。"""
+        html = page(desk={"DEMO": READY, "DEMO2": ops_desk.DeskStatus(ok=True, in_brief=True, projects=())})
+        for code in ("DEMO", "DEMO2"):
+            with self.subTest(code=code):
+                part = re.sub(r"<template\b.*?</template>", "", block(html, code), flags=re.S)
+                self.assertEqual(primaries(part), ["<button type=submit class='sm primary"])
+                self.assertIn(f"<button type=submit class='sm primary'>{ops_view.UPLOAD}</button>", part)
+        body = content(html)
+        self.assertIn("<button type=button class='sm danger-ink' data-ops-delete='recN1'", body)
+        self.assertNotIn("class='sm danger'", body)
+        self.assertNotIn("class=danger", body)
+        self.assertIn("<button type=submit class=sm>加节点</button>", body)
+        self.assertIn("<button type=submit class=sm>加指标</button>", body)
+        self.assertIn("<button type=submit class=sm>加发现</button>", body)
+        self.assertNotIn("加一条", body)
+
+    def test_results_sit_under_the_button_and_the_top_bar_says_it_too(self):
+        """结果写在按钮 / 那一行下面（每个都有自己的位置），顶栏下面还有一条（脚本往里写，第 9 行）。"""
+        html = page(desk={"DEMO": READY})
+        self.assertIn("<span id=opsToast class=top-status aria-hidden=true></span></div>", html)
+        self.assertLess(html.index("id=opsToast"), html.index("<div class=content>"))
+        body = content(html)
+        for rid in ("recN1", "recM1", "recF1", "recD1"):
+            with self.subTest(rid=rid):
+                self.assertIn(f"<div class=out id='out-r-{rid}' role=status aria-live=polite></div>", body)
+        self.assertIn("<div class=out id='out-DEMO-up' role=status aria-live=polite></div>", body)
+        self.assertIn("data-out='out-r-recF1' data-done='out-DEMO-up'", body, "删了文件那一行，那句话写在上传按钮下面")
+        self.assertIn("data-ops-resend='recF1' data-out='out-r-recF1'", body)
+
+    def test_no_engineering_words_on_the_page(self):
+        html = page(desk={"DEMO": READY, "DEMO2": ops_desk.DeskStatus(ok=True, in_brief=True, projects=())})
+        body = content(html)
+        for word in ("后台", "base", "AI 整理结果", "v3", "快照", "口径"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, body)
+        self.assertNotIn("后台", content(page()), "写作台没接上那一句也不说后台")
 
     def test_everything_from_the_table_is_escaped(self):
         rows = [row("recE1", "2026-12-12", "DEMO", "节点", "<img src=x onerror=alert(1)>"),
@@ -1078,13 +1214,47 @@ def top_of(html, code):
 
 
 class TestDeskLinkPage(unittest.TestCase):
+    def test_unlinked_counts_in_panel_order(self):
+        codes = ["DEMO", "示例乐园第一期", "DEMOX第二期"]
+        links = {code: ops.link_of(code, {"示例乐园第一期": "SLLY"}) for code in codes}
+        self.assertEqual(ops_view.unlinked(codes, links, LISTED, desk_on=True), ["DEMOX第二期"])
+        self.assertEqual(ops_view.unlinked(codes, None, LISTED, desk_on=True), ["示例乐园第一期", "DEMOX第二期"],
+                         "没给 links：只认面板代号本身就是写作台代号的")
+        self.assertEqual(ops_view.unlinked(codes, {}, [], desk_on=True), ["示例乐园第一期", "DEMOX第二期"])
+
+    def test_unlinked_is_empty_when_nobody_can_pick(self):
+        codes = ["示例乐园第一期"]
+        self.assertEqual(ops_view.unlinked(codes, None, LISTED, desk_on=False), [], "写作台没接上")
+        self.assertEqual(ops_view.unlinked(codes, None, None, desk_on=True), [], "这次没读到代号表")
+
+    def test_unlinked_tip_sits_on_top_with_links_to_each_project(self):
+        """N 个项目还没对上写作台代号（12-12 排期第 6 行）：页头下面一张提示卡，名字点了跳到那个项目。"""
+        html = cn_page()
+        body = content(html)
+        tip = ("<div class=tip><p>3 个项目还没对上写作台代号（<a href='#p-示例乐园第一期'>示例乐园第一期</a>、"
+               "<a href='#p-DEMOX第二期'>DEMOX第二期</a>、<a href='#p-样例山庄'>样例山庄</a>）：传上去的文件写作台不收。"
+               "在每个项目顶上那一行选好代号。</p></div>")
+        self.assertIn(tip, body)
+        self.assertLess(body.index(tip), body.index("<h2 id='p-DEMO'>"), "在第一个项目上面")
+        for code in ("示例乐园第一期", "DEMOX第二期", "样例山庄"):
+            self.assertIn(f"<h2 id='p-{code}'>", body)
+
+    def test_unlinked_tip_gone_when_all_linked_or_nobody_can_pick(self):
+        mapping = {"示例乐园第一期": "SLLY", "DEMOX第二期": "DEMOX", "样例山庄": "IDLE"}
+        self.assertNotIn("还没对上写作台代号（", cn_page(mapping=mapping))
+        self.assertIn("1 个项目还没对上写作台代号（<a href='#p-样例山庄'>样例山庄</a>）",
+                      cn_page(mapping={"示例乐园第一期": "SLLY", "DEMOX第二期": "DEMOX"}))
+        self.assertNotIn("还没对上写作台代号（", cn_page(desk=None), "写作台没接上")
+        self.assertNotIn("还没对上写作台代号（", cn_page(listed=None), "这次没读到写作台的代号表")
+
     def test_linked_names_the_desk_projects_and_offers_change_and_unlink(self):
         top = top_of(cn_page(mapping={"示例乐园第一期": "SLLY"}), "示例乐园第一期")
         self.assertIn("<p class='mn-line'>写作台：SLLY · 在写的 2 个：示例乐园-一号、示例乐园-二号"
                       " · 另有 1 个近 30 天没写稿</p>", top)
-        self.assertIn("<details><summary>换</summary><form class=row data-ops=desk_code>", top)
+        self.assertIn("<details><summary>换</summary><form class=row data-ops=desk_code data-done='say-示例乐园第一期'>",
+                      top)
         self.assertIn("<option value='SLLY' selected>SLLY · 示例乐园-一号、示例乐园-二号</option>", top)
-        self.assertIn("<input type=hidden name=desk_code value=''><button type=submit class='sm'>解除</button>", top)
+        self.assertIn("<input type=hidden name=desk_code value=''><button type=submit class=sm>解除</button>", top)
         self.assertNotIn(ops_view.NOT_LINKED, top)
 
     def test_linked_but_nothing_written_lately(self):
@@ -1103,18 +1273,19 @@ class TestDeskLinkPage(unittest.TestCase):
         self.assertIn(f"<p class='mn-line'>{ops_view.NOT_LINKED}</p>", top)
         self.assertEqual(ops_view.NOT_LINKED, "还没对上写作台代号，交文件会被拒。")
         self.assertIn("<p class='mn-line'>建议：SLLY（写作台里叫 示例乐园-一号、示例乐园-二号）</p>"
-                      "<form class=row data-ops=desk_code><input type=hidden name=code value='示例乐园第一期'>"
-                      "<input type=hidden name=desk_code value='SLLY'><button type=submit class='sm primary'>用这个</button>",
+                      "<form class=row data-ops=desk_code data-done='say-示例乐园第一期'>"
+                      "<input type=hidden name=code value='示例乐园第一期'>"
+                      "<input type=hidden name=desk_code value='SLLY'><button type=submit class=sm>用这个</button>",
                       top)
         self.assertIn("<select name=desk_code required aria-label='选写作台代号'><option value=''>选写作台代号</option>"
                       "<option value='DEMO'>DEMO · DEMO_示例项目</option>"
                       "<option value='SLLY'>SLLY · 示例乐园-一号、示例乐园-二号</option>"
                       "<option value='DEMOX'>DEMOX · DEMOX 写作台项目</option>"
                       "<option value='IDLE'>IDLE · 近 30 天没写稿</option></select>"
-                      "<button type=submit class='sm primary'>对上</button>", top)
+                      "<button type=submit class=sm>对上</button>", top)
         self.assertIn(ops_view.LINK_HELP, top, "第一个要选的项目下面说一句代号是什么")
         self.assertEqual(html.count(ops_view.LINK_HELP), 1, "整页只说一次")
-        self.assertIn(ops_view.NOT_LINKED_RESULT, block(html, "示例乐园第一期"), "AI 整理结果那一小节也说一句")
+        self.assertIn(ops_view.NOT_LINKED_RESULT, top, "背景卡那一行也说一句（对上以后才有）")
         self.assertNotIn(ops_view.DESK_UNREAD, block(html, "示例乐园第一期"))
 
     def test_suggesting_a_code_nobody_wrote_under_lately(self):
@@ -1136,7 +1307,8 @@ class TestDeskLinkPage(unittest.TestCase):
     def test_code_list_unreadable(self):
         html = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=None)
         self.assertTrue(top_of(html, "示例乐园第一期").endswith(
-            "aria-live=polite></div><p class='mn-line'>写作台：SLLY</p><div class=share>"), "只这一句，没有「换」")
+            "aria-live=polite></div><p class='mn-line'>写作台：SLLY</p>"
+            f"<p class='mn-line'>{ops_view.NO_DESK_PROJECT}</p><div class=share>"), "只这一句，没有「换」")
         self.assertIn("<p class='mn-line'>还没对上写作台代号；这次没读到写作台的代号表，过一会儿刷新</p>",
                       top_of(html, "样例山庄"))
         self.assertNotIn("data-ops=desk_code", html, "没读到就不给选")
@@ -1197,14 +1369,14 @@ class TestScript(unittest.TestCase):
     function el(props){ var o = {dataset: {}, listeners: {}, textContent: "", disabled: false};
       for (var k in props) o[k] = props[k];
       o.addEventListener = function(t, f){ o.listeners[t] = f; }; return o; }
-    var out = el({}), btn = el({}), top = el({});
+    var out = el({id: "out-DEMO-up"}), btn = el({}), top = el({});
     var fileInput = el({type: "file", name: "file", files: FILES});
     var form = el({elements: [el({name: "code", type: "hidden", value: "DEMO"}),
                               el({name: "kind", type: "radio", value: "方向", checked: true}),
                               el({name: "kind", type: "radio", value: "知识", checked: false}),
                               el({name: "note", type: "text", value: "一句话"}),
                               el({name: "paste", type: "textarea", value: PASTE}), fileInput]});
-    form.getAttribute = function(){ return "upload"; };
+    form.getAttribute = function(k){ return k === "data-ops" ? "upload" : null; };
     form.querySelector = function(sel){ return sel === ".out" ? out : sel.indexOf("file") >= 0 ? fileInput : btn; };
     var stored = {};
     var sessionStorage = {getItem: function(k){ return stored[k] || null; },
@@ -1219,7 +1391,7 @@ class TestScript(unittest.TestCase):
       this.readAsDataURL = function(f){ self.result = "data:application/octet-stream;base64," + f.b64;
         setTimeout(function(){ self.onload(); }, 0); }; }
     function fetch(url, opts){ calls.push({url: url, opts: opts});
-      return Promise.resolve({ok: true, json: function(){ return Promise.resolve({message: "已交给后台"}); }}); }
+      return Promise.resolve({ok: true, json: function(){ return Promise.resolve({message: "已交给写作台"}); }}); }
     SCRIPT
     form.listeners.submit({preventDefault: function(){}});
     setTimeout(function(){
@@ -1240,7 +1412,8 @@ class TestScript(unittest.TestCase):
         self.assertEqual(got["calls"], [{"url": "/api/ops/upload", "token": "tok", "body": {
             "code": "DEMO", "kind": "方向", "note": "一句话", "paste": "", "filename": "周会纪要.md",
             "content_b64": "IyBh"}}])
-        self.assertEqual((got["said"], got["reloaded"]), ({"code": "", "text": "已交给后台"}, True))
+        # 刷新回来写在哪：上传那张表单自己的结果位置（就在「上传」按钮下面），不写到块顶上（12-12 排期第 9 行）。
+        self.assertEqual((got["said"], got["reloaded"]), ({"code": "", "text": "已交给写作台", "at": "out-DEMO-up"}, True))
 
     def test_file_and_paste_together_sends_nothing(self):
         got = self.run_script('[{name: "a.md", size: 3, b64: "IyBh"}]', paste="粘贴的字")
@@ -1258,8 +1431,9 @@ class TestScript(unittest.TestCase):
     def test_desk_code_form_sends_the_panel_code_and_the_choice(self):
         """「对上」那张表单（下拉）：发 {code, desk_code}，回来那句话摆回这个项目那一块。"""
         program = (self.PROGRAM
-                   .replace('form.getAttribute = function(){ return "upload"; };',
-                            'form.getAttribute = function(){ return "desk_code"; };'
+                   .replace('form.getAttribute = function(k){ return k === "data-ops" ? "upload" : null; };',
+                            'form.getAttribute = function(k){ return k === "data-ops" ? "desk_code"'
+                            ' : k === "data-done" ? "say-示例乐园第一期" : null; };'
                             'form.elements = [el({name: "code", type: "hidden", value: "示例乐园第一期"}),'
                             ' el({name: "desk_code", type: "select-one", value: "SLLY"})];'
                             'btn.closest = function(){ return {getAttribute: function(){ return "示例乐园第一期"; }}; };')
@@ -1269,7 +1443,8 @@ class TestScript(unittest.TestCase):
         got = json.loads(done.stdout)
         self.assertEqual(got["calls"], [{"url": "/api/ops/desk_code", "token": "tok",
                                          "body": {"code": "示例乐园第一期", "desk_code": "SLLY"}}])
-        self.assertEqual(got["said"], {"code": "示例乐园第一期", "text": "已交给后台"})
+        self.assertEqual(got["said"], {"code": "示例乐园第一期", "text": "已交给写作台", "at": "say-示例乐园第一期"},
+                         "对上以后那一行整个换了：话写回项目块顶上（表单上的 data-done）")
 
 
 if __name__ == "__main__":

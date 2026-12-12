@@ -347,7 +347,7 @@ class TestWithoutRegistry(unittest.TestCase):
         handler = mock.Mock()
         handler.deps = panel._Deps(config=config, cache=cache, projects=projects)
         found = panel.PanelHandler._manual_section(handler, summary.Overview(projects=[]))
-        self.assertIn("没开：要先配 FEISHU_REGISTRY", found["manual_html"])
+        self.assertIn("没开：面板还没接上飞书里的登记表", found["manual_html"])
         self.assertEqual(found["manual_count"], "")
         self.assertEqual(panel.PanelHandler._manual_section(handler, None), {})
         # 登记表配了、却没给 Feed（只测别的东西的用例）：不摆这一块，也不说「没开」。

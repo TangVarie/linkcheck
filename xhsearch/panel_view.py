@@ -566,6 +566,20 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .ops-draft td .muted:empty,.ops-draft-err:empty{display:none}
 .ops-draft-err{font-size:var(--mi);color:var(--danger-deep)}
 .ops-draft [aria-invalid=true]{background-color:var(--tint-danger);color:var(--danger-deep)}
+/* 运营面板和两张表没建那一屏（ops_view、period_view，12-12 界面小改）：浅青提示卡（不做就用不了的事，卡里的按钮）；
+ * 按钮旁一句为什么点不了 / 点了会怎样（窄了折到按钮下面）；行上的「删」只用红字，悬停才有浅红底；
+ * 操作结果写在按钮下面：成功的几秒后淡出，没成的红字留着（CRAFT-UI §八）。 */
+.tip{max-width:56em;margin:0 0 24px;padding:16px 20px;background:var(--tint-primary);font-size:var(--sm);
+  line-height:1.75;color:var(--t1);border-radius:var(--radius-container)}
+.tip>p{margin:0}
+.tip a{color:inherit}
+.why{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 0;font-size:var(--sm);
+  line-height:1.6;color:var(--t2)}
+.why>span{flex:1 1 16em;min-width:0}
+button.danger-ink{background:none;color:var(--danger-deep)}
+button.danger-ink:hover:not(:disabled),button.danger-ink:active:not(:disabled){background:var(--tint-danger)}
+.out[data-state=ok]{animation:fade-out var(--t-md) var(--ease-in) 6s forwards}
+.out[data-state=error]{color:var(--danger-deep)}
 /* 搜索指数（每周一贴，period_view.monitor_section）。标题里「指数每周一贴」几个字不在 BW Display 子集里，
  * 整句换系统黑体（和策略页标题一样），免得一句标题两种字；重出子集（tools/build_panel_fonts.py）后删掉这一条。 */
 .content>h2#s-index{font-family:var(--f-sans)}
