@@ -937,6 +937,8 @@ function esc(v){ return String(v); }
 function safeUrl(v){ return v || ""; }
 function findText(t){ return ""; }
 function reasonChip(r){ return r; }
+function outageFor(t){ return null; }
+function reasonChips(t){ return (t.reasons || []).map(reasonChip).join(""); }
 function flowMeta(t){ return ""; }
 function chinaTime(){ return ""; }
 var workbench = null, KEPT_CHIP = "", HANDOFF_CHIP = "", drawer = {dataset: {keep: "on"}};

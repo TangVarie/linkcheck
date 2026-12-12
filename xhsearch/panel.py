@@ -779,6 +779,11 @@ class _SlowFeed:
             if not self._loaded or (time.time() - self._fetched_at) >= self._ttl:
                 self._start_locked()
 
+    def peek(self) -> tuple[list, str]:
+        """手上那一份，过期了也不去取。页面定时轮询用：开着不动的标签页不该隔一分钟去打一次上游。"""
+        with self._lock:
+            return list(self._items), self._error
+
     def _get(self, force: bool) -> tuple[list, str]:
         with self._done:
             fresh = self._loaded and (time.time() - self._fetched_at) < self._ttl
@@ -837,6 +842,20 @@ class LogFeed(_SlowFeed):
         if not self.enabled:
             return [], self._missing_hint()
         return self._get(force)
+
+
+class TableLogFeed(LogFeed):
+    """只拉表级汇总（`@event:table`）的那一份，给「连着几轮全部刷新失败」往前数用。
+
+    LogFeed 拉的是最近 500 行原始日志：一轮哪怕一行都没刷也要打几十行（每张表「读表…没有需要
+    刷新的行」），500 行只够一个来小时。故障一长，提示里的「自几点起」就只能说到一小时前，
+    监控员会以为表里的数只旧了一小时。表级汇总只有处理过行的表才发，同样 500 条能往前看好多个
+    小时。TTL 比原始日志长（最近这一段原始日志里已经有，深处的不急），多打的 Railway 请求很少。
+    """
+
+    def _fetch_now(self) -> list:
+        return self._fetch(self._config.railway, filter_expr="@event:table",
+                           secrets=self._config.secrets)
 
 
 class BalanceFeed(_SlowFeed):
@@ -2843,6 +2862,8 @@ class _Deps:
     # 所以这一层得拿得到 settings。留 None 是给只测渲染的用例兜底。
     settings: Optional[Settings] = None
     logs: Optional["LogFeed"] = None
+    # 只有表级汇总的那份日志（TableLogFeed），给告警往前数「自几点起」。None = 只用 logs 那一段。
+    table_logs: Optional["TableLogFeed"] = None
     balances: Optional["BalanceFeed"] = None
     projects: Optional["Projects"] = None
     queueing: Optional["Queueing"] = None
@@ -3565,7 +3586,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         return overview, error, fetched_at
 
     def _page(self) -> str:
-        for feed in (self.deps.logs, self.deps.balances):
+        for feed in (self.deps.logs, getattr(self.deps, "table_logs", None), self.deps.balances):
             if feed is not None and feed.enabled:
                 feed.prime()
         overview, error, fetched_at = self._view()
@@ -3580,7 +3601,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             runway=runway_from_runs(balances, runs),
             outages=self._outages(balances),
             standby=sb.view() if sb is not None else None,
-            streak=channels_mod.failing_streak(runs),
+            streak=self._streaks(runs),
             trouble=channels_mod.run_trouble(runs),
             resolvable=bool(resolutions and resolutions.enabled),
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
@@ -4202,6 +4223,41 @@ class PanelHandler(BaseHTTPRequestHandler):
         lines, error = self.deps.logs.get()
         return railway.build_runs(lines), error
 
+    def _streaks(self, runs) -> list:
+        """每个平台「连着几轮全部刷新失败」（channels.failing_streaks）。
+
+        最近这一段用原始日志那份（最新）；更早的从只有表级汇总的那份（TableLogFeed）接上，
+        「自几点起」才说得准。两份里同一轮以原始日志那份为准，它缺了的表（500 行刚好截在
+        这一轮中间）用表级那份补齐。
+        """
+        feed = getattr(self.deps, "table_logs", None)
+        deep: list = []
+        if feed is not None and feed.enabled:
+            lines, _ = feed.get()
+            deep = railway.build_runs(lines, limit=400)
+        return channels_mod.failing_streaks(_merge_runs(runs, deep))
+
+    def _alerts(self) -> tuple[str, list]:
+        """顶上那几条告警（余额 / 巡查卡住了 / 连着几轮全部刷新失败）和正在出事的平台。
+
+        给 /api/overview 用：页面开着就每 15 秒换一次，不用刷新页面。余额只拿手上那一份
+        （peek，不为定时轮询去打余额接口）；日志那份过期了照常在后台重取——Railway 一分钟
+        一次，离它每小时 1000 次的上限远着。
+        """
+        from . import panel_view
+        runs, _ = self._runs()
+        balances = self.deps.balances.peek()[0] if self.deps.balances is not None else []
+        sb = self.deps.standby
+        view = sb.view() if sb is not None else None
+        outages = self._outages(balances)
+        streaks = self._streaks(runs)
+        html = panel_view.alerts_html(outages=outages, trouble=channels_mod.run_trouble(runs),
+                                      streaks=streaks, standby=view)
+        live = [{"platform": s.platform or "*",
+                 "since_ms": 0 if (s.open_ended or not s.since) else int(s.since * 1000),
+                 "who": s.who or "数据通道"} for s in streaks]
+        return html, live
+
     def _logs_payload(self) -> dict:
         if self.deps.logs is None:
             return {"enabled": False, "error": "", "lines": [], "runs": []}
@@ -4739,7 +4795,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
-        return {
+        payload = {
             "error": error,
             "fetched_at": fetched_at,
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
@@ -4754,6 +4810,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             "keep_on": panel_view.keep_usable(
                 overview, bool(self.deps.keeping and self.deps.keeping.enabled)),
         }
+        try:
+            payload["alerts_html"], payload["outages"] = self._alerts()
+        except Exception as exc:                                # noqa: BLE001
+            # 告警拼不出来不能拖垮整个待办同步：不带这两项，页面上那几条保持原样。
+            self.log_message("/api/overview 告警拼不出来：%s", type(exc).__name__)
+        return payload
 
     def _work_stats(self) -> list[dict]:
         overview, _, _ = self._cached_view()
@@ -4893,7 +4955,25 @@ class PanelServer(ThreadingHTTPServer):
         super().__init__(address, PanelHandler)
 
 
+def _merge_runs(recent: list, deep: list) -> list:
+    """原始日志那份（最近、带收尾）和只有表级汇总那份（往前深）合成一串，最近的排前面。
+
+    同一轮两份都有：以原始日志那份为准；它的表比表级那份少（500 行截在这一轮中间），表用表级那份。
+    """
+    by_id = {run.run_id: run for run in deep}
+    merged = []
+    for run in recent:
+        other = by_id.pop(run.run_id, None)
+        if other is not None and len(other.tables) > len(run.tables):
+            run = dataclasses.replace(run, tables=list(other.tables))
+        merged.append(run)
+    merged.extend(by_id.values())
+    merged.sort(key=lambda r: (r.started_at or 0.0, r.run_id), reverse=True)
+    return merged
+
+
 def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] = None,
+                 table_logs: Optional[TableLogFeed] = None,
                  balances: Optional["BalanceFeed"] = None,
                  projects: Optional[Projects] = None,
                  queueing: Optional[Queueing] = None,
@@ -4913,7 +4993,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
     deps = _Deps(
-        config=config, cache=cache, settings=settings, logs=logs,
+        config=config, cache=cache, settings=settings, logs=logs, table_logs=table_logs,
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
@@ -4984,6 +5064,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     cache = Cache(reconciling(produce, resolutions, keeping=keeping), config.cache_seconds,
                   idle_seconds=config.idle_minutes * 60 or None)
     logs = LogFeed(config, config.cache_seconds)
+    table_logs = TableLogFeed(config, config.cache_seconds * 5)
     balances = BalanceFeed(config, config.cache_seconds)
     queueing = Queueing(config, resolved) if config.app_id else None
     # 策略面板的「搜索可见（每天一次）」：只读 cron 写好的那一格，面板这边从不发搜索请求。
@@ -5001,7 +5082,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     ops_drafts = ops_ai.Drafts(config.deepseek_api_key) if config.deepseek_api_key else None
     ops = (ops_mod.Ops(manual, projects._workspace, desk, ai=ops_drafts)
            if manual is not None else None)
-    server = build_server(config, cache, logs=logs, balances=balances,
+    server = build_server(config, cache, logs=logs, table_logs=table_logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
                           report_drafts=report_drafts,

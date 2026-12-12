@@ -416,6 +416,9 @@ class TableRun:
     disabled_channels: dict = field(default_factory=dict)
     # 「刷新失败」的行按错误类别数（transport / rate_limit / unknown…）。
     failed_kinds: dict = field(default_factory=dict)
+    # 同上再细一层：按（平台、哪家、哪个调用、类别、错误码）分组、各带一句原话（runner.failed_detail）。
+    # 老日志没有这一项就是空列表。
+    failed_detail: list = field(default_factory=list)
     # 被限流、一分钱没花、留到下一轮的行（runner.RunReport.rate_limited_rows）。
     rate_limited_rows: int = 0
     # 真拿到回答的行（runner.answered_rows）。None = 老日志没有这一项，退回按 counts 数。
@@ -478,6 +481,26 @@ class Run:
                 and not self.channels_dead and not self.breaker_tripped)
 
 
+_DETAIL_TEXT = ("platform", "channel", "call", "kind", "code")
+
+
+def _failed_detail(value: Any) -> list:
+    """表级事件里的 failed_detail（runner.failed_detail）。日志里来的东西不全信：
+    只留认得的几格、都转成字符串 / 整数，坏掉的条目丢掉。"""
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        clean = {k: str(item.get(k) or "")[:60] for k in _DETAIL_TEXT}
+        clean["rows"] = _as_int(item.get("rows"))
+        clean["said"] = str(item.get("said") or "")[:300]
+        if clean["rows"] > 0:
+            out.append(clean)
+    return out
+
+
 def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
     """把结构化事件重建成运行历史，最近的排前面。
 
@@ -516,6 +539,7 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
                 dead_platforms=_str_dict(event.get("dead_platforms")),
                 disabled_channels=_str_dict(event.get("disabled_channels")),
                 failed_kinds={k: _as_int(v) for k, v in _str_dict(event.get("failed_kinds")).items()},
+                failed_detail=_failed_detail(event.get("failed_detail")),
                 rate_limited_rows=_as_int(event.get("rate_limited_rows")),
                 answered_rows=(None if event.get("answered_rows") is None
                                else _as_int(event.get("answered_rows"))),
