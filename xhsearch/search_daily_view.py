@@ -113,7 +113,7 @@ def _sd_others(t: dict, cut: bool = False) -> str:
                         f"<td class='num nowrap'>{_e(liked)}</td>"
                         f"<td>{_post_cell(str(item.get('url') or ''))}</td></tr>")
     table = ("<div class='tablewrap strat-wrap'><table class=strat><thead><tr><th>词</th>"
-             f"<th>标题（前 {search_daily.OTHERS_TITLE_CHARS} 字）</th><th>赞</th><th>帖子（打开）</th>"
+             f"<th>标题（前 {search_daily.OTHERS_TITLE_CHARS} 字）</th><th>赞</th><th>帖子</th>"
              f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
     return _strat_fold(_e(OTHERS_TITLE), f"<p class=fold-why>{_e(OTHERS_WHY)}</p>{table}")
 
@@ -164,7 +164,7 @@ def _sd_table(t: dict, view: dict, fresh: bool = False, cut: bool = False) -> st
         more = ("<p class=foot-note>只列了名次最好的这几篇（一格装不下全部）。</p>"
                 if t.get("found_cut") else "")
         parts.append("<div class='tablewrap strat-wrap'><table class=strat><thead><tr><th>词</th><th>名次</th>"
-                     f"<th>帖子（打开）</th><th>表里这一行</th></tr></thead><tbody>{rows}</tbody></table></div>{more}")
+                     f"<th>帖子</th><th>表里这一行</th></tr></thead><tbody>{rows}</tbody></table></div>{more}")
     if fresh:
         parts.append(_sd_others(t, cut))
     return "".join(parts)
@@ -249,7 +249,7 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
             lead = f"今天（{now_day}）的还没开始：北京时间 11:00 以后第一轮巡查查。下面是 {_e(day[5:])} 的。"
         else:
             lead = (f"今天（{now_day}）的还没写出来：11:00 以后的巡查会查；过了中午还这样，"
-                    f"看 cron 日志里「搜索可见日检」那一行。下面是 {_e(day[5:])} 的。")
+                    f"截图告诉技术。下面是 {_e(day[5:])} 的。")
         lead = f"<p class=strat-flag>{lead}</p>"
     return f"{lead}<p class=strat-dy>{text}</p>"
 
@@ -270,15 +270,15 @@ def section(view: Optional[dict], offset_hours: float = 8.0) -> str:
 def _section(view: Optional[dict], offset_hours: float) -> str:
     head = _head()
     if view is None:
-        return (f"{head}<div class=empty>{_icon('inbox')}没开：要先配 FEISHU_REGISTRY"
-                "（日检的账本和结果都存在登记表那个 base 里，没有它没地方记账）。</div>")
+        return (f"{head}<div class=empty>{_icon('inbox')}没开：日检的账本和结果还没地方存。"
+                "找技术配。</div>")
     parts = [head]
     if view.get("problem"):
         parts.append(f"<div class=empty>{_icon('alert-triangle')}没开：每月上限写得看不懂"
                      f"（要写一个正数，单位元，最多 {search_daily.CAP_MAX_YUAN:.0f}）。</div>")
     elif not view.get("enabled"):
-        parts.append(f"<div class=empty>{_icon('inbox')}没开：要负责人设每月上限（Railway 项目级变量 "
-                     f"{search_daily.ENV}，单位元；删掉或设成 0 就关）。</div>")
+        parts.append(f"<div class=empty>{_icon('inbox')}没开：要负责人定每月最多花多少钱（单位元），"
+                     "找技术配；设成 0 就关。</div>")
     if view.get("read_error"):
         parts.append(f"<p class=strat-flag>{_e(view['read_error'])}</p>")
     if view.get("stale_hint"):
@@ -327,7 +327,7 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
         "<li>「只在付费位」：只出现在广告位上，名次不算；页都拿全了才这么说。</li>"
         "<li>名次是供应商那一刻看到的综合排序，不是某个读者看到的；一张表的帖子在它自己的每个词下面都找，"
         "取最好的那个名次。</li>"
-        "<li>词的原文和帖子链接只在这一页（要登录）上；cron 日志里只有 K01 这样的编号和个数。"
+        "<li>词的原文和帖子链接只在这一页（要登录）上；后台的运行记录里只有 K01 这样的编号和个数。"
         f"词的原文只留最近 {search_daily.WORDS_SHOWN_DAYS} 天那一份，之后只显示编号。</li>"
         "</ul>")
     return "".join(parts)

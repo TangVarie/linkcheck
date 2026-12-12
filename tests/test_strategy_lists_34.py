@@ -107,7 +107,7 @@ class TestCommentScope(unittest.TestCase):
         board = build(project)
         self.assertEqual(sorted((r.record_id, r.platform) for r in board.comments),
                          [("d", "douyin"), ("x", "xhs")])
-        self.assertIn("打开</a> <span class=chip>抖音</span>", section(page(board), "s-cmt"))
+        self.assertIn("看帖子</a> <span class=chip>抖音</span>", section(page(board), "s-cmt"))
 
     def test_archived_rows_are_only_counted(self):
         board = build(snap([rec("in", xhs(1), days=30, **NEG),
@@ -178,11 +178,11 @@ class TestCommentCells(unittest.TestCase):
                                 checked_hours=2, **NEG, **{F.comment_status: "显示评论"},
                                 **{F.count_observed_at: ms(NOW - timedelta(hours=2))})]))
         html = section(page(board), "s-cmt")
-        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>发布第几天</th>"
+        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子</th><th>发布第几天</th>"
                       "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th>",
                       html)
         body = visible_text(html[html.index("<tbody>"):html.index("</tbody>")])
-        for piece in ("项目A", "表里这一行", "S-1001", "打开", "第 2 天", "40（12:00）", "显示评论",
+        for piece in ("项目A", "表里这一行", "S-1001", "看帖子", "第 2 天", "40（12:00）", "显示评论",
                       "有负面", "转交评论区"):
             self.assertIn(piece, body)
         self.assertIn("<span class=bad>有负面</span>", html)
@@ -489,11 +489,11 @@ class TestDropPage(unittest.TestCase):
         board = build(snap([rec("r", dy(1), days=3, persona="S-1001", comments=7,
                                 tags=["链接失效", "风控中"], checked_hours=30)]))
         html = section(page(board), "s-drop")
-        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>掉了哪样</th>"
+        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子</th><th>掉了哪样</th>"
                       "<th>发布第几天</th><th>评论数（几点查的）</th>", html)
         self.assertIn("<td class=c-state><span class=chip>待确认</span><span class=chip>风控中</span>"
                       "</td>", html)
-        self.assertIn("打开</a> <span class=chip>抖音</span>", html)
+        self.assertIn("看帖子</a> <span class=chip>抖音</span>", html)
         self.assertIn("<span class=bad>（12-07 08:00 或更早，该查没查）</span>", html)
         self.assertIn("第 3 天", visible_text(html))
 
@@ -531,14 +531,18 @@ class TestDropPage(unittest.TestCase):
 # ---------------------------------------------------------------- 第一屏的跳转链接、样式、JSON
 
 class TestPageWide(unittest.TestCase):
-    def test_jump_links_under_the_title(self):
+    def test_counts_on_the_folded_strip_not_under_the_title(self):
+        # 页头那句「要交给执行的：… ↓」删了（12-14 前界面小改）：同样的数只在最下面「交给执行的」折叠条上。
         project = dropping()
         project.report_rows.extend(snap([rec("c", xhs(30), days=1, **NEG)]).report_rows)
         html = page(build(project))
-        answer = html[html.index("<p class=strat-answer>"):]
-        answer = answer[:answer.index("</p>")]
-        self.assertIn("<a href='#s-cmt'>评论区要动的 1 篇 ↓</a>", answer)
-        self.assertIn("<a href='#s-drop'>掉了的帖 8 篇（已归档另 1 篇） ↓</a>", answer)
+        header = html[html.index("<header class=ph>"):html.index("</header>")]
+        self.assertNotIn("<a href='#s-cmt'>", header)
+        self.assertNotIn("<a href='#s-drop'>", header)
+        fold = html[html.index("<details class='fold strat-hand' id=s-hand>"):]
+        strip = visible_text(fold[:fold.index("</summary>")])
+        self.assertIn("评论区要动的 1 篇", strip)
+        self.assertIn("掉了的帖 8 篇", strip)
         self.assertLess(html.index("id=s-new>"), html.index("id=s-cmt>"))
         self.assertLess(html.index("id=s-cmt>"), html.index("id=s-drop>"))
 

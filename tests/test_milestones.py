@@ -527,9 +527,9 @@ class TestPage(unittest.TestCase):
                     notes_rows=mv.progress_rows(result))
         decide = html.index("<p class=strat-decide>")
         head = html.index("<p class=strat-answer>14 天内要到的：")
-        answer = html.index("<p class=strat-answer>", head + 1)
         self.assertLess(decide, head)
-        self.assertLess(head, answer)
+        # 「要交给执行的：…」那句不在页头了（12-14 前界面小改）：「14 天内要到的」后面不再跟第二个 strat-answer。
+        self.assertEqual(html.count("<p class=strat-answer>"), 1)
         row_d = html.index("<td class=which><b>DEMO_phase2</b>")
         progress = html.index("<tr><td colspan=8>下个节点 12-20")
         row_e = html.index("<td class=which><b>DEMO2</b>")

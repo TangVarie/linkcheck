@@ -1222,7 +1222,7 @@ class TestStates(unittest.TestCase):
     def test_no_feed_is_none(self):
         self.assertIsNone(pc.build(None, Settings(), [], None, now_ms=NOW))
         self.assertIsNone(pc.as_json(None))
-        self.assertEqual(pc.NOTICES["none"], "没开：要先配 FEISHU_REGISTRY。")
+        self.assertEqual(pc.NOTICES["none"], "没开：面板还没接上飞书里的登记表，找技术配。")
 
     def test_each_state_is_one_sentence(self):
         expected = {

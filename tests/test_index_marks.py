@@ -420,9 +420,13 @@ class TestPage(unittest.TestCase):
     def test_right_under_the_top_line_and_not_in_the_summary(self):
         html = sts.page(period_head=" · 搜索指数填到 12-15", index_head=self.HEAD)
         header = html[html.index("<header class=ph>"):html.index("</header>")]
+        # 12-14 前界面小改：「指数异动」挪到标题和第一句下面，紧跟「搜索指数填到 …」那一行；小标只剩一行。
         self.assertRegex(header, r"^<header class=ph><p class=eb>[^\n]*?复制小结</button></p>"
-                         + re.escape(self.HEAD) + "<label class=sr-only")
-        self.assertLess(header.index(self.HEAD), header.index("<h1>策略面板</h1>"))
+                         r"<label class=sr-only")
+        self.assertIn("<p class=eb>搜索指数填到 12-15</p>" + self.HEAD, header)
+        self.assertLess(header.index("<h1>策略面板</h1>"), header.index(self.HEAD))
+        self.assertLess(header.index("<p class=strat-decide>"), header.index(self.HEAD))
+        self.assertTrue(header.endswith(self.HEAD), header[-200:])
         self.assertNotIn("指数异动", "\n".join(sts.copied(html)))
         self.assertEqual(html.count("指数异动"), 1)
 

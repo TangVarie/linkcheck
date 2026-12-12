@@ -324,7 +324,7 @@ class TestPage(unittest.TestCase):
         self.assertIn(f"<span class=fold-t>{search_daily_view.OTHERS_TITLE}</span>", fold)
         self.assertIn("<td>示例标题一</td>", fold)
         self.assertIn("<td class='num nowrap'>321</td>", fold)
-        link = re.search(r"<a class=act href='([^']+)'[^>]*target=_blank rel='noopener noreferrer'>打开</a>",
+        link = re.search(r"<a class='act see-post' href='([^']+)'[^>]*target=_blank rel='noopener noreferrer'>看帖子</a>",
                          fold)
         self.assertIsNotNone(link)
         self.assertTrue(link.group(1).startswith(f"https://www.xiaohongshu.com/explore/{nid(9)}?xsec_token="))

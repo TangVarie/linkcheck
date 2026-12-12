@@ -168,7 +168,8 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertNotIn("FEISHU_REGISTRY", html, "页面上不写程序变量名，只说找技术配")
         status, body = self._post("add", {"kind": "节点"}, headers)
         self.assertEqual(status, 400)
-        self.assertIn("FEISHU_REGISTRY", body["error"])
+        self.assertIn("找技术配", body["error"])
+        self.assertNotIn("FEISHU_REGISTRY", body["error"], "回给页面的那句也不写程序变量名")
 
     def test_desk_code_route_needs_a_session_and_csrf_and_is_remembered(self):
         payload = {"code": "DEMO2", "desk_code": "DEMO"}

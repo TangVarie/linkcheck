@@ -432,7 +432,7 @@ process.stdout.write(JSON.stringify(values));
         self.assertEqual(numbers["metricProcessing"], "2")
         self.assertEqual(numbers["metricResolved"], "0")
         self.assertEqual(numbers["metricComments"], "评论条数待核实")
-        self.assertEqual(numbers["workSource"], "现有表快照")
+        self.assertEqual(numbers["workSource"], "表里现在的数")
 
     def test_unknown_history_does_not_invent_zero_or_use_current_check_count(self):
         report = self.report(window_is_current=False)
@@ -440,7 +440,7 @@ process.stdout.write(JSON.stringify(values));
         numbers = self.render(report)
         self.assertEqual(numbers["metricChecked"], "—")
         self.assertEqual(numbers["metricPending"], "7", "明确标识的当前处置仍可查看")
-        self.assertIn("当前快照", numbers["workSummary"])
+        self.assertIn("负面的处理状态是现在的", numbers["workSummary"])
 
     def test_the_big_number_leaves_out_handled_posts(self):
         """评论区里还看得到负面、但已经点了已处理的帖子不算进大数字，放到下面那行小字。"""

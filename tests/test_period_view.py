@@ -511,7 +511,7 @@ class TestBlock(unittest.TestCase):
     def test_no_registry_says_not_on(self):
         html = pv.section(None)
         self.assertTrue(html.startswith(pv.BLOCK_HEAD))
-        self.assertIn(e("没开：要先配 FEISHU_REGISTRY。"), html)
+        self.assertIn(e("没开：面板还没接上飞书里的登记表，找技术配。"), html)
         self.assertNotIn("<div class=pc>", html)
         self.assertEqual(pv.head_bit(None), "")
 

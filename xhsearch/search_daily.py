@@ -1266,11 +1266,11 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
         if refreshing:
             pass                               # 手里这一份是旧的、正在重读：不拿它报警
         elif cap is not None and age > STALE_HOURS * 3600 and not capped_now:
-            stale = (f"日检超过 {STALE_HOURS} 小时没写新结果：cron 那边可能没看到这个变量、"
-                     "没在跑，或者一直没查成。看 cron 日志里「搜索可见日检」那一行")
+            stale = (f"日检超过 {STALE_HOURS} 小时没写新结果：可能没在跑，或者一直没查成。"
+                     "截图告诉技术")
         elif cap is None and not problem and age <= STALE_HOURS * 3600:
-            stale = (f"面板这边没看到 {ENV}，可是 {STALE_HOURS} 小时内 cron 还写过结果：cron 那边可能设了上限、"
-                     "面板这边没看到这个变量——把它设成项目级变量（两个服务都看得到）")
+            stale = (f"面板这边没看到每月上限，可是 {STALE_HOURS} 小时内机器还写过结果：两边的设置可能对不上，"
+                     "找技术核对")
     return {"enabled": cap is not None, "cap": cap, "problem": bool(problem), "store": store,
             "loading": loading, "read_error": read_error, "refreshing": refreshing,
             "read_at": int(read_at) if read_at else None, "now": int(now), "day": day,

@@ -115,7 +115,9 @@ class TestReportAIRoute(unittest.TestCase):
     def test_missing_daily_reports_is_explained(self):
         status, body = handler(drafts=FakeDrafts(), reports=None)._report_ai_action()
         self.assertEqual(status, 400)
-        self.assertIn("FEISHU_REGISTRY", body["error"])
+        # 说清没成什么、找谁；设置名不上页面（12-14 前界面小改）。
+        self.assertEqual(body["error"], "日报的记录还没地方存，找技术配。")
+        self.assertNotIn("FEISHU_REGISTRY", body["error"])
 
     def test_unconfigured_key_degrades_instead_of_failing(self):
         status, body = handler(drafts=None)._report_ai_action()
