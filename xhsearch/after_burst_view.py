@@ -22,7 +22,8 @@ BLOCK_TITLE = "爆帖之后搜索动没动？"
 BLOCK_HEAD = f"<h2 id=s-after>{BLOCK_TITLE}</h2>"
 BLOCK_SUB = (f"系统给数、策略判：本期的爆帖按起量日分组，每组起量后 {after_burst.AFTER_DAYS} 天的搜索指数比前 "
              f"{after_burst.BEFORE_DAYS} 天高多少、低多少，前后有没有投流记录、有没有发产品帖，只摆数、不下结论。")
-FAILED = "这一块算不出来（{name}）"
+# 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
 FILLED = "搜索指数填到 {day}"
 
 
@@ -79,8 +80,8 @@ def _project(project: "after_burst.Project") -> str:
 
 
 def failed(name: str) -> str:
-    """这一块算不出来：标题 + 一句（只有类名），别的都不显示。"""
-    return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
+    """这一块算不出来：标题 + 一句人话（类名只在悬停提示里），别的都不显示。"""
+    return f"{BLOCK_HEAD}<p class=strat-flag title='{_e(name)}'>{_e(FAILED)}</p>"
 
 
 def section(result: Optional["after_burst.Result"]) -> str:

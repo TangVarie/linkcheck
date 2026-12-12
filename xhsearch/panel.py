@@ -547,12 +547,12 @@ def _collect_one(label, table, settings, api_keys, *,
         # 要消灭的动作。所以要在项目卡上说清楚差什么、怎么补。
         tried = "」「".join(summary.LABEL_CANDIDATES)
         snap.health = list(snap.health) + ([
-            f"设了 PANEL_LABEL_COLUMN=「{label_column}」，但这张表没有这一列，"
-            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名写错了？"
+            f"技术设的内容列叫「{label_column}」，这张表没有这一列，"
+            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名可能写错了，找技术核对。"
         ] if label_column else [
             f"这张表里没有笔记内容列（试过「{tried}」），「哪一条」那一栏"
             f"只能退回用「{f.link}」抠掉链接之后剩的文字。"
-            f"把内容列改名成其中之一，或者设 PANEL_LABEL_COLUMN 指过去。"])
+            f"把内容列改名成其中之一，或者找技术配。"])
     if f.last_updated not in known:
         snap.estimate_blocked = (
             f"表里没有「{f.last_updated}」列，判不了哪些行到期——"
@@ -819,8 +819,8 @@ class LogFeed(_SlowFeed):
 
     def _missing_hint(self) -> str:
         gaps = self._config.railway.missing()
-        return ("没接 Railway 日志：还差 " + "、".join(gaps) +
-                "。设上就能在这里看到每一轮的真实输出（见 docs/面板.md）")
+        # 还差哪几样只进悬停提示（页面上那一栏见 panel_view._runs_section），技术照 docs/面板.md 配。
+        return ("运行记录还没接上，找技术配（还差 " + "、".join(gaps) + "）")
 
     def _fetch_now(self) -> list:
         return self._fetch(self._config.railway, secrets=self._config.secrets)
@@ -831,7 +831,7 @@ class LogFeed(_SlowFeed):
         return super()._describe(exc)
 
     def _loading_hint(self) -> str:
-        return panel_view.Loading("正在从 Railway 读取运行记录，几秒后刷新页面再看")
+        return panel_view.Loading("正在读运行记录，几秒后刷新页面再看")
 
     def get(self, *, force: bool = False) -> tuple[list, str]:
         if not self.enabled:
@@ -861,9 +861,8 @@ class BalanceFeed(_SlowFeed):
 
     def why_disabled(self) -> str:
         if not self._config.show_balance:
-            return "已关掉（PANEL_SHOW_BALANCE=0）"
-        return ("没配 TIKHUB_API_KEY / SOCIALDATAX_API_KEY，读不到余额。"
-                "这两个端点是免费的，配上不会花钱")
+            return "技术把余额这一块关掉了"
+        return ("面板还没配取数通道的钥匙，读不到余额。看余额不花钱，找技术配")
 
     def _fetch_now(self) -> list:
         return self._read(
@@ -1041,6 +1040,10 @@ class Queueing:
         return result
 
 
+# 面板还没接上飞书（技术那边少配了飞书应用）时页面上那一句。
+NOT_LINKED = "面板还没接上飞书，找技术配。"
+
+
 class Projects:
     """注册表的读写。面板对**注册表**的全部写路径都在这里。
 
@@ -1062,10 +1065,9 @@ class Projects:
 
     def why_disabled(self) -> str:
         if not self.config.app_id:
-            return "面板没配 FEISHU_APP_ID"
-        return ("还没配 FEISHU_REGISTRY——在面板上加表删表需要一个存清单的地方。"
-                "跑一次 `python3 cli.py init-registry`，它会自动建好并打印"
-                "这一行环境变量，粘进 Railway 就行（这辈子只用做一次）。")
+            return NOT_LINKED
+        # 技术照 docs/面板.md「注册表」那一节配（init-registry），页面上不写命令和设置名。
+        return "加表、删表、存面板设置，要先有一张存清单的飞书表，现在还没有。找技术配。"
 
     def _bitable(self, app_token: str, table_id: str) -> feishu.Bitable:
         return feishu.Bitable(app_id=self.config.app_id,
@@ -1975,7 +1977,7 @@ class Standby:
         if forced is not None:
             return forced
         if not self.projects.enabled:
-            return standby_mod.State(error="没配 FEISHU_REGISTRY，开关没地方存")
+            return standby_mod.State(error="开关还没地方存，找技术配")
         with self._lock:
             now = self._clock()
             if self._state is not None and self._read_at is not None:
@@ -1992,8 +1994,7 @@ class Standby:
         why = ""
         if state.locked:
             why = (state.error or
-                   f"钉在环境变量 {standby_mod.ENV}={'on' if state.enabled else 'off'} 里了；"
-                   "要改去 Railway 改这个变量（cron 和面板两个服务都要改）")
+                   f"技术在后台把它定成了「{'开' if state.enabled else '关'}」，面板上改不了；要改找技术。")
         elif not self.projects.enabled:
             why = self.projects.why_disabled()
         return standby_mod.View(state=state, platforms=tuple(self.platforms()), why_locked=why,
@@ -2969,7 +2970,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"reports": [], "error": "日报留痕尚未接入；需配置 FEISHU_REGISTRY"})
+                return self._send_json(200, {"reports": [], "error": "日报的记录还没地方存，找技术配。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -2985,7 +2986,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"periods": [], "error": "日报留痕尚未接入；需配置 FEISHU_REGISTRY"})
+                return self._send_json(200, {"periods": [], "error": "日报的记录还没地方存，找技术配。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -3026,7 +3027,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         projects = self.deps.projects
         if projects is None or not projects.enabled:
             return self._send_json(400, {
-                "error": projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"})
+                "error": projects.why_disabled() if projects else NOT_LINKED})
         try:
             return self._send_json(200, projects.column_order_state())
         except Exception as exc:                                # noqa: BLE001
@@ -3042,7 +3043,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         projects = self.deps.projects
         if projects is None or not projects.enabled:
             return self._send_json(400, {
-                "error": projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"})
+                "error": projects.why_disabled() if projects else NOT_LINKED})
         body = self._read_body()
         if body is None:
             return None
@@ -3067,7 +3068,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         projects = self.deps.projects
         if projects is None or not projects.enabled:
             return self._send_json(400, {
-                "error": projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"})
+                "error": projects.why_disabled() if projects else NOT_LINKED})
         try:
             return self._send_json(200, {"share": projects.share_state()})
         except feishu.FeishuError as exc:
@@ -3087,8 +3088,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             projects = self.deps.projects
             return self._send_json(200, {
                 "enabled": False,
-                "hint": "试跑的账本要存在登记表那个 base 里，现在存不了："
-                        + (projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID")})
+                "hint": "试跑的账本要记在面板设置那张飞书表里，现在记不了："
+                        + (projects.why_disabled() if projects else NOT_LINKED)})
         if parse_qs(urlparse(self.path).query).get("job"):
             return self._send_json(200, {"enabled": True, "job": trial.job()})
         try:
@@ -3107,7 +3108,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         """
         trial = self.deps.trial
         if trial is None:
-            return self._send_json(400, {"error": "试跑没接上：要先配 FEISHU_REGISTRY"})
+            return self._send_json(400, {"error": "试跑没接上：要先有一张存面板设置的飞书表。找技术配。"})
         body = self._read_body()
         if body is None:
             return None
@@ -3138,7 +3139,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         """应用所在的群和 chat_id。只读；是给填 FEISHU_TABLE_EDITOR_CHATS 找值用的。"""
         projects = self.deps.projects
         if projects is None or not self.deps.config.app_id:
-            return self._send_json(400, {"error": "面板没配 FEISHU_APP_ID"})
+            return self._send_json(400, {"error": NOT_LINKED})
         try:
             chats = projects.list_chats()
         except feishu.FeishuError as exc:
@@ -3325,7 +3326,7 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _report_ai_action(self):
         """按需生成单项目日报草稿。AI 调用是 POST + CSRF，不进入任何轮询。"""
         if self.deps.reports is None:
-            return self._send_json(400, {"error": "日报留痕尚未接入；需配置 FEISHU_REGISTRY"})
+            return self._send_json(400, {"error": "日报的记录还没地方存，找技术配。"})
         if self.deps.report_drafts is None:
             return self._send_json(200, {
                 "status": "unavailable", "error": "未配置 DEEPSEEK_API_KEY",
@@ -4222,8 +4223,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         resolutions = self.deps.resolutions
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
-            why = projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"
-            return self._send_json(400, {"error": f"「已解决」要存在注册表那个 base 里，现在存不了：{why}"})
+            why = projects.why_disabled() if projects else NOT_LINKED
+            return self._send_json(400, {"error": f"「已解决」要记在面板设置那张飞书表里，现在记不了：{why}"})
         body = self._read_body()
         if body is None:
             return None
@@ -4286,8 +4287,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         resolutions = self.deps.resolutions
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
-            why = projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"
-            return self._send_json(400, {"error": f"转交记录要存在注册表那个 base 里，现在存不了：{why}"})
+            why = projects.why_disabled() if projects else NOT_LINKED
+            return self._send_json(400, {"error": f"转交记录要记在面板设置那张飞书表里，现在记不了：{why}"})
         body = self._read_body()
         if body is None:
             return None
@@ -4361,8 +4362,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         resolutions = self.deps.resolutions
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
-            why = projects.why_disabled() if projects else "面板没配 FEISHU_APP_ID"
-            return self._send_json(400, {"error": f"转交记录要存在注册表那个 base 里，现在存不了：{why}"})
+            why = projects.why_disabled() if projects else NOT_LINKED
+            return self._send_json(400, {"error": f"转交记录要记在面板设置那张飞书表里，现在记不了：{why}"})
         body = self._read_body()
         if body is None:
             return None
@@ -4475,7 +4476,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not self._csrf_ok():
             return self._send_json(403, {"error": "缺少 " + CSRF_HEADER})
         if self.deps.queueing is None:
-            return self._send_json(400, {"error": "面板没配 FEISHU_APP_ID"})
+            return self._send_json(400, {"error": NOT_LINKED})
         body = self._read_body()
         if body is None:
             return None
@@ -4546,7 +4547,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                     why, hint = f"配置有误（{entry.problem}）", ""
                 else:
                     continue
-                skipped.append(f"「{name}」{why}，cron 不会刷它，"
+                skipped.append(f"「{name}」{why}，机器不会刷它，"
                                f"这 {len(grouped.pop(key))} 行没勾"
                                + (f"——{hint}" if hint else ""))
 

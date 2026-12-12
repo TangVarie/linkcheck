@@ -6,7 +6,7 @@
 → 建议 → 卡片。明细（清单②，`s-new`）是紧跟在这一块下面的一个折叠（PR-5a，`strategy_page` 拼的），这里不再放
 「明细：近 72 小时的新帖 ↓」那一行链接（2c 时清单②还在下面好几块之后，才要它）。
 句子、卡片上的字全是 rising 拼好的纯文本，这里只排版、转义（项目名、方向、素人编号都是表里来的，一律过
-`panel_view._e`）。卡片上「表里这一行」「打开」两个链接只放行 http(s)（和清单②同一个判法）。
+`panel_view._e`）。卡片上「表里这一行」「看帖子」两个链接只放行 http(s)（和清单②同一个判法）。
 
 这一块只看：没有按钮、表单、脚本，不发请求、不另读飞书；每次刷新都跟着面板缓存重算。出任何错都只这一块说一句
 （只有类名），不让整个策略页出错。
@@ -19,7 +19,8 @@ from typing import Optional
 from . import rising, strategy
 from .panel_view import _e, _post_cell, _record_link, _safe_href
 
-FAILED = "这一块这次没算出来（{name}）"
+# 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
 SUB = ("在冒头 = 机器在这一篇上记了起量时间；快到线 = 还没爆、离这张表的爆贴线不到 {line} 条。"
        "判法和页首那一句、清单②「为什么在这」同一个；投不投由策略定。")
 RECORD = "表里这一行"
@@ -35,7 +36,7 @@ def head() -> str:
 
 
 def _links(cl: "rising.CardLine") -> list:
-    """「表里这一行」「打开」：只放行 http(s)，别的一律不出。"""
+    """「表里这一行」「看帖子」：只放行 http(s)，别的一律不出。"""
     out = []
     if _record_link(cl.record_url):
         out.append(f"<a href='{_e(cl.record_url)}' target=_blank rel='noopener noreferrer'>{RECORD}</a>")
@@ -74,8 +75,8 @@ def _project(project: "rising.ProjectRising", now_ms: int) -> str:
 
 
 def failed(name: str) -> str:
-    """这一块没算出来：标题 + 一句（只有类名），别的都不显示。"""
-    return f"{head()}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
+    """这一块没算出来：标题 + 一句人话（类名只在悬停提示里），别的都不显示。"""
+    return f"{head()}<p class=strat-flag title='{_e(name)}'>{_e(FAILED)}</p>"
 
 
 def section(result: Optional["rising.Result"]) -> str:

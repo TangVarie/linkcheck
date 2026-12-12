@@ -80,7 +80,9 @@ class TestDecide(unittest.TestCase):
         self.assertIn("但这不是结论：1 个项目这一趟没读全。", text)
         self.assertNotIn("没有。", text)
         stale = decide(page(build(snap([rec("a", xhs(1), days=1, comments=5, checked_hours=30)]))))
-        self.assertIn("但这不是结论：1 个项目的数是旧的。", stale)
+        # 「数是旧的」只在下面那块浅红里说一次（12-14 前界面小改），第一句只指过去。
+        self.assertIn("但这不是结论：下面浅红那块里的 1 个项目先别算。", stale)
+        self.assertNotIn("数是旧的", stale)
 
     def test_found_rows_with_a_gap_say_there_may_be_more(self):
         broken = summary.ProjectSnapshot(label="项目E", app_token="bascE", table_id="tblE",
@@ -116,10 +118,14 @@ class TestDecide(unittest.TestCase):
         board = build(snap([rec("a", xhs(1), days=1, comments=None, **{F.surge_time: ago(3)})]))
         self.assertNotIn("还没有评论数", decide(page(board)))
 
-    def test_handoff_line_stays_second(self):
+    def test_no_handoff_line_in_the_header(self):
+        # 「要交给执行的：…」那句不在页头了（12-14 前界面小改）：同样的数在最下面「交给执行的」折叠条上。
         html = page(build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=2)])))
-        self.assertLess(html.index("<p class=strat-decide>"), html.index("<p class=strat-answer>"))
-        self.assertIn("<a href='#s-pin'>看名单 ↓</a>", html)
+        header = html[html.index("<header class=ph>"):html.index("</header>")]
+        self.assertNotIn("<p class=strat-answer>", header)
+        self.assertNotIn("要交给执行的", html)
+        fold = html[html.index("<details class='fold strat-hand' id=s-hand>"):]
+        self.assertIn("交给执行的：爆了没置顶、置顶掉了 1 篇", visible_text(fold[:fold.index("</summary>")]))
 
 
 class TestLayout(unittest.TestCase):
@@ -131,7 +137,7 @@ class TestLayout(unittest.TestCase):
 
     def test_order_and_the_folded_handoff(self):
         html = page(self.board())
-        order = ["<p class=strat-decide>", "<p class=strat-answer>", "<h2 id=s-new>", "<h2 id=s-period>",
+        order = ["<p class=strat-decide>", "<h2 id=s-new>", "<h2 id=s-period>",
                  SEARCH, "id=s-proj", "id=s-hand", "<h2 id=s-pin>", "<h2 id=s-cmt>", "<h2 id=s-drop>"]
         at = [html.index(x) for x in order]
         self.assertEqual(at, sorted(at), order)
@@ -156,11 +162,15 @@ class TestLayout(unittest.TestCase):
         self.assertNotIn("搜索指数填到", html)
         html = page(self.board(), period_head=" · 搜索指数填到 <span class=bad>12-06</span>")
         eyebrow = re.search(r"<p class=eb>(.*?)</p>", html).group(1)
-        # 这一行末尾是「复制小结」那个按钮（PR-5b），「搜索指数填到 …」紧挨在它前面。
-        self.assertTrue(eyebrow.endswith("评论数里有我们自己铺的评论 · 搜索指数填到 <span class=bad>12-06</span> "
-                                         "<button type=button class=sm data-copy=copySummary>复制小结</button>"),
-                        eyebrow)
-        self.assertNotIn("搜索指数", re.search(r"<p class=eb>(.*?)</p>", page(self.board(), period="")).group(1))
+        # 小标只剩一行（12-14 前界面小改）：末尾是「复制小结」那个按钮（PR-5b）；「搜索指数填到 …」挪到标题和第一句下面。
+        self.assertRegex(eyebrow, r"^策略 · 内部，勿外发 · 飞书 \d\d:\d\d 读的 "
+                         r"<button type=button class=sm data-copy=copySummary>复制小结</button>$")
+        header = html[html.index("<header class=ph>"):html.index("</header>")]
+        line = "<p class=eb>搜索指数填到 <span class=bad>12-06</span></p>"
+        self.assertIn(line, header)
+        self.assertLess(header.index("<p class=strat-decide>"), header.index(line))
+        bare = page(self.board(), period="")
+        self.assertNotIn("搜索指数", bare[bare.index("<header class=ph>"):bare.index("</header>")])
 
     def test_new_post_notes_are_folded_not_dropped(self):
         html = page(self.board())
@@ -291,7 +301,7 @@ class TestNewListUnderBlockOne(unittest.TestCase):
         html = panel_view.strategy_page(board=stale, error="超时", fetched_at=NOW.timestamp(),
                                         period_html=PERIOD)
         self.assertLess(html.index("这些项目的数是旧的"), html.index(NEW_FOLD))
-        self.assertLess(html.index("上一次读飞书失败"), html.index(NEW_FOLD))
+        self.assertLess(html.index("上一次读飞书没读成"), html.index(NEW_FOLD))
         self.assertLess(html.index(NEW_FOLD), html.index(PERIOD))
 
     def test_first_read_is_unchanged(self):

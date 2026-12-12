@@ -356,7 +356,6 @@ CAUSE_ERROR = "error"               # 程序自己出错（读写飞书失败之
 CAUSE_EXIT = "exit"                 # 退出码不是 0，结构化日志里没写为什么
 # 数据通道那几类：开备用通道可能有用；另外几类开了也没用。
 CHANNEL_CAUSES = frozenset({CAUSE_QUOTA, CAUSE_AUTH, CAUSE_RATE, CAUSE_TRANSPORT, CAUSE_CHANNEL})
-_KEY_ENV = {providers.TIKHUB: "TIKHUB_API_KEY", providers.SOCIALDATAX: "SOCIALDATAX_API_KEY"}
 _TOP_UP = {providers.TIKHUB: "https://user.tikhub.io/users/add_credit"}
 _DEFERRED = "留待下一轮"          # runner.STATUS_DEFERRED
 # 真问到了数据通道、拿到了回答的行（rows.STATUS_OK / STATUS_SUSPECT / STATUS_GONE）。
@@ -452,18 +451,16 @@ class Trouble:
         if self.covered:
             fix = (f"去 {who} 充值{f'（{_TOP_UP[self.channel]}）' if self.channel in _TOP_UP else ''}"
                    if self.cause == CAUSE_QUOTA else
-                   f"检查 Railway 上定时任务那个服务的 {_KEY_ENV.get(self.channel, 'Key')}"
+                   f"找技术检查 {who} 的钥匙"
                    if self.cause == CAUSE_AUTH else f"等 {who} 恢复")
             return f"巡查没停，只是在花 {self.other_label} 的钱。{fix}；好了以后把备用通道关掉。"
         if self.cause == CAUSE_QUOTA:
             link = _TOP_UP.get(self.channel)
             return f"去 {who} 充值{f'（{link}）' if link else ''}，到账后下一轮自己接着刷。"
         if self.cause == CAUSE_AUTH and not self.channel:
-            return ("检查 Railway 上定时任务那个服务配的 TIKHUB_API_KEY / SOCIALDATAX_API_KEY："
-                    "这个平台能走的那一家要有 Key。")
+            return "找技术配取数通道的钥匙：这个平台能走的那一家要有钥匙。"
         if self.cause == CAUSE_AUTH:
-            env = _KEY_ENV.get(self.channel, "Key")
-            return f"检查 Railway 上定时任务那个服务的 {env} 是不是过期、填错或被删了。"
+            return f"找技术检查 {who} 的钥匙是不是过期、填错或被删了。"
         if self.cause == CAUSE_RATE:
             return "多半等一会儿就好，不用开备用通道。"
         if self.cause == CAUSE_TRANSPORT:
@@ -472,7 +469,7 @@ class Trouble:
             return "看下面的原话；拿不准就先开备用通道顶上，再去对方后台查。"
         if self.cause == CAUSE_ERROR:
             return "开备用通道没用。看下面的原话；读写飞书失败一般下一轮自己就好，连着好几轮再查飞书那边。"
-        return "开备用通道没用。去 Railway 日志里找这一轮带 ❌ 的那几行。"
+        return "开备用通道没用。截图给技术，让他查这一轮的运行记录。"
 
 
 _KIND = re.compile(r"\[([a-z_]+)/([^\]]*)\]")

@@ -1066,7 +1066,7 @@ def present_report(report: dict, current_snapshot: Optional[dict], now_ms: int,
                               "unavailable": "尚无完整记录"}[mode]
     shown["limitations"] = list(report.get("limitations") or [])
     if mode == "snapshot":
-        shown["limitations"].insert(0, "本期已检查按现有表最近一次成功检查统计；负面快照及处理状态为当前值，不是逐次扫描历史。")
+        shown["limitations"].insert(0, "本期已检查按现有表最近一次成功检查统计；负面评论和处理状态是现在表里的，不是每一轮检查的历史。")
     if journal_error:
         shown["limitations"].append("巡检明细暂未同步，现有表的当前统计仍可查看。")
     actual_end = min(window["end_ms"], now_ms if mode == "snapshot" else

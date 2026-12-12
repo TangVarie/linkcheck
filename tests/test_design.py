@@ -337,8 +337,8 @@ class TestQueueingIsHonest(unittest.TestCase):
         self.assertIn("var(--primary)", rule.group(1))
 
     def test_refresh_failure_is_visible_and_keeps_the_current_snapshot(self):
-        self.assertIn('refreshSay("更新失败："', self.js)
-        self.assertIn("仍显示当前快照", self.js)
+        self.assertIn('refreshSay("没更新成："', self.js)
+        self.assertIn("下面还是刚才那份数", self.js)
         self.assertIn('role=status aria-live=polite', render())
 
     def test_editing_thresholds_after_preview_requires_another_preview(self):

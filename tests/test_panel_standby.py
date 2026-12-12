@@ -97,7 +97,8 @@ class TestStandbyState(unittest.TestCase):
         view = sb.view()
         self.assertTrue(view.state.enabled)
         self.assertFalse(view.writable)
-        self.assertIn(standby.ENV, view.why_locked)
+        self.assertIn("面板上改不了", view.why_locked)
+        self.assertNotIn(standby.ENV, view.why_locked, "设置名不上页面（12-14 前界面小改）")
         with self.assertRaises(PermissionError):
             sb.set(False)
         self.assertEqual(store.reads + len(store.writes), 0)
@@ -133,7 +134,7 @@ class TestStandbyState(unittest.TestCase):
                 self.assertTrue(view.relevant)
                 self.assertTrue(view.writable)
                 self.assertFalse(view.key_seen)
-                self.assertIn("看不到 cron 那边配没配", panel_view._standby_box(view))
+                self.assertIn("要先让技术确认 SocialDataX 的钥匙配好了", panel_view._standby_box(view))
 
 
 class TestStandbyRoute(unittest.TestCase):

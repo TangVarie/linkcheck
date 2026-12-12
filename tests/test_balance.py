@@ -113,7 +113,10 @@ class TestTikHub(unittest.TestCase):
         b = balance.read_tikhub("", base="https://api.tikhub.io",
                                 usd_to_cny=7.2, get=ok(TIKHUB_OK))
         self.assertIsNone(b.amount)
-        self.assertIn("TIKHUB_API_KEY", b.error)
+        # 页面上不露设置名（12-14 前界面小改）：说清是哪一家没配、找谁。
+        self.assertIn("TikHub 的钥匙", b.error)
+        self.assertIn("找技术配", b.error)
+        self.assertNotIn("TIKHUB_API_KEY", b.error)
 
     def test_401_says_the_key_is_wrong(self):
         b = self.read(lambda url, headers: response(401, "nope"))
@@ -283,7 +286,9 @@ class TestBalanceFeed(unittest.TestCase):
         feed = panel.BalanceFeed(cfg, 60.0, read=lambda *a, **k: [])
         self.assertFalse(feed.enabled)
         _, why = feed.get()
-        self.assertIn("免费", why)
+        self.assertIn("看余额不花钱", why)
+        self.assertIn("找技术配", why)
+        self.assertNotIn("_API_KEY", why)
 
     def test_the_switch_turns_it_off(self):
         cfg = config(PANEL_SHOW_BALANCE="0")

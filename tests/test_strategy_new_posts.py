@@ -204,7 +204,7 @@ class TestWindow(unittest.TestCase):
                             rec("u", "https://example.com/post/1", days=1, comments=99)]))
         self.assertEqual([(r.record_id, r.platform) for r in board.new_posts],
                          [("d", "douyin"), ("x", "xhs")])
-        self.assertIn("打开</a> <span class=chip>抖音</span>", section(page(board)))
+        self.assertIn("看帖子</a> <span class=chip>抖音</span>", section(page(board)))
 
     def test_only_monitored_rows(self):
         project = snap([rec("a", xhs(1), days=1)])
@@ -376,7 +376,7 @@ class TestCells(unittest.TestCase):
     def test_header_and_fixed_sentences(self):
         html = section(page(build(snap([full("r", xhs(1))]))))
         # 「为什么在这」紧跟在帖子后面：笔记本屏幕上表比框宽时，横滑才看得到的只剩固定的「下一步」。
-        self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子（打开）</th><th>为什么在这</th>"
+        self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子</th><th>为什么在这</th>"
                       "<th>方向</th><th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
                       "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th>"
                       "<th>曝光</th><th>下一步</th>", html)
@@ -417,12 +417,13 @@ class TestCells(unittest.TestCase):
                      ".strat-new td.c-next{min-width:8.5em}"):
             self.assertIn(rule, desktop)
 
-    def test_jump_link_to_the_list(self):
+    def test_no_jump_line_under_the_title(self):
+        # 页头那句「要交给执行的：… 近 72 小时新帖 N 篇 ↓」删了（12-14 前界面小改）：篇数在清单②自己的标题上。
         board = build(snap([full("r", xhs(1)), full("s", xhs(2))]))
-        answer = page(board)
-        answer = answer[answer.index("<p class=strat-answer>"):]
-        answer = answer[:answer.index("</p>")]
-        self.assertIn("<a href='#s-new'>近 72 小时新帖 2 篇 ↓</a>", answer)
+        html = page(board)
+        header = html[html.index("<header class=ph>"):html.index("</header>")]
+        self.assertNotIn("近 72 小时新帖 2 篇", header)
+        self.assertIn("<span class=n>2</span></h2>", section(html))
 
 
 # ---------------------------------------------------------------- JSON

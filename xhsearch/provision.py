@@ -390,8 +390,8 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
                          existing_type=exotic or schema.type_name(code))
         if existing in protected:
             found.can_rename = False
-            found.why_not = (f"面板「哪一条」那一栏按 PANEL_LABEL_COLUMN 读的就是「{existing}」，"
-                             "改了名那一栏会空掉——要改名先把 PANEL_LABEL_COLUMN 一起改")
+            found.why_not = (f"面板「哪一条」那一栏读的就是「{existing}」这一列，"
+                             "改了名那一栏会空掉——要改名先找技术把面板这边一起改")
         elif column.accepts and code not in column.accepts:
             found.can_rename = False
             found.why_not = (f"「{existing}」是「{found.existing_type}」，这一列要「{column.type_label}」，"

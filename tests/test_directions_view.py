@@ -152,8 +152,9 @@ class TestBlock(unittest.TestCase):
     def test_a_crash_only_costs_this_block_and_names_the_class(self):
         with mock.patch.object(dv.directions, "cards", side_effect=KeyError("secret 3,420")):
             html = dv.section(result_of(compared()))
-        self.assertEqual(html, HEAD + "<p class=strat-flag>这一块出错了，先不显示（KeyError）</p>")
-        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag>这一块出错了，先不显示（ValueError）</p>")
+        # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
 
 
 class TestEscaping(unittest.TestCase):

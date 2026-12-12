@@ -26,7 +26,8 @@ BLOCK_HEAD = f"<h2 id=s-direction>{BLOCK_TITLE} <span class=n>随面板刷新</s
 BLOCK_SUB = ("系统给数、策略判：每个方向这一期发了多少、爆了多少、风控·失效多少，只摆数、不下结论。"
              "方向名点过去是数据大库（这张表、本期、这个方向），在那边还能筛、能导出。")
 NOT_READ = "执行期这一趟还没读到（没接登记表，或者还在读），「本期」先都按最近 {days} 天，也没有上期可比。"
-FAILED = "这一块出错了，先不显示（{name}）"
+# 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
 # 「怎么算的」三条（最后一条带规则版本：口径一改 directions.RULES 就加一）。
 HOW = (
     f"本期 = 流量看板这张表的执行期（没设看最近 {board.DEFAULT_DAYS} 天）；篇数、爆（爆贴 + 大爆，按此刻档位）、"
@@ -128,8 +129,8 @@ def _project(project: "directions.Project", read: bool, after_burst: Optional[in
 
 
 def failed(name: str) -> str:
-    """这一块出错了：标题 + 一句（只有类名），别的都不显示。"""
-    return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
+    """这一块出错了：标题 + 一句人话（类名只在悬停提示里），别的都不显示。"""
+    return f"{BLOCK_HEAD}<p class=strat-flag title='{_e(name)}'>{_e(FAILED)}</p>"
 
 
 def section(result: Optional["directions.Result"], after: Optional[dict] = None,
