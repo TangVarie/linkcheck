@@ -598,6 +598,27 @@ class TestUpload(OpsCase):
         self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], ops.DESK_OFF)
         self.assertEqual(len(self.table.created), 1)
 
+    def test_only_a_clean_hand_over_fades(self):
+        # 页面上成功的那句几秒后淡出；只成了一半的（行建了、文件存了，但写作台没收下 / 没对上 / 没接上，
+        # 或原文件没存进飞书）回 stay，页面上那句留到下一次操作（Codex 在 linkcheck#166 提的）。
+        cases = (
+            (ops_desk.Submitted(ops_desk.QUEUED, "", 200), False),
+            (ops_desk.Submitted(ops_desk.DUPLICATE, "这份文件之前传过，没有重复整理", 200), False),
+            (ops_desk.Submitted(ops_desk.PARTIAL, "1 个写作台项目交上去了，1 个没存上", 200), True),
+            (ops_desk.Submitted(ops_desk.NO_PROJECT, "代号 DEMO 还没对上在写的写作台项目", 200), True),
+            (ops_desk.Submitted(ops_desk.REJECTED, "这个文件读不出字", 422), True),
+            (ops_desk.Submitted(ops_desk.FAILED, "", 0), True),
+        )
+        for sub, stay in cases:
+            with self.subTest(outcome=sub.outcome):
+                self.make(desk=FakeDesk(sub))
+                self.assertEqual(self.act("upload", dict(self.PAYLOAD)).get("stay", False), stay)
+        self.make(desk=None)
+        self.assertTrue(self.act("upload", dict(self.PAYLOAD))["stay"], "写作台没接上：留着")
+        self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.QUEUED, "", 200)))
+        self.table.fail["upload_media"] = feishu.FeishuError(-1, "timeout")
+        self.assertTrue(self.act("upload", dict(self.PAYLOAD))["stay"], "原文件没存进飞书：交上了也留着")
+
     def test_logs_never_carry_the_file_the_name_or_the_note(self):
         self.make()
         self.act("upload", dict(self.PAYLOAD))
@@ -621,6 +642,13 @@ class TestResend(OpsCase):
         said = "这份文件之前传过，没有重复整理"
         self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.DUPLICATE, said, 200)))
         self.assertEqual(self.act("resend", {"record_id": "recF1"}), {"ok": True, "message": said})
+
+    def test_resend_that_did_not_get_through_stays(self):
+        self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.FAILED, "", 0)))
+        self.assertEqual(self.act("resend", {"record_id": "recF1"}),
+                         {"ok": True, "message": ops.DESK_FAILED, "stay": True})
+        self.make()
+        self.assertNotIn("stay", self.act("resend", {"record_id": "recF1"}), "交上了：照常淡出")
 
     def test_falls_back_to_the_built_extra_then_none(self):
         self.make()
@@ -876,7 +904,7 @@ class TestDeskRouting(CnCase):
     def test_upload_unlinked_stores_everything_and_does_not_call_the_desk(self):
         self.make_cn()
         result = self.act_cn("upload", dict(self.PAYLOAD, code="样例山庄"))
-        self.assertEqual(result, {"ok": True, "message": ops.NOT_LINKED})
+        self.assertEqual(result, {"ok": True, "message": ops.NOT_LINKED, "stay": True}, "要人照着做的那句留着")
         self.assertEqual((len(self.table.uploads), len(self.table.created), self.desk.calls), (1, 1, []))
         self.assertEqual(self.table.created[0][0]["fields"]["附件"], [{"file_token": "boxNEW1"}])
         self.assertEqual(ops.NOT_LINKED,

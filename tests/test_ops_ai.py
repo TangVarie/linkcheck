@@ -1351,6 +1351,24 @@ class TestResultScript(unittest.TestCase):
         self.assertIn({"id": "out-DEMO-up", "block": "center"}, got["scrolled"])
         self.assertIsNone(got["said"], "读过就删，再刷新不会再说一遍")
 
+    def test_half_done_result_stays(self):
+        # 服务端回 stay（文件存了、写作台没收下之类）：刷新回来那句写在按钮下面，但不标 ok、不淡出，顶上那条也留着。
+        steps = self.state("out-DEMO-up") + self.state("opsToast")
+        got = self.run_page(steps, [], stored={"linkcheck.ops.say": json.dumps(
+            {"code": "DEMO", "text": ops.DESK_FAILED, "at": "out-DEMO-up", "stay": True}, ensure_ascii=False)})
+        self.assertEqual(got["out-DEMO-up"], {"text": ops.DESK_FAILED, "state": None})
+        self.assertEqual(got["opsToast"], {"text": ops.DESK_FAILED, "state": None})
+
+    def test_stay_from_the_server_is_remembered(self):
+        steps = """
+        q("button[data-ops-resend=recF1]").fire("click");
+        await tick();
+        """
+        got = self.run_page(steps, [{"ok": True, "j": {"ok": True, "message": ops.DESK_FAILED, "stay": True}}])
+        self.assertTrue(got["reloaded"])
+        self.assertTrue(got["said"]["stay"])
+        self.assertEqual(got["said"]["text"], ops.DESK_FAILED)
+
     def test_result_inside_the_finding_fold_opens_it(self):
         steps = """
         var d = document.getElementById("out-DEMO-finding").closest("details");

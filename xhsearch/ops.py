@@ -68,6 +68,8 @@ EDIT_KINDS = (pn.NODE, pn.METRIC, pn.DIRECTION, pn.KNOWLEDGE)
 # 写作台那一步的几句（页面原样显示，浏览器那边用 textContent，不当 HTML）。
 # 页面上「后台」一律叫「写作台」（12-12 界面小改排期第 10 行）；写作台回的原话里的「后台」也换掉（`desk_words`）。
 DESK_OFF = "文件已存，写作台还没接上，这次不会整理成背景卡"
+# 交给写作台算「交上了」的两种（页面上那句话成功的样子、几秒后淡出）；别的都带 stay 留着。
+DELIVERED = (ops_desk.QUEUED, ops_desk.DUPLICATE)
 DESK_FAILED = "文件已存，交给写作台没成功：过几分钟在这一行点「重新交给写作台」"
 DESK_FAILED_NO_FILE = "这一行记下了，但原文件没存进飞书、交给写作台也没成功：过几分钟重新上传一次"
 DESK_DONE = "已交给写作台，几分钟后整理成背景卡，在这个项目顶上看"
@@ -463,7 +465,8 @@ class Ops:
     # —— 动作 ——
 
     def act(self, action: str, payload: dict, *, labels, closed, now_ms: int) -> dict:
-        """面板 POST /api/ops/<action> 交过来的。回 {"ok": True, "message": …}；表单不对抛 Invalid，飞书没成抛 Failed。"""
+        """面板 POST /api/ops/<action> 交过来的。回 {"ok": True, "message": …}（upload / resend 没交上写作台、
+        原文件没存上时多带 "stay": True，页面上那句话不淡出）；表单不对抛 Invalid，飞书没成抛 Failed。"""
         today = period_check.beijing_today(now_ms)
         if action == "add":
             return self.add(payload, labels, today)
@@ -578,10 +581,13 @@ class Ops:
             raise Failed(ROW_FAILED.format(code=exc.code)) from exc
         self.feed.notes_reload()
         desk_code = self._desk_code(up.code) if self.desk is not None else ""
-        message = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token))
+        message, delivered = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data,
+                                          stored=bool(token))
         self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → 行已建，"
                   f"附件{'存上了' if token else '没存'}")
         result = {"ok": True, "message": "；".join([*notes, message])}
+        if notes or not delivered:
+            result["stay"] = True
         rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
         if self.ai is not None and token and rid:
             # 传完那句话后面直接给「AI 找节点和指标」（原文件存进飞书了才给：AI 读的是飞书里那一份）。
@@ -589,18 +595,21 @@ class Ops:
         return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
-                stored: bool) -> str:
-        """④⑤ 按写作台代号交给写作台，回页面上那句话。写作台没接上、这个项目还没对上写作台代号：不交，说一句。"""
+                stored: bool) -> tuple[str, bool]:
+        """④⑤ 按写作台代号交给写作台，回（页面上那句话, 交上了没有）。写作台没接上、这个项目还没对上写作台代号：
+        不交，说一句。写作台回「交上了」（queued）或「这份之前传过」（duplicate，上一次其实交成了）才算交上了；
+        别的（没接上、没对上、只存上一部分、写作台不收、没交成）回给页面时带 `stay`，那句话留着不淡出，
+        等人看见、照着做。"""
         if self.desk is None:
-            return DESK_OFF
+            return DESK_OFF, False
         if not desk_code:
-            return NOT_LINKED if stored else NOT_LINKED_NO_FILE
+            return (NOT_LINKED if stored else NOT_LINKED_NO_FILE), False
         sub = self.desk.submit(desk_code, kind, day.isoformat(), note, filename, data)
         if sub.outcome in ops_desk.ANSWERED:
-            return desk_words(sub.message) or DESK_DONE
+            return desk_words(sub.message) or DESK_DONE, sub.outcome in DELIVERED
         if sub.outcome == ops_desk.REJECTED:
-            return desk_words(sub.message)
-        return DESK_FAILED if stored else DESK_FAILED_NO_FILE
+            return desk_words(sub.message), False
+        return (DESK_FAILED if stored else DESK_FAILED_NO_FILE), False
 
     def resend(self, payload: dict, labels, closed, today: date) -> dict:
         """「重新交给写作台」：把这一行的原文件从飞书取回来，再交一次写作台。"""
@@ -624,9 +633,12 @@ class Ops:
             self._log(f"[运营面板] 重新交给后台：{desk_code} → 原文件没取回来（飞书报错 {exc.code}）")
             raise Failed(DOWNLOAD_FAILED.format(code=exc.code)) from exc
         text = "" if att.name and note.text == att.name else note.text
-        message = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day), data,
-                               stored=True)
-        return {"ok": True, "message": message}
+        message, delivered = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day),
+                                          data, stored=True)
+        result = {"ok": True, "message": message}
+        if not delivered:
+            result["stay"] = True
+        return result
 
     # —— AI 找节点和指标（12-11 晚加）——
 

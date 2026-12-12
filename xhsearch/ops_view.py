@@ -17,7 +17,8 @@
 `.out[data-state]` 成功的几秒后淡出 / 没成的红字留着）。
 一屏只留一个填色按钮：每个项目块里是「上传」；别的（加节点、加指标、存、对上、删……）都是浅灰或红字。
 操作的结果写在刚点的按钮 / 那一行下面（每个结果位置有自己的 id，刷新以后脚本照 id 摆回去、滚到眼前），
-页面顶上（顶栏下）同时一条；成功的几秒后淡出，没成的一直留着，直到下一次操作。
+页面顶上（顶栏下）同时一条；成功的几秒后淡出，没成的一直留着，直到下一次操作；传文件、重新交只成了一半的
+（服务端回 `stay`）也留着。
 表里来的字、写作台来的字（项目名、卡的全文、一句话说明、文件名）一律过 `_e`；浏览器那头显示回包也只用 textContent。
 """
 
@@ -771,10 +772,12 @@ _OPS_SCRIPT = r"""
           where.appendChild(document.createTextNode(" "));
           where.appendChild(offer);
         }
-        if (!offer) mark(where, "ok");          // 成功的几秒后淡出；带着按钮的留着，按钮还要点
+        // 成功的几秒后淡出；带着按钮的留着（按钮还要点）；只成了一半的（stay：文件存了但写作台没收下、
+        // 没对上代号、写作台没接上……）也留着，到下一次操作才清，免得人没看见要照着做的那句。
+        if (!offer && !kept.stay) mark(where, "ok");
         show(where, "center");
       }
-      if (toast) { toast.textContent = kept.text; mark(toast, "ok"); }
+      if (toast) { toast.textContent = kept.text; mark(toast, kept.stay ? "" : "ok"); }
     }
   } catch (e) {}
   // 刷新前把「浏览器自己恢复滚动位置」关了（remember）：等整页加载完再滚一次（图、字体会把版面撑开），
@@ -813,6 +816,7 @@ _OPS_SCRIPT = r"""
         var at = done || (out && out.id) || "";
         if (at) keep.at = at;
         if (res.j && res.j.draft) keep.draft = res.j.draft;
+        if (res.j && res.j.stay) keep.stay = true;
         try { remember(keep); } catch (e) {}
         location.reload();
         return;
