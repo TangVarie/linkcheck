@@ -569,6 +569,20 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .ops-draft td .muted:empty,.ops-draft-err:empty{display:none}
 .ops-draft-err{font-size:var(--mi);color:var(--danger-deep)}
 .ops-draft [aria-invalid=true]{background-color:var(--tint-danger);color:var(--danger-deep)}
+/* 运营面板和两张表没建那一屏（ops_view、period_view，12-12 界面小改）：浅青提示卡（不做就用不了的事，卡里的按钮）；
+ * 按钮旁一句为什么点不了 / 点了会怎样（窄了折到按钮下面）；行上的「删」只用红字，悬停才有浅红底；
+ * 操作结果写在按钮下面：成功的几秒后淡出，没成的红字留着（CRAFT-UI §八）。 */
+.tip{max-width:56em;margin:0 0 24px;padding:16px 20px;background:var(--tint-primary);font-size:var(--sm);
+  line-height:1.75;color:var(--t1);border-radius:var(--radius-container)}
+.tip>p{margin:0}
+.tip a{color:inherit}
+.why{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 0;font-size:var(--sm);
+  line-height:1.6;color:var(--t2)}
+.why>span{flex:1 1 16em;min-width:0}
+button.danger-ink{background:none;color:var(--danger-deep)}
+button.danger-ink:hover:not(:disabled),button.danger-ink:active:not(:disabled){background:var(--tint-danger)}
+.out[data-state=ok]{animation:fade-out var(--t-md) var(--ease-in) 6s forwards}
+.out[data-state=error]{color:var(--danger-deep)}
 /* 搜索指数（每周一贴，period_view.monitor_section）。标题里「指数每周一贴」几个字不在 BW Display 子集里，
  * 整句换系统黑体（和策略页标题一样），免得一句标题两种字；重出子集（tools/build_panel_fonts.py）后删掉这一条。 */
 .content>h2#s-index{font-family:var(--f-sans)}
@@ -3364,8 +3378,8 @@ _SCRIPT = r"""
   // 成功就刷新页面，那一块的回执（建好了、权限开给了谁、没开成的）由服务端在这一块里说；出错留在按钮下面。
   var manualAsk = {
     "": "建「搜索指数」表？\n\n会在应用自己的空间里建一个多维表格「linkcheck · 人工填的数」，按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知）。已经建过就什么都不做。",
-    "again": "在原来的 base 里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限沿用原来的，不再发通知。",
-    "again-share": "在原来的 base 里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限按「新建的表给谁开权限」开（群里会收到一条飞书通知）。",
+    "again": "在原来那个多维表格里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限沿用原来的，不再发通知。",
+    "again-share": "在原来那个多维表格里再建一张空的「搜索指数」表？\n\n之前贴的数要重贴；权限按「新建的表给谁开权限」开（群里会收到一条飞书通知）。",
     "share": "给「搜索指数」表开权限？\n\n按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），只开这一次。"
   };
   document.querySelectorAll("button[data-manual-create]").forEach(function(b){
@@ -3383,8 +3397,8 @@ _SCRIPT = r"""
   // 都走 POST /api/projects/notes_table（manual_numbers.create_notes）：只建在搜索指数那个 base 里，
   // 不建 base、不开权限、不发通知；表已经在就什么都不做。成功就刷新页面，出错留在按钮下面。
   var notesAsk = {
-    "": "建「项目要事」表？\n\n建在搜索指数表那个 base 里（不另建 base），权限跟着那个 base，不另开、群里不会收到通知。已经建过就什么都不做。",
-    "again": "在同一个 base 里再建一张空的「项目要事」表？\n\n之前记的要重记；权限跟着那个 base，不另开、不发通知。"
+    "": "建「项目要事」表？\n\n建在搜索指数表所在的那个多维表格里（不另建一个），权限跟着那个多维表格，不另开、群里不会收到通知。已经建过就什么都不做。",
+    "again": "在同一个多维表格里再建一张空的「项目要事」表？\n\n之前记的要重记；权限跟着那个多维表格，不另开、不发通知。"
   };
   document.querySelectorAll("button[data-notes-create]").forEach(function(b){
     b.addEventListener("click", function(){

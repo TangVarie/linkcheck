@@ -4139,7 +4139,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         另带每一条的结果（`results`）。"""
         ops = self.deps.ops
         if ops is None:
-            return self._send_json(400, {"error": "运营面板没开：要先配 FEISHU_REGISTRY"})
+            return self._send_json(400, {"error": "运营面板没开：面板还没接上飞书里的登记表，找技术配"})
         body = self._read_body(ops_mod.UPLOAD_BODY_BYTES if action == "upload" else MAX_BODY_BYTES)
         if body is None:
             return None

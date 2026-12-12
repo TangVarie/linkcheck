@@ -132,7 +132,7 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self._run_jobs()
         block = self._block(self._page(headers))
         self.assertIn(DISABLED, block, "按钮不能点")
-        self.assertIn("先建搜索指数表", block)
+        self.assertIn("先建上面的「搜索指数」表，这张才能建。", block)
         self.assertNotIn("data-notes-create", block)
 
     def test_builds_once_in_the_index_base_without_sharing_again(self):
@@ -328,7 +328,8 @@ class TestScript(unittest.TestCase):
         self.assertIn('post("notes_table", {})', script)
         start = script.index("var notesAsk")
         asks = script[start:script.index("};", start)]
-        self.assertIn("不另建 base", asks)
+        self.assertIn("不另建一个", asks)
+        self.assertNotIn("base", asks, "确认框里不露 base（12-12 界面小改）")
         self.assertIn("群里不会收到通知", asks)
         self.assertNotIn("会收到一条飞书通知", asks)
 

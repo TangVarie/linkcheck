@@ -1546,7 +1546,7 @@ class TestRoutesWithTheSearchIndexFeed(TestRoutes):
         payload = json.loads(self._call("/api/strategy", headers=auth)[1])
         self.assertIsNone(payload["this_period"])
         body = self._call("/strategy", headers=auth)[1]
-        self.assertIn("没开：要先配 FEISHU_REGISTRY。", body)
+        self.assertIn("没开：面板还没接上飞书里的登记表，找技术配。", body)
         self.assertNotIn("搜索指数填到", body)
 
     def test_a_crash_is_one_line_with_the_class_name(self):

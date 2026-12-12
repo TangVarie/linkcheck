@@ -6,8 +6,11 @@
 * 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
   共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
   「以后在运营面板上填」（`NOTES_OPS`，只写字、不带链接：三个面板不互相跳），别的照旧。按钮「建「项目要事」表」走
-  POST /api/projects/notes_table（manual_numbers.create_notes，脚本认 `data-notes-create`）；搜索指数那个 base
-  还没有时按钮不能点，写「先建搜索指数表」。策略面板这一步一个字不变。
+  POST /api/projects/notes_table（manual_numbers.create_notes，脚本认 `data-notes-create`）；搜索指数表
+  还没有时按钮不能点，旁边写「先建上面的「搜索指数」表」。策略面板这一步一个字不变。
+* 建表 / 开权限的按钮旁边都有一句（`.why`，12-12 界面小改排期第 5 行）：点不了的写为什么、什么时候能点；
+  能点的写点了会怎样（会不会开权限、群里会不会收到飞书通知），不用点开确认框才知道。页面上的字不写 base、
+  不露错误名（「这一趟没读到表」不再带类名）。
 * 策略面板「这一期做出来没有」（`section`、页头那一小段 `head_bit`，2026-12 第二步加）：
   一个项目一句判断或「数摆在这」、灰字注、建议、最多三张卡、一张逐日的图（`chart_svg`，服务端画的 SVG），
   折起来的「再比一段」（普通链接）、「逐日明细」，整块最后一个「怎么算的」。句子、卡片上的字全是
@@ -42,32 +45,38 @@ HEAD = f"<h2 id=s-index>{TITLE}</h2>"
 SUB = ("监控投流每周一中午 12 点以后，把聚光「批量分析」里上周一到周日的数贴进飞书「搜索指数」表，约 10 分钟。"
        "「-」「<100」照原样贴，不要改成 0，也不要空着。贴完过 1 分钟刷新这一页；"
        "看到「正在重读」就过几秒再刷新一次。")
-NO_REGISTRY = "没开：要先配 FEISHU_REGISTRY（表的位置记在登记表那个 base 的「面板设置」里）。"
-NOT_CREATED = ("表还没建。点下面的按钮建一张：飞书里会多一个「linkcheck · 人工填的数」，"
-               "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知）。")
+NO_REGISTRY = "没开：面板还没接上飞书里的登记表（表建在哪要记在那里），找技术配。"
+NOT_CREATED = "表还没建：监控投流每周贴的数没地方放。点下面的按钮建一张。"
 BUTTON_CREATE = "建「搜索指数」表"
-DELETED = ("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
-           "之前贴的数要重贴。")
+DELETED = "表找不到了（在飞书里被删了？），点下面的按钮再建一张。"
 BUTTON_AGAIN = "重新建一张"
-NOT_SHARED = "表建好了，但权限还没开：点下面的按钮再开一次（群里会收到一条飞书通知）。"
+NOT_SHARED = "表建好了，但权限还没开：别人在飞书里还打不开这张表。"
 BUTTON_SHARE = "开权限"
+# 按钮旁边那一句：点了会怎样（原来只在确认框里说，现在点之前就看得到）。
+WHY_CREATE = (f"点了会在飞书里建一个多维表格「{manual_numbers.BASE_NAME}」，按「新建的表给谁开权限」"
+              "开给同样的人和群，群里会收到一条飞书通知。")
+WHY_AGAIN = "点了会在原来的地方再建一张空表，之前贴的数要重贴；权限照旧，不再发通知。"
+WHY_AGAIN_SHARE = ("点了会在原来的地方再建一张空表，之前贴的数要重贴；还会按「新建的表给谁开权限」开权限，"
+                   "群里会收到一条飞书通知。")
+WHY_SHARE = "点了会按「新建的表给谁开权限」开给同样的人和群，群里会收到一条飞书通知。"
 # 按钮上 data-manual-create 的值（panel_view._SCRIPT 按它挑确认框里的话）：
 # 空 = 第一次建；again = 在原来的 base 里重建、权限沿用；again-share = 重建、权限还没开过要开；share = 只开权限。
 MODE_AGAIN = "again"
 MODE_AGAIN_SHARE = "again-share"
 MODE_SHARE = "share"
 LOADING = "正在读表，几秒后刷新。"
-READ_ERROR = "这一趟没读到表（{name}），下面是 {at} 读的那份；1 分钟后再读。"
-READ_ERROR_FIRST = "这一趟没读到表（{name}）；1 分钟后再读。"
+# 不露错误名（共通第 4 条）：调用的地方照旧传 name，句子里不用（日志里有类名）。
+READ_ERROR = "这一趟没读到表，下面是 {at} 读的那份；1 分钟后再读。"
+READ_ERROR_FIRST = "这一趟没读到表；1 分钟后再读。"
 REFRESHING = "正在重读（下面是 {at} 读的那份），几秒后再刷新这一页。"
 MISSING_COLUMN = "表里找不到「{column}」这一列（改名或删了？改回来就行）"
 # 聚光的搜索指数一次最多拉 90 天（12-11 owner 自测发现）：第一次那 104 天分两次拉，贴进同一张表。
 EMPTY = ("表建好了，还没贴数。第一次（12-14）从 2026-09-01 贴到 12-13：聚光一次最多拉 90 天，"
          "分两次拉（2026-09-01～11-29、11-30～12-13），贴进同一张表；"
          "品牌词那一组之外再贴 3～5 个不带品牌的品类词。")
-CREATED = "建好了：{link}。{granted}。这个 base 里还有一张飞书自动建的默认表，别往那张里贴。"
+CREATED = "建好了：{link}。{granted}。这个多维表格里还有一张飞书自动建的默认表，别往那张里贴。"
 NOBODY = "没开给别人（「新建的表给谁开权限」里还没配人和群）"
-KEPT = "权限沿用原来那个 base 的（还是同一个 base，这次没再开、没发通知）"
+KEPT = "权限照旧（还是原来那个多维表格，这次没再开、没发通知）"
 SHARED_LATER = "权限这次开了：{granted}。"
 SHARE_FAILED = "表建好了，但有 {n} 处权限没开成：{failures}。去飞书「分享」里手动加。"
 LINK_TEXT = f"{manual_numbers.BASE_NAME} › {manual_numbers.TABLE_NAME}"
@@ -98,10 +107,17 @@ def _empty(text_html: str, icon: str = "inbox") -> str:
     return f"<div class=empty>{_icon(icon)}{text_html}</div>"
 
 
-def _button(label: str, mode: str = "") -> str:
+def _why(button_html: str, why: str) -> str:
+    """按钮 + 旁边一句（`.why`：窄了就折到按钮下面）。`why` 空就只摆按钮。"""
+    if not why:
+        return f"<p class=mn-line>{button_html}</p>"
+    return f"<p class=why>{button_html}<span>{_e(why)}</span></p>"
+
+
+def _button(label: str, mode: str = "", why: str = "") -> str:
     attr = f"data-manual-create={_e(mode)}" if mode else "data-manual-create"
-    return (f"<p class=mn-line><button type=button class=sm {attr}>{_e(label)}</button></p>"
-            "<div class=out id=manualOut role=status aria-live=polite></div>")
+    return (_why(f"<button type=button class=sm {attr}>{_e(label)}</button>", why)
+            + "<div class=out id=manualOut role=status aria-live=polite></div>")
 
 
 def _table_link(location: Optional[dict]) -> str:
@@ -256,7 +272,7 @@ def _ready(snapshot: "manual_numbers.Snapshot", sheet: Optional["period_check.Sh
         parts.append(_line(f"表在这里：{link}"))
     if location and location.get("shared") is False:
         parts += [_note(_e(NOT_SHARED), icon="alert-circle", cls="problem"),
-                  _button(BUTTON_SHARE, MODE_SHARE)]
+                  _button(BUTTON_SHARE, MODE_SHARE, WHY_SHARE)]
     parts.append(_codes_line(codes))
     if snapshot.missing:
         return parts
@@ -300,14 +316,15 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
     data = bool(sheet is not None and snapshot.row_count > sheet.blank)
     parts = [head, _created_line(snapshot.created, snapshot.location, data)]
     if state == "missing":
-        parts += [_empty(_e(NOT_CREATED)), _button(BUTTON_CREATE)]
+        parts += [_empty(_e(NOT_CREATED)), _button(BUTTON_CREATE, why=WHY_CREATE)]
     elif state == "broken":
         parts.append(_note(_e(manual_numbers.BROKEN), icon="alert-circle", cls="problem"))
     elif state == "deleted":
-        # 原来那个 base 开过权限的，重建不再开（确认框不说会发通知）；没开过的这一次会开。
+        # 原来那个 base 开过权限的，重建不再开（确认框、按钮旁那句都不说会发通知）；没开过的这一次会开。
         shared = bool((snapshot.location or {}).get("shared"))
         parts += [_note(_e(DELETED), icon="alert-circle", cls="problem"),
-                  _button(BUTTON_AGAIN, MODE_AGAIN if shared else MODE_AGAIN_SHARE)]
+                  _button(BUTTON_AGAIN, MODE_AGAIN if shared else MODE_AGAIN_SHARE,
+                          WHY_AGAIN if shared else WHY_AGAIN_SHARE)]
     elif state == "loading":
         parts.append(_empty(_e(LOADING)))
     elif state == "error":
@@ -352,19 +369,23 @@ NOTES_TITLE = project_notes.TABLE_NAME
 # （.share）和那个框的小标题（.addbox-t），不用显示字体（「事」不在 BW Display 子集里）。
 NOTES_OPEN = "<div class=share id=s-notes>"
 NOTES_HEAD = f"<p class=addbox-t>{NOTES_TITLE}</p>"
-NOTES_SUB = ("节点、指标、方向、知识、发现，一行一件事；表和搜索指数表在同一个 base 里。"
+NOTES_SUB = ("节点、指标、方向、知识、发现，一行一件事；这张表和「搜索指数」表放在同一个飞书多维表格里。"
              "不写金额，不开对外视图。这里只点名读不懂的行。")
-NOTES_NOT_CREATED = ("表还没建。点下面的按钮建一张：建在搜索指数表那个 base 里，"
-                     "权限跟着那个 base，不另开，群里不会收到通知。")
-NOTES_NEED_BASE = "表还没建。先建搜索指数表：这张表要建在同一个 base 里。"
-NOTES_WAIT_BASE = "表还没建。搜索指数表那一块还没读到，读到以后才能建。"
+NOTES_NOT_CREATED = "表还没建：运营面板要有这张表才能用。点下面的按钮建一张。"
+NOTES_NEED_BASE = "表还没建：它要和「搜索指数」表放在一起，那张表还没建。"
+NOTES_WAIT_BASE = "表还没建：「搜索指数」表那一块还没读到，读到以后才知道能不能建。"
 NOTES_BUTTON = "建「项目要事」表"
-NOTES_DELETED = ("表找不到了（在飞书里被删了？）。点「重新建一张」会在同一个 base 里再建一张空表，"
-                 "之前记的要重记。")
+NOTES_DELETED = "表找不到了（在飞书里被删了？），点下面的按钮再建一张，之前记的要重记。"
+# 按钮旁边那一句（运营面板表没建那一屏也用 NOTES_WHY_AGAIN）。
+NOTES_WHY = "点了会建在「搜索指数」表旁边，权限跟着那张表，不另开，群里不会收到通知。"
+NOTES_WHY_NEED = "先建上面的「搜索指数」表，这张才能建。"
+NOTES_WHY_WAIT = "读到「搜索指数」表以后才能点，过 1 分钟刷新再看。"
+NOTES_WHY_BROKEN = "上面「搜索指数」表那一块先修好，这张才能建。"
+NOTES_WHY_AGAIN = "点了会在「搜索指数」表旁边再建一张空表；权限跟着那张表，不另开，群里不会收到通知。"
 NOTES_EMPTY = "表建好了，还没填。运营在运营面板上把每个在跑项目的节点、指标各记一行。"
 # 运营面板（/ops，2026-12-11 加）：这张表以后在那一页上填。只写字、不带链接（三个面板不互相跳，owner 12-11）。
 NOTES_OPS = "以后在运营面板上填，不用打开这张表。"
-NOTES_CREATED = "建好了：{link}。权限跟着搜索指数表那个 base，这次没再开、没发通知。"
+NOTES_CREATED = "建好了：{link}。权限跟着「搜索指数」表，这次没再开、没发通知。"
 NOTES_LINK_TEXT = f"{manual_numbers.BASE_NAME} › {project_notes.TABLE_NAME}"
 NOTES_PROBLEMS = "有 {n} 行要改"
 NOTES_ROW = "第 {row} 行"
@@ -374,12 +395,12 @@ NOTES_SHOWN = 10
 NOTES_MODE_AGAIN = "again"
 
 
-def _notes_button(label: str, mode: str = "", *, enabled: bool = True) -> str:
+def _notes_button(label: str, mode: str = "", *, enabled: bool = True, why: str = "") -> str:
     if not enabled:
-        return f"<p class=mn-line><button type=button class=sm disabled>{_e(label)}</button></p>"
+        return _why(f"<button type=button class=sm disabled>{_e(label)}</button>", why)
     attr = f"data-notes-create={_e(mode)}" if mode else "data-notes-create"
-    return (f"<p class=mn-line><button type=button class=sm {attr}>{_e(label)}</button></p>"
-            "<div class=out id=notesOut role=status aria-live=polite></div>")
+    return (_why(f"<button type=button class=sm {attr}>{_e(label)}</button>", why)
+            + "<div class=out id=notesOut role=status aria-live=polite></div>")
 
 
 def _notes_link(location: Optional[dict]) -> str:
@@ -472,16 +493,22 @@ def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hou
     if state == "missing":
         base = snapshot is not None and bool((snapshot.location or {}).get("app_token"))
         if base:
-            parts += [_empty(_e(NOTES_NOT_CREATED)), _notes_button(NOTES_BUTTON)]
+            parts += [_empty(_e(NOTES_NOT_CREATED)), _notes_button(NOTES_BUTTON, why=NOTES_WHY)]
         else:
             waiting = snapshot is None or snapshot.state in ("loading", "error", "broken")
+            if not waiting:
+                why = NOTES_WHY_NEED
+            elif snapshot is not None and snapshot.state == "broken":
+                why = NOTES_WHY_BROKEN
+            else:
+                why = NOTES_WHY_WAIT
             parts += [_empty(_e(NOTES_WAIT_BASE if waiting else NOTES_NEED_BASE)),
-                      _notes_button(NOTES_BUTTON, enabled=False)]
+                      _notes_button(NOTES_BUTTON, enabled=False, why=why)]
     elif state == "broken":
         parts.append(_note(_e(manual_numbers.NOTES_BROKEN), icon="alert-circle", cls="problem"))
     elif state == "deleted":
         parts += [_note(_e(NOTES_DELETED), icon="alert-circle", cls="problem"),
-                  _notes_button(BUTTON_AGAIN, NOTES_MODE_AGAIN)]
+                  _notes_button(BUTTON_AGAIN, NOTES_MODE_AGAIN, why=NOTES_WHY_AGAIN)]
     elif state == "loading":
         parts.append(_empty(_e(LOADING)))
     elif state == "error":

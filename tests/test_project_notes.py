@@ -755,28 +755,37 @@ class TestNotesSection(unittest.TestCase):
         self.assertIn("<div class=share id=s-notes><p class=addbox-t>项目要事</p>", html)
         self.assertIn("<button type=button class=sm data-notes-create>建「项目要事」表</button>", html)
         self.assertIn("id=notesOut", html)
-        self.assertIn("权限跟着那个 base，不另开，群里不会收到通知", html)
+        self.assertIn("<p class=why><button type=button class=sm data-notes-create>建「项目要事」表</button>"
+                      "<span>点了会建在「搜索指数」表旁边，权限跟着那张表，不另开，群里不会收到通知。</span></p>", html,
+                      "点了会怎样在点之前就写在按钮旁边")
+        self.assertNotIn("base", html.replace("/base/", ""))
 
     def test_without_the_base_the_button_does_nothing(self):
         for index in (NO_INDEX, mn.Snapshot(state="missing", location=None)):
             html = section(notes_snapshot("missing"), index=index)
-            self.assertIn("先建搜索指数表", html)
-            self.assertIn("<button type=button class=sm disabled>建「项目要事」表</button>", html)
+            self.assertIn("它要和「搜索指数」表放在一起，那张表还没建", html)
+            self.assertIn("<p class=why><button type=button class=sm disabled>建「项目要事」表</button>"
+                          "<span>先建上面的「搜索指数」表，这张才能建。</span></p>", html, "灰按钮旁边写为什么点不了")
             self.assertNotIn("data-notes-create", html)
         html = section(notes_snapshot("missing"), index=mn.Snapshot(state="loading"))
-        self.assertIn("搜索指数表那一块还没读到", html)
+        self.assertIn("「搜索指数」表那一块还没读到", html)
+        self.assertIn("读到「搜索指数」表以后才能点", html)
+        html = section(notes_snapshot("missing"), index=mn.Snapshot(state="broken"))
+        self.assertIn("上面「搜索指数」表那一块先修好，这张才能建。", html)
         self.assertNotIn("data-notes-create", html)
         base_only = mn.Snapshot(state="missing", location=dict(LOC, table_id=""))
         self.assertIn("data-notes-create>", section(notes_snapshot("missing"), index=base_only))
 
     def test_states(self):
         self.assertIn("正在读表", section(notes_snapshot("loading", read_at=None, location=None)))
-        self.assertIn("这一趟没读到表（FeishuError）", section(notes_snapshot("error", error="FeishuError",
-                                                                          read_at=None, location=None)))
+        failed = section(notes_snapshot("error", error="FeishuError", read_at=None, location=None))
+        self.assertIn("这一趟没读到表；1 分钟后再读。", failed)
+        self.assertNotIn("FeishuError", failed, "不露错误名")
         self.assertIn("manual.project_notes", section(notes_snapshot("broken", location=None)))
         deleted = section(notes_snapshot("deleted"))
         self.assertIn("表找不到了", deleted)
         self.assertIn("<button type=button class=sm data-notes-create=again>重新建一张</button>", deleted)
+        self.assertIn("点了会在「搜索指数」表旁边再建一张空表", deleted)
         self.assertEqual(section(None), "", "没接登记表：不摆")
 
     def test_empty_table(self):
@@ -823,7 +832,8 @@ class TestNotesSection(unittest.TestCase):
 
     def test_a_read_error_after_data_keeps_the_rows(self):
         html = section(notes_snapshot("ready", [row(1)], error="FeishuError"))
-        self.assertIn("这一趟没读到表（FeishuError）", html)
+        self.assertIn("这一趟没读到表，下面是 ", html)
+        self.assertNotIn("FeishuError", html)
         self.assertIn("共 1 行", html)
 
     def test_a_broken_render_only_breaks_this_block(self):
