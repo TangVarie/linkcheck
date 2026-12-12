@@ -305,6 +305,20 @@ class TestDeepHistory(unittest.TestCase):
         self.assertEqual([t.label for t in merged[0].tables], ["A", "B", "C"])
         self.assertEqual(channels.failing_streaks(merged), [])
 
+    def test_a_cut_run_keeps_the_earlier_start(self):
+        """原始日志截在最早失败那一轮中间：剩下那张 300 才检查，被截掉的那张 200 就检查了。
+        合起来那一轮从 200 起算，故障起点不说晚。"""
+        import dataclasses
+        early = dataclasses.replace(_table(failed=2, answered={}, detail=[_detail(2)]), label="A")
+        late = dataclasses.replace(_table(failed=2, answered={}, detail=[_detail(2)]), label="B")
+        recent = [_xhs_down(500.0), _run(300.0, late, run_id="cut")]
+        deep = [_run(200.0, early, late, run_id="cut"),
+                _run(100.0, _table(others=1, answered={"xhs": 1}))]
+        merged = panel._merge_runs(recent, deep)
+        self.assertEqual([r.started_at for r in merged], [500.0, 200.0, 100.0])
+        streak = channels.failing_streak(merged)
+        self.assertEqual((streak.since, streak.open_ended), (200.0, False))
+
     def test_the_deep_feed_asks_railway_for_table_events_only(self):
         asked = []
 

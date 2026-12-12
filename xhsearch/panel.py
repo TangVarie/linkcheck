@@ -4981,6 +4981,12 @@ def _merge_runs(recent: list, deep: list) -> list:
             if missing:
                 # 缺的是被截掉的开头那几张：排在前面，和这一轮里发出来的先后一致。
                 run = dataclasses.replace(run, tables=missing + list(run.tables))
+            # 开跑时刻取早的那个：被截的那份没有 run_start，时刻是它剩下那几张表的检查时刻，
+            # 比被截掉的开头晚；表级那份从更早那几张的 checked_from 算出来的才准。原始日志那份
+            # 有 run_start 时它本来就最早，取早的不会错。
+            if other.started_at is not None and (run.started_at is None
+                                                 or other.started_at < run.started_at):
+                run = dataclasses.replace(run, started_at=other.started_at)
         merged.append(run)
     merged.extend(by_id.values())
     merged.sort(key=lambda r: (r.started_at or 0.0, r.run_id), reverse=True)
