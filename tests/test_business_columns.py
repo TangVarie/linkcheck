@@ -263,7 +263,10 @@ class TestConflicts(unittest.TestCase):
     def test_the_panels_label_column_is_protected(self):
         c = self.conflict("文案", "正文", text_column(), protected=("正文",))
         self.assertFalse(c.can_rename)
-        self.assertIn("PANEL_LABEL_COLUMN", c.why_not)
+        # 设置名不上页面（12-14 前界面小改）：说是哪一栏会空、找技术。
+        self.assertIn("面板「哪一条」那一栏读的就是「正文」这一列", c.why_not)
+        self.assertIn("找技术", c.why_not)
+        self.assertNotIn("PANEL_LABEL_COLUMN", c.why_not)
 
     def test_a_human_column_of_another_type_can_be_renamed_with_a_note(self):
         c = self.conflict("文案", "正文", {"type": 17, "ui_type": "", "options": None})

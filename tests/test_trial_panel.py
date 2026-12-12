@@ -1501,7 +1501,7 @@ class TestWiring(unittest.TestCase):
         acts = acts[:acts.index("id=trialConfirm")]
         self.assertIn("!j.key_ok) html.push(", acts)
         self.assertIn("按钮现在是灰的", acts)
-        self.assertIn("第 0 步", acts)
+        self.assertIn("找技术配", acts)
 
     def test_the_handbook_tells_the_owner_to_get_the_key_configured_first(self):
         import pathlib

@@ -208,17 +208,19 @@ class TestMissingAndFailed(unittest.TestCase):
         html = panel_view.strategy_page(board=None, error="", fetched_at=0, summary_blocks=[(rv.title(), None)])
         for bad in ("copySummary", "复制小结", "<textarea"):
             self.assertNotIn(bad, html)
-        self.assertIn("<header class=ph><p class=eb>内部，勿外发 · 面板 还没 读的飞书 · 每个数旁边写的是那一行几点查的 · "
-                      "评论数里有我们自己铺的评论</p><h1>策略面板</h1><p class=lede>这一页只看不改、不花钱。</p></header>",
-                      html)
+        self.assertIn("<header class=ph><p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p><h1>策略面板</h1>"
+                      "<p class=lede>这一页只看不改、不花钱。</p></header>", html)
 
 
 class TestButton(unittest.TestCase):
     def test_at_the_end_of_the_eyebrow_with_a_hidden_readonly_target(self):
         html = page(period_head=" · 搜索指数填到 12-13")
         header = html[html.index("<header class=ph>"):html.index("</header>")]
-        self.assertIn(f"评论数里有我们自己铺的评论 · 搜索指数填到 12-13 {BUTTON}</p>"
-                      f"<label class=sr-only for=copySummary>策略面板小结</label>{TEXTAREA}", header)
+        self.assertRegex(header, r"^<header class=ph><p class=eb>策略 · 内部，勿外发 · 飞书 \d\d:\d\d 读的 "
+                         + re.escape(f"{BUTTON}</p><label class=sr-only for=copySummary>策略面板小结</label>{TEXTAREA}"))
+        # 「搜索指数填到 …」不在小标里了（12-14 前界面小改）：在标题和第一句下面单占一行。
+        self.assertIn("<p class=eb>搜索指数填到 12-13</p>", header)
+        self.assertLess(header.index("<p class=strat-decide>"), header.index("<p class=eb>搜索指数填到 12-13</p>"))
         # 不在标题和第一句中间另占一行：按钮在小标那一行里，textarea 藏着，h1 后面紧跟第一句。
         self.assertLess(header.index(BUTTON), header.index("<h1>"))
         self.assertIn("<h1>策略面板</h1><p class=strat-decide>", header)
@@ -313,9 +315,11 @@ class TestRoute(unittest.TestCase):
     @staticmethod
     def expected(html: str) -> list:
         """照页面上看得见的字拼：小标那一行的时刻和搜索指数那一小段、第一句（去掉「↓」链接）、块①～④每个项目那一句。"""
-        eyebrow = re.search(r"<p class=eb>(.*?) <button", html).group(1)
-        read_at = re.search(r"面板 (.*?) 读的飞书", eyebrow).group(1)
-        head = plain(eyebrow.split("评论数里有我们自己铺的评论", 1)[1])
+        eyebrow = re.search(r"<p class=eb>策略 · 内部，勿外发 · (.*?) <button", html).group(1)
+        read_at = re.search(r"飞书 (.*?) 读的", eyebrow).group(1)
+        # 「搜索指数填到 …」在标题下面单占一行（12-14 前界面小改），小结里还是接在时刻后面。
+        period = re.search(r"</h1>.*?<p class=eb>(搜索指数.*?)</p>", html)
+        head = f" · {plain(period.group(1))}" if period else ""
         decide = re.search(r"<p class=strat-decide>(.*?)</p>", html).group(1)
         lines = [f"策略面板小结（内部，勿外发）· 面板 {read_at} 读的飞书{head}",
                  plain(re.sub(r" <a href='#[^']*'>[^<]*↓</a>", "", decide))]
@@ -326,7 +330,7 @@ class TestRoute(unittest.TestCase):
                 continue
             block = html[start:min(h for h in heads + [len(html)] if h > start)]
             question = rv.title() if module is rv else module.BLOCK_TITLE
-            if "<p class=strat-flag>" in block and "<p class=sub>" not in block:
+            if re.search(r"<p class=strat-flag[ >]", block) and "<p class=sub>" not in block:
                 lines += [question, "（这一块这次没算出来）"]
             elif said(block):
                 lines.append(question)

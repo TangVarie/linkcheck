@@ -550,7 +550,8 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW)
         notes = " ".join(overview.projects[0].health)
         self.assertIn("笔记内容", notes)
-        self.assertIn("PANEL_LABEL_COLUMN", notes)
+        self.assertIn("找技术配", notes)
+        self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_configured_column_that_the_table_lacks_is_called_out(self):
         """这条提示是「列名写错了」时唯一的线索。它自己坏掉的话没人会发现。"""
@@ -559,7 +560,8 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW, label_column="打错的列名")
         notes = " ".join(overview.projects[0].health)
         self.assertIn("打错的列名", notes)
-        self.assertIn("PANEL_LABEL_COLUMN", notes)
+        self.assertIn("找技术核对", notes)
+        self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_column_that_exists_raises_no_complaint(self):
         settings, table = self._with_content_column()
@@ -872,11 +874,12 @@ class TestRendering(unittest.TestCase):
 
     def test_generic_domain_warning_shown_when_unset(self):
         page = self._page(self._snap())
-        self.assertIn("FEISHU_DOMAIN", page)
+        self.assertIn("飞书的通用地址", page)
+        self.assertNotIn("FEISHU_DOMAIN", page)
 
     def test_no_warning_when_domain_is_configured(self):
         page = self._page(self._snap(), feishu_base="https://acme.feishu.cn")
-        self.assertNotIn("FEISHU_DOMAIN", page)
+        self.assertNotIn("飞书的通用地址", page)
 
     def test_health_problems_are_shown_verbatim(self):
         page = self._page(self._snap(health=["「流量状态」缺这些选项：观察中。"]))
@@ -887,8 +890,10 @@ class TestRendering(unittest.TestCase):
         page = panel_view.overview_page(
             overview=overview, error="FeishuError: 权限被收回",
             fetched_at=NOW.timestamp(), config=config(), csrf="tok")
-        self.assertIn("上一次取数失败", page)
-        self.assertIn("权限被收回", page)
+        self.assertIn("上一次读飞书没读成", page)
+        # 错误原话不在页面字里，只在悬停提示里给技术看（12-14 前界面小改）。
+        self.assertIn("title='FeishuError: 权限被收回'", page)
+        self.assertNotIn(">FeishuError", page)
 
     def test_cold_start_page_does_not_crash(self):
         page = panel_view.overview_page(
@@ -1414,7 +1419,8 @@ class TestLoadingIsNotAFailure(unittest.TestCase):
 
     def test_a_real_error_still_says_failed(self):
         html = panel_view._runs_section([], "Railway 限流了（429）", 8)
-        self.assertIn("取 Railway 日志失败", html)
+        self.assertIn("运行记录这次没读到", html)
+        self.assertIn("title='Railway 限流了（429）'", html, "原话只给技术悬停看")
 
     def test_the_feed_hands_back_a_loading_marker(self):
         release = threading.Event()
@@ -1459,7 +1465,8 @@ class TestRunHistoryRendering(unittest.TestCase):
 
     def test_no_runs_explains_what_is_needed(self):
         page = self._page([])
-        self.assertIn("RUN_LOG_JSON", page)
+        self.assertIn("找技术配", page)
+        self.assertNotIn("RUN_LOG_JSON", page)
 
     def test_a_normal_run_reads_as_normal(self):
         page = self._page([self._run()])
@@ -1470,17 +1477,21 @@ class TestRunHistoryRendering(unittest.TestCase):
         """有 run_start 没 run_end = 被容器杀掉了，那几轮的钱多半白花了。"""
         page = self._page([self._run(ended_at=None, exit_code=None)])
         self.assertIn("没跑完", page)
-        self.assertIn("被容器杀掉", page)
+        self.assertIn("服务中途重启", page)
+        self.assertIn("连着两轮这样截图给技术", page)
+        self.assertNotIn("OOM", page)
 
     def test_a_tripped_breaker_is_shown(self):
         run = self._run()
         run.tables = [railway.TableRun(label="A", breaker_tripped=True)]
-        self.assertIn("已熔断", self._page([run]))
+        page = self._page([run])
+        self.assertIn("取不到的太多，提前停了", page)
+        self.assertNotIn("熔断", page[page.index("<h2 id=s-runs>"):])
 
     def test_failovers_are_surfaced(self):
         run = self._run()
         run.tables = [railway.TableRun(label="A", failovers=4)]
-        self.assertIn("降级 4 次", self._page([run]))
+        self.assertIn("4 次改走备用通道", self._page([run]))
 
     def test_log_error_is_shown_without_hiding_the_runs(self):
         page = self._page([self._run()], log_error="429 限流")
@@ -1598,11 +1609,13 @@ class TestProjectRoutes(unittest.TestCase):
         cfg.app_id = "cli_x"
         projects = panel.Projects(cfg, Settings())
         self.assertFalse(projects.enabled)
-        self.assertIn("init-registry", projects.why_disabled())
+        self.assertIn("找技术配", projects.why_disabled())
+        self.assertNotIn("FEISHU_REGISTRY", projects.why_disabled())
 
     def test_missing_app_id_is_reported_distinctly(self):
         projects = panel.Projects(config(), Settings())
-        self.assertIn("FEISHU_APP_ID", projects.why_disabled())
+        self.assertEqual(panel.NOT_LINKED, projects.why_disabled())
+        self.assertIn("还没接上飞书", projects.why_disabled())
 
     def test_enabled_when_both_are_set(self):
         projects, _ = self._projects()
@@ -3803,6 +3816,6 @@ class TestResolveWithoutRegistry(unittest.TestCase):
             json.dumps({"table_id": "tblA", "record_id": "rec1", "reasons": ["有负面"]}).encode(),
             auth)
         self.assertEqual(status, 400)
-        self.assertIn("FEISHU_REGISTRY", out)
+        self.assertIn("找技术配", out)
         _, page = TestResolveRoute._req(holder, "/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("class='resolve'", page)

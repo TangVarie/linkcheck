@@ -2106,11 +2106,14 @@ class TestPage(unittest.TestCase):
 
     def test_the_page_says_off_until_the_owner_sets_a_cap(self):
         off = search_daily_view.section(self.view(None, cap=None))
-        self.assertIn("没开：要负责人设每月上限", off)
-        self.assertIn(search_daily.ENV, off)
+        self.assertIn("没开：要负责人定每月最多花多少钱", off)
+        self.assertIn("找技术配", off)
+        self.assertNotIn(search_daily.ENV, off, "设置名不上页面（12-14 前界面小改）")
         bad = search_daily_view.section(self.view(None, cap=None, problem=search_daily.CAP_PROBLEM))
         self.assertIn("每月上限写得看不懂", bad)
-        self.assertIn("要先配 FEISHU_REGISTRY", search_daily_view.section(None))
+        unset = search_daily_view.section(None)
+        self.assertIn("日检的账本和结果还没地方存。找技术配。", unset)
+        self.assertNotIn("FEISHU_REGISTRY", unset)
         old = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT),
                                                   cap=None))
         self.assertIn("关之前查的", old)

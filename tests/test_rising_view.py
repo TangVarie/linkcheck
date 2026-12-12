@@ -77,8 +77,8 @@ class TestBlock(unittest.TestCase):
             "<li><span class=pc-m>S-1001 · 「流量-话题甲」 · 第 1 天 · 85 条评论 · 比上次 +30</span>"
             "<span class=pc-s>起量 12-08 06:00（北京时间） · 已到线 · "
             f"<a href='{e(top.record_url)}' target=_blank rel='noopener noreferrer'>表里这一行</a> · "
-            f"<a class=act href='{e(top.post_url)}' title='{e(top.post_url)}' target=_blank "
-            "rel='noopener noreferrer'>打开</a></span></li>", html)
+            f"<a class='act see-post' href='{e(top.post_url)}' title='{e(top.post_url)}' target=_blank "
+            "rel='noopener noreferrer'>看帖子</a></span></li>", html)
         self.assertIn("<li><span class=pc-m>「流量-话题甲」第二期 9 篇 2 爆</span></li>", html)
         self.assertIn("<li><span class=pc-m>S-1002 · 40 条评论 · 差 10 条 · 「流量-话题甲」</span></li>", html)
 
@@ -112,8 +112,9 @@ class TestBlock(unittest.TestCase):
     def test_a_crash_only_costs_this_block_and_names_the_class(self):
         with mock.patch.object(rv.rising, "cards", side_effect=KeyError("secret 3,420")):
             html = rv.section(result_of(golden()))
-        self.assertEqual(html, HEAD + "<p class=strat-flag>这一块这次没算出来（KeyError）</p>")
-        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag>这一块这次没算出来（ValueError）</p>")
+        # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
 
     def test_the_window_follows_new_post_hours(self):
         with mock.patch.object(strategy, "NEW_POST_HOURS", 48):
@@ -261,7 +262,7 @@ class TestOnThePage(unittest.TestCase):
         html = panel_view.strategy_page(board=board_, error="超时", fetched_at=NOW.timestamp(),
                                         rising_html=rv.section(result_of(golden())))
         self.assertLess(html.index("这些项目的数是旧的"), html.index("<h2 id=s-rising>"))
-        self.assertLess(html.index("上一次读飞书失败"), html.index("<h2 id=s-rising>"))
+        self.assertLess(html.index("上一次读飞书没读成"), html.index("<h2 id=s-rising>"))
 
 
 class TestRoute(unittest.TestCase):

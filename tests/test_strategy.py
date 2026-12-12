@@ -497,10 +497,12 @@ class TestStaleFlag(unittest.TestCase):
                       banner)
         self.assertNotIn("record=fresh", banner)
         self.assertNotRegex(banner, r"<(button|form|input)\b")
+        # 12-14 前界面小改：不教策略去飞书勾「排队刷新」、不写价钱。
         self.assertIn("项目A 有 1 行该查没查（最近一次是 12-08 11:00），它的数先别用：S-1007 表里这一行。"
-                      "机器会自己补查；急的话点上面的「表里这一行」，在飞书里勾上「排队刷新」"
-                      "（每行约 ¥0.07 起）。过了半天这里还红着，告诉工程，多半是机器没按时跑。",
+                      "机器会自己补查；半天后这里还在，就告诉工程（多半是机器没按时跑）。",
                       visible_text(banner))
+        self.assertNotIn("¥", banner)
+        self.assertNotIn("排队刷新", banner)
 
     def test_banner_lists_at_most_five_rows_per_project_oldest_first(self):
         records = [rec(f"r{i}", xhs(i), days=1, checked_hours=30 + i, persona=f"S-10{i:02d}")
@@ -522,17 +524,20 @@ class TestStaleFlag(unittest.TestCase):
                                         fetched_at=NOW.timestamp())
         banner = self._banner(html)
         self.assertNotIn("<a ", banner)
-        self.assertIn("它的数先别用：S-1001。机器会自己补查；急的话在飞书里打开这个项目的表，"
-                      "找到这一行勾上「排队刷新」", visible_text(banner))
+        self.assertIn("它的数先别用：S-1001。机器会自己补查；半天后这里还在，就告诉工程",
+                      visible_text(banner))
 
     def test_all_clear_answer_says_some_numbers_are_old(self):
-        """名单空着、但有项目的数是旧的：标题下面那句不给光秃秃的「没有」。"""
+        """名单空着、但有项目的数是旧的：标题下面那句不给光秃秃的「没有」。
+        12-14 前界面小改：「要交给执行的」那句不在页头了；「今天要你定的」指到下面浅红那块，「数是旧的」只在那块说一次。"""
         board = build(snap([rec("r1", xhs(1), days=1, checked_hours=30, tags=["爆贴"],
                                 pin="置顶成功")]))
-        text = visible_text(panel_view.strategy_page(board=board, error="",
-                                                     fetched_at=NOW.timestamp()))
-        self.assertIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子（有 1 个项目的数是旧的，见下）。", text)
-        self.assertNotIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子。", text)
+        html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
+        decide = visible_text(re.search(r"<p class=strat-decide>(.*?)</p>", html).group(1))
+        self.assertIn("但这不是结论：下面浅红那块里的 1 个项目先别算。", decide)
+        self.assertNotIn("没有。", decide)
+        first_screen = html[:html.index("<details")]
+        self.assertEqual(visible_text(first_screen).count("数是旧的"), 1, "一屏只说一次")
 
     def test_no_banner_without_stale_rows(self):
         board = build(snap([rec("r1", xhs(1), days=1, checked_hours=3)]))
@@ -708,8 +713,11 @@ class TestPageText(unittest.TestCase):
 
     def test_header_line(self):
         html = self._page()
-        self.assertIn("内部，勿外发 · 面板 13:59 读的飞书 · 每个数旁边写的是那一行几点查的 · "
-                      "评论数里有我们自己铺的评论", html)
+        # 12-14 前界面小改：小标收成一行，原来的两句口径挪到页底。
+        eyebrow = re.search(r"<p class=eb>(.*?) <button", html).group(1)
+        self.assertEqual(eyebrow, "策略 · 内部，勿外发 · 飞书 13:59 读的")
+        self.assertIn(f"<p class=foot-note>{panel_view.STRAT_FOOT}</p>", html)
+        self.assertLess(html.index("id=s-hand"), html.index(panel_view.STRAT_FOOT))
         # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略顶栏只回工作台（/），不链监控面板、
         # 运营面板；流量看板、数据大库照旧。
         self.assertIn("<a href='/'>工作台</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>", html)
@@ -722,7 +730,7 @@ class TestPageText(unittest.TestCase):
 
     def test_list_columns_and_cells(self):
         html = self._page()
-        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子（打开）</th><th>发布第几天</th>"
+        self.assertIn("<th>项目</th><th>素人编号</th><th>帖子</th><th>发布第几天</th>"
                       "<th>爆贴/大爆</th><th>评论数（几点查的）</th><th>置顶状态</th><th>下一步</th>",
                       html)
         # 评论数旁边写那一行几点查的（北京时间；今天的只写时分）。
@@ -740,20 +748,21 @@ class TestPageText(unittest.TestCase):
         self.assertIn("过了归档线的不会自己更新", text)
 
     def test_answer_line_under_the_title(self):
-        """h1 下面一句：要交给执行的有几篇，跳到名单（项目一多名单就到第二屏了）。"""
+        """12-14 前界面小改：页头不再有「要交给执行的：…」那句（策略在这页做不了这件事），
+        同样的数只在最下面「交给执行的」折叠条上。"""
         board = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶掉了", days=2),
                             rec("b", xhs(2), tags=["爆贴"], pin="无置顶", days=3),
                             rec("c", xhs(3), tags=["大爆"], pin="无置顶", days=4),
                             rec("d", xhs(4), tags=["爆贴"], pin="无置顶", days=40)]))
         html = panel_view.strategy_page(board=board, error="", fetched_at=NOW.timestamp())
-        self.assertIn("要交给执行的：归档线内 3 篇小红书爆贴没置顶或置顶掉了（补置顶 1 篇、安排置顶 2 篇）；"
-                      "已归档的另有 1 条，在名单下面收着 · 看名单 ↓", visible_text(html))
-        self.assertIn("<a href='#s-pin'>看名单 ↓</a>", html)
-        self.assertLess(html.index("class=strat-answer"), html.index("id=s-proj"))
+        header = html[:html.index("</header>")]
+        self.assertNotIn("要交给执行的", html)
+        self.assertNotIn("看名单 ↓", header)
+        self.assertIn("交给执行的：爆了没置顶、置顶掉了 <b>3</b> 篇", html)
         empty = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶成功")]))
         text = visible_text(panel_view.strategy_page(board=empty, error="",
                                                      fetched_at=NOW.timestamp()))
-        self.assertIn("归档线内没有爆了没置顶、置顶掉了的小红书帖子。", text)
+        self.assertIn("归档线以内没有爆了没置顶、置顶掉了的小红书帖子。", text)
         self.assertNotIn("看名单", text)
 
     def test_says_who_acts(self):
@@ -797,12 +806,13 @@ class TestPageText(unittest.TestCase):
 
     def test_failed_read_says_so(self):
         html = self._page(error="读注册表失败")
-        self.assertIn("上一次读飞书失败（读注册表失败）", html)
+        self.assertIn(panel_view.READ_FAILED, html)
+        self.assertIn("<div class=note title='读注册表失败'>", html, "原话只在悬停提示里")
 
     def test_first_read_not_done_yet(self):
         html = panel_view.strategy_page(board=None, error="", fetched_at=0)
         self.assertIn("面板还在第一次读表", html)
-        self.assertIn("面板 还没 读的飞书", html)
+        self.assertIn("<p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p>", html)
 
     def test_no_action_buttons_on_the_page(self):
         """只看不改：除了「复制这几条」、深浅模式和退出，页面上没有别的按钮和表单。"""
@@ -938,9 +948,7 @@ class TestIncompleteData(unittest.TestCase):
         text = self._text(board)
         self.assertNotIn(self.ALL_CLEAR, text)
         self.assertNotIn(self.LIST_CLEAR, text)
-        self.assertIn("归档线内暂时没查到爆了没置顶、置顶掉了的小红书帖子，但这不是结论："
-                      "1 个项目的数不全：项目E（这张表这一趟没读全）。"
-                      "这几个项目的帖子进不了名单，先别当成没有。", text)
+        self.assertIn("但这不是结论：1 个项目这一趟没读全。", text)
         self.assertIn("归档线以内暂时没查到爆了没置顶、置顶掉了的小红书帖子，但这不是结论："
                       "1 个项目的数不全：项目E（这张表这一趟没读全）。", text)
 
@@ -979,15 +987,15 @@ class TestIncompleteData(unittest.TestCase):
         board = build(listed, broken)
         self.assertEqual(len(board.live), 1)
         text = self._text(board)
-        self.assertIn("要交给执行的：归档线内 1 篇小红书爆贴没置顶或置顶掉了（补置顶 0 篇、安排置顶 1 篇） · "
-                      "名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。 看名单 ↓", text)
+        self.assertNotIn("要交给执行的", text)
         self.assertIn("名单可能不全，1 个项目的数不全：项目E（这张表这一趟没读全）。", text)
 
     def test_complete_data_still_gives_the_plain_all_clear(self):
         board = build(snap([rec("r1", xhs(1), tags=["爆贴"], pin="置顶成功")]))
         self.assertEqual(board.incomplete, [])
         text = self._text(board)
-        self.assertIn(self.ALL_CLEAR, text)
+        # 页头那句「归档线内没有…」随「要交给执行的」一起拿掉了（12-14 前界面小改），折叠里那句照旧。
+        self.assertNotIn(self.ALL_CLEAR, text)
         self.assertIn(self.LIST_CLEAR, text)
         self.assertNotIn("但这不是结论", text)
         self.assertNotIn("名单可能不全", text)
@@ -1024,7 +1032,7 @@ class TestPostLink(unittest.TestCase):
         self.assertEqual(board.live[0].post_url, xhs(7))
         self.assertEqual(strategy.copy_text(board.live), f"S-1 {xhs(7)}")
         html = self._page(board)
-        self.assertIn(f"<a class=act href='{xhs(7)}'", html)
+        self.assertIn(f"<a class='act see-post' href='{xhs(7)}'", html)
         self.assertNotIn("example.com", html)
         self.assertEqual(strategy.board_json(board)["live"][0]["post_url"], xhs(7))
 
@@ -1521,8 +1529,9 @@ class TestRoutesWithTheSearchIndexFeed(TestRoutes):
         self.assertEqual(status, 200)
         self.assertIn("<h2 id=s-period>这一期做出来没有</h2>", body)
         self.assertIn("搜索指数在读，几秒后刷新。", body)
-        self.assertIn("评论数里有我们自己铺的评论 · 搜索指数在读 "
-                      "<button type=button class=sm data-copy=copySummary>复制小结</button></p>", body)
+        # 12-14 前界面小改：「搜索指数在读」从小标挪到标题和第一句下面，小标只留一行。
+        self.assertIn("<p class=eb>搜索指数在读</p>", body)
+        self.assertIn("读的 <button type=button class=sm data-copy=copySummary>复制小结</button></p>", body)
         status, body, _ = self._call("/api/strategy?vs=tblA:2026-10-01:2026-10-30", headers=auth)
         self.assertEqual(status, 200)
         this = json.loads(body)["this_period"]
@@ -1537,7 +1546,7 @@ class TestRoutesWithTheSearchIndexFeed(TestRoutes):
         payload = json.loads(self._call("/api/strategy", headers=auth)[1])
         self.assertIsNone(payload["this_period"])
         body = self._call("/strategy", headers=auth)[1]
-        self.assertIn("没开：要先配 FEISHU_REGISTRY。", body)
+        self.assertIn("没开：面板还没接上飞书里的登记表，找技术配。", body)
         self.assertNotIn("搜索指数填到", body)
 
     def test_a_crash_is_one_line_with_the_class_name(self):

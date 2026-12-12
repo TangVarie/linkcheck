@@ -1002,7 +1002,7 @@ class Bitable:
                                   "这里不代劳，在飞书里点列名改")
         if ftype in self.RENAME_GATED_TYPES and not allow_select:
             raise FeishuError(-1, f"「{column}」是单选 / 多选列：改名要把选项原样发回去，"
-                                  "这一步还没在真表上验过，没放行（PANEL_ALLOW_OPTION_PATCH）")
+                                  "这一步还没在真表上验过，面板没放行；在飞书里点列名改就行，要面板代劳找技术配")
         body: dict[str, Any] = {"field_name": new_name, "type": ftype}
         prop = info.get("property")
         if isinstance(prop, dict) and prop:

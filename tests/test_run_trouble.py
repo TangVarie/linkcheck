@@ -228,7 +228,8 @@ class TestRunCause(unittest.TestCase):
         self.assertEqual((other.cause, other.channel, other.platforms),
                          (channels.CAUSE_AUTH, "", ("douyin",)))
         self.assertEqual(other.label, "没有能用的数据通道（这个平台的 Key 没配，或都失效了）（抖音）")
-        self.assertIn("SOCIALDATAX_API_KEY", other.advice)
+        self.assertIn("找技术配取数通道的钥匙", other.advice)
+        self.assertNotIn("_API_KEY", other.advice)
         alone = channels.run_cause(_run(_table({"xhs": NO_CHANNEL}, {"tikhub": "[auth/401] 无效"}),
                                         exit_code=1))
         self.assertEqual((alone.cause, alone.channel, alone.also), (channels.CAUSE_AUTH, "", ()))
@@ -303,7 +304,8 @@ class TestRunCause(unittest.TestCase):
         page = panel_view._trouble_note(trouble, standby=_view(enabled=False))
         self.assertIn("TikHub 余额不足", page)
         self.assertIn("另外：<b>SocialDataX 的 Key 失效或没配（抖音）</b>", page)
-        self.assertIn("SOCIALDATAX_API_KEY", page)
+        self.assertIn("找技术检查 SocialDataX 的钥匙", page)
+        self.assertNotIn("Railway", page)
         self.assertIn("1401", page)
         chip = panel_view._run_row(run, 8.0)
         self.assertIn("TikHub 余额不足（小红书）；SocialDataX 的 Key 失效或没配（抖音）", chip)
@@ -516,7 +518,7 @@ class TestBanner(unittest.TestCase):
         run.tables[0].breaker_tripped = True
         row = panel_view._run_row(run, 8.0)
         self.assertIn("TikHub 余额不足，这一轮由 SocialDataX 顶上", row)
-        self.assertIn("<span class='chip r'>已熔断</span>", row)
+        self.assertIn(panel_view._BREAKER_CHIP, row)
 
     def test_nothing_to_say(self):
         self.assertEqual(panel_view._trouble_note(None, [], _view(False)), "")

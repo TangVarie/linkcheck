@@ -165,7 +165,7 @@ class TestGuards(KeepServerTest):
         finally:
             self.config.registry_target = saved
         self.assertEqual(code, 400)
-        self.assertIn("FEISHU_REGISTRY", body["error"])
+        self.assertIn("找技术配", body["error"])
 
     def test_not_ready_yet(self):
         with mock.patch.object(self.cache, "view", return_value=(None, "", 0.0)):
@@ -699,7 +699,7 @@ class TestView(unittest.TestCase):
         self.assertIn("0/20", html)
         broken = self.overview(keep.unreadable("x"), records=[rec("recA", "a")], error="x")
         unknown = panel_view._keep_section(broken, 8.0, True)
-        self.assertIn("名单读不到，这会儿页面按老帖显示；cron 读不到时满归档天数的帖子一篇都不多查", unknown)
+        self.assertIn("名单读不到，这会儿页面按老帖显示；机器读不到时，满归档天数的帖子也一篇都不多查", unknown)
         # 读不到 ≠ 空的：不说「名单是空的」，数也不写成 0/20。
         self.assertNotIn("名单是空的", unknown)
         self.assertNotIn("0/20", unknown)
@@ -707,7 +707,8 @@ class TestView(unittest.TestCase):
         self.assertIn("id=keepLink", unknown)
         self.assertEqual(panel_view._keep_count(broken), "?/20")
         off = panel_view._keep_section(empty, 8.0, False)
-        self.assertIn("要先配 FEISHU_REGISTRY", off)
+        self.assertIn("名单还没地方存：要先有一张存面板设置的飞书表。找技术配。", off)
+        self.assertNotIn("FEISHU_REGISTRY", off)
         self.assertNotIn("keepLink", off)
 
     def test_sidebar_and_page(self):

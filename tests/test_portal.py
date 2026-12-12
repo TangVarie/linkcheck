@@ -71,12 +71,19 @@ class TestPortalPage(unittest.TestCase):
         html = panel_view.portal_page()
         self.assertIn("<title>系统工作台</title>", html)
         self.assertIn("<p class=eb>内部，勿外发</p><h1>系统工作台</h1>", html)
-        cards = re.findall(r"<a class=card href='([^']+)'><h3>([^<]+)</h3><p>([^<]+)</p></a>", html)
+        cards = re.findall(r"<a class=card href='([^']+)'><h3>([^<]+)<span class=go aria-hidden=true>→</span></h3>"
+                           r"<p class=who>([^<]+)</p><p>([^<]+)</p></a>", html)
+        # 12-14 前界面小改：每张卡写「给谁 + 来做什么」，不写功能清单，也不写「交给后台 AI」。
         self.assertEqual(cards, [
-            ("/monitor", "监控面板", "监控投流用：笔记巡检、要人管的行、每周一贴的搜索指数、余额"),
-            ("/ops", "运营面板", "运营用：各项目的节点和指标；方向和知识文件，交给后台 AI 整理给写手和评论"),
-            ("/strategy", "策略面板", "策略用：这一期做出来没有、各方向表现、搜索指数异动；只看不改"),
+            ("/monitor", "监控面板", "给监控投流",
+             "看哪些帖子出了问题要人管、排队刷新；每周一贴搜索指数；看余额还够跑几天。"),
+            ("/ops", "运营面板", "给运营",
+             "记甲方给的节点和指标；传会上定的方向、甲方给的资料，写作台把它们整理成写手用的背景卡。"),
+            ("/strategy", "策略面板", "给策略",
+             "看这一期做出来没有、哪个方向在起量、爆贴之后搜索动没动。只看，不改。"),
         ])
+        for word in ("后台", "AI", "要人管的行"):
+            self.assertNotIn(word, "".join(c[3] for c in cards))
         self.assertEqual(len(re.findall(r"<a\b", html)), 3, "只有三张卡是链接")
         top = top_bar(html)
         self.assertIn("id=themeBtn", top)
@@ -101,6 +108,13 @@ class TestPortalPage(unittest.TestCase):
                         if "a.card" in sel or "portal-cards" in sel)
         self.assertTrue(rules)
         self.assertNotRegex(rules, r"#[0-9A-Fa-f]{3,8}\b", "不新造颜色，只用现有变量")
+        # 宽屏三张卡等分一整行；窄屏这一条要被压回一列（.portal-cards 写在 .grid 那条窄屏规则后面，得自己再压一次）。
+        self.assertIn(".portal-cards{grid-template-columns:repeat(3,minmax(0,1fr));", css)
+        self.assertRegex(css, r"@media \(max-width:900px\)\{\s*\.portal-cards\{grid-template-columns:minmax\(0,1fr\)\}")
+        self.assertLess(css.index(".portal-cards{grid-template-columns:repeat(3"),
+                        css.index(".portal-cards{grid-template-columns:minmax(0,1fr)}"))
+        # 卡名不画下划线（整张卡都能点，不该像一条普通文字链），后面跟一个「→」。
+        self.assertNotIn("text-decoration:underline", rules)
 
     def test_title_is_escaped_and_cut(self):
         html = panel_view.portal_page(title=TITLE_HTML)
