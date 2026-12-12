@@ -4253,9 +4253,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         streaks = self._streaks(runs)
         html = panel_view.alerts_html(outages=outages, trouble=channels_mod.run_trouble(runs),
                                       streaks=streaks, standby=view)
+        # 只有确是数据通道的事才交给页面去改标待办（「刷新失败 · 通道故障」、不再算红）：
+        # 链接认不出这类没发出去的失败也会连着几轮全挂，那些行正要人去改链接。
         live = [{"platform": s.platform or "*",
                  "since_ms": 0 if (s.open_ended or not s.since) else int(s.since * 1000),
-                 "who": s.who or "数据通道"} for s in streaks]
+                 "who": s.who or "数据通道"} for s in streaks if s.channel_fault]
         return html, live
 
     def _logs_payload(self) -> dict:

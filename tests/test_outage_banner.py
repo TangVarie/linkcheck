@@ -99,6 +99,23 @@ class TestLogParsing(unittest.TestCase):
         old = railway.LogLine(event={"event": "table", "run_id": "r", "ts": 1.0, "rows": 1})
         self.assertEqual(railway.build_runs([old])[0].tables[0].failed_detail, [])
 
+    def test_table_only_runs_start_when_their_first_row_was_checked(self):
+        """往前翻的那份日志只有表级汇总、没有 run_start：开跑时刻取第一行的检查时刻，
+        不取汇总发出的时刻（那是处理完才发的，起点会说晚、那一轮早些检查的行对不上）。"""
+        def table(ts, first):
+            return railway.LogLine(event={"event": "table", "run_id": "r", "ts": ts, "rows": 2,
+                                          "checked_from": first})
+        runs = railway.build_runs([table(350.0, "1970-01-01T00:03:20+00:00"),
+                                   table(420.0, "1970-01-01T00:06:00+00:00")])
+        self.assertEqual(runs[0].started_at, 200.0)
+        self.assertEqual(railway.build_runs([table(350.0, None)])[0].started_at, 350.0)
+
+    def test_run_start_still_wins(self):
+        lines = [railway.LogLine(event={"event": "run_start", "run_id": "r", "ts": 190.0}),
+                 railway.LogLine(event={"event": "table", "run_id": "r", "ts": 350.0, "rows": 2,
+                                        "checked_from": "1970-01-01T00:03:20+00:00"})]
+        self.assertEqual(railway.build_runs(lines)[0].started_at, 190.0)
+
 
 class TestStreakPerPlatform(unittest.TestCase):
     def test_tonight_names_the_endpoint(self):
@@ -161,6 +178,15 @@ class TestStreakPerPlatform(unittest.TestCase):
         streak = channels.failing_streak(runs)
         self.assertEqual(streak.who, "")
         self.assertIsNone(streak.top)
+        self.assertFalse(streak.channel_fault, "链接认不出的行要人去改，不能当成通道故障")
+
+    def test_which_streaks_are_the_channel(self):
+        runs = [_xhs_down(300.0), _xhs_down(200.0)]
+        self.assertTrue(channels.failing_streak(runs).channel_fault)
+        old = [_run(300.0, _table(failed=2)), _run(200.0, _table(failed=2))]
+        self.assertTrue(channels.failing_streak(old).channel_fault, "老日志：全是连不上")
+        unknown = channels.FailingStreak(runs=2, rows=4, since=200.0, kinds={"unknown": 4})
+        self.assertFalse(unknown.channel_fault, "老日志说不清是不是链接的事：不改标")
 
     def test_a_mix_of_errors_names_nobody(self):
         runs = [_run(300.0, _table(failed=2, answered={}, detail=[
@@ -233,6 +259,17 @@ class TestLiveAlerts(unittest.TestCase):
     def test_nothing_wrong_nothing_said(self):
         h = self.handler([_run(100.0, _table(others=3, answered={"xhs": 3}))])
         self.assertEqual(h._alerts(), ("", []))
+
+    def test_bad_links_keep_their_red(self):
+        """连着几轮全挂、但挂在链接认不出上：带子照旧说，待办里那几行不改标成「通道故障」。"""
+        bad_link = _detail(2, channel="", call="", code="bad_link", kind="unknown", said="链接认不出")
+        h = self.handler([_run(300.0, _table(failed=2, answered={}, detail=[bad_link])),
+                          _run(200.0, _table(failed=2, answered={}, detail=[bad_link]))])
+        html, live = h._alerts()
+        self.assertIn("全部「刷新失败」", html)
+        self.assertIn("没发到数据通道", html)
+        self.assertNotIn("对方改了接口", html)
+        self.assertEqual(live, [])
 
 
 class TestDeepHistory(unittest.TestCase):

@@ -508,6 +508,7 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
     只为了在页面上显示一个数字。表级汇总里已经有 counts 了。
     """
     runs: dict[str, Run] = {}
+    begun: set = set()      # 看到了 run_start 的轮子：开跑时刻以它为准
     for line in lines:
         event = line.event
         if not event:
@@ -521,8 +522,17 @@ def build_runs(lines: Iterable[LogLine], *, limit: int = 50) -> list[Run]:
         if kind == "run_start":
             run.mode = str(event.get("mode") or run.mode)
             run.started_at = _as_float(stamp, run.started_at)
+            begun.add(run_id)
         elif kind == "table":
             run.mode = str(event.get("mode") or run.mode)
+            first = parse_timestamp(str(event.get("checked_from") or ""))
+            if first is not None and run_id not in begun:
+                # 没有 run_start 的轮子（面板往前翻用的那份日志只拉表级汇总；原始日志也可能
+                # 正好截在一轮中间）：表级事件的 ts 是这张表处理完才发的，拿它当开跑时刻会把
+                # 「连着几轮全部刷新失败」的起点说晚几分钟，那一轮早些检查的行也对不上。
+                # 这张表第一行的检查时刻比它准。
+                at = first.timestamp()
+                run.started_at = at if run.started_at is None else min(run.started_at, at)
             run.tables.append(TableRun(
                 label=str(event.get("table") or ""),
                 rows=_as_int(event.get("rows")),

@@ -299,6 +299,9 @@ class FailingStreak:
     @property
     def likely(self) -> str:
         """占一半以上的那一类，说成人话；说不出就空串。"""
+        if self.groups and not self.channel_fault:
+            # 一大半没发出去（链接认不出这类）：不是对方的事，别让人以为在等通道恢复。
+            return "没发到数据通道就失败了（多半是链接认不出，照待办里那几行的诊断信息改链接）"
         total = sum(self.kinds.values())
         if not total:
             return ""
@@ -328,6 +331,21 @@ class FailingStreak:
         if int(group.get("rows") or 0) * 2 <= total or not group.get("channel"):
             return None
         return group
+
+    @property
+    def channel_fault(self) -> bool:
+        """这一串是数据通道的事：失败一大半是真发出去、对方回了错的。
+
+        链接认不出（bad_link）这类没发出去的失败不算——那正是要人去改链接的行，面板不能把它们
+        标成「通道故障、不用处理」。老日志没有分组，看类别：一大半是连不上、限流才算。
+        """
+        total = sum(int(g.get("rows") or 0) for g in self.groups)
+        if total:
+            sent = sum(int(g.get("rows") or 0) for g in self.groups if g.get("channel"))
+            return sent * 2 > total
+        counted = sum(self.kinds.values())
+        channel = sum(n for k, n in self.kinds.items() if k in ("transport", "rate_limit"))
+        return bool(counted) and channel * 2 > counted
 
     @property
     def who(self) -> str:
