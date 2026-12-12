@@ -188,6 +188,17 @@ class TestStreakPerPlatform(unittest.TestCase):
         unknown = channels.FailingStreak(runs=2, rows=4, since=200.0, kinds={"unknown": 4})
         self.assertFalse(unknown.channel_fault, "老日志说不清是不是链接的事：不改标")
 
+    def test_a_vendor_saying_the_link_is_wrong_is_not_an_outage(self):
+        """SocialDataX 回 1001（ID/链接不符合接口要求）：发出去了，但要改的是链接，不点名、不改标。"""
+        wrong = _detail(2, channel="socialdatax", call="xhs/comments", code="1001", kind="unknown",
+                        said="invalid_argument")
+        runs = [_run(300.0, _table(failed=2, answered={}, detail=[wrong])),
+                _run(200.0, _table(failed=2, answered={}, detail=[wrong]))]
+        streak = channels.failing_streak(runs)
+        self.assertFalse(streak.channel_fault)
+        self.assertEqual(streak.who, "")
+        self.assertIn("链接本身的问题", streak.likely)
+
     def test_a_mix_of_errors_names_nobody(self):
         runs = [_run(300.0, _table(failed=2, answered={}, detail=[
                     _detail(1), _detail(1, call="xhs/detail", code="500")])),
@@ -267,7 +278,7 @@ class TestLiveAlerts(unittest.TestCase):
                           _run(200.0, _table(failed=2, answered={}, detail=[bad_link]))])
         html, live = h._alerts()
         self.assertIn("全部「刷新失败」", html)
-        self.assertIn("没发到数据通道", html)
+        self.assertIn("链接本身的问题", html)
         self.assertNotIn("对方改了接口", html)
         self.assertEqual(live, [])
 

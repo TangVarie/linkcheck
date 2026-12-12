@@ -281,6 +281,20 @@ CALL_LABELS = {"comments": "评论", "detail": "详情", "detail_web": "网页�
                "replies": "楼中楼", "search": "搜索"}
 
 
+
+# 是链接（填的东西）本身不对的失败：没发出去的（链接认不出、当前通道吃不了这种形态），和发出去了、
+# 对方明说链接不合要求的（SocialDataX 1001 invalid_argument：「ID/链接不符合接口要求」）。
+# 这些要人去改链接，不能算到通道头上、更不能标成「通道故障、不用处理」。
+_LINK_CODES = frozenset({"bad_link", "unsupported_link"})
+_LINK_VENDOR_CODES = frozenset({(providers.SOCIALDATAX, "1001")})
+
+
+def _vendor_side(group: dict) -> bool:
+    """这一组失败是对方接口的事：真发出去了，而且不是对方说链接不对。"""
+    channel, code = str(group.get("channel") or ""), str(group.get("code") or "")
+    return bool(channel) and code not in _LINK_CODES and (channel, code) not in _LINK_VENDOR_CODES
+
+
 @dataclass(frozen=True)
 class FailingStreak:
     runs: int                   # 连着几轮
@@ -300,8 +314,8 @@ class FailingStreak:
     def likely(self) -> str:
         """占一半以上的那一类，说成人话；说不出就空串。"""
         if self.groups and not self.channel_fault:
-            # 一大半没发出去（链接认不出这类）：不是对方的事，别让人以为在等通道恢复。
-            return "没发到数据通道就失败了（多半是链接认不出，照待办里那几行的诊断信息改链接）"
+            # 一大半是链接本身的问题（认不出、对方说不合要求）：别让人以为在等通道恢复。
+            return "链接本身的问题（认不出，或者数据通道说它不合要求），照待办里那几行的诊断信息改链接"
         total = sum(self.kinds.values())
         if not total:
             return ""
@@ -322,26 +336,26 @@ class FailingStreak:
     def top(self) -> Optional[dict]:
         """占一半以上的那一组（哪家哪个接口、错误码、原话）；说不出（没有、或者几样错混着）就 None。
 
-        没发出去的失败（channel 是空的：链接形态不对、没有通道）也返回 None：那不是对方接口的事。
+        链接本身的问题（没发出去的，或对方说链接不合要求的，见 _vendor_side）也返回 None：那不是对方接口的事。
         """
         total = sum(int(g.get("rows") or 0) for g in self.groups)
         if not total:
             return None
         group = self.groups[0]
-        if int(group.get("rows") or 0) * 2 <= total or not group.get("channel"):
+        if int(group.get("rows") or 0) * 2 <= total or not _vendor_side(group):
             return None
         return group
 
     @property
     def channel_fault(self) -> bool:
-        """这一串是数据通道的事：失败一大半是真发出去、对方回了错的。
+        """这一串是数据通道的事：失败一大半是真发出去、对方回了错的（不算对方说链接不对的，见 _vendor_side）。
 
         链接认不出（bad_link）这类没发出去的失败不算——那正是要人去改链接的行，面板不能把它们
         标成「通道故障、不用处理」。老日志没有分组，看类别：一大半是连不上、限流才算。
         """
         total = sum(int(g.get("rows") or 0) for g in self.groups)
         if total:
-            sent = sum(int(g.get("rows") or 0) for g in self.groups if g.get("channel"))
+            sent = sum(int(g.get("rows") or 0) for g in self.groups if _vendor_side(g))
             return sent * 2 > total
         counted = sum(self.kinds.values())
         channel = sum(n for k, n in self.kinds.items() if k in ("transport", "rate_limit"))
