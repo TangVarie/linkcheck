@@ -126,6 +126,9 @@ class Err:
     request_id: str = ""
     # 上游明确给出结论（比如 1008 内容已删除），可以直接定罪不用等第二次确认。
     definitive: bool = False
+    # 同一家换了另一个端点也试过（小红书详情 app_v2 → web_v3，runner._web_detail）：
+    # 那一次的结果。空 = 没换过。只给诊断信息用，不影响归类。
+    also_tried: str = ""
 
     def __str__(self) -> str:
         text = f"[{self.kind.value}/{self.code}] {self.message}"
