@@ -1834,6 +1834,8 @@ _SCRIPT = r"""
   // 免得监控员一行行去处理、去改链接。since_ms = 0：说不准从几点起，这个平台的都算。
   var outages = {};
   function outageFor(t){
+    // 链接本身的问题（诊断信息里认得出，服务端算好）不跟着通道故障改标：那几行正要人去改链接。
+    if (t.link_problem) return null;
     var platform = String(t.post_key || "").split(":")[0];
     var o = outages[platform] || outages["*"];
     if (!o) return null;
@@ -1844,7 +1846,7 @@ _SCRIPT = r"""
     var o = outageFor(t);
     return (t.reasons || []).map(function(r){
       if (r !== "刷新失败" || !o) return reasonChip(r);
-      return '<span class="chip" title="' + attr(o.who + "整片报错，不是这条帖子的问题，不用处理；恢复后自动补刷") +
+      return '<span class="chip" title="' + attr(o.who + "整片报错，不是这条帖子的问题，不用一行行处理。恢复后要等它下次到期才再刷；急着看，等顶上的提示消失后勾「排队刷新」") +
         '">刷新失败 · 通道故障</span>';
     }).join('');
   }
@@ -5476,13 +5478,14 @@ def _one_streak(streak, view, offset_hours: float, *, last: bool = True) -> str:
         channel = who.split(" 的", 1)[0]
         guide = (
             "<ul style='margin:6px 0 0;padding-left:18px'>"
-            f"<li><b>不是帖子或链接的问题</b>：这段时间待办里冒出来的{_e(platform)}「刷新失败」"
-            "不用一行行处理，也别去改链接。</li>"
+            f"<li><b>不是帖子或链接的问题</b>：这段时间待办里标成「刷新失败 · 通道故障」的{_e(platform)}行"
+            "不用一行行处理，也别去改链接（还标红的「刷新失败」另有原因，照诊断信息看）。</li>"
             f"<li><b>表里的数是旧的</b>：{_e(since_text)}{_e(rows_of)}都没刷成，评论数、置顶、"
             "流量状态还是之前最后一次刷成时的样子（「最近检查时间」照样往前走，别被它骗了）。"
             "这期间别按这些数判「无水花」「评论掉了」「置顶掉了」。</li>"
-            f"<li><b>不用做什么</b>：巡查每 5 分钟照常再试。{free}{_e(channel)} 一恢复，"
-            "这些行下一轮自动补刷，这条提示自己消失。</li></ul>")
+            f"<li><b>恢复以后</b>：{free}{_e(channel)} 一恢复，这条提示自己消失。但这段时间没刷成的行"
+            "不会马上补，要等各自下一次到期（看表里「下次检查时间」；已归档的不再自动刷）。"
+            "急着看的行，等这条提示消失后再勾「排队刷新」，下一轮就刷——现在勾也是白刷一次，勾还会被清掉。</li></ul>")
         said = str(top.get("said") or "")
         foot = (f"<div class=muted style='margin-top:6px'>对方原话：{_e(said[:160])}</div>"
                 if said else "")

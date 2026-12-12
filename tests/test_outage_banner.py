@@ -222,11 +222,20 @@ class TestBanner(unittest.TestCase):
         self.assertIn("不是帖子或链接的问题", html)
         self.assertIn("表里的数是旧的", html)
         self.assertIn("「最近检查时间」照样往前走", html)
-        self.assertIn("不用做什么", html)
+        self.assertIn("恢复以后", html)
         self.assertIn("对方写明这些失败不扣费", html)
         self.assertIn("这条提示自己消失", html)
         self.assertIn("对方原话：请求失败，请重试", html)
         self.assertIn("data-standby=on", html)
+
+    def test_it_does_not_promise_a_backfill_that_will_not_happen(self):
+        """刷新失败照样推进「最近检查时间」、清掉「排队刷新」，之后按分层间隔才再刷（rows.Row.is_due）：
+        不能说「恢复后下一轮自动补刷」，要说清等下次到期、急着看就等恢复后勾排队刷新。"""
+        html = panel_view._streak_note([self.streak()], _view())
+        self.assertNotIn("下一轮自动补刷", html)
+        self.assertIn("下次检查时间", html)
+        self.assertIn("等这条提示消失后再勾「排队刷新」", html)
+        self.assertIn("现在勾也是白刷一次", html)
 
     def test_open_ended_says_at_least(self):
         html = panel_view._streak_note([self.streak(open_ended=True)], _view())
@@ -367,7 +376,8 @@ process.stdout.write(JSON.stringify({
   before: reasonChips({post_key: "xhs:abc", checked_at_ms: 500, reasons: ["刷新失败"]}),
   douyin: reasonChips({post_key: "douyin:1", checked_at_ms: 2000, reasons: ["刷新失败"]}),
   severity: liveReasons({dataset: {outage: "1", reasons: JSON.stringify(["刷新失败", "有负面"])}}),
-  normal: liveReasons({dataset: {reasons: JSON.stringify(["刷新失败"])}})
+  normal: liveReasons({dataset: {reasons: JSON.stringify(["刷新失败"])}}),
+  link: reasonChips({post_key: "xhs:bad", checked_at_ms: 2000, link_problem: true, reasons: ["刷新失败"]})
 }));
 """.replace("OUTAGEFOR", script_function("outageFor")).replace(
             "REASONCHIPS", script_function("reasonChips")).replace(
@@ -381,6 +391,30 @@ process.stdout.write(JSON.stringify({
         self.assertNotIn("通道故障", out["douyin"])
         self.assertEqual(out["severity"], ["有负面"], "通道故障那一条不算紧急")
         self.assertEqual(out["normal"], ["刷新失败"])
+        self.assertNotIn("通道故障", out["link"], "链接本身的问题照常标红，要人去改")
+        self.assertIn('class="chip r"', out["link"])
+
+
+class TestLinkProblemRows(unittest.TestCase):
+    """通道整片报错时，同平台上是链接本身问题的那几行（看诊断信息里的错误码）照常标红。"""
+
+    def test_which_diagnoses_are_the_link(self):
+        from xhsearch import protocol
+        bad = protocol.Err(protocol.Failure.UNKNOWN, "bad_link", "已识别平台但没有可用的 ID 或链接")
+        wrong = protocol.Err(protocol.Failure.UNKNOWN, "1001", "invalid_argument", request_id="req-1")
+        down = protocol.Err(protocol.Failure.TRANSPORT, "400", SAID_400)
+        self.assertTrue(channels.link_problem(bad.operator_text()))
+        self.assertTrue(channels.link_problem(f"⚠ 这一轮没取到（{wrong.operator_text()}），疑似受限不变"))
+        self.assertFalse(channels.link_problem(down.operator_text()))
+        self.assertFalse(channels.link_problem(""))
+
+    def test_the_todo_json_carries_it(self):
+        from xhsearch import summary
+        row = summary.TodoRow(record_id="r", project="p", record_url="", link_cell="",
+                              diagnosis="已识别平台但没有可用的 ID 或链接（错误码 bad_link）")
+        self.assertTrue(panel._todo_json(row)["link_problem"])
+        row.diagnosis = "请求失败（错误码 400）"
+        self.assertFalse(panel._todo_json(row)["link_problem"])
 
 
 if __name__ == "__main__":

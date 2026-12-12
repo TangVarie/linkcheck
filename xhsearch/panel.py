@@ -4940,6 +4940,8 @@ def _todo_json(t: summary.TodoRow) -> dict:
         "comment_count": t.comment_count, "traffic_tags": t.traffic_tags,
         "seed_keywords": t.seed_keywords, "negative_keywords": t.negative_keywords,
         "checked_at_ms": t.checked_at_ms, "queued": t.queued,
+        # 通道整片报错时，这一行的刷新失败是不是链接本身的问题：是就不改标成「通道故障」。
+        "link_problem": channels_mod.link_problem(t.diagnosis),
         "digest": t.digest, "negative_digest": t.negative_digest,
         "work_state": t.work_state, "working_at_ms": t.working_at_ms,
         "handoff_at_ms": t.handoff_at_ms, "exec_handoff_at_ms": t.exec_handoff_at_ms,

@@ -289,6 +289,18 @@ _LINK_CODES = frozenset({"bad_link", "unsupported_link"})
 _LINK_VENDOR_CODES = frozenset({(providers.SOCIALDATAX, "1001")})
 
 
+# 同一套认法落到待办的一行上：「诊断信息」里写着的错误码（protocol.Err.operator_text 写「错误码 XX」）。
+# 通道整片报错时，同平台还有几行是链接本身的问题，面板不能把它们一起标成「通道故障、不用处理」。
+_LINK_PROBLEM_MARKS = tuple(f"错误码 {code}" for code in
+                            sorted(_LINK_CODES | {c for _, c in _LINK_VENDOR_CODES}))
+
+
+def link_problem(diagnosis: str) -> bool:
+    """待办这一行的「刷新失败」是链接本身的问题（诊断信息里有对应的错误码）。"""
+    text = str(diagnosis or "")
+    return any(mark in text for mark in _LINK_PROBLEM_MARKS)
+
+
 def _vendor_side(group: dict) -> bool:
     """这一组失败是对方接口的事：真发出去了，而且不是对方说链接不对。"""
     channel, code = str(group.get("channel") or ""), str(group.get("code") or "")
