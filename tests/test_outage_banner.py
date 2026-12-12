@@ -138,6 +138,22 @@ class TestStreakPerPlatform(unittest.TestCase):
         self.assertEqual(len(streaks), 1)
         self.assertEqual((streaks[0].platform, streaks[0].since, streaks[0].rows), ("xhs", 100.0, 7))
 
+    def test_old_logs_behind_a_recovery_raise_nothing(self):
+        """最新一轮小红书刷成了；再往前两轮是没有按平台数的老日志、全失败：不能拼出一条故障。"""
+        runs = [_run(300.0, _table(others=2, answered={"xhs": 2})),
+                _run(200.0, _table(failed=2)), _run(100.0, _table(failed=2))]
+        self.assertEqual(channels.failing_streaks(runs), [])
+
+    def test_a_douyin_answer_before_the_deploy_does_not_cut_the_xhs_streak(self):
+        """上线前那几轮里抖音刷成、小红书全挂：没刷成的那几行照样接到小红书上，起始时刻不缩到上线那一刻。"""
+        runs = [_xhs_down(500.0), _xhs_down(400.0),
+                _run(300.0, _table(failed=2, others=3, answered={"douyin": 3})),
+                _run(200.0, _table(failed=2, answered={})),
+                _run(100.0, _table(others=2, answered={"xhs": 2}))]
+        streaks = channels.failing_streaks(runs)
+        self.assertEqual([(s.platform, s.since, s.rows) for s in streaks], [("xhs", 200.0, 8)])
+        self.assertFalse(streaks[0].open_ended)
+
     def test_failures_that_never_left_are_not_blamed_on_a_vendor(self):
         bad_link = _detail(2, channel="", call="", code="bad_link", kind="unknown", said="链接认不出")
         runs = [_run(300.0, _table(failed=2, answered={}, detail=[bad_link])),

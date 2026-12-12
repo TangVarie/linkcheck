@@ -423,20 +423,23 @@ def failing_streaks(runs: Any) -> list[FailingStreak]:
             if sum(failed.values()) < attempted:
                 stop_all = True
                 break
-            hits = {p: n for p, n in failed.items() if n > 0}
         else:
             for platform, n in answered.items():
                 if n > 0:
                     closed.add(platform)
             if sum(answered.values()) > 0:
                 closed.add("")          # 说不出平台的失败：有一行刷成了就当好了（老口径）
-            hits = {p: n for p, n in failed.items() if n > 0 and p not in closed}
-        unknown = hits.pop("", 0)
-        if unknown:
-            # 说不出平台的失败（上线前的老日志没有 failed_detail）：接到正在算的平台上，
+        # 已经看到刷成过的平台，再往前的失败不接上——老日志也一样，不然后面刷成了、
+        # 前面几轮老日志照样拼出一条「说不出平台」的故障，把两个平台的刷新失败都标成通道故障。
+        unknown = failed.pop("", 0)
+        hits = {p: n for p, n in failed.items() if n > 0 and p not in closed}
+        if unknown > 0:
+            # 说不出平台的失败（上线前的老日志没有 failed_detail）：接到正在算、还没恢复的平台上，
             # 不然刚上线那会儿同一场故障会拆成两条（「小红书自上线起」和「自 20:58 起」）。
+            # 那一轮抖音刷成了也照样接：刷成的是抖音，没刷成的那几行说明不了小红书好了。
+            # 没有正在算的平台，才自成一条「说不出平台」的，且只在还没看到刷成的时候。
             going = [p for p in state if p and p not in closed]
-            for platform in going or [""]:
+            for platform in going or ([] if "" in closed else [""]):
                 hits[platform] = hits.get(platform, 0) + unknown
         for platform, n in hits.items():
             entry = state.setdefault(platform, {"count": 0, "rows": 0, "since": None,
