@@ -1397,8 +1397,7 @@ _SCRIPT = r"""
         var worst = "";
         mainRows.forEach(function(tr){
           if (!open(tr)) return;
-          var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
-          reasons.forEach(function(r){ var cls = reasonClass(r); if (cls === "r" || (!worst && cls)) worst = cls; });
+          liveReasons(tr).forEach(function(r){ var cls = reasonClass(r); if (cls === "r" || (!worst && cls)) worst = cls; });
         }); cnt.className = "cnt" + (worst ? " " + worst : "");
       }
       // 底下老帖折叠区的条数，和 tab 上那句淡色的「其中 N 行是老帖」
@@ -1860,6 +1859,43 @@ _SCRIPT = r"""
   function reasonClass(r){ return ["风控中", "已失效", "刷新失败"].indexOf(r) >= 0 ? "r" :
     (["有负面", "疑似限流", "疑似受限", "卡住了"].indexOf(r) >= 0 ? "a" : ""); }
   function reasonChip(r){ return '<span class="chip ' + reasonClass(r) + '">' + esc(r) + '</span>'; }
+  // 数据通道正在出事的平台（/api/overview 的 outages，见 channels.failing_streaks）：
+  // 那段时间这个平台的「刷新失败」是通道的事，不是这条帖子的事——标成「通道故障」、不算紧急，
+  // 免得监控员一行行去处理、去改链接。since_ms = 0：说不准从几点起，这个平台的都算。
+  var outages = {};
+  function outageFor(t){
+    // 链接本身的问题（诊断信息里认得出，服务端算好）不跟着通道故障改标：那几行正要人去改链接。
+    if (t.link_problem) return null;
+    var platform = String(t.post_key || "").split(":")[0];
+    var o = outages[platform] || outages["*"];
+    if (!o) return null;
+    if (o.since_ms && t.checked_at_ms && Number(t.checked_at_ms) < Number(o.since_ms)) return null;
+    return o;
+  }
+  function reasonChips(t){
+    var o = outageFor(t);
+    return (t.reasons || []).map(function(r){
+      if (r !== "刷新失败" || !o) return reasonChip(r);
+      return '<span class="chip" title="' + attr(o.who + "整片报错，不是这条帖子的问题，不用一行行处理。恢复后要等它下次到期才再刷；急着看，等顶上的提示消失后勾「排队刷新」") +
+        '">刷新失败 · 通道故障</span>';
+    }).join('');
+  }
+  function liveReasons(tr){
+    var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
+    return tr.dataset.outage ? reasons.filter(function(r){ return r !== "刷新失败"; }) : reasons;
+  }
+  var lastAlerts = null;
+  function applyAlerts(j){
+    if (typeof j.alerts_html === "string") {
+      var box = document.getElementById("liveAlerts");
+      // 只在服务端那份变了时才换：每 15 秒都换的话，正要点的按钮会在手底下被换掉。
+      if (box && j.alerts_html !== lastAlerts) { box.innerHTML = j.alerts_html; lastAlerts = j.alerts_html; }
+    }
+    if (Array.isArray(j.outages)) {
+      outages = {};
+      j.outages.forEach(function(o){ if (o && o.platform) outages[o.platform] = o; });
+    }
+  }
   function listOf(raw){ try { var v = JSON.parse(raw || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
   // 「帖子 / 素人」下面那一小截流量状态（和服务端 _flow_meta 一样：「为什么」里有的不重复）。
   function flowMeta(t){
@@ -1895,7 +1931,7 @@ _SCRIPT = r"""
     }); });
   }
   function rowSeverity(tr){
-    var reasons = []; try { reasons = JSON.parse(tr.dataset.reasons || "[]"); } catch (e) {}
+    var reasons = liveReasons(tr);
     var worst = "";
     reasons.forEach(function(r){ var cls = reasonClass(r); if (cls === "r" || (!worst && cls)) worst = cls; });
     return worst;
@@ -2226,14 +2262,14 @@ _SCRIPT = r"""
       (handed ? ' data-handoff="' + handed + '"' : '') +
       (executed ? ' data-exec-handoff="' + executed + '"' : '') + ' data-work-state="' + attr(state) +
       '" data-find="' + attr(findText(t)) +
-      '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) +
+      '" data-reasons="' + attr(JSON.stringify(t.reasons || [])) + (outageFor(t) ? '" data-outage="1' : '') +
       '" data-flow="' + attr(JSON.stringify(t.traffic_tags || [])) + '" data-checked="' + attr(t.checked_at_ms || '') + '">' + pick +
       '<td class="which" title="' + attr(t.label || t.record_id) + '"><span class="todo-title">' +
       esc((t.label || t.record_id).slice(0, 24)) + '</span><div class="todo-meta"><span class="persona">' +
       esc(t.persona || '—') + '</span><span class="post">' +
       (url ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(url) + '">查看帖子</a>' : '—') +
       '</span>' + flowMeta(t) + '</div></td>' +
-      '<td class="reasons">' + (t.reasons || []).map(reasonChip).join('') +
+      '<td class="reasons">' + reasonChips(t) +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (handed ? HANDOFF_CHIP : '') + (executed ? EXEC_CHIP : '') + '</td>' +
       '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary">' +
@@ -2347,7 +2383,8 @@ _SCRIPT = r"""
     var post = tr.querySelector(".post"), postUrl = safeUrl(t.post_url);
     if (post && (!post.querySelector("a") || post.querySelector("a").getAttribute("href") !== postUrl))
       post.innerHTML = postUrl ? '<a target="_blank" rel="noopener noreferrer" href="' + attr(postUrl) + '">查看帖子</a>' : '—';
-    if (cells[offset + 1]) cells[offset + 1].innerHTML = (t.reasons || []).map(reasonChip).join('') +
+    if (outageFor(t)) tr.dataset.outage = "1"; else delete tr.dataset.outage;
+    if (cells[offset + 1]) cells[offset + 1].innerHTML = reasonChips(t) +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (tr.dataset.handoff ? HANDOFF_CHIP : '') + (tr.dataset.execHandoff ? EXEC_CHIP : '');
     if (cells[offset + 3]) cells[offset + 3].textContent = t.comment_count == null ? "—" : t.comment_count;
@@ -2400,6 +2437,7 @@ _SCRIPT = r"""
       setText("dataWhen", "数据于 " + chinaTime(j.fetched_at * 1000, true) + " 取得");
   }
   function applyOverview(j){
+    applyAlerts(j);
     if (j.error) throw new Error(j.error);
     updateOverviewSummary(j);
     // 名单这会儿读不读得到：抽屉里那两个按钮（keepButton）和老帖折叠区那句提示（.keep-hint）
@@ -5492,37 +5530,94 @@ def _standby_box(view, offset_hours: float = 8.0) -> str:
             f"<p>{now}</p>{cost}{acts}{foot}</div>")
 
 
+def alerts_html(*, outages=None, trouble=None, streaks=None, standby=None,
+                offset_hours: float = 8.0) -> str:
+    """顶上那几条告警：余额 / 巡查卡住了 / 连着几轮全部刷新失败。
+
+    页面第一次出的时候拼一次；之后 /api/overview 每 15 秒带一份新的回来，
+    页面原地换掉 #liveAlerts 里的内容（情况变了不用刷新页面，好了提示自己消失）。
+    """
+    return (_outage_note(outages or [], standby)
+            + _trouble_note(trouble, outages or [], standby, offset_hours)
+            + _streak_note(streaks, standby, offset_hours))
+
+
 def _streak_note(streak, view, offset_hours: float = 8.0) -> str:
-    """「最近连着几轮一行都没刷成」那条告警带（见 channels.failing_streak）。
+    """「最近连着几轮一行都没刷成」那条告警带（见 channels.failing_streaks）。
 
     2026-11-28 TikHub 整段回 400 时，余额卡全是绿的，面板上唯一的痕迹是待办里一行行
     冒出来的「刷新失败」——看着像几条帖子的事，而不是整条通道停了。
+
+    2026-12-12 起 TikHub 的小红书评论接口又整片回 400：这条带子是给**监控员**看的，
+    要说清三件事，不然就会误判——是哪一家哪个接口坏了、从几点起；表里那些数是旧的
+    （「最近检查时间」照样往前走，最容易被它骗）；这些行不用一行行处理、也不用改链接。
+    `streak` 可以是一个 FailingStreak，也可以是按平台的一串（每个平台一条）。
     """
     if streak is None:
         return ""
-    since = (f"自 {_e(_stamp(int(streak.since * 1000), offset_hours))} 起，"
-             if streak.since else "")
-    likely = getattr(streak, "likely", "")
-    why = (f"看错误类型，<b>多是{_e(likely)}</b>。" if likely else
-           "这不像是哪几条帖子的问题，多半是数据通道出了事"
-           "（2026-11-28 那次就是 TikHub 对每个请求都回 400）。")
-    head = (f"<b>{since}最近 {streak.runs} 轮处理的 {streak.rows} 行全部「刷新失败」</b>，"
-            f"一行都没取成功。{why}"
-            "具体原因看下面「运行历史」和待办里那几行的诊断信息。")
-    if view is not None and view.relevant and not view.state.enabled:
+    streaks = list(streak) if isinstance(streak, (list, tuple)) else [streak]
+    return "".join(_one_streak(s, view, offset_hours, last=(i == len(streaks) - 1))
+                   for i, s in enumerate(streaks))
+
+
+def _one_streak(streak, view, offset_hours: float, *, last: bool = True) -> str:
+    stamp = (_e(_stamp(int(streak.since * 1000), offset_hours)) if streak.since else "")
+    platform = getattr(streak, "platform_label", "") or ""
+    who = getattr(streak, "who", "") or ""
+    open_ended = bool(getattr(streak, "open_ended", False))
+    if who:
+        top = streak.top or {}
+        code = str(top.get("code") or "")
+        code_text = f"HTTP {code}" if code.isdigit() else code
+        when = (f"{'至少从' if open_ended else '自'} {stamp} 起" if stamp else "最近")
+        head = (f"<b>{_e(platform)}现在刷不了：{_e(who)}{when}每次都回错"
+                f"{f'（{_e(code_text)}）' if code_text else ''}</b>"
+                f"（最近 {streak.runs} 轮、{streak.rows} 行，一行都没刷成）。")
+        since_text = f"{'至少从' if open_ended else ''} {stamp} 起".strip() if stamp else "这段时间"
+        rows_of = f"{platform}的行" if platform else "这些行"
+        free = "对方写明这些失败不扣费，没花钱。" if getattr(streak, "free", False) else ""
+        channel = who.split(" 的", 1)[0]
+        guide = (
+            "<ul style='margin:6px 0 0;padding-left:18px'>"
+            f"<li><b>不是帖子或链接的问题</b>：这段时间待办里标成「刷新失败 · 通道故障」的{_e(platform)}行"
+            "不用一行行处理，也别去改链接（还标红的「刷新失败」另有原因，照诊断信息看）。</li>"
+            f"<li><b>表里的数是旧的</b>：{_e(since_text)}{_e(rows_of)}都没刷成，评论数、置顶、"
+            "流量状态还是之前最后一次刷成时的样子（「最近检查时间」照样往前走，别被它骗了）。"
+            "这期间别按这些数判「无水花」「评论掉了」「置顶掉了」。</li>"
+            f"<li><b>恢复以后</b>：{free}{_e(channel)} 一恢复，这条提示自己消失。但这段时间没刷成的行"
+            "不会马上补，要等各自下一次到期（看表里「下次检查时间」；已归档的不再自动刷）。"
+            "急着看的行，等这条提示消失后再勾「排队刷新」，下一轮就刷——现在勾也是白刷一次，勾还会被清掉。</li></ul>")
+        said = str(top.get("said") or "")
+        foot = (f"<div class=muted style='margin-top:6px'>对方原话：{_e(said[:160])}</div>"
+                if said else "")
+        if open_ended and stamp:
+            foot += ("<div class=muted style='margin-top:2px'>面板只读得到最近这一段日志，"
+                     "真正开始的时刻可能更早。</div>")
+        body = head + guide + foot
+    else:
+        since = f"自 {stamp} 起，" if stamp else ""
+        likely = getattr(streak, "likely", "")
+        why = (f"看错误类型，<b>多是{_e(likely)}</b>。" if likely else
+               "这不像是哪几条帖子的问题，多半是数据通道出了事"
+               "（2026-11-28 那次就是 TikHub 对每个请求都回 400）。")
+        body = (f"<b>{since}最近 {streak.runs} 轮处理的{_e(platform)} {streak.rows} 行全部「刷新失败」</b>，"
+                f"一行都没取成功。{why}"
+                "具体原因看下面「运行历史」和待办里那几行的诊断信息。"
+                "这期间表里这些行的数还是旧的，别按它下结论。")
+    act = ""
+    # 备用通道那一句只在最后一条后面说一次（两个平台都挂时不重复两遍）。
+    if last and view is not None and view.relevant and not view.state.enabled:
         if view.writable:
-            act = ("<div style='margin-top:8px'>SocialDataX 备用通道现在关着。确认是 TikHub 的问题，"
-                   "可以先打开它顶上：" + _standby_button(view, enabled=True, primary=False)
+            act = ("<div style='margin-top:8px'>SocialDataX 备用通道现在关着。等不及、确认是 TikHub 的问题，"
+                   "可以先打开它顶上（另外计费，少置顶等字段）：" + _standby_button(view, enabled=True, primary=False)
                    + "</div>")
         else:
             act = (f"<div style='margin-top:8px'>SocialDataX 备用通道现在关着，面板上改不了："
                    f"{_e(view.why_locked)}</div>")
-    elif view is not None and view.relevant and view.state.enabled:
+    elif last and view is not None and view.relevant and view.state.enabled:
         act = ("<div style='margin-top:8px'>SocialDataX 备用通道<b>已经开着</b>，还是全部失败："
                "两家都不通，或者问题不在数据通道（看诊断信息）。</div>")
-    else:
-        act = ""
-    return (f"<div class=problem>{_icon('alert-circle')}<span>{head}{act}</span></div>")
+    return f"<div class=problem>{_icon('alert-circle')}<span>{body}{act}</span></div>"
 
 
 def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) -> str:
@@ -5992,7 +6087,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       <h1>内容监控面板</h1>
       <p class=lede>{lede}</p>
     </header>
-    {_outage_note(outages or [], standby)}{_trouble_note(trouble, outages or [], standby, offset_hours)}{_streak_note(streak, standby, offset_hours)}{stale_note}{domain_note}
+    <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,
