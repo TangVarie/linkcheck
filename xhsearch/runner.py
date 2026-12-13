@@ -147,6 +147,12 @@ class Outcome:
     # 「刷新失败」那一种（取不到内容、又不是确认没了）是哪一类错：transport / rate_limit / unknown…
     # 表级事件按它数（failed_kinds），面板「连着几轮全部刷新失败」那条据此说是连不上还是别的。
     failure_kind: str = ""
+    # 同一种失败是哪家、哪个调用回的（protocol.Err.channel / .call）、错误码和原话（去掉 request_id）。
+    # 表级事件按它们分组（failed_detail），面板说「TikHub 的小红书评论接口从几点起回 400」。
+    failure_channel: str = ""
+    failure_call: str = ""
+    failure_err_code: str = ""
+    failure_said: str = ""
     # 这一行本轮一个回答都没拿到（取不到内容那一支）。状态不一定是「刷新失败」：旧版疑似受限的行
     # 会保住「疑似受限」。面板认「数据通道好了」只认真拿到回答的行（answered_rows），靠它把这种行剔掉。
     no_answer: bool = False
@@ -341,6 +347,30 @@ def failed_kinds(report: "RunReport") -> dict:
         if outcome.failure_kind:
             kinds[outcome.failure_kind] = kinds.get(outcome.failure_kind, 0) + 1
     return kinds
+
+
+def failed_detail(report: "RunReport") -> list:
+    """同上，再细一层：按（平台、哪家、哪个调用、类别、错误码）分组，每组带一句原话。
+
+    [{"platform": "xhs", "channel": "tikhub", "call": "xhs/comments", "kind": "transport",
+      "code": "400", "rows": 12, "said": "请求失败，请重试……本次请求不会被扣费。"}]
+
+    面板那条「连着几轮全部刷新失败」靠它说清是哪一家哪个接口、对方原话是什么，
+    并且按平台各算各的（小红书全挂、抖音照常时，抖音的行不该把小红书那条提示冲掉）。
+    """
+    groups: dict = {}
+    for o in report.outcomes:
+        if not o.failure_kind:
+            continue
+        key = (o.platform, o.failure_channel, o.failure_call, o.failure_kind, o.failure_err_code)
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {
+                "platform": o.platform, "channel": o.failure_channel, "call": o.failure_call,
+                "kind": o.failure_kind, "code": o.failure_err_code, "rows": 0,
+                "said": o.failure_said}
+        group["rows"] += 1
+    return sorted(groups.values(), key=lambda g: -g["rows"])
 
 
 # 拿到了回答才会落成的几种状态。冷却跳过、留待下一轮、跳过、同篇未刷到、刷新失败都不算。
@@ -925,6 +955,10 @@ def _call(
                 # （和 app_v2 说 data:[] 时一样，GONE 不在 FAILOVER_KINDS 里）。
                 return result
 
+        if not result.channel:
+            # 记下是哪家、哪个调用回的：面板那条「连着几轮全部刷新失败」靠它说清
+            # 「TikHub 的小红书评论接口坏了」，而不是笼统一句「连不上数据通道」。
+            result = replace(result, channel=name, call=f"{call.platform}/{call.purpose}")
         last = result
         if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA):
             # 这家这一轮别再用了：600 行 × 每行都撞一次同样的 401，
@@ -2465,6 +2499,11 @@ def refresh(
             if was_suspect:
                 outcome.failure_code = NOTE_UNREACHABLE   # 没有新的死讯：熔断不拦、不算嫌疑
             outcome.failure_kind = error.kind.value if error else ""
+            if error is not None:
+                # 错误码另记一格：failure_code 是熔断看的（只该有 GONE 路径的码），不能混进来。
+                outcome.failure_channel, outcome.failure_call = error.channel, error.call
+                outcome.failure_err_code = error.code
+                outcome.failure_said = error.message[:200]
             outcome.no_answer = True
             if stop_archived:
                 outcome.fields[f.consecutive_failures] = 0
@@ -2771,6 +2810,7 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "dead_platforms": dict(report.dead_platforms),
         "disabled_channels": dict(report.disabled_channels),
         "failed_kinds": failed_kinds(report),
+        "failed_detail": failed_detail(report),
         "answered_rows": answered_rows(report),
         "answered_by_platform": answered_by_platform(report),
         "aborted_reason": report.aborted_reason,

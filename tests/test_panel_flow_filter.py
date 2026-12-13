@@ -66,6 +66,8 @@ function esc(v){ return String(v); }
 function safeUrl(v){ return v || ""; }
 function findText(t){ return ""; }
 function reasonChip(r){ return r; }
+function outageFor(t){ return null; }
+function reasonChips(t){ return (t.reasons || []).map(reasonChip).join(""); }
 function chinaTime(){ return ""; }
 var workbench = null, KEPT_CHIP = "", HANDOFF_CHIP = "", EXEC_CHIP = "";
 FLOWMETA
@@ -119,6 +121,7 @@ class TestTheFilterInTheScript(unittest.TestCase):
         program = """
 var reasonFilter = {value: REASON}, flowFilter = {value: FLOW};
 REASONCLASS
+LIVEREASONS
 ROWSEVERITY
 LISTOF
 REASONHIT
@@ -129,6 +132,7 @@ process.stdout.write(JSON.stringify({
   shown: rows.map(function(d){ var tr = {dataset: d}; return reasonHit(tr) && flowHit(tr); }),
   on: filtersOn()}));
 """.replace("REASONCLASS", script_function("reasonClass")).replace(
+            "LIVEREASONS", script_function("liveReasons")).replace(
             "ROWSEVERITY", script_function("rowSeverity")).replace(
             "LISTOF", script_function("listOf")).replace(
             "REASONHIT", script_function("reasonHit")).replace(

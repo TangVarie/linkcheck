@@ -129,6 +129,10 @@ class Err:
     # 同一家换了另一个端点也试过（小红书详情 app_v2 → web_v3，runner._web_detail）：
     # 那一次的结果。空 = 没换过。只给诊断信息用，不影响归类。
     also_tried: str = ""
+    # 这句是哪一家、哪一个调用回的（runner._call 填：channel = "tikhub"，call = "xhs/comments"）。
+    # 空 = 没发出去就失败了（链接形态不对、没有通道）。只给面板说清「哪家哪个接口坏了」，不影响归类。
+    channel: str = ""
+    call: str = ""
 
     def __str__(self) -> str:
         text = f"[{self.kind.value}/{self.code}] {self.message}"

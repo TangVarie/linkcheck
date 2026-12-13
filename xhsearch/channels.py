@@ -276,6 +276,37 @@ STREAK_MIN_ROWS = 3
 _FAILED = "刷新失败"           # rows.STATUS_FAILED；不 import rows，免得这一层牵出整套行逻辑
 
 
+# 调用名 → 人话（runner 记的是 "xhs/comments" 这种）。
+CALL_LABELS = {"comments": "评论", "detail": "详情", "detail_web": "网页详情",
+               "replies": "楼中楼", "search": "搜索"}
+
+
+
+# 是链接（填的东西）本身不对的失败：没发出去的（链接认不出、当前通道吃不了这种形态），和发出去了、
+# 对方明说链接不合要求的（SocialDataX 1001 invalid_argument：「ID/链接不符合接口要求」）。
+# 这些要人去改链接，不能算到通道头上、更不能标成「通道故障、不用处理」。
+_LINK_CODES = frozenset({"bad_link", "unsupported_link"})
+_LINK_VENDOR_CODES = frozenset({(providers.SOCIALDATAX, "1001")})
+
+
+# 同一套认法落到待办的一行上：「诊断信息」里写着的错误码（protocol.Err.operator_text 写「错误码 XX」）。
+# 通道整片报错时，同平台还有几行是链接本身的问题，面板不能把它们一起标成「通道故障、不用处理」。
+_LINK_PROBLEM_MARKS = tuple(f"错误码 {code}" for code in
+                            sorted(_LINK_CODES | {c for _, c in _LINK_VENDOR_CODES}))
+
+
+def link_problem(diagnosis: str) -> bool:
+    """待办这一行的「刷新失败」是链接本身的问题（诊断信息里有对应的错误码）。"""
+    text = str(diagnosis or "")
+    return any(mark in text for mark in _LINK_PROBLEM_MARKS)
+
+
+def _vendor_side(group: dict) -> bool:
+    """这一组失败是对方接口的事：真发出去了，而且不是对方说链接不对。"""
+    channel, code = str(group.get("channel") or ""), str(group.get("code") or "")
+    return bool(channel) and code not in _LINK_CODES and (channel, code) not in _LINK_VENDOR_CODES
+
+
 @dataclass(frozen=True)
 class FailingStreak:
     runs: int                   # 连着几轮
@@ -283,10 +314,20 @@ class FailingStreak:
     since: Optional[float]      # 最早那一轮的开跑时刻（epoch 秒）；日志里没有就是 None
     # 这几轮「刷新失败」按错误类别数（老日志没有这一项就是空的）。
     kinds: dict = field(default_factory=dict)
+    # 哪个平台（"xhs" / "douyin"）；空 = 老日志，说不出平台，按全部行算的。
+    platform: str = ""
+    # 这几轮按（哪家、哪个调用、类别、错误码）合起来的分组，行数多的在前（runner.failed_detail）。
+    # 老日志没有就是空的。
+    groups: tuple = ()
+    # 往前翻到日志头了还在失败：真正开始的时刻比 since 更早，面板只看得到这么远。
+    open_ended: bool = False
 
     @property
     def likely(self) -> str:
         """占一半以上的那一类，说成人话；说不出就空串。"""
+        if self.groups and not self.channel_fault:
+            # 一大半是链接本身的问题（认不出、对方说不合要求）：别让人以为在等通道恢复。
+            return "链接本身的问题（认不出，或者数据通道说它不合要求），照待办里那几行的诊断信息改链接"
         total = sum(self.kinds.values())
         if not total:
             return ""
@@ -299,41 +340,184 @@ class FailingStreak:
             "unknown": "数据通道回了没见过的错（多半是对方改了接口）",
         }.get(kind, "")
 
+    @property
+    def platform_label(self) -> str:
+        return PLATFORM_LABELS.get(self.platform, self.platform)
 
-def failing_streak(runs: Any) -> Optional[FailingStreak]:
-    """最近连着几轮「处理过行、一行都没刷成」。没有（或不够门槛）→ None。
+    @property
+    def top(self) -> Optional[dict]:
+        """占一半以上的那一组（哪家哪个接口、错误码、原话）；说不出（没有、或者几样错混着）就 None。
+
+        链接本身的问题（没发出去的，或对方说链接不合要求的，见 _vendor_side）也返回 None：那不是对方接口的事。
+        """
+        total = sum(int(g.get("rows") or 0) for g in self.groups)
+        if not total:
+            return None
+        group = self.groups[0]
+        if int(group.get("rows") or 0) * 2 <= total or not _vendor_side(group):
+            return None
+        return group
+
+    @property
+    def channel_fault(self) -> bool:
+        """这一串是数据通道的事：失败一大半是真发出去、对方回了错的（不算对方说链接不对的，见 _vendor_side）。
+
+        链接认不出（bad_link）这类没发出去的失败不算——那正是要人去改链接的行，面板不能把它们
+        标成「通道故障、不用处理」。老日志没有分组，看类别：一大半是连不上、限流才算。
+        """
+        total = sum(int(g.get("rows") or 0) for g in self.groups)
+        if total:
+            sent = sum(int(g.get("rows") or 0) for g in self.groups if _vendor_side(g))
+            return sent * 2 > total
+        counted = sum(self.kinds.values())
+        channel = sum(n for k, n in self.kinds.items() if k in ("transport", "rate_limit"))
+        return bool(counted) and channel * 2 > counted
+
+    @property
+    def who(self) -> str:
+        """「TikHub 的小红书评论接口」；说不出就空串。"""
+        group = self.top
+        if group is None:
+            return ""
+        try:
+            label = providers.get_provider(group["channel"]).label
+        except Exception:  # noqa: BLE001 — 日志里来的名字，认不出就原样
+            label = group["channel"]
+        platform, _, call = str(group.get("call") or "").partition("/")
+        where = PLATFORM_LABELS.get(platform or self.platform, platform or self.platform)
+        what = CALL_LABELS.get(call, call)
+        return f"{label} 的{where}{what}接口" if what else f"{label} 的{where}接口"
+
+    @property
+    def free(self) -> bool:
+        """对方原话里写明这些失败不扣费（TikHub 的 400 就是）。"""
+        group = self.top
+        said = str(group.get("said") or "") if group else ""
+        return "不扣费" in said or "不会被扣费" in said
+
+
+def _merge_answered(tables: list) -> Optional[dict]:
+    """这一轮各平台真拿到回答的行数；有一张表是老日志（没有 answered_by_platform）就 None。"""
+    merged: dict = {}
+    for table in tables:
+        by = getattr(table, "answered_by_platform", None)
+        if not isinstance(by, dict):
+            return None
+        for platform, n in by.items():
+            merged[str(platform)] = merged.get(str(platform), 0) + _as_int(n)
+    return merged
+
+
+def _failed_by_platform(tables: list) -> tuple[dict, dict]:
+    """这一轮「刷新失败」按平台数，和按平台的分组。表级汇总里没有细分的（老日志）记在平台 "" 下。"""
+    counts: dict = {}
+    groups: dict = {}
+    for table in tables:
+        try:
+            failed = int((getattr(table, "counts", None) or {}).get(_FAILED, 0) or 0)
+        except (TypeError, ValueError):
+            failed = 0
+        detail = getattr(table, "failed_detail", None) or []
+        seen = 0
+        for item in detail if isinstance(detail, list) else []:
+            if not isinstance(item, dict):
+                continue
+            n = _as_int(item.get("rows"))
+            platform = str(item.get("platform") or "")
+            counts[platform] = counts.get(platform, 0) + n
+            groups.setdefault(platform, []).append(item)
+            seen += n
+        if failed > seen:
+            counts[""] = counts.get("", 0) + failed - seen
+    return counts, groups
+
+
+def _add_groups(into: dict, items: list) -> None:
+    for item in items:
+        key = tuple(str(item.get(k) or "") for k in ("channel", "call", "kind", "code"))
+        group = into.get(key)
+        if group is None:
+            into[key] = group = {"channel": key[0], "call": key[1], "kind": key[2],
+                                 "code": key[3], "rows": 0, "said": str(item.get("said") or "")}
+        group["rows"] += _as_int(item.get("rows"))
+
+
+def failing_streaks(runs: Any) -> list[FailingStreak]:
+    """每个平台最近连着几轮「处理过这个平台的行、一行都没刷成」。不够门槛的不报。
 
     `runs` 是 railway.build_runs 的结果，最近的排前面。没处理行的空轮（没到期）
     既不算证据、也不打断——cron 五分钟一轮，大部分轮子本来就是空的。
+
+    按平台各算各的（表级汇总里有 answered_by_platform / failed_detail 以后）：小红书全挂、
+    抖音照常时，抖音那几行刷成了不说明小红书好了。冷却跳过、留待下一轮这些没碰通道的行
+    不算证据。老日志说不出平台：按原来的口径，整轮有一行不是「刷新失败」就算好了。
     """
-    count = rows = 0
-    since: Optional[float] = None
-    kinds: dict = {}
+    state: dict = {}      # platform -> {"count", "rows", "since", "kinds", "groups"}
+    closed: set = set()   # 已经看到刷成过的平台：再往前的失败不接上
+    stop_all = False
     for run in runs or []:
-        tables = getattr(run, "tables", None) or []
-        attempted = sum(int(getattr(t, "rows", 0) or 0) for t in tables)
+        tables = list(getattr(run, "tables", None) or [])
+        attempted = sum(_as_int(getattr(t, "rows", 0)) for t in tables)
         if attempted <= 0:
             continue
-        failed = 0
-        for table in tables:
-            try:
-                failed += int((getattr(table, "counts", None) or {}).get(_FAILED, 0) or 0)
-            except (TypeError, ValueError):
-                pass
-        if failed < attempted:
-            break
-        count += 1
-        rows += attempted
-        since = getattr(run, "started_at", None) or since
-        for table in tables:
-            for kind, n in _table_attr(table, "failed_kinds").items():
-                try:
-                    kinds[str(kind)] = kinds.get(str(kind), 0) + int(n)
-                except (TypeError, ValueError):
-                    pass
-    if count >= STREAK_MIN_RUNS and rows >= STREAK_MIN_ROWS:
-        return FailingStreak(runs=count, rows=rows, since=since, kinds=kinds)
-    return None
+        failed, groups = _failed_by_platform(tables)
+        answered = _merge_answered(tables)
+        if answered is None:
+            # 老日志：没有按平台的回答数，按原来的口径。
+            if sum(failed.values()) < attempted:
+                stop_all = True
+                break
+        else:
+            for platform, n in answered.items():
+                if n > 0:
+                    closed.add(platform)
+            if sum(answered.values()) > 0:
+                closed.add("")          # 说不出平台的失败：有一行刷成了就当好了（老口径）
+        # 已经看到刷成过的平台，再往前的失败不接上——老日志也一样，不然后面刷成了、
+        # 前面几轮老日志照样拼出一条「说不出平台」的故障，把两个平台的刷新失败都标成通道故障。
+        unknown = failed.pop("", 0)
+        hits = {p: n for p, n in failed.items() if n > 0 and p not in closed}
+        if unknown > 0:
+            # 说不出平台的失败（上线前的老日志没有 failed_detail）：接到正在算、还没恢复的平台上，
+            # 不然刚上线那会儿同一场故障会拆成两条（「小红书自上线起」和「自 20:58 起」）。
+            # 那一轮抖音刷成了也照样接：刷成的是抖音，没刷成的那几行说明不了小红书好了。
+            # 没有正在算的平台，才自成一条「说不出平台」的，且只在还没看到刷成的时候。
+            going = [p for p in state if p and p not in closed]
+            for platform in going or ([] if "" in closed else [""]):
+                hits[platform] = hits.get(platform, 0) + unknown
+        for platform, n in hits.items():
+            entry = state.setdefault(platform, {"count": 0, "rows": 0, "since": None,
+                                                "kinds": {}, "groups": {}})
+            entry["count"] += 1
+            entry["rows"] += n
+            entry["since"] = getattr(run, "started_at", None) or entry["since"]
+            _add_groups(entry["groups"], groups.get(platform, []))
+            if not platform:
+                # 说不出平台的（老日志）：按类别数只有整张表那一份 failed_kinds。
+                # 分了平台的，类别从分组里数（见下面）。
+                for table in tables:
+                    for kind, k in _table_attr(table, "failed_kinds").items():
+                        entry["kinds"][str(kind)] = entry["kinds"].get(str(kind), 0) + _as_int(k)
+    out = []
+    for platform, entry in state.items():
+        if entry["count"] < STREAK_MIN_RUNS or entry["rows"] < STREAK_MIN_ROWS:
+            continue
+        ordered = tuple(sorted(entry["groups"].values(), key=lambda g: -g["rows"]))
+        kinds = dict(entry["kinds"])
+        if platform:
+            for group in ordered:
+                kinds[group["kind"]] = kinds.get(group["kind"], 0) + group["rows"]
+        out.append(FailingStreak(
+            runs=entry["count"], rows=entry["rows"], since=entry["since"], kinds=kinds,
+            platform=platform, groups=ordered,
+            open_ended=not stop_all and platform not in closed))
+    return sorted(out, key=lambda s: (-s.rows, s.platform))
+
+
+def failing_streak(runs: Any) -> Optional[FailingStreak]:
+    """最近连着几轮「处理过行、一行都没刷成」，行数最多的那个平台。没有（或不够门槛）→ None。"""
+    streaks = failing_streaks(runs)
+    return streaks[0] if streaks else None
 
 
 # ---------------------------------------------------------------- 一轮卡在哪（2026-12-11）
