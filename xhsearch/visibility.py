@@ -102,8 +102,9 @@ PACE_SECONDS = 0.5
 # 限流时对方没说等多久，就等这么久（和 runner 里一个数）。
 RATE_LIMIT_WAIT_SECONDS = 5.0
 # 第 1 页拿到以后过了这么久，后面的页还没拿全：翻页要回传的会话值（第 1 页给的）多半已经过期，
-# 补后面的页之前先重拿第 1 页（多花 1 次）。只有试跑这么做（`run_round(refresh_stale=True)`），
-# 日检当天拿当天的，用不上。2026-12-13 加：以前隔几天补第 2 页，用的还是几天前那一页给的值。
+# 补后面的页之前先重拿第 1 页，后面已经拿到的页也跟着重拿（同一次搜索翻出来的页才能拼在一起排名次）。
+# 只有试跑这么做（`run_round(refresh_stale=True)`），日检当天拿当天的，用不上。
+# 2026-12-13 加：以前隔几天补第 2 页，用的还是几天前那一页给的值。
 SESSION_FRESH_SECONDS = 30 * 60
 
 
@@ -666,6 +667,18 @@ class State:
             self._keep_top(round_name, digest, notes, data, at)
         return record
 
+    def drop_later(self, round_name: str, digest: str) -> int:
+        """扔掉这个词第 2 页起已经拿到的页，返回扔了几页。第 1 页重拿到了才用（见 `_run_round`）：
+        后面那几页是上一次搜索翻出来的，和新的第 1 页拼在一起，名次会错（同一篇排两次、或者哪篇
+        两头都没排上），还会被当成「查全了」。扔了就当没拿到，下面用新给的翻页值重拿；重拿没成，
+        这个词就是「没查全」，不会拿旧页凑。"""
+        prefix = f"{round_name}|{digest}|"
+        old = [key for key in self.data["pages"]
+               if key.startswith(prefix) and key != self.page_key(round_name, digest, 1)]
+        for key in old:
+            del self.data["pages"][key]
+        return len(old)
+
     def _keep_top(self, round_name: str, digest: str, notes: list[dict[str, Any]],
                   data: dict[str, Any], at: float) -> None:
         """这个词按综合排序的第 1 页：排在前面的笔记留下给人看的几样，盖掉上一次的。
@@ -826,7 +839,8 @@ def select(round_: Round, available: list[str],
 
 
 def stale_first(round_: Round, digest: str, state: State, now: Optional[float]) -> bool:
-    """这个词的第 1 页放久了（超过 `SESSION_FRESH_SECONDS`）、后面还有页要拿：补之前要先重拿第 1 页。
+    """这个词的第 1 页放久了（超过 `SESSION_FRESH_SECONDS`）、后面还有页要拿：补之前要先重拿第 1 页，
+    后面已经拿到的页也跟着重拿（见 `State.drop_later`）。
 
     只看这种情况：第 1 页有笔记、给了翻页的值（不是 `first_only`），后面有页没拿到、也没在
     中间翻到底。`now` 是 None 就一律不算（日检、报告、命令行都不传）。"""
@@ -852,11 +866,13 @@ def plan(round_: Round, digests: list[str], state: State,
     """这一轮（最多还要发几页, 已经拿到几页）。按「每个词都翻满」算，是上界。
     `digests` 是要算的那几个词（调用方用 `select` 定好的，这里不再截）。
     第 1 页没给翻页的值、有意留下的词（`first_only`），后面的页翻不了，不算「还要发」。
-    给了 `now`（试跑）：第 1 页放久了要重拿的词（`stale_first`）多算 1 次。"""
+    给了 `now`（试跑）：第 1 页放久了要重拿的词（`stale_first`）从第 1 页起整个重拿，按翻满算，
+    它手上那几页不算「已经拿到」（跑的时候会扔掉、重新付钱拿）。"""
     have = need = 0
     for digest in digests:
         if stale_first(round_, digest, state, now):
-            need += 1
+            need += round_.pages
+            continue
         ended = False
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
@@ -884,7 +900,8 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
     """跑一轮。`keywords` 是按编号排好的 [(词的原文, 哈希)]。
 
     `refresh_stale`（试跑传 True）：第 1 页放久了、后面还有页要补的词（`stale_first`），
-    先重拿第 1 页、用新给的翻页值补后面的页。重拿没成功的话，旧的第 1 页照样留着。
+    先重拿第 1 页；拿到了就扔掉后面已经拿到的旧页，用新给的翻页值从第 2 页起重新翻。
+    重拿第 1 页没成功的话，旧的那几页照样留着（它们是同一次搜索的，拼得起来）。
 
     `budget` 是这一次最多发几个请求（开跑前告诉人的那个「最多 N 次」）。失败重试、
     限流重试的那一次也是一个进账的请求，也算在里面：发满了就停，差的页下次再补。
@@ -1014,13 +1031,23 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
     for word, digest in keywords:
         number = state.number(digest) or 0
         session: dict[str, str] = {}
+        refreshing = False                # 这个词的第 1 页这一次在重拿（放久了）
+
+        def drop_old() -> None:
+            """第 1 页重拿到了：后面的旧页扔掉（和 `state.save()` 一起存）。"""
+            dropped = state.drop_later(round_.name, digest)
+            if dropped:
+                log(f"  K{number:02d} 第 1 页重拿到了：后面 {dropped} 页是上一次搜索翻的，扔掉，"
+                    "用新给的翻页值重拿")
+
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
             if page == 1 and refresh_stale and stale_first(round_, digest, state, clock()):
                 hours = (clock() - float(record["at"])) / 3600
                 log(f"  K{number:02d} 第 1 页是 {hours:.1f} 小时前拿的，后面还有页没拿到：翻页用的会话值多半"
-                    "过期了，先重拿第 1 页（多花 1 次）")
+                    "过期了，先重拿第 1 页，后面已经拿到的页也跟着重拿（同一次搜索的页才拼得到一起）")
                 record = None             # 当没有：下面重拿，成功了盖掉旧的，失败了旧的还在
+                refreshing = True
             if page > 1 and first_only(round_, state.page(round_.name, digest, 1)):
                 # 第 1 页没给翻页的值（以前那一次留下的）：后面的页翻不了，不发、不记账。
                 log(f"  K{number:02d} 第 1 页上次就没给翻页用的会话值，后面的页翻不了，不再发请求")
@@ -1077,6 +1104,8 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                     # 好知道那两个值到底在哪（或者根本没给）。
                     at = clock()
                     state.keep_page(round_.name, digest, page, result.data, at, nosid=True, word=word)
+                    if refreshing:
+                        drop_old()        # 后面的页翻不了了，旧的也不留（留着也不算数，见 `listing`）
                     state.data["session_probe"] = {
                         "round": round_.name, "kw": digest, "at": int(at),
                         "items": int(result.data.get("items") or 0),
@@ -1088,6 +1117,8 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                         "这个词这一轮只看第 1 页")
                     break
                 record = state.keep_page(round_.name, digest, page, result.data, clock(), word=word)
+                if page == 1 and refreshing:
+                    drop_old()
                 state.save()
                 out.fetched += 1
             else:

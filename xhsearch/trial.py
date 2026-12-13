@@ -114,7 +114,7 @@ STORE_NAME = f"登记表 base 的「{panel_settings.TABLE_NAME}」表"
 
 # 后面几轮都要第一轮先跑过：它们是拿来和第一轮比的。
 PREREQUISITE = {"latest": "first", "repeat1": "first", "repeat2": "first", "depth": "first"}
-# 页面上「还要发几次」往后多看这么久：第 1 页快放久了的词（见 `visibility.stale_first`）先算上重拿那一次。
+# 页面上「还要发几次」往后多看这么久：第 1 页快放久了的词（见 `visibility.stale_first`）先按从第 1 页起整个重拿算上。
 PLAN_MARGIN_SECONDS = 10 * 60
 # 面板按钮上的字。
 BUTTONS = {
@@ -848,7 +848,7 @@ class Trial:
         """这一轮现在最多还要发几次、花多少。按「每个词都翻满」算，是上界。"""
         state = survey.preview
         _all, now, left = visibility.select(round_, [d for _w, d in survey.ordered], state)
-        # 第 1 页放久了要重拿的也算进去。往后多看 10 分钟：看完这个数再点「跑」的这段时间里
+        # 第 1 页放久了要重拿的（连同后面已经拿到的页）也算进去。往后多看 10 分钟：看完这个数再点「跑」的这段时间里
         # 刚好放久了的，跑的时候也不会比这个数多（多了会被当成「表里的词变了」拒跑）。
         need, have = visibility.plan(round_, now, state, now=self._clock() + PLAN_MARGIN_SECONDS)
         price = search_price()
