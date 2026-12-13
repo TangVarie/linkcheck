@@ -926,7 +926,8 @@ class TestPage(unittest.TestCase):
 
     def test_button_on_every_row_with_a_file(self):
         html = ai_page()
-        self.assertEqual(re.findall(r"data-ops-draft='(\w+)' data-i=0>AI 找节点和指标<", html), ["recF1", "recK1"])
+        self.assertEqual(re.findall(r"data-ops-draft='(\w+)' data-i=0 title='[^']+'>AI 找节点和指标<", html),
+                         ["recF1", "recK1"])
         # 每个项目一个草稿位（还没传过文件的项目也有：刚传完那句话后面带的按钮要往这里摆）。
         self.assertEqual(html.count("<div data-draft-slot></div>"), 2)
         for code in ("DEMO", "DEMO2"):
