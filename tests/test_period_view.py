@@ -86,6 +86,7 @@ class TestStates(unittest.TestCase):
     def test_no_registry(self):
         html, count = section(None)
         self.assertIn(e("没开：面板还没接上飞书里的登记表（表建在哪要记在那里），截图发 owner。"), html)
+        self.assertNotIn("找技术", html)
         self.assertNotIn("FEISHU_REGISTRY", html)
         self.assertNotIn(BUTTON, html)
         self.assertEqual(count, "")

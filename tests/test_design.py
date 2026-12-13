@@ -815,9 +815,17 @@ class TestTruncationAndFailureStates(unittest.TestCase):
         self.assertIn("data-sec='s-balance'", html,
                       "余额区块渲染了，侧栏却没有入口")
 
-    def test_no_balance_and_no_error_means_no_entry(self):
+    def test_no_balance_and_no_error_still_shows_the_due_line(self):
+        """没接余额、也没有备用通道卡：这一节原来整节不出、侧栏也没入口，「下一轮预计花费」
+        跟着没了（它 12-13 从第一屏挪进这一节）。2026-12-13 第二轮起只剩这一行也出标题、侧栏有入口，
+        但不出空的余额卡。"""
         html = self.page(balances=[], balance_error="")
-        self.assertNotIn("data-sec='s-balance'", html)
+        self.assertIn("data-sec='s-balance'", html)
+        section = html[html.index("<h2 id=s-balance>余额</h2>"):]
+        section = section[:section.index("<h2", 4)]
+        self.assertIn("下一轮预计花费 <b class=num id=dueCost>", section)
+        self.assertNotIn("class=card", section)
+        self.assertNotIn("class=empty", section)
 
 
 def _raw_newline_in_js_string(js: str):

@@ -214,7 +214,7 @@ class TestSidebar(unittest.TestCase):
         groups = re.findall(r"<div class=grp>([^<]+)</div>", nav)
         self.assertEqual(groups, ["每天", "每周", "设置", "查数", "负责人用"])
         anchors = re.findall(r"href='#(s-[\w-]+)'", nav)
-        self.assertEqual(anchors, ["s-work", "s-todo", "s-keep", "s-balance", "s-runs",
+        self.assertEqual(anchors, ["s-work", "s-daily", "s-todo", "s-keep", "s-balance", "s-runs",
                                    "s-index", "s-proj", "s-manage", "s-trial"])
         owner = nav[nav.index("<div class=grp>负责人用</div>"):]
         self.assertIn("<span>搜索可见试跑</span>", owner)
@@ -270,8 +270,7 @@ class TestNames(unittest.TestCase):
         self.assertIn("<h2>待办</h2>", html)
         for gone in ("内容监控面板", "笔记巡检", "待办工作台"):
             self.assertNotIn(gone, html)
-        self.assertIn('setText("ebWhen", chinaTime(j.fetched_at * 1000, true).replace("/", "-"));',
-                      panel_view._SCRIPT)
+        self.assertIn('setText("ebWhen", chinaTime(j.fetched_at * 1000, true));', panel_view._SCRIPT)
         skeleton = panel_view.overview_page(overview=None, error="", fetched_at=0.0, config=_config())
         self.assertIn("<p class=eb>内部，勿外发</p>", skeleton)
         self.assertIn("<h1>监控面板</h1>", skeleton)
@@ -309,10 +308,13 @@ class TestProjectCardCheck(unittest.TestCase):
                       _snap(label="DEMO2_phase1", table_id="tbl3")])
         head = html[html.index("<h2 id=s-proj>"):html.index("<div class=grid>", html.index("<h2 id=s-proj>"))]
         self.assertIn("2 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
-                      "多数到下面「项目」那一节点这张表的「补齐缺的列」就能补上。", head)
-        # 那一节页面上的标题叫「项目」，体检原文、停用那句也叫「项目」：三行之内不出第二个名字。
-        self.assertNotIn("加表 / 改配置", head)
-        self.assertIn("<h2 id=s-manage>项目</h2>", html)
+                      "多数在下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能补上。",
+                      head)
+        # 那一节的标题和侧栏一样叫「加表 / 改配置」（2026-12-13 第二轮），体检原文、停用那句也这么叫：
+        # 不再出「项目」这第二个名字。
+        self.assertNotIn("「项目」", head)
+        self.assertIn("<h2 id=s-manage>加表 / 改配置<span class=h2-who>（负责人用；成员只点「启用」）</span></h2>",
+                      html)
         clean = _page([_snap()])
         self.assertNotIn("个项目的表有几处要补", clean)
 

@@ -115,13 +115,14 @@ class TestTikHub(unittest.TestCase):
         self.assertIsNone(b.amount)
         # 页面上不露设置名（12-14 前界面小改）：说清是哪一家没配、找谁。
         self.assertIn("TikHub 的钥匙", b.error)
-        self.assertIn("找技术配", b.error)
+        self.assertIn("截图发 owner", b.error)
+        self.assertNotIn("找技术", b.error)
         self.assertNotIn("TIKHUB_API_KEY", b.error)
 
     def test_401_says_the_key_is_wrong(self):
         b = self.read(lambda url, headers: response(401, "nope"))
         self.assertIsNone(b.amount)
-        self.assertIn("Key", b.error)
+        self.assertIn("钥匙不对", b.error, "页面上写「钥匙」，不写 Key")
 
     def test_a_disabled_account_is_worse_than_a_low_balance(self):
         """余额可能还很好看，但一个请求都发不出去——那比余额低更急。"""

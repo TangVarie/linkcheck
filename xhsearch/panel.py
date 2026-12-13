@@ -4292,10 +4292,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                       streaks=streaks, standby=view)
         # 只有确是数据通道的事才交给页面去改标待办（「刷新失败 · 通道故障」、不再算红）：
         # 链接认不出这类没发出去的失败也会连着几轮全挂，那些行正要人去改链接。
-        live = [{"platform": s.platform or "*",
-                 "since_ms": 0 if (s.open_ended or not s.since) else int(s.since * 1000),
-                 "who": s.who or "数据通道"} for s in streaks if s.channel_fault]
-        return html, live
+        return html, channels_mod.outage_marks(streaks)
 
     def _logs_payload(self) -> dict:
         if self.deps.logs is None:
@@ -4623,7 +4620,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 # 读不到注册表就确认不了这些表还在不在监控中。宁可这次不勾：
                 # 勾错了要悬到下次启用才发现，重试只是再点一下。
                 return self._send_json(400, {
-                    "error": f"读不到注册表，没法确认这些表还在监控中，"
+                    "error": f"读不到登记表，没法确认这些表还在监控中，"
                              f"这次一行都没勾。稍后再试：{exc}"})
             # 移除和停用的表页面上本来就不显示，还能勾到它，说明这页是在那之前
             # 打开的——要把「页面过期了、刷新」说出来，不然运营只看到一句
@@ -4635,8 +4632,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 if entry is None:
                     why, hint = "不在监控清单里", stale.format("移除")
                 elif not entry.enabled:
+                    # 指向那一节用它的标题（2026-12-13 M-3：「项目」改叫「加表 / 改配置」）。
                     why, hint = "已停用", (stale.format("停用")
-                                           + "，真要刷它就先在下面「项目」里启用再勾")
+                                           + "，真要刷它就先在下面「加表 / 改配置」那一节里点「启用」再勾")
                 elif entry.problem:
                     why, hint = f"配置有误（{entry.problem}）", ""
                 else:

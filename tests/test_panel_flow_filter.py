@@ -94,7 +94,9 @@ class TestTheSelects(unittest.TestCase):
         self.assertEqual(picked["爆贴"], ["爆贴"])
         self.assertEqual(picked["待确认"], ["待确认", "链接失效"],
                          "改名前的「链接失效」也算待确认")
-        self.assertEqual(picked["爆帖预备"], ["爆帖预备", "爆贴预备"])
+        self.assertEqual(picked["爆贴预备"], ["爆帖预备", "爆贴预备"],
+                         "页面上写「爆贴预备」，表里两种写法都认")
+        self.assertNotIn("爆帖预备", picked)
         self.assertEqual(picked["自建的选项"], ["自建的选项"], "表里别的选项跟在后面")
         labels = [label for _, label in options(markup, "flowFilter")]
         self.assertEqual(labels[:3], ["全部流量状态", "爆贴或大爆", "爆贴"])

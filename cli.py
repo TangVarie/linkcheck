@@ -1599,7 +1599,8 @@ def _stuck_line(reports: list, standby_state: "standby.State | None") -> str:
     for other in trouble.also:
         line += f"另外：{other.label}。{other.advice}"
     if trouble.any_standby_helps and standby_state is not None and not standby_state.enabled:
-        line += "等不及的话，可以先在监控面板「余额」那一栏打开 SocialDataX 备用通道顶上。"
+        # 和监控面板告警带同一句：开不开由 owner 定（12-12），不叫人自己先开（2026-12-13）。
+        line += channels.standby_ask(line)
     return line
 
 

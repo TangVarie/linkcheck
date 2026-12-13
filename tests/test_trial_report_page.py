@@ -102,8 +102,8 @@ class TestTrialReportOnPage(unittest.TestCase):
 class TestTrialStepFourWords(unittest.TestCase):
     def test_next_step_follows_the_report(self):
         script = panel_view._SCRIPT
-        self.assertIn('var TRIAL_NEXT = "点上面的「复制报告」，把整段发给技术；'
-                      '后面几轮要不要跑、这张表要不要每天查，等技术看了回话。";', script)
+        self.assertIn('var TRIAL_NEXT = "点上面的「复制报告」，把整段发给 owner；'
+                      '后面几轮要不要跑、这张表要不要每天查，等 owner 看了回话。";', script)
         render = script[script.index("  function renderTrialReport(){"):script.index("  var TRIAL_TECH_MARK")]
         self.assertLess(render.index("trialReportText"), render.index("下一步："))
         self.assertLess(render.index("下一步："), render.index("trialFoundHtml(j, r)"))
@@ -119,7 +119,8 @@ class TestTrialStepFourWords(unittest.TestCase):
         steps = panel_view._SCRIPT[start:end]
         for word in ("TIKHUB_API_KEY", "Railway", "第 0 步"):
             self.assertNotIn(word, steps)
-        self.assertIn("找技术配", steps)
+        self.assertIn("截图发 owner", steps)
+        self.assertNotIn("找技术", steps)
 
 
 if __name__ == "__main__":

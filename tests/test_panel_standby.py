@@ -134,7 +134,8 @@ class TestStandbyState(unittest.TestCase):
                 self.assertTrue(view.relevant)
                 self.assertTrue(view.writable)
                 self.assertFalse(view.key_seen)
-                self.assertIn("要先让技术确认 SocialDataX 的钥匙配好了", panel_view._standby_box(view))
+                self.assertIn("开之前截图发 owner 确认配好了", panel_view._standby_box(view))
+                self.assertNotIn("技术", panel_view._standby_box(view))
 
 
 class TestStandbyRoute(unittest.TestCase):
@@ -250,9 +251,11 @@ class TestCard(unittest.TestCase):
         self.assertNotIn("class=primary", html)
         self.assertIn("平时不用点", html)
         self.assertLess(html.index("平时不用点"), html.index("data-standby=on"))
-        # 和顶上告警带说得通：TikHub 出事时告警带叫人打开它，这一句不能只说「技术或负责人说要开时才开」。
-        self.assertIn("页面顶上的告警说可以打开它，或者技术 / 负责人让开时，才开", html)
-        self.assertNotIn("只有技术或负责人说要开时才开", html)
+        # 和顶上告警带说得通（2026-12-13）：开不开由 owner 定，告警带也不再叫人打开它。
+        self.assertIn(panel_view.STANDBY_HINT, html)
+        self.assertIn("开不开由 owner 定", html)
+        self.assertNotIn("页面顶上的告警说可以打开它", html)
+        self.assertNotIn("技术", html)
 
     def test_on_says_when_and_offers_to_close(self):
         view = standby.View(state=standby.State(enabled=True, changed_at_ms=1795822000000,
@@ -301,11 +304,14 @@ class TestFailingStreak(unittest.TestCase):
         self.assertIsNone(channels.failing_streak(
             [_run({"已失效": 5}), _run({"已失效": 5})]))
 
-    def test_banner_offers_the_switch_when_it_is_off(self):
+    def test_banner_asks_the_owner_when_it_is_off(self):
+        """告警带不再放「打开备用通道」按钮（2026-12-13）：开不开由 owner 定，先截图发 owner。"""
         streak = channels.FailingStreak(runs=3, rows=10, since=1795822000.0)
         html = panel_view._streak_note(streak, _view(False))
         self.assertIn("全部「刷新失败」", html)
-        self.assertIn("data-standby=on", html)
+        self.assertIn(panel_view.STANDBY_ASK, html)
+        self.assertNotIn("data-standby", html)
+        self.assertNotIn("先打开它", html)
         on = panel_view._streak_note(streak, _view(True))
         self.assertIn("已经开着", on)
         self.assertNotIn("data-standby", on)
@@ -331,12 +337,15 @@ class TestOutagesFollowTheSwitch(unittest.TestCase):
         handler.server = mock.Mock(deps=deps)
         return handler._outages(self.balances())
 
-    def test_off_means_stopped_and_the_note_offers_the_switch(self):
+    def test_off_means_stopped_and_the_note_asks_the_owner(self):
         found = self.outages(False)
         self.assertTrue(found and all(o.stopped for o in found))
         html = panel_view._outage_note(found, _view(False))
-        self.assertIn("备用通道关着", html)
-        self.assertIn("data-standby=on", html)
+        self.assertIn("备用通道也关着", html)
+        # 充值和备用通道并成一句，「截图发 owner」只说一次（2026-12-13 复核）。
+        self.assertIn(panel_view.OUTAGE_BOTH_ASK, html)
+        self.assertEqual(html.count("截图发 owner"), 1)
+        self.assertNotIn("data-standby", html)
 
     def test_on_means_it_falls_back(self):
         found = self.outages(True)

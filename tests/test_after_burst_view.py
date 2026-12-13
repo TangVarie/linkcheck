@@ -341,9 +341,10 @@ class TestRoute(unittest.TestCase):
 
 # ---------------------------------------------------------------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）
 
-# 今天 12-14：ZETA 该补的那天（12-06）已经过了 → 「今天该补」那一行（提示样式）；DEMO 12-15 才该补 →
-# 「之后要补」那一行（普通灰字）。原来两件挤在一句「监控投流：…」里、同一个颜色（2026-12-13 拆开）。
-PASTE_NOW = "今天该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数"
+# 今天 12-14：ZETA 该补的那天（12-06）已经过了 → 「早该补」那一行（提示样式，写过了几天）；DEMO 12-15 才该补 →
+# 「之后要补」那一行（普通灰字）。原来两件挤在一句「监控投流：…」里、同一个颜色（2026-12-13 拆开）；
+# 早过了的原来也写「今天该补」（第二轮改成「早该补」）。
+PASTE_NOW = "早该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数（已过期 8 天）"
 PASTE_LATER = "之后要补：DEMO 12-15 中午后补贴 12-12～12-14 的指数"
 
 
@@ -383,8 +384,18 @@ class TestPasteNote(unittest.TestCase):
         self.assertTrue(later.startswith("<p class='mn-line'>之后要补：DEMO 12-15 中午后补贴"), later)
         self.assertIn("；ZETA 12-06 中午后补贴", later)
         today = period_view.paste_note(due_result(), at.day(12, 15))
-        self.assertIn("今天该补：DEMO 12-15 中午后补贴 12-12～12-14 的指数；ZETA 12-06", today)
+        self.assertIn("今天该补：DEMO 12-15 中午后补贴 12-12～12-14 的指数</span>", today)
+        self.assertIn("早该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数（已过期 9 天）</span>", today)
+        self.assertLess(today.index("早该补"), today.index("今天该补"), "早过了的排在今天的前面")
+        self.assertEqual(today.count("class='note'"), 2)
         self.assertNotIn("之后要补", today)
+
+    def test_overdue_never_says_today(self):
+        """早过了的不写「今天该补」：只在该补的那天就是今天时才这么写（2026-12-13 第二轮）。"""
+        html = period_view.paste_note(due_result(), at.TODAY)
+        self.assertNotIn("今天该补", html)
+        self.assertIn("（已过期 8 天）", html)
+        self.assertNotIn("DEMO 12-15 中午后补贴 12-12～12-14 的指数（已过期", html, "还没到的不写过期")
 
     def test_nothing_to_say_is_empty(self):
         for found in (None, ab.Result(no_index=True), due_result(unpasted=False), result_of(at.golden()[0])):
@@ -430,7 +441,7 @@ class TestPasteRoute(unittest.TestCase):
         before = list(self.table.method_calls)
         monitor = self._get("/monitor")
         want = f"<div class='note'>{panel_view._icon('alert-triangle')}<span>" \
-               f"{e('今天该补：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
+               f"{e('早该补：DEMO 12-03 中午后补贴 11-30～12-02 的指数（已过期 5 天）')}</span></div>"
         self.assertIn(want, monitor)
         self.assertEqual(monitor.count("中午后补贴"), 1)
         self.assertLess(monitor.index(period_view.HEAD), monitor.index(want))
