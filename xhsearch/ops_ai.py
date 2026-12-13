@@ -69,7 +69,8 @@ PDF = ".pdf"
 OK, UNAVAILABLE, THROTTLED, NO_TEXT, ERROR = "ok", "unavailable", "throttled", "no_text", "error"
 
 # 页面上的几句（浏览器那头只用 textContent 显示）。
-AI_OFF = "AI 还没接上（面板服务上没配 DEEPSEEK_API_KEY），这一步用不了"
+# 页面上不写变量名、钥匙名（第二轮）：说用不了、找谁、现在能做什么。
+AI_OFF = "AI 这一步现在用不了：截图发 owner。可以先手动加节点和指标"
 PDF_NEEDS_DESK = "PDF 要写作台接上才能读，先传 Word 或 MD"
 PDF_FAILED = "PDF 这次没读出来（写作台没回）：过几分钟再试一次"
 NO_TEXT_SAID = "这个文件读不出字（多半是扫描件或图片）"

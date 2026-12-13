@@ -30,7 +30,7 @@ import json
 from datetime import datetime
 from typing import Optional
 
-from . import direction_notes, manual_numbers, milestones, ops, ops_desk, period_check, project_notes as pn
+from . import direction_notes, manual_numbers, milestones, ops, ops_ai, ops_desk, period_check, project_notes as pn
 from .milestones_view import _when
 from .panel_view import _BOARD_SCRIPT, _bd_top, _clock, _e, _icon, _shell
 from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, NOTES_MORE, NOTES_SHOWN,
@@ -52,21 +52,25 @@ LEDE_NODE_IN = "{n} 天后到"
 LEDE_NODE_TODAY = "今天到"
 LEDE_UNLINKED = "{n} 个还没对上写作台代号"
 LEDE_FAILED = "{names} 的背景卡没整理成"
+LEDE_FAILED_MANY = "{names} 等 {n} 个项目的背景卡没整理成"      # 超过 3 个：只点前 3 个名
 LEDE_TEXT_MAX = 16
 # 表没建那一屏（12-12 界面小改，排期第 5 行）：一张浅青提示卡，按钮在卡里，按钮旁一句为什么点不了 / 点了会怎样。
 NO_TABLE_WHAT = "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
-NO_TABLE_NEED = "它要和「搜索指数」表放在一起，而那张表还没建：点下面的按钮两张一起建。"
 # 搜索指数表还没建时的按钮（12-13 夜，UI-36）：先走监控面板「建「搜索指数」表」那一套（manual_numbers.create：
 # 建多维表格、按「新建的表给谁开权限」开权限，选了群的群里收到一条飞书通知），再在同一个多维表格里建「项目要事」
 # （manual_numbers.create_notes：不另开权限、不发通知）。按钮旁和确认框照这个实际行为写。
+# 第二轮（12-13 夜）：「新建的表给谁开权限」「应用自己的空间」运营看不懂，改说是谁在哪设的那份名单；按钮名照按钮写。
 BOTH_BUTTON = "两张表一起建"
-NO_TABLE_NEED_WHY = ("点了先建「搜索指数」表，按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），"
-                     "再在它旁边建这张，不另开权限、不另发通知。")
+NO_TABLE_NEED = f"它要和「搜索指数」表放在一起，而那张表还没建：点下面的「{BOTH_BUTTON}」。"
+BOTH_WHO = "权限按监控投流在监控面板设好的那份名单开（选了群的，群里会收到一条飞书通知）"
+NO_TABLE_NEED_WHY = f"点了先建「搜索指数」表，{BOTH_WHO}，再在它旁边建这张，不另开权限、不另发通知。"
 BOTH_ASK = (f"建「{manual_numbers.TABLE_NAME}」「{manual_numbers.NOTES_TABLE}」两张表？\n\n"
-            f"会在应用自己的空间里建一个多维表格「{manual_numbers.BASE_NAME}」，两张表都在里面。"
-            "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），只开这一次；"
+            f"会在飞书里新建一个多维表格「{manual_numbers.BASE_NAME}」，两张表都在里面。"
+            f"{BOTH_WHO}，只开这一次；"
             f"「{manual_numbers.NOTES_TABLE}」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
 BOTH_DONE = "两张表建好了。"
+# 「搜索指数」表其实已经有了（点之前别人刚建好）：这一次只建了「项目要事」。
+BOTH_DONE_INDEX_THERE = f"「{manual_numbers.NOTES_TABLE}」表建好了（「{manual_numbers.TABLE_NAME}」表之前已经有了）。"
 BOTH_SHARE_FAILED = "这几处权限没开成，去飞书这个多维表格的「分享」里手动加：{failures}"
 # 只成了一半（第一张建好、第二张没成）：先说第一张怎么样了（有没开成的权限照样点名），再说第二张为什么没成、怎么补。
 BOTH_HALF_INDEX = f"「{manual_numbers.TABLE_NAME}」表建好了。"
@@ -75,12 +79,12 @@ BOTH_HALF_NOTES = (f"「{manual_numbers.NOTES_TABLE}」表没建成：{{error}}�
                    f"再点一次「{BOTH_BUTTON}」只补建这一张，不再开权限、不再发通知。")
 NO_TABLE_WAIT = "它要和「搜索指数」表放在一起，面板这次还没读到那张表，读到才知道能不能建。过 1 分钟刷新这一页再看。"
 NO_TABLE_WAIT_WHY = "读到「搜索指数」表以后才能点。"
-NO_TABLE_BROKEN = "它要和「搜索指数」表放在一起，可面板记的那张表的位置读不懂（可能被人手改过），这一页先建不了：找技术看一下。"
-NO_TABLE_BROKEN_WHY = "技术修好以后才能点。"
+NO_TABLE_BROKEN = "它要和「搜索指数」表放在一起，可面板记的那张表的位置读不懂（可能被人手改过），这一页先建不了：截图发 owner。"
+NO_TABLE_BROKEN_WHY = "owner 修好以后才能点。"
 NO_TABLE_READY = "「搜索指数」表已经有了，这张就建在它旁边。"
 NO_TABLE_READY_WHY = ("点了就建，建好以后这一页就能记节点、指标、传文件。"
                       "能看「搜索指数」表的人就能看这张，不另开权限，群里不会收到通知。")
-NOTES_BROKEN = "面板记的「项目要事」表的位置读不懂（可能被人手改过），这一页先用不了：找技术看一下。"
+NOTES_BROKEN = "面板记的「项目要事」表的位置读不懂（可能被人手改过），这一页先用不了：截图发 owner。"
 TABLE_BUTTON = "建「项目要事」表"
 TABLE_AGAIN = "重新建一张"
 NO_FILES_COLUMN = "表里缺「附件」列：上传的原文件没地方放。点下面的按钮补上（只加这一列，别的列不动）。"
@@ -91,15 +95,15 @@ NO_CODES = "面板上还没有项目。"
 # 页头下面那张提示卡（排期第 6 行）：{n} 个、{names} 是转义好的项目名链接（点了跳到那一块）。
 UNLINKED = ("{n} 个项目还没对上写作台代号（{names}）：传上去的文件先存着，写作台不整理。"
             "在每个项目顶上那一行选好代号。")
-DELETE_WARNING = "删了这一行，写手那边已经整理好的背景卡不会跟着退，要退找 owner。"
+DELETE_WARNING = "删了这一行，写手那边已经整理好的背景卡不会跟着退，要退就截图发 owner。"
 DESK_OFF = "写作台还没接上：文件照样存进表里，但不会整理成背景卡；接上以后要把文件再传一次。"
 # 背景卡（12-12 界面小改，排期第 10 行：原来叫「AI 整理结果」、在块最底下，现在一句话、在代号那一行下面）。
 CARD = "背景卡"
 DESK_UNREAD = "背景卡：这次没读到写作台，暂时看不到（传文件不受影响），过 1 分钟刷新再看。"
 # 写作台回 401 / 404（12-13 加）：不是过一会儿就好的那种。页头一句 + 每个项目的卡那里一句。
 DESK_DENIED = ("写作台不认运营面板的钥匙（或者还没开这个接口）：交文件、看背景卡、选代号现在都用不了，"
-               "文件照样存进表里。重交没用，找技术核对两边的设置。")
-CARD_DENIED = "背景卡：写作台不认运营面板的钥匙（或者还没开这个接口），看不到：找技术核对两边的设置。"
+               "文件照样存进表里。重交没用，截图发 owner。")
+CARD_DENIED = "背景卡：写作台不认运营面板的钥匙（或者还没开这个接口），看不到：截图发 owner。"
 IN_BRIEF_ON = "写手写稿时已经能看到这张卡。"
 IN_BRIEF_OFF = "写手写稿时还看不到这张卡：owner 看过第一批以后再打开。"
 NO_DESK_PROJECT = "背景卡：写作台上这个代号还没有在写的项目，所以还没有卡。"
@@ -109,34 +113,39 @@ CARD_UPLOAD = "去传文件"
 CARD_READY = "整理好了"
 CARD_BUILDING = "正在整理，一般几分钟，过一会儿刷新再看"
 CARD_FAILED = "没整理成"
-CARD_FAILED_WHY = "写作台没说原因，在下面文件那一行点「重新交给写作台」再试一次"
+# 写作台没说原因、或者说了一个这里不认识的类别（`FAIL_WHY` 里没有的，比如 internal）：都是这一句（第二轮 BG-4）。
+CARD_FAILED_WHY = "写作台没说原因：先别重交，截图发 owner"
 CARD_NONE = "还没有：传一份方向或知识文件，写作台几分钟后整理出来"
 # 以下几句 12-13 加（owner：0 信息的情况也要能处理）：卡上说清为什么没整理成、等太久了怎么办。
 CARD_NONE_FILES = ("还没有：下面传过的文件没交到写作台（可能是对上代号以前传的），"
                    "在文件那一行点「重新交给写作台」")
 CARD_UNAVAILABLE = "这次没读到这张卡，过 1 分钟刷新再看"
-CARD_INVALID = "整理出来的卡没过检查，在下面文件那一行点「重新交给写作台」再试一次；连着两次都这样就找技术"
+CARD_INVALID = "整理出来的卡没过检查，在下面文件那一行点「重新交给写作台」再试一次；连着两次都这样就截图发 owner"
 # 攒着 / 整理中超过这么久就说「比平时久」：平常几分钟就整理完。
 SLOW_MINUTES = 30
 # 12-13 夜：「整理额度」看不懂，改成说次数和上限（三省六部那边 12-13 起每月最多 100 版）。
-CARD_SLOW = "从 {at} 起还在整理，比平时久：可能这个月能整理的次数用完了（现在每月最多 100 版），或者整理那边停了。找技术，别重传"
+CARD_SLOW = "从 {at} 起还在整理，比平时久：可能这个月能整理的次数用完了（现在每月最多 100 版），或者整理那边停了。截图发 owner，别重传"
 CARD_OPEN = "新传的一版在整理"
 CARD_OPEN_SLOW = ("新传的一版从 {at} 起还在整理，比平时久：可能这个月能整理的次数用完了（现在每月最多 100 版），"
-                  "或者整理那边停了，找技术")
+                  "或者整理那边停了，截图发 owner")
 CARD_NEWER_FAILED = "最新传的第 {n} 版没整理成：{why}。写手现在用的还是第 {m} 版。"
 _FAIL_RETRY = ("整理用的模型这次没调通（超时或出错），过一会儿在下面文件那一行点「重新交给写作台」；"
-               "连着两次都这样就找技术")
-_FAIL_ACCOUNT = "整理用的模型账户出了问题（余额、钥匙或没配好）：找技术，别重传；修好以后在下面文件那一行点「重新交给写作台」"
+               "连着两次都这样就截图发 owner")
+# 要 owner 动手的三类（资料太长要调上限、模型账户、写到一半被截断）末尾统一这一句（第二轮 BG-4）：修好了不用重新上传，
+# 在文件那一行重新交就行（重新上传会在表里多记一行）。「在下面文件那一行」：文件在同代号另一块时 _point_to 换成指那一块。
+_AFTER_FIX = "owner 说修好了以后，在下面文件那一行点「重新交给写作台」（不用重新上传）"
+_FAIL_ACCOUNT = f"整理用的模型账户出了问题（余额、钥匙或没配好）：截图发 owner，别重传；{_AFTER_FIX}"
 # 写作台回的失败类别（三省六部那边写进 project_context.error_class）→ 一句人话；不在这里的用 CARD_FAILED_WHY。
 FAIL_WHY = {
-    "budget": "资料太长：新传的会连着之前传的一起整理，合起来超过了一版的用量上限。找技术（调上限），或者把文件删短再传",
+    "budget": ("资料太长：新传的会连着之前传的一起整理，合起来超过了一版的用量上限。截图发 owner 调上限"
+               f"（或者把文件删短再传）；{_AFTER_FIX}"),
     "balance": _FAIL_ACCOUNT, "auth": _FAIL_ACCOUNT, "not_configured": _FAIL_ACCOUNT,
     "timeout": _FAIL_RETRY, "vendor_error": _FAIL_RETRY, "stale": _FAIL_RETRY, "attempts": _FAIL_RETRY,
     "lost_claim": _FAIL_RETRY, "stopping": _FAIL_RETRY,
     "content_filter": "资料里有模型不肯处理的说法（两家都拒了）：看看文件里有没有敏感内容，删改以后再传",
     "invalid_json": CARD_INVALID, "invalid_card": CARD_INVALID, "bad_request": CARD_INVALID,
     # 12-13 加：整理时模型写到输出上限、卡写了一半被截断（三省六部那边不再白调第二次）。重传还是一样。
-    "truncated": "整理时模型写到一半被截断了，是系统这边的问题，不是文件的问题：找技术，别重传",
+    "truncated": f"整理时模型写到一半被截断了，是系统这边的问题，不是文件的问题：截图发 owner，别重传；{_AFTER_FIX}",
     "superseded": "后面又传了一版，这一版不整理了",
 }
 CARD_VERSION = "第 {n} 版"
@@ -182,6 +191,12 @@ DRAFT_UNPICKED = "一条都没勾上：勾上要存的那几条再点。"
 DRAFT_MISSING = "标红的格子要填上才能存（指标要写截止日和目标）。"
 DRAFT_SAVING = "正在存…"
 DRAFT_NET = "网络断了，没成，稍后再试。"
+# 文件表下面那一行灰字、两个按钮的悬停提示（第二轮 O-5）：点了会怎样。「重新交给写作台」：写作台对同一份文字、最新一版
+# 还在排队 / 整理中 / 已整理好时回 duplicate、不重复整理；最新一版没整理成时才开新一版重整（算一版）。没对上代号、
+# 一版都没有的时候卡上也会叫人点，所以括号里补一句。「AI 找节点和指标」：次数照 ops_ai 的每天上限（整个面板服务一天）。
+RESEND_WHAT = "背景卡显示没整理成（或卡上叫你点）时才点；整理中或已整理好时再点不会重复整理"
+DRAFT_WHAT = (f"读这份文件，草拟节点和指标给你改，你不点「{DRAFT_SAVE}」就不会写进表"
+              f"（全团队每天最多 {ops_ai.DAILY_CAP} 次）")
 # 写作台代号那一行（12-11 晚加，见 ops.py「写作台代号」）。
 LINKED = "写作台：{code}"
 # 12-13 夜：原来「在写的 1 个：… · 另有 7 个近 30 天没写稿」看不懂。这一行只说背景卡给谁整理；
@@ -193,6 +208,9 @@ LINKED_INACTIVE = "这个代号下另有 {n} 个写作台项目近 30 天没写�
 # {others} 是转义好的另几个项目名（点了跳到那一块）。
 LINKED_SHARED = ("和「{others}」对上的是同一个写作台代号，两边看到的是同一张背景卡："
                  "在哪一期下面传都一样，不用两边都传。")
+# 三块以上对上同一个写作台代号（第二轮）：不说「两边」。
+LINKED_SHARED_MANY = ("和「{others}」对上的是同一个写作台代号，这几期看到的是同一张背景卡："
+                      "在哪一期下面传都一样，不用每一期都传。")
 LINKED_IDLE = "近 30 天没写稿，交上去不会整理（要先在写作台上写一批）"
 LINKED_UNLISTED = "写作台的代号表里现在没有「{code}」，传上去不会整理：点「换」选一个"
 NOT_LINKED = "还没对上写作台代号：传的文件先存着，不交给写作台；对上以后在文件那一行点「重新交给写作台」。"
@@ -210,7 +228,7 @@ NOT_LINKED_RESULT = "背景卡：对上写作台代号以后才有。"
 NAMES_SHOWN = 3
 
 STATE_TEXT = {"pending": "整理中", "building": "整理中", "ready": "整理好了", "failed": "没整理成",
-              "invalid": "没整理成", "retired": "换下了"}
+              "invalid": "没整理成", "retired": "旧版（已换成新一版）"}
 # 每个结果位置的 id 用的英文名（中文类别也能当 id，换成英文好认）。
 _KIND_ID = {pn.NODE: "node", pn.METRIC: "metric", pn.FINDING: "finding"}
 
@@ -476,8 +494,8 @@ def _file_links(note: pn.Note) -> str:
 
 def _draft_button(note: pn.Note) -> str:
     """「AI 找节点和指标」：读这一行第一个原文件（POST /api/ops/draft `{record, i}`），草稿摆在这一小节的表下面。"""
-    return (f"<button type=button class=sm data-ops-draft='{_e(note.record_id)}' data-i=0>"
-            f"{_e(DRAFT_BUTTON)}</button>")
+    return (f"<button type=button class=sm data-ops-draft='{_e(note.record_id)}' data-i=0 "
+            f"title='{_e(DRAFT_WHAT)}'>{_e(DRAFT_BUTTON)}</button>")
 
 
 def _up_id(code: str) -> str:
@@ -492,8 +510,10 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
         shown = "" if note.files and note.text == note.files[0].name else note.text
         edit = _edit(note, _day_input(note.day.isoformat(), DAY_FILE)
                      + _text_input("text", shown, "一句话说明", ops.MAX_NOTE, required=note.kind == pn.DIRECTION))
+        # 写作台没接上时没有背景卡，悬停提示也不说背景卡（点了服务端回「写作台还没接上」）。
+        title = f" title='{_e(RESEND_WHAT)}'" if desk_on else ""
         resend = (f"<button type=button class=sm data-ops-resend='{_e(note.record_id)}' "
-                  f"data-out='{_e(_row_out(note.record_id))}'>{_e(RESEND)}</button>" if note.files else "")
+                  f"data-out='{_e(_row_out(note.record_id))}'{title}>{_e(RESEND)}</button>" if note.files else "")
         draft = _draft_button(note) if ai_on and note.files else ""
         rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.kind)}</td><td>{_e(shown)}</td>"
                     f"<td>{_file_links(note)}</td><td>{edit}{draft}{resend}"
@@ -504,6 +524,12 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
         parts.append(_note(_e(DESK_OFF), icon="alert-circle"))
     # 「删了这一行，写手那边…」只在点「删」的确认框里说（12-13 夜，原来每张表下面常驻一行）。
     parts.append(_table(("日期", "类别", "一句话说明", "文件", ""), rows, "ops-files") or _line("还没有传过文件。"))
+    # 表下面一行灰字：行上那两个按钮点了会怎样（第二轮 O-5；按钮上也有同样的 title）。写作台没接上不说「重新交给写作台」
+    # 那半句（那时没有背景卡），没配 AI 不说「AI 找节点和指标」那半句。
+    said = ((f"「{RESEND}」：{RESEND_WHAT}。" if desk_on else "")
+            + (f"「{DRAFT_BUTTON}」：{DRAFT_WHAT}。" if ai_on else "")) if any(n.files for n in found) else ""
+    if said:
+        parts.append(_line(_e(said), "mn-line muted"))
     if ai_on:
         # AI 草稿摆在这里（页面脚本按 #opsDraftTpl 填）：离点的那一行近，草稿没存之前不进上面任何一张表。
         # 草稿存好了刷新回来，那句话写在紧跟着的结果位置（草稿那时已经没了）。
@@ -554,8 +580,9 @@ def _why(error_class: str) -> str:
 
 
 def _point_to(text_html: str, files_at: str) -> str:
-    """文件不在这一块、在对上同一个写作台代号的另一块里（`files_at` 是转义好的那几块的名字）：句子里「在下面文件那一行」
-    改成「在「X」那一块的文件那一行」，「下面传过的文件」改成「「X」那一块传过的文件」（12-13 夜）。"""
+    """文件不在这一块、在对上同一个写作台代号的另一块里（`files_at` 是转义好的那一块的名字，只有一块：几块都传过的
+    只指第一块，见 `_project`）：句子里「在下面文件那一行」改成「在「X」那一块的文件那一行」，「下面传过的文件」改成
+    「「X」那一块传过的文件」（12-13 夜）。"""
     if not files_at:
         return text_html
     return (text_html.replace("在下面文件那一行", f"在「{files_at}」那一块的文件那一行")
@@ -691,19 +718,21 @@ def _project(code: str, labels: list, notes, today, desk_on: bool,
              status: Optional["ops_desk.DeskStatus"], link: Optional["ops.Link"] = None,
              desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False,
              now_ms: Optional[int] = None, siblings: tuple = ()) -> str:
-    """一个项目那一块。`siblings` = 对上同一个写作台代号的另几个面板项目（12-13 夜）：背景卡下面说一句两边是同一张卡；
-    这一块没传过文件、那几块传过的，背景卡上叫人「去那一块的文件那一行」点「重新交给写作台」。"""
+    """一个项目那一块。`siblings` = 对上同一个写作台代号的另几个面板项目（12-13 夜）：背景卡下面说一句两边（三块以上
+    说「这几期」）是同一张卡；这一块没传过文件、那几块传过的，背景卡上叫人去第一个传过文件的那一块的文件那一行点
+    「重新交给写作台」（同一个写作台代号，在哪一块点都一样；点名几块反而说不清在哪点）。"""
     names = "、".join(labels)
     link = link if link is not None else ops.link_of(code, {})
     top = card = ""
     if desk_on:
         top = _link_block(code, labels, link, desk_codes, help_line=help_line)
         has_files = _has_files(notes, code)
-        files_at = "" if has_files else _block_links([c for c in siblings if _has_files(notes, c)])
+        files_at = "" if has_files else _block_links([c for c in siblings if _has_files(notes, c)][:1])
         card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files or bool(files_at),
                      files_at=files_at)
         if link.desk_code and siblings:
-            card += _line(LINKED_SHARED.format(others=_block_links(list(siblings))))
+            shared = LINKED_SHARED if len(siblings) == 1 else LINKED_SHARED_MANY
+            card += _line(shared.format(others=_block_links(list(siblings))))
     # 标题下面那行小字是面板上的项目名；和标题只差大小写、空格时不再写一遍（12-13 夜）。
     sub = "" if labels and all(_same_name(label, code) for label in labels) else f"<p class=sub>{_e(names)}</p>"
     return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2>{sub}"
@@ -822,11 +851,13 @@ def _table_state(notes, manual) -> Optional[str]:
 
 
 def tables_said(index: dict) -> str:
-    """「两张表一起建」成功后那句话：建好了；搜索指数那一步有没开成的权限就点名（照监控面板的回执，不打链接）。"""
+    """「两张表一起建」成功后那句话：建好了；搜索指数那一步有没开成的权限就点名（照监控面板的回执，不打链接）。
+    搜索指数表点之前就已经有了（`state` 是 exists，这一次没建、没开权限）：只说「项目要事」建好了。"""
     failures = [str(f) for f in (index or {}).get("share_failures") or [] if str(f).strip()]
+    head = BOTH_DONE_INDEX_THERE if (index or {}).get("state") == "exists" else BOTH_DONE
     if not failures:
-        return BOTH_DONE
-    return BOTH_DONE + BOTH_SHARE_FAILED.format(failures="；".join(failures))
+        return head
+    return head + BOTH_SHARE_FAILED.format(failures="；".join(failures))
 
 
 def tables_half_said(index: dict, error: str) -> str:
@@ -921,8 +952,10 @@ def _lede_now(codes: dict, notes, today, waiting: list, desk: Optional[dict]) ->
         bits.append(_e(LEDE_UNLINKED.format(n=len(waiting))))
     failed = [code for code in codes if _failed_card((desk or {}).get(code))]
     if failed:
-        names = "、".join(failed[:NAMES_SHOWN]) + (f"等 {len(failed)} 个" if len(failed) > NAMES_SHOWN else "")
-        bits.append(_e(LEDE_FAILED.format(names=names)))
+        names = "、".join(failed[:NAMES_SHOWN])
+        said = (LEDE_FAILED_MANY.format(names=names, n=len(failed)) if len(failed) > NAMES_SHOWN
+                else LEDE_FAILED.format(names=names))
+        bits.append(_e(said))
     if not bits:
         return ""
     return LEDE_NOW.format(n=len(codes), bits="；".join(bits))
@@ -1005,7 +1038,7 @@ def file_error_page() -> str:
 _DRAFT_TEXT = json.dumps({
     "button": DRAFT_BUTTON, "wait": DRAFT_WAIT, "slow": DRAFT_SLOW, "retry": DRAFT_RETRY, "drop": DRAFT_DROP,
     "quote": DRAFT_QUOTE, "unpicked": DRAFT_UNPICKED, "missing": DRAFT_MISSING, "saving": DRAFT_SAVING,
-    "net": DRAFT_NET,
+    "net": DRAFT_NET, "title": DRAFT_WHAT,
 }, ensure_ascii=False).replace("<", "\\u003c")
 # 指标名称框下那句（12-13 夜）：auto = 系统自己数的名字（project_notes.AUTO_METRICS，键已经去空白、小写，和
 # project_notes.auto_metric 同一个认法，脚本照着认）；guesses = 认不出时「是不是…」按名字里的字猜（先长的、具体的）。
@@ -1074,7 +1107,7 @@ _OPS_SCRIPT = r"""
         tell(where, kept.text, "");
         if (where !== top && kept.draft && document.getElementById("opsDraftTpl")) {
           offer = document.createElement("button");
-          offer.type = "button"; offer.className = "sm"; offer.textContent = DRAFT.button;
+          offer.type = "button"; offer.className = "sm"; offer.textContent = DRAFT.button; offer.title = DRAFT.title;
           offer.setAttribute("data-ops-draft", String(kept.draft.record || ""));
           offer.setAttribute("data-i", String(kept.draft.i || 0));
           where.appendChild(document.createTextNode(" "));

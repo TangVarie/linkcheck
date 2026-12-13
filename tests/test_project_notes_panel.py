@@ -231,7 +231,8 @@ class TestNotesTableOverHttp(unittest.TestCase):
         status, body = self._post_ops("tables_create", headers)
         result = json.loads(body)
         self.assertEqual((status, result["index"]["state"], result["notes"]["state"]), (200, "exists", "created"))
-        self.assertEqual(result["message"], "两张表建好了。")
+        self.assertEqual(result["message"], "「项目要事」表建好了（「搜索指数」表之前已经有了）。",
+                         "第二次只建了「项目要事」：不说两张都建好了")
         self.assertEqual(len([e for e in self.workspace.events if e[0] == "add_member"]), tries, "再点不再开权限")
 
     def test_ops_both_tables_half_built_without_permission_trouble(self):
