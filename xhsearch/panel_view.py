@@ -2425,9 +2425,10 @@ _SCRIPT = r"""
   function updateOverviewSummary(j){
     var projects = j.projects || [], total = 0, queued = 0, due = 0, dueRows = 0, stale = 0, blocked = 0;
     projects.forEach(function(p){
+      var bad = !!(p.estimate_blocked || p.incomplete || p.error);
       total += Number(p.total_rows || 0); queued += Number(p.queued_rows || 0);
-      due += Number(p.due_yuan || 0); dueRows += Number(p.due_rows || 0);
-      stale += Number(p.stale_rows || 0); if (p.estimate_blocked) blocked++;
+      if (!bad) { due += Number(p.due_yuan || 0); dueRows += Number(p.due_rows || 0); }
+      stale += Number(p.stale_rows || 0); if (bad) blocked++;
     });
     setText("totalRows", total); setText("projectCount", projects.length); setText("queuedRows", queued);
     updateKpi("下一轮预计花费", "¥" + due.toFixed(2) + (blocked ? "+" : ""),
@@ -5143,7 +5144,7 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
 
 
 def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
-    if p.error:
+    if p.error and not p.retained_snapshot:
         return (f"<div class='card bad'><h3>{_e(p.label)}</h3>"
                 f"<div class=problem>{_icon('alert-circle')}"
                 f"<span>{_e(p.error)}</span></div>"
@@ -5152,7 +5153,13 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
 
     health = ""
     problems = list(p.health)
-    if p.estimate_blocked:
+    if p.retained_snapshot:
+        when = _stamp(p.snapshot_at_ms, offset_hours)
+        problems.insert(
+            0,
+            f"本次读取未完成（{p.error or p.incomplete_reason}）；以下只读保留 {when} 的上次完整快照，暂不提供全表预计花费",
+        )
+    elif p.estimate_blocked:
         problems.insert(0, p.estimate_blocked)
     if problems:
         items = "".join(f"<li>{_e(problem)}</li>" for problem in problems)
@@ -5161,7 +5168,7 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
                   f"<ul>{items}</ul></span></div>")
 
     due_text = (f"<span class=num>{p.due_rows} 行 ≈ ¥{p.due_yuan:.2f}</span>"
-                if not p.estimate_blocked
+                if not (p.estimate_blocked or p.incomplete or p.error)
                 else "<b style='color:var(--danger-deep)'>无法估算</b>")
     # 有就说，没有就一个字都不占。这一行不是覆盖度（「还没配」），
     # 是「这些行停着没人查」：帖龄算不出来的行不自动巡查，补上发布时间才开始。
@@ -5314,6 +5321,8 @@ def _keep_state_text(post, archive_days: dict) -> str:
     if post.state == summary.KEEP_OFF:
         where = "、".join(post.off_projects)
         return "没勾「是否巡查」· 不查" + (f"（{where}）" if where else "")
+    if post.state == summary.KEEP_UNKNOWN:
+        return "有表未完整读回 · 暂不确认是否仍在表内"
     if post.state == summary.KEEP_MISSING:
         return "在管的表里找不到了 · 不查"
     return "超出上限 · 不查"
@@ -6007,6 +6016,10 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     stale_note = ""
     if error:
         stale_note = _read_failed_note(error)
+    coverage_note = ""
+    if overview.coverage_note:
+        coverage_note = (f"<div class=note>{_icon('alert-triangle')}"
+                         f"<span>{_e(overview.coverage_note)}</span></div>")
     domain_note = ""
     if config.feishu_base.rstrip("/") == "https://feishu.cn":
         domain_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
@@ -6091,7 +6104,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       <h1>内容监控面板</h1>
       <p class=lede>{lede}</p>
     </header>
-    <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{domain_note}
+    <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{coverage_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,

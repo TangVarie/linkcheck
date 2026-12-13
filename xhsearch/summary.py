@@ -237,6 +237,42 @@ class ProjectSnapshot:
     # 一行 × 一个日子，连没勾巡查的行。同一趟 search 读回来的（表里有的列才请求，见 boosts.COLUMNS），只读不写；
     # 策略面板块①②和 /api/strategy 都从这里拿。panel._collect_one 填；None = 不知道（读表失败、直接喂 records 的快照）。
     boosts: Any = None
+    # 表级完整度与上次完整快照保留状态（供监控面板与策略面板 B 消费）：
+    # * 真实 0 行完整空表：incomplete=False, error="", retained_snapshot=False, snapshot_at=now, report_rows=[]
+    # * 首次读取失败/分页残缺且无历史快照：incomplete=True, error=原因, retained_snapshot=False, snapshot_at=None, report_rows=None
+    # * 读取失败/分页残缺但保留了上次完整快照：incomplete=True, error=原因, retained_snapshot=True, snapshot_at=上次完整时刻
+    incomplete: bool = False
+    incomplete_reason: str = ""
+    retained_snapshot: bool = False
+    snapshot_at: Optional[datetime] = None
+    last_complete_due_rows: Optional[int] = None
+    last_complete_due_yuan: Optional[float] = None
+
+    @property
+    def complete(self) -> bool:
+        return not self.error and not self.incomplete
+
+    @property
+    def last_complete_at(self) -> Optional[datetime]:
+        return self.snapshot_at
+
+    @property
+    def snapshot_at_ms(self) -> Optional[int]:
+        if self.snapshot_at is None:
+            return None
+        return int(self.snapshot_at.timestamp() * 1000)
+
+    @property
+    def last_complete_at_ms(self) -> Optional[int]:
+        return self.snapshot_at_ms
+
+    @property
+    def read_state(self) -> str:
+        if self.error or self.incomplete:
+            return "retained_snapshot" if self.retained_snapshot else "incomplete_no_snapshot"
+        if self.total_rows == 0 and not (self.unmonitored_rows or []):
+            return "empty_complete"
+        return "complete"
 
     @property
     def needs_attention(self) -> int:
@@ -249,7 +285,7 @@ class ProjectSnapshot:
 
     @property
     def healthy(self) -> bool:
-        return not self.error and not self.health
+        return not self.error and not self.incomplete and not self.health
 
 
 @dataclass
@@ -331,11 +367,12 @@ KEEP_GONE = "gone"          # 过了归档线，已失效：照常越查越慢
 KEEP_WAITING = "waiting"    # 还没满归档天数：照常查，满了接着查
 KEEP_BLIND = "blind"        # 「发布时间」空着、链接里也解不出：算不出帖龄，不查
 KEEP_OFF = "off"            # 只在没勾「是否巡查」的行里：不查
+KEEP_UNKNOWN = "unknown"    # 有表未完整读回且无历史快照，暂不推断已被删除
 KEEP_MISSING = "missing"    # 在管的表里找不到了（行删了、链接换了、项目停用了）：不查
 KEEP_OVER_CAP = "over_cap"  # 超出上限（有人手改了那一格）：不算数，不查
 # 一篇登记在几行里时，按这个顺序取第一个出现的。
-KEEP_ORDER = (KEEP_ON, KEEP_GONE, KEEP_WAITING, KEEP_BLIND, KEEP_OFF, KEEP_MISSING,
-              KEEP_OVER_CAP)
+KEEP_ORDER = (KEEP_ON, KEEP_GONE, KEEP_WAITING, KEEP_BLIND, KEEP_OFF, KEEP_UNKNOWN,
+              KEEP_MISSING, KEEP_OVER_CAP)
 
 
 @dataclass
@@ -624,6 +661,7 @@ def build_snapshot(
         archive_days=settings.refresh.archive_after_days,
         kept_interval_hours=settings.refresh.kept_interval_hours(),
         hot_line=settings.thresholds.tier_hot,
+        snapshot_at=now,
     )
 
     due: list[rows_mod.Row] = []
@@ -1136,6 +1174,8 @@ class Overview:
     # （这时页面上的老帖按「不再自动查」显示；cron 读不到时也是一篇都不多查）。
     keep: list[KeptPost] = field(default_factory=list)
     keep_error: str = ""
+    # 供 retain_complete_snapshots 在保留上次完整快照后重新对齐 keep 名单，不参与 repr/比较。
+    _kept_book: Any = field(default=None, repr=False, compare=False)
 
     @property
     def total_rows(self) -> int:
@@ -1143,11 +1183,19 @@ class Overview:
 
     @property
     def due_rows(self) -> int:
-        return sum(p.due_rows for p in self.projects)
+        return sum(
+            p.due_rows
+            for p in self.projects
+            if not p.estimate_blocked and not p.incomplete and not p.error
+        )
 
     @property
     def due_yuan(self) -> float:
-        return sum(p.due_yuan for p in self.projects)
+        return sum(
+            p.due_yuan
+            for p in self.projects
+            if not p.estimate_blocked and not p.incomplete and not p.error
+        )
 
     @property
     def queued_rows(self) -> int:
@@ -1158,10 +1206,43 @@ class Overview:
         return sum(p.stale_rows for p in self.projects)
 
     @property
+    def incomplete_projects(self) -> list[ProjectSnapshot]:
+        return [p for p in self.projects if p.incomplete or p.error]
+
+    @property
+    def complete_projects(self) -> list[ProjectSnapshot]:
+        return [p for p in self.projects if not p.incomplete and not p.error]
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.incomplete_projects)
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.incomplete_projects) and bool(self.complete_projects)
+
+    @property
+    def complete(self) -> bool:
+        return not self.incomplete_projects
+
+    @property
+    def coverage_note(self) -> str:
+        bad = self.incomplete_projects
+        if not bad:
+            return ""
+        good = self.complete_projects
+        if len(self.projects) > 1:
+            return (
+                f"覆盖范围不全：共 {len(self.projects)} 张表，本次完整读回 {len(good)} 张，"
+                f"{len(bad)} 张未完整读回（顶栏合计仅含完整读回的表，未完成表已停报预计花费）。"
+            )
+        return "覆盖范围不全：当前表本次未完整读回，已停报全表预计花费。"
+
+    @property
     def unestimatable(self) -> list[ProjectSnapshot]:
         """算不出「要花多少钱」的项目。顶栏那个金额是**不含它们**的下界，
         所以必须单独说一句，否则那个数字看着像全部。"""
-        return [p for p in self.projects if p.estimate_blocked]
+        return [p for p in self.projects if p.estimate_blocked or p.incomplete or p.error]
 
     @property
     def unhealthy_projects(self) -> list[ProjectSnapshot]:
@@ -1222,6 +1303,98 @@ class Overview:
         return merged[:limit]
 
 
+def _usable_prior_snapshot(project: ProjectSnapshot) -> bool:
+    """上一轮快照是否包含经过验证的完整数据（包括上一轮已从更早一轮保留下来的完整快照）。"""
+    return project.report_rows is not None and (project.complete or project.retained_snapshot)
+
+
+def retain_complete_snapshots(
+    current: Overview,
+    previous: Optional[Overview],
+    *,
+    previous_at: Optional[float] = None,
+) -> Overview:
+    """当某张表本次读取失败或分页残缺时，若存在上次验证完整的快照，则只读保留上次完整快照及时间，
+    绝不用残缺页或 0 行覆盖它，同时标记本次不完整原因并停报该表全量预计花费。
+    下一次完整读取成功时自动解除标记并切换为新快照。
+    """
+    if previous is None or not current.projects:
+        return current
+    by_pair: dict[tuple[str, str], ProjectSnapshot] = {}
+    by_table: dict[str, ProjectSnapshot] = {}
+    for prev in previous.projects:
+        if not _usable_prior_snapshot(prev):
+            continue
+        if prev.app_token and prev.table_id:
+            by_pair[(prev.app_token, prev.table_id)] = prev
+        if prev.table_id:
+            by_table[prev.table_id] = prev
+    if not by_pair and not by_table:
+        return current
+
+    fallback_at = previous.generated_at
+    if fallback_at is None and previous_at:
+        try:
+            fallback_at = datetime.fromtimestamp(previous_at, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            fallback_at = None
+
+    merged: list[ProjectSnapshot] = []
+    changed = False
+    for proj in current.projects:
+        if not (proj.incomplete or proj.error):
+            merged.append(proj)
+            continue
+        prev = (
+            by_pair.get((proj.app_token, proj.table_id))
+            if proj.app_token and proj.table_id
+            else None
+        ) or (by_table.get(proj.table_id) if proj.table_id else None)
+        if prev is None:
+            merged.append(proj)
+            continue
+        reason = proj.error or proj.incomplete_reason or "读取未完成"
+        snap_at = prev.snapshot_at or fallback_at
+        prior_due_rows = (
+            prev.last_complete_due_rows if prev.retained_snapshot else prev.due_rows
+        )
+        prior_due_yuan = (
+            prev.last_complete_due_yuan if prev.retained_snapshot else prev.due_yuan
+        )
+        merged.append(
+            replace(
+                prev,
+                label=proj.label or prev.label,
+                table_url=proj.table_url or prev.table_url,
+                route=proj.route or prev.route,
+                refresh_text=proj.refresh_text or prev.refresh_text,
+                refresh_custom=proj.refresh_custom,
+                archive_days=proj.archive_days,
+                kept_interval_hours=proj.kept_interval_hours,
+                negatives_accumulate=proj.negatives_accumulate,
+                error=reason,
+                incomplete=True,
+                incomplete_reason=reason,
+                retained_snapshot=True,
+                snapshot_at=snap_at,
+                last_complete_due_rows=prior_due_rows,
+                last_complete_due_yuan=prior_due_yuan,
+                due_rows=0,
+                due_yuan=0.0,
+                estimate_blocked=(
+                    f"本次读取未完成（{reason}），当前只读保留上次完整快照，"
+                    "暂不提供全表预计花费"
+                ),
+            )
+        )
+        changed = True
+    if not changed:
+        return current
+    kept_book = current._kept_book if current._kept_book is not None else previous._kept_book
+    new_keep = keep_list(merged, kept_book) if kept_book is not None else current.keep
+    return replace(current, projects=merged, keep=new_keep, _kept_book=kept_book)
+
+
 # ---------- 「老帖继续查」名单 ----------
 
 
@@ -1246,11 +1419,12 @@ def keep_list(projects: list[ProjectSnapshot], kept: Optional[Any]) -> list[Kept
     """名单上的每一篇此刻怎么样（面板「老帖继续查」那一栏）。**纯函数。**
 
     一篇登记在几张表里就合成一条，状态取最「在查」的那一行（KEEP_ORDER）。在管的行里
-    一行都对不上的：只在没勾「是否巡查」的行里 = off，哪儿都没有 = missing——都不查，
-    但不自动删（一次读表失败不能把名单清掉），等人点「停止」。超出上限的单列在后面。
+    一行都对不上的：只在没勾「是否巡查」的行里 = off；有表本次未完整读回 = unknown（不从缺失推删除）；
+    所有表均完整读回仍哪儿都没有 = missing——都不查，但不自动删，等人点「停止」。超出上限的单列在后面。
     """
     if kept is None:
         return []
+    any_incomplete = any(p.incomplete or p.error for p in projects)
     out: list[KeptPost] = []
     for entry in kept.entries:
         rows = [r for p in projects for r in p.kept if r.key == entry.key]
@@ -1258,7 +1432,11 @@ def keep_list(projects: list[ProjectSnapshot], kept: Optional[Any]) -> list[Kept
             per_table: dict = {}
             for r in rows:
                 per_table[r.table_id] = max(per_table.get(r.table_id, 0.0), r.extra_yuan_30d)
-            learned = {r.learned_key for r in rows if r.learned_key}
+            learned = (
+                set()
+                if any_incomplete
+                else {r.learned_key for r in rows if r.learned_key}
+            )
             out.append(KeptPost(
                 key=entry.key, since_ms=entry.at_ms, rows=rows, label=rows[0].label,
                 state=min((r.state for r in rows), key=KEEP_ORDER.index),
@@ -1266,8 +1444,9 @@ def keep_list(projects: list[ProjectSnapshot], kept: Optional[Any]) -> list[Kept
                 learned_key=next(iter(learned)) if len(learned) == 1 else ""))
             continue
         off = [p.label for p in projects if p.unmonitored_keys & entry.keys()]
+        fallback_state = KEEP_UNKNOWN if any_incomplete else KEEP_MISSING
         out.append(KeptPost(key=entry.key, since_ms=entry.at_ms,
-                            state=KEEP_OFF if off else KEEP_MISSING, off_projects=off,
+                            state=KEEP_OFF if off else fallback_state, off_projects=off,
                             label=_keep_label(projects, entry.keys())))
     for entry in kept.over_cap:
         out.append(KeptPost(key=entry.key, since_ms=entry.at_ms, state=KEEP_OVER_CAP,
@@ -1577,7 +1756,7 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
     sticky = sticky_reasons(settings)
     out = []
     for project in overview.projects:
-        available = not project.error and project.report_rows is not None
+        available = not project.error and not project.incomplete and project.report_rows is not None
         item = {"table_id": project.table_id, "label": project.label, "source": "current_table",
                 "available": available, "as_of_ms": as_of_ms, "historical": False,
                 "checked_posts": None, "window_checked_posts": None, "monitoring_posts": None,
@@ -1706,11 +1885,15 @@ def trim_resolutions(overview: Overview, resolved: dict) -> dict[str, Optional[l
     返回 {记录键: 还剩下的问题}，None = 整条可以删（这一行已经不在待办里，
     或者标过的问题一个都不剩）。没变的记录不在返回值里。
 
-    只看读成功的表：读失败的表（ProjectSnapshot.error）分不出「问题消了」和
-    「没读到」，一律不动。overview 必须是**没截过**的那份（panel.collect 读回来的），
+    只看读成功的表：读失败或分页残缺的表（ProjectSnapshot.error / incomplete，含只读保留上次完整快照时）
+    分不出「问题消了」和「没读全」，一律不动。overview 必须是**没截过**的那份（panel.collect 读回来的），
     截过的话「不在列表里」可能只是被截掉了。
     """
-    by_table = {p.table_id: p for p in overview.projects if p.table_id and not p.error}
+    by_table = {
+        p.table_id: p
+        for p in overview.projects
+        if p.table_id and not p.error and not p.incomplete
+    }
     rows_of: dict[str, dict[str, TodoRow]] = {}
     edits: dict[str, Optional[list]] = {}
     for key, entry in resolved.items():
