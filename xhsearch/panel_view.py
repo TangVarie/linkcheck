@@ -7138,6 +7138,43 @@ SUMMARY_FAILED = "（这一块这次没算出来）"
 _JUMP_LINK = re.compile(r"\s*<a href='#[^']*'>[^<]*↓</a>")
 _TAG = re.compile(r"<[^>]+>")
 
+# 页头那句「没设执行期的项目：…」最多点几个名，再多的写「等 N 个」（owner 12-13 定，见 _unset_period_line）。
+UNSET_PERIOD_MAX = 6
+
+
+def _period_unset(periods: Optional[dict], table_id: str) -> bool:
+    """这张表在流量看板上没设执行期：periods 里没有它，或者开始、结束两格都空着（只填一头的算设了，`Period.is_set`）。
+    periods 是 None（执行期这一趟还没读到）不算没设：那时说不准谁设了谁没设。
+    「自己查」每行后面那句灰字和页头那句「没设执行期的项目」都用它，两处判法一样。"""
+    if periods is None:
+        return False
+    period = periods.get(table_id)
+    return period is None or not period.is_set
+
+
+def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[dict]) -> str:
+    """页头一句：项目条上哪几个项目没设执行期，这一页按最近 N 天数，流量看板数全部帖子，所以两边的数不一样。
+
+    owner 12-13 定（「按你的新建议来，流量看板不动」），只改字、不改取数：流量看板 12-11 起把没设执行期的项目
+    算作已结束、按各项目执行期看时数全部帖子（linkcheck#149，运营要的，这条不动）；这一页各块（这一期做出来没有、
+    各方向这一期怎么样、爆帖之后搜索动没动、自己查）对它们还按最近 `board_mod.DEFAULT_DAYS` 天数。同一个项目两边
+    数不一样，第一屏先点名说清，免得策略看糊涂。
+
+    只看 `board.projects`（项目条上的，照项目条的顺序），其他项目、什么都没挂着的不管；最多点
+    `UNSET_PERIOD_MAX` 个名，多的写「等 N 个」（N 是总数）。读到流量看板以前（board 是 None）、执行期还没读到
+    （periods 是 None，「自己查」那一块已经说了一句）、一个都没有：空串，整页和加它以前一字不差。
+    用页头现成的灰字小样式（和「14 天内要到的」同一个），不带链接、按钮；不进「复制小结」，不进 /api/strategy。"""
+    if board is None or periods is None:
+        return ""
+    names = [line.label for line in board.projects if _period_unset(periods, line.table_id)]
+    if not names:
+        return ""
+    shown = "、".join(_e(n) for n in names[:UNSET_PERIOD_MAX])
+    more = f" 等 {len(names)} 个" if len(names) > UNSET_PERIOD_MAX else ""
+    return (f"<p class=strat-answer>没设执行期的项目：{shown}{more}。"
+            f"这一页按最近 {board_mod.DEFAULT_DAYS} 天数；流量看板把没设执行期的算作已结束、数全部帖子，"
+            "所以两边的数不一样。还在跑的项目，去流量看板最下面「设置各项目执行期」填上。</p>")
+
 
 def _plain(text_html: str) -> str:
     """页面上一句话的纯文本：「↓」跳转链接整个拿掉（连同前面的空格），别的标签去掉、字留着，
@@ -7249,7 +7286,7 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
             f"<a href='{_e('/data?' + _urlencode(params))}'>{_e(name)}</a>"
             for name, params in strategy_mod.self_queries(line.table_id, period, settings))
         note = ""
-        if periods is not None and not (period is not None and period.is_set):
+        if _period_unset(periods, line.table_id):
             note = f" <span class=muted>没设执行期，按最近 {days} 天</span>"
         items.append(f"<li><b>{_e(line.label)}</b>：{links}{note}</li>")
     return (f"<h2 id=s-self>自己查（数据大库）</h2>{sub}</p>"
@@ -7269,7 +7306,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     `period_html` / `period_head`：「这一期做出来没有」那一块和页头「搜索指数填到 …」那一小段，
     period_view.section / head_bit 拼好的；`ended`：执行期刚结束的项目，给第一句（_strat_decide）。
     三样都只在读到流量看板（board 不是 None）以后放。`periods`：流量看板存着的各项目执行期
-    （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块；None = 还没读到。
+    （{table_id: board.Period}，和「这一期做出来没有」同一份），给「自己查（数据大库）」那一块和页头那句
+    「没设执行期的项目：…」（owner 12-13，_unset_period_line）；None = 还没读到，两处都不点名。
     `direction_html`：块④「各方向这一期怎么样？」，directions_view.section 拼好的（只看），放在「这一期做出来
     没有」后面、「搜索可见」前面，也只在读到流量看板以后放。
     `rising_html`：块①「近 3 天有没有冒头的帖？」，rising_view.section 拼好的（只看），放在所有块的最前面：
@@ -7335,6 +7373,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     filled = (period_head[3:] if period_head.startswith(" · ") else period_head) if board is not None else ""
     index_line = ((f"<p class=eb>{filled}</p>" if filled else "")
                   + (index_head if board is not None else ""))
+    # 后面再跟一句「没设执行期的项目：…」（owner 12-13，只改字）；一个都没有、执行期还没读到时是空串。
+    index_line += _unset_period_line(board, periods)
     header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1>策略面板</h1>{answer}{index_line}"
               + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""

@@ -13,15 +13,18 @@
 * 「这一期做出来没有」那一块、页头「搜索指数填到 …」只在读到流量看板以后放（第一次读表时不放）；
 * 清单②的口径小字收进「怎么算的」，一字不删；
 * 跳转链接指着收起来的标题时，页面脚本先把外面那层打开（不发请求）；
-* 折叠套折叠时，「点开看 / 收起」只看自己那一层开没开；折叠里的标题照章节标题的样子。
+* 折叠套折叠时，「点开看 / 收起」只看自己那一层开没开；折叠里的标题照章节标题的样子；
+* 页头点名项目条上没设执行期的项目（owner 12-13，只改字）：这里按最近 30 天、流量看板数全部帖子，两边数不一样。
 """
 
 import re
 import unittest
 from datetime import timedelta
 from html.parser import HTMLParser
+from unittest import mock
 
-from xhsearch import panel_view, strategy, summary
+from xhsearch import board as board_mod, panel_view, strategy, summary
+from xhsearch.board import Period
 from xhsearch.config import Settings
 
 from tests.test_strategy import F, NOW, build, rec, snap, visible_text, xhs
@@ -317,6 +320,126 @@ class TestNewListUnderBlockOne(unittest.TestCase):
                       "font-weight:900;", html)
         self.assertIn(".fold.strat-detail{background:transparent}", html)
         self.assertIn("<span class=fold-hint><span class=fold-open>点开看</span>", html[html.index(NEW_FOLD):])
+
+
+class TestUnsetPeriodLine(unittest.TestCase):
+    """owner 12-13（「按你的新建议来，流量看板不动」）：页头点名项目条上没设执行期的项目，说清这一页按最近 30 天、
+    流量看板把它们算作已结束、数全部帖子（linkcheck#149，不动），所以两边的数不一样。只改字，不改取数。"""
+
+    TAIL = ("。这一页按最近 30 天数；流量看板把没设执行期的算作已结束、数全部帖子，所以两边的数不一样。"
+            "还在跑的项目，去流量看板最下面「设置各项目执行期」填上。</p>")
+
+    def board(self, *names):
+        """项目条上的几个项目，照给的顺序，表 ID 是 tbl0、tbl1……"""
+        return build(*(snap([rec(f"r{i}", xhs(i + 1), days=1)], label=name, table_id=f"tbl{i}")
+                       for i, name in enumerate(names or ("DEMO", "DEMO2", "DEMO3"))))
+
+    @staticmethod
+    def header(html: str) -> str:
+        return html[html.index("<header class=ph>"):html.index("</header>")]
+
+    def line(self, html: str) -> str:
+        found = re.search(r"<p class=strat-answer>没设执行期的项目：.*?</p>", self.header(html))
+        return found.group(0) if found else ""
+
+    def test_only_the_unset_ones_in_strip_order(self):
+        board = self.board("DEMO", "DEMO2", "DEMO3", "DEMO4")
+        periods = {"tbl0": Period("2026-12-01", "2026-12-20"),   # 两头都填了：设了
+                   "tbl1": Period(),                              # 两头都空：没设
+                   # tbl2 根本没有：没设
+                   "tbl3": Period(end="2026-12-20")}              # 只填一头：算设了
+        html = page(board, periods=periods)
+        self.assertEqual(self.line(html), "<p class=strat-answer>没设执行期的项目：DEMO2、DEMO3" + self.TAIL)
+        self.assertEqual(self.header(html).count("没设执行期的项目"), 1)
+        # 照项目条的顺序，不照 periods 里的先后、也不排字。
+        board = self.board("DEMO3", "DEMO", "DEMO2")
+        self.assertEqual([p.label for p in board.projects], ["DEMO3", "DEMO", "DEMO2"])
+        self.assertIn("没设执行期的项目：DEMO3、DEMO、DEMO2。", self.line(page(board, periods={})))
+
+    def test_same_judgement_as_the_self_section(self):
+        # 「自己查」每行后面那句灰字和页头点的名是同一批项目（同一个判法 _period_unset）。
+        periods = {"tbl0": Period("2026-12-01", ""), "tbl2": Period("", "")}
+        html = page(self.board(), periods=periods)
+        start = html.index("<h2 id=s-self>")
+        rows = html[start:html.index("</ul>", start)].split("<li>")[1:]
+        noted = [re.match(r"<b>(.*?)</b>", r).group(1) for r in rows if "没设执行期" in r]
+        self.assertEqual(noted, ["DEMO2", "DEMO3"])
+        self.assertIn("没设执行期的项目：DEMO2、DEMO3。", self.line(html))
+
+    def test_sits_after_the_index_lines_with_the_grey_style_and_no_link(self):
+        html = page(self.board(), periods={}, period_head=" · 搜索指数填到 12-13",
+                    index_head="<p class=eb>指数异动：DEMO 12-13 搜索指数 3210</p>")
+        header = self.header(html)
+        line = self.line(html)
+        self.assertTrue(line.startswith("<p class=strat-answer>"), line)
+        self.assertTrue(header.endswith("<p class=eb>搜索指数填到 12-13</p>"
+                                        "<p class=eb>指数异动：DEMO 12-13 搜索指数 3210</p>" + line), header[-400:])
+        self.assertLess(header.index("<p class=strat-decide>"), header.index(line))
+        self.assertNotIn("<a ", line)
+        self.assertNotIn("<button", line)
+        # 不新加样式：用的是页头现成的灰字小样式（「14 天内要到的」那一句同一个）。
+        self.assertIn(".strat-answer{margin:8px 0 0;", html)
+
+    def test_days_follow_the_default(self):
+        with mock.patch.object(board_mod, "DEFAULT_DAYS", 14):
+            line = self.line(page(self.board("DEMO"), periods={}))
+        self.assertIn("这一页按最近 14 天数；", line)
+        self.assertNotIn("30", line)
+
+    def test_nothing_when_all_set(self):
+        periods = {"tbl0": Period("2026-12-01", "2026-12-20"), "tbl1": Period(start="2026-12-01"),
+                   "tbl2": Period(end="2026-12-20")}
+        board = self.board()
+        html = page(board, periods=periods)
+        self.assertNotIn("没设执行期", visible_text(html))
+        # 页头和不传 periods 时一字不差（periods 在页头只管这一句）。
+        self.assertEqual(self.header(html), self.header(page(board)))
+        # 项目条空着也不点名（其他项目、什么都没挂着的不管）。
+        board.projects = []
+        self.assertNotIn("没设执行期的项目", page(board, periods={}))
+
+    def test_only_projects_on_the_strip(self):
+        quiet = snap([rec("q", xhs(9), days=40)], label="DEMO_OLD", table_id="tblOLD")
+        board = build(snap([rec("a", xhs(1), days=1)], label="DEMO", table_id="tbl0"), quiet)
+        self.assertNotIn("DEMO_OLD", [p.label for p in board.projects])
+        line = self.line(page(board, periods={}))
+        self.assertIn("没设执行期的项目：DEMO。", line)
+        self.assertNotIn("DEMO_OLD", line)
+
+    def test_nothing_before_periods_or_the_board_are_read(self):
+        board = self.board()
+        # 执行期还没读到：页头不点名（「自己查」那一块已经说了一句）。
+        html = page(board)
+        self.assertNotIn("没设执行期的项目", html)
+        self.assertIn("执行期这一趟还没读到", html)
+        html = panel_view.strategy_page(board=None, error="", fetched_at=0, periods={"tbl0": Period()})
+        self.assertNotIn("没设执行期", visible_text(html))
+
+    def test_names_are_escaped(self):
+        board = self.board("<b>DEMO</b>&2")
+        line = self.line(page(board, periods={}))
+        self.assertIn("没设执行期的项目：&lt;b&gt;DEMO&lt;/b&gt;&amp;2。", line)
+        self.assertNotIn("<b>DEMO</b>", line)
+
+    def test_at_most_six_names(self):
+        top = panel_view.UNSET_PERIOD_MAX
+        self.assertEqual(top, 6)
+        names = [f"DEMO{i}" for i in range(1, 10)]
+        line = self.line(page(self.board(*names), periods={}))
+        self.assertEqual(line, "<p class=strat-answer>没设执行期的项目：DEMO1、DEMO2、DEMO3、DEMO4、DEMO5、DEMO6"
+                               " 等 9 个" + self.TAIL)
+        self.assertNotIn("DEMO7", line)
+        # 正好 6 个：全列，不写「等」。
+        line = self.line(page(self.board(*names[:top]), periods={}))
+        self.assertIn("DEMO6。这一页", line)
+        self.assertNotIn("等 ", line)
+
+    def test_not_in_the_copied_summary(self):
+        html = page(self.board(), periods={})
+        self.assertTrue(self.line(html))
+        text = html[html.index("<textarea id=copySummary"):html.index("</textarea>")]
+        self.assertNotIn("没设执行期", text)
+        self.assertNotIn("流量看板", text)
 
 
 if __name__ == "__main__":
