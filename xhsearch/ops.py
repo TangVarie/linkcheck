@@ -176,12 +176,16 @@ def clean_links(raw: Any) -> dict:
             if isinstance(key, str) and key and isinstance(value, str) and DESK_CODE.fullmatch(value)}
 
 
+# 叫人「找工程 / 找技术」的那半句，换到下一个标点为止（「找技术配一下」「找工程师」整段换，不留「配一下」「师」）。
+_ASK_ENGINEER = re.compile(r"找(?:工程|技术)[^，。；：！？、,.;:!?\n（）()「」]*")
+
+
 def desk_words(text: str) -> str:
     """写作台回的原话（「已交给后台：1 个写作台项目，几分钟后整理好」）照原样上页面，只把「后台」「后台 AI」换成
     「写作台」：运营面板上同一个东西只有一个叫法（12-12 界面小改排期第 10 行）。叫人「找工程」「找技术」的换成
     「截图发 owner」（第二轮：团队里没有技术，整套系统只有 owner 一个人维护；写作台「背景卡表还没建，找工程」就是这种）。"""
     text = (text or "").replace("交给了后台", "交上去了")      # 「1 个写作台项目交给了后台」→「…交上去了」
-    text = text.replace("找工程", "截图发 owner").replace("找技术", "截图发 owner")
+    text = _ASK_ENGINEER.sub("截图发 owner", text)
     return text.replace("后台 AI ", "写作台").replace("后台 AI", "写作台").replace("后台", "写作台")
 
 

@@ -1030,7 +1030,7 @@ class TestPage(unittest.TestCase):
                          "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
                          "它要和「搜索指数」表放在一起，而那张表还没建：点下面的「两张表一起建」。")
         self.assertEqual(ops_view.NO_TABLE_NEED_WHY,
-                         "点了先建「搜索指数」表，权限按监控投流在监控面板设好的那份名单开（选了群的，群里会收到一条飞书通知），"
+                         "点了先建「搜索指数」表，权限按监控面板上设好的那份名单开（选了群的，群里会收到一条飞书通知），"
                          "再在它旁边建这张，不另开权限、不另发通知。")
         self.assertIn(f"「{ops_view.BOTH_BUTTON}」", ops_view.NO_TABLE_NEED, "按钮叫什么，卡上就叫什么")
         self.assertEqual(len(primaries(body)), 1, "这一屏只有这一个填色按钮")
@@ -1046,7 +1046,7 @@ class TestPage(unittest.TestCase):
         self.assertEqual(ops_view.BOTH_ASK,
                          "建「搜索指数」「项目要事」两张表？\n\n"
                          "会在飞书里新建一个多维表格「linkcheck · 人工填的数」，两张表都在里面。"
-                         "权限按监控投流在监控面板设好的那份名单开（选了群的，群里会收到一条飞书通知），只开这一次；"
+                         "权限按监控面板上设好的那份名单开（选了群的，群里会收到一条飞书通知），只开这一次；"
                          "「项目要事」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
         # 第二轮：「新建的表给谁开权限」「应用自己的空间」运营看不懂，确认框和按钮旁那句都换成说是谁在哪设的名单。
         for text in (ops_view.BOTH_ASK, ops_view.NO_TABLE_NEED_WHY):
@@ -1054,6 +1054,8 @@ class TestPage(unittest.TestCase):
                 self.assertIn(ops_view.BOTH_WHO, text)
                 self.assertNotIn("新建的表给谁开权限", text)
                 self.assertNotIn("应用自己的空间", text)
+        # 第二轮复核：「可管理」的人是部署时配的、不是监控投流在面板上设的，不点名岗位。
+        self.assertNotIn("监控投流", ops_view.BOTH_WHO)
         self.assertIn("群里会收到一条飞书通知", panel_view._SCRIPT, "监控面板建「搜索指数」表的确认框也说群里会收到通知")
 
     def test_both_tables_reply_names_permissions_that_did_not_open(self):
@@ -1671,7 +1673,7 @@ class TestCardWhy1213(unittest.TestCase):
     def test_ready_with_a_newer_failed_version(self):
         card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "budget"))
         html = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card), now_ms=NOW_MS)
-        self.assertIn("<p class=mn-line>最新传的第 4 版没整理成：资料太长", html)
+        self.assertIn("<p class=mn-line>最新传的第 4 版没整理成，资料太长：", html)
         self.assertIn("写手现在用的还是第 3 版。</p>", html)
         card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "superseded"))
         self.assertNotIn("最新传的", ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card)))
@@ -1958,13 +1960,30 @@ class TestOpsRound2(unittest.TestCase):
             self.assertTrue(self.state(ops_desk.Card(status="failed", error_class=cls))
                             .endswith("连着两次都这样就截图发 owner"), cls)
         newer = ops_desk.Card(status="ready", version=3, newer_failed=(4, "internal"))
-        self.assertIn("最新传的第 4 版没整理成：写作台没说原因：先别重交，截图发 owner。写手现在用的还是第 3 版。",
-                      ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=newer)))
+        newer_line = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=newer))
+        self.assertIn("最新传的第 4 版没整理成，写作台没说原因：先别重交，截图发 owner。写手现在用的还是第 3 版。",
+                      newer_line)
+        # 第二轮复核：和主状态句一样「没整理成，（原因）」，不再「没整理成：写作台没说原因：…」连着两个冒号。
+        self.assertNotIn("没整理成：", newer_line)
+        for cls in ("truncated", "internal", "budget"):
+            with self.subTest(newer=cls):
+                card = ops_desk.Card(status="ready", version=3, newer_failed=(4, cls))
+                said = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card))
+                said = said[said.index("最新传的"):said.index("写手现在用的")]
+                self.assertLessEqual(said.count("："), 1, said)
 
     def test_file_table_says_what_the_two_buttons_do(self):
         """O-5：文件表下面一行灰字说「重新交给写作台」「AI 找节点和指标」点了会怎样，两个按钮上有同样的 title；
         次数照 ops_ai 的每天上限。"""
-        self.assertEqual(ops_view.RESEND_WHAT, "背景卡显示没整理成（或卡上叫你点）时才点；整理中或已整理好时再点不会重复整理")
+        self.assertEqual(ops_view.RESEND_WHAT, "背景卡上叫你点时才点（写着先截图发 owner 的，等 owner 说修好了再点）；"
+                                               "整理中或已整理好时再点不会重复整理")
+        # 第二轮复核：不叫人一看到「没整理成」就点——好几类没整理成，卡上叫先截图发 owner、别重传（点了会开新一版、照样失败）。
+        self.assertNotIn("没整理成", ops_view.RESEND_WHAT)
+        self.assertNotIn("或卡上叫你点", ops_view.RESEND_WHAT)
+        for cls in ("truncated", "budget", "balance", "auth", "not_configured", "internal", ""):
+            with self.subTest(cls=cls):
+                said = self.state(ops_desk.Card(status="failed", error_class=cls))
+                self.assertIn("截图发 owner", said, "卡上叫先截图发 owner 的这几类，灰字说等 owner 修好了再点")
         self.assertEqual(ops_view.DRAFT_WHAT, "读这份文件，草拟节点和指标给你改，你不点「把勾上的存进表」就不会写进表"
                                               f"（全团队每天最多 {ops_ai.DAILY_CAP} 次）")
         self.assertIn(f"每天最多 {ops_ai.Drafts('k').daily_cap} 次", ops_view.DRAFT_WHAT, "和真的上限是同一个数")
@@ -2005,6 +2024,16 @@ class TestOpsRound2(unittest.TestCase):
     def test_desk_sentences_asking_for_engineering_say_screenshot(self):
         self.assertEqual(ops.desk_words("写作台的背景卡表还没建，找工程"), "写作台的背景卡表还没建，截图发 owner")
         self.assertEqual(ops.desk_words("连着几次都这样就找技术"), "连着几次都这样就截图发 owner")
+        # 第二轮复核：换到下一个标点为止，不留半截（「截图发 owner配一下」「截图发 owner师」）。
+        self.assertEqual(ops.desk_words("找技术配一下"), "截图发 owner")
+        self.assertEqual(ops.desk_words("后台卡住了，找工程师看看。过一会儿再试"), "写作台卡住了，截图发 owner。过一会儿再试")
+        self.assertEqual(ops.desk_words("没配好（找技术配置）"), "没配好（截图发 owner）")
+        for text in ("找技术配一下", "找工程师", "找技术配置好以后再交"):
+            with self.subTest(text=text):
+                said = ops.desk_words(text)
+                self.assertNotIn("owner配", said)
+                self.assertNotIn("owner师", said)
+                self.assertTrue(said.endswith("截图发 owner"), said)
 
     def test_lede_with_more_than_three_failed_cards(self):
         failed = ops_desk.DeskStatus(ok=True, projects=(ops_desk.DeskProject("x", ops_desk.Card(status="failed")),))
