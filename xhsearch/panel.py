@@ -4134,7 +4134,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                              desk_codes=view.codes if view is not None else None,
                              desk_denied=view is not None and view.denied,
                              csrf=csrf_token(self.deps.config, self._session_token()),
-                             ai_on=self.deps.ops is not None and self.deps.ops.ai is not None)
+                             ai_on=self.deps.ops is not None and self.deps.ops.ai is not None,
+                             feishu_base=getattr(self.deps.config, "feishu_base", ""))
 
     def _ops_file(self):
         """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""

@@ -188,7 +188,7 @@ class TestOpsOverHttp(unittest.TestCase):
         status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
         self.assertEqual(status, 200)
         demo2 = html[html.index("<h2 id='p-DEMO2'>"):]
-        self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", demo2)
+        self.assertIn("<p class='mn-line'>写作台：DEMO · 背景卡给写作台里的「DEMO_示例项目」整理</p>", demo2)
         self.assertIn(">解除</button>", demo2)
 
     # —— AI 找节点和指标（POST /api/ops/draft、/api/ops/add_many）——

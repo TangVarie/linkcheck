@@ -561,6 +561,34 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .addbox .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .addbox input[type=text]{flex:1;min-width:200px}
 .addbox-t{margin:0 0 12px;font-size:var(--body);font-weight:700;color:var(--t1)}
+/* 运营面板的表单（ops_view，12-13 夜）：日期框前一个看得见的字（「哪天」「截止日」）；「方向 / 知识」一项一行；
+ * 「选文件」是个普通灰按钮（真的文件框 hidden，脚本点它），旁边写选了哪个；指标名称框下那句提示单独一行。 */
+.addbox label.lbl{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:var(--sm);color:var(--t3)}
+.ops-kind label{display:block;margin:4px 0}
+.addbox .row>[data-file-name]{align-self:center;font-size:var(--sm)}
+.addbox .row>.name-hint{flex:1 0 100%;margin:0}
+.name-hint button{margin-left:8px}
+/* 运营面板的几张记录表（节点、指标、文件、发现）在手机上不横滑：一行拆成两三行，第一行日期 / 名称和操作，
+ * 下面是全文（12-13 夜）。文件表按钮多，单占最后一行；「改」点开时操作那一格占满一行，表单不挤在窄列里。 */
+@media (max-width:700px){
+  .addbox .tablewrap table.ops-rows{min-width:0}
+  .addbox table.ops-rows thead{display:none}
+  .addbox table.ops-rows tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;
+    padding:12px 0;border-top:1px solid var(--hl)}
+  .addbox table.ops-rows tbody tr:first-child{border-top:0}
+  .addbox table.ops-rows td{grid-row:1;padding:0;border:0;min-width:0}
+  .addbox table.ops-rows td:last-child{grid-column:3}
+  .addbox table.ops-rows td:last-child:has(details[open]){grid-row:auto;grid-column:1/-1}
+  .addbox table.ops-nodes td:nth-child(2),.addbox table.ops-finds td:nth-child(2){grid-row:2;grid-column:1/-1}
+  .addbox table.ops-metrics td:nth-child(1){grid-column:1/3}
+  .addbox table.ops-metrics td:nth-child(2){grid-row:2;grid-column:1}
+  .addbox table.ops-metrics td:nth-child(3){grid-row:2;grid-column:2}
+  .addbox table.ops-metrics td:nth-child(2)::before{content:"目标 ";color:var(--t3)}
+  .addbox table.ops-metrics td:nth-child(3)::before{content:"截止日 ";color:var(--t3)}
+  .addbox table.ops-files td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .addbox table.ops-files td:nth-child(4){grid-row:3;grid-column:1/-1}
+  .addbox table.ops-files td:nth-child(5){grid-row:4;grid-column:1/-1}
+}
 .out{margin-top:12px;font-size:var(--sm);white-space:pre-wrap;color:var(--t2)}
 .out:empty{margin-top:0}
 /* 运营面板「AI 找节点和指标」的草稿（ops_view.draft_templates）：格子下面一行小字是文件原话、一行是没存上的原因；
@@ -650,6 +678,9 @@ details[open]>:not(summary){animation:detail-in var(--t-sm) var(--ease-out) both
   color:var(--t1);background:var(--tint-warning)}
 .fold[open]>summary{margin-bottom:12px}
 .fold>summary .icon{color:var(--warning-deep)}
+/* 运营面板「策略记的发现」（12-13 夜）：不是要处理的问题，不用警示黄底，白底发丝线。监控归档那几个不动。 */
+.fold.plain>summary{background:var(--surface);border:1px solid var(--hl)}
+.fold.plain>summary .icon{color:var(--t3)}
 .fold>summary .chip{margin:0}
 .fold-t b,.fold>summary b{font-family:var(--f-num);font-weight:700;color:var(--warning-deep)}
 .fold-hint{margin-left:auto;font-size:var(--mi);font-weight:600;color:var(--t1);white-space:nowrap}

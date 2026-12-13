@@ -28,18 +28,27 @@ import json
 from datetime import datetime
 from typing import Optional
 
-from . import manual_numbers, milestones, ops, ops_desk, period_check, project_notes as pn
+from . import direction_notes, manual_numbers, milestones, ops, ops_desk, period_check, project_notes as pn
 from .milestones_view import _when
 from .panel_view import _BOARD_SCRIPT, _bd_top, _clock, _e, _icon, _shell
-from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, NOTES_WHY_AGAIN, READ_ERROR,
-                          READ_ERROR_FIRST, _empty, _line, _note)
+from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, NOTES_MORE, NOTES_SHOWN,
+                          NOTES_WHY_AGAIN, READ_ERROR, READ_ERROR_FIRST, _empty, _line, _note, _notes_problem)
 
 TITLE = "运营面板"
 WHEN = "运营面板 · 写进「项目要事」表"
 # 顶栏只有「工作台」（回 /）：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11），不链监控面板、策略面板。
 TOP_LINKS = (("/", "工作台"),)
 LEDE = ("运营在这一页上记节点、指标，上传方向、知识文件，不用打开飞书表。"
-        "写进去的就是策略页读的那一份。")
+        "写进去的就是策略页读的那一份。传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。")
+# 页头那一句（12-13 夜）：能拼出现状就说现状（几个项目、最近的节点、几个没对上写作台、谁的背景卡没整理成），
+# 一样都拼不出（没项目、表不能用、都没事）才退回上面的 LEDE。
+LEDE_NOW = "{n} 个项目：{bits}。"
+LEDE_NODE = "最近的节点是 {code}「{text}」，{when}"
+LEDE_NODE_IN = "{n} 天后到"
+LEDE_NODE_TODAY = "今天到"
+LEDE_UNLINKED = "{n} 个还没对上写作台代号"
+LEDE_FAILED = "{names} 的背景卡没整理成"
+LEDE_TEXT_MAX = 16
 # 表没建那一屏（12-12 界面小改，排期第 5 行）：一张浅青提示卡，按钮在卡里，按钮旁一句为什么点不了 / 点了会怎样。
 NO_TABLE_WHAT = "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
 NO_TABLE_NEED = ("它要和「搜索指数」表放在一起，而那张表还没建。"
@@ -57,7 +66,8 @@ TABLE_BUTTON = "建「项目要事」表"
 TABLE_AGAIN = "重新建一张"
 NO_FILES_COLUMN = "表里缺「附件」列：上传的原文件没地方放。点下面的按钮补上（只加这一列，别的列不动）。"
 FILES_BUTTON = "补上「附件」列"
-PROBLEM_ROWS = "表里有 {n} 行读不懂，这一页不显示：去监控面板「项目要事」那一小块看是哪几行。"
+# 读不懂的行就在这一页列出来（第几行、哪里不对、去飞书这一行），不叫人去别的面板看（12-13 夜）。
+PROBLEM_ROWS = "表里有 {n} 行读不懂，这一页不显示："
 NO_CODES = "面板上还没有项目。"
 # 页头下面那张提示卡（排期第 6 行）：{n} 个、{names} 是转义好的项目名链接（点了跳到那一块）。
 UNLINKED = ("{n} 个项目还没对上写作台代号（{names}）：传上去的文件先存着，写作台不整理。"
@@ -89,9 +99,11 @@ CARD_UNAVAILABLE = "这次没读到这张卡，过 1 分钟刷新再看"
 CARD_INVALID = "整理出来的卡没过检查，在下面文件那一行点「重新交给写作台」再试一次；连着两次都这样就找技术"
 # 攒着 / 整理中超过这么久就说「比平时久」：平常几分钟就整理完。
 SLOW_MINUTES = 30
-CARD_SLOW = "从 {at} 起还在整理，比平时久：可能这个月的整理额度用完了，或者整理那边停了。找技术，别重传"
+# 12-13 夜：「整理额度」看不懂，改成说次数和上限（三省六部那边 12-13 起每月最多 100 版）。
+CARD_SLOW = "从 {at} 起还在整理，比平时久：可能这个月能整理的次数用完了（现在每月最多 100 版），或者整理那边停了。找技术，别重传"
 CARD_OPEN = "新传的一版在整理"
-CARD_OPEN_SLOW = "新传的一版从 {at} 起还在整理，比平时久：可能这个月的整理额度用完了，或者整理那边停了，找技术"
+CARD_OPEN_SLOW = ("新传的一版从 {at} 起还在整理，比平时久：可能这个月能整理的次数用完了（现在每月最多 100 版），"
+                  "或者整理那边停了，找技术")
 CARD_NEWER_FAILED = "最新传的第 {n} 版没整理成：{why}。写手现在用的还是第 {m} 版。"
 _FAIL_RETRY = ("整理用的模型这次没调通（超时或出错），过一会儿在下面文件那一行点「重新交给写作台」；"
                "连着两次都这样就找技术")
@@ -111,6 +123,22 @@ FAIL_WHY = {
 CARD_VERSION = "第 {n} 版"
 RESEND = "重新交给写作台"
 UPLOAD = "上传"
+# 表单（12-13 夜）：日期框前面一个看得见的字（原来只有读屏念的 aria-label）；加指标的截止日不再默认今天，空着交不上。
+DAY_NODE = "哪天"
+DAY_METRIC = "截止日"
+DAY_FILE = "哪天定的"
+KIND_DIRECTION = "方向（这一期写什么、怎么写，会上定的）"
+KIND_KNOWLEDGE = "知识（产品资料、卖点、禁用词，甲方给的）"
+NOTE_SHOWN = f"这句会显示在策略面板上（最多显示 {direction_notes.BRIEF_MAX} 字）"
+PICK_FILE = "选文件"
+NO_FILE = "还没选文件"
+NODES_PAST = "已过的 {n} 个"
+NODES_NONE_AHEAD = "接下来没有要到的节点。"
+FINDINGS = "策略记的发现（{n} 条）"
+# 手动加指标、名字系统数不了时，框下一句（页面脚本照 AUTO_METRICS 判，见 _NAME_TEXT）。
+NAME_GUESS = "系统数不了这个名字。是不是「{kind}」？"
+NAME_USE = "用「{kind}」"
+NAME_NONE = "系统数不了这个名字，进度要自己核。"
 # 指标的目标（12-11 晚放宽，见 project_notes.parse_target）。
 TARGET_HELP = "目标：写一个数、一个范围（180-200）或「180 以上」都行；写不成数的也能存，进度自己核。"
 TARGET_PLACEHOLDER = "目标，比如 10、180-200"
@@ -137,8 +165,15 @@ DRAFT_SAVING = "正在存…"
 DRAFT_NET = "网络断了，没成，稍后再试。"
 # 写作台代号那一行（12-11 晚加，见 ops.py「写作台代号」）。
 LINKED = "写作台：{code}"
-LINKED_ACTIVE = "在写的 {n} 个：{names}"
-LINKED_INACTIVE = "另有 {n} 个近 30 天没写稿"
+# 12-13 夜：原来「在写的 1 个：… · 另有 7 个近 30 天没写稿」看不懂。这一行只说背景卡给谁整理；
+# 没写稿的那几个挪进「换」点开以后下拉上面一行小灰字（0 个不出）。
+LINKED_ACTIVE = "背景卡给写作台里的「{names}」整理"
+LINKED_ACTIVE_MANY = "背景卡给写作台里的「{names}」等 {n} 个项目整理"
+LINKED_INACTIVE = "这个代号下另有 {n} 个写作台项目近 30 天没写稿，传了也不整理，不用管"
+# 几个面板项目对上同一个写作台代号（比如一个品牌的第一期、第二期）：背景卡是同一张，页面上说清楚。
+# {others} 是转义好的另几个项目名（点了跳到那一块）。
+LINKED_SHARED = ("和「{others}」对上的是同一个写作台代号，两边看到的是同一张背景卡："
+                 "在哪一期下面传都一样，不用两边都传。")
 LINKED_IDLE = "近 30 天没写稿，交上去不会整理（要先在写作台上写一批）"
 LINKED_UNLISTED = "写作台的代号表里现在没有「{code}」，传上去不会整理：点「换」选一个"
 NOT_LINKED = "还没对上写作台代号：传的文件先存着，不交给写作台；对上以后在文件那一行点「重新交给写作台」。"
@@ -210,52 +245,86 @@ def _delete(rid: str, warn: str = "", *, done: str = "") -> str:
             f"data-confirm='{_e(ask)}' data-out='{_e(_row_out(rid))}'{done_attr}>删</button>")
 
 
-def _edit(note: pn.Note, inner: str) -> str:
-    """「改」：点开是一张小表单；存好了刷新回来，那句话写在这一行的结果位置（折叠会收起，写在外面看得见）。"""
+def _edit(note: pn.Note, inner: str, *, after: str = "") -> str:
+    """「改」：点开是一张小表单；存好了刷新回来，那句话写在这一行的结果位置（折叠会收起，写在外面看得见）。
+    `after` 摆在表单最后（指标名称框下面那一句）。"""
     return (f"<details><summary>改</summary><form class=row data-ops=edit data-done='{_e(_row_out(note.record_id))}'>"
-            f"{_hidden('record_id', note.record_id)}{inner}{_submit('存')}{_out()}</form></details>")
+            f"{_hidden('record_id', note.record_id)}{inner}{_submit('存')}{_out()}{after}</form></details>")
 
 
-def _day_input(value: str) -> str:
-    return f"<input type=date name=day value='{_e(value)}' required aria-label=日期>"
+def _day_input(value: str, label: str = DAY_NODE) -> str:
+    """日期框，前面一个看得见的字（「哪天」「截止日」「哪天定的」；12-13 夜，原来只有读屏念的 aria-label）。
+    `value` 空 = 不给默认值（加指标的截止日：空着交，浏览器先拦住）。"""
+    return f"<label class=lbl>{_e(label)} <input type=date name=day value='{_e(value)}' required></label>"
 
 
-def _text_input(name: str, value: str, placeholder: str, limit: int, *, required: bool = True) -> str:
+def _text_input(name: str, value: str, placeholder: str, limit: int, *, required: bool = True,
+                extra: str = "") -> str:
+    """`extra` 是写死的属性（比如指标名称框的 `data-metric-name`），不来自表里。"""
     need = " required" if required else ""
+    more = f" {extra}" if extra else ""
     return (f"<input type=text name={name} value='{_e(value)}' maxlength={limit}{need} "
-            f"placeholder='{_e(placeholder)}' aria-label='{_e(placeholder)}'>")
+            f"placeholder='{_e(placeholder)}' aria-label='{_e(placeholder)}'{more}>")
 
 
-def _table(head: tuple, rows: list) -> str:
+def _metric_name(value: str) -> str:
+    """指标名称框：失焦时页面脚本看系统数不数得了这个名字，数不了就在框下提示（_NAME_TEXT）。"""
+    return _text_input("text", value, "指标名称", ops.MAX_TEXT, extra="data-metric-name")
+
+
+def _name_hint() -> str:
+    """指标名称框下面那一句的位置（脚本往里写；空着不占地方）。"""
+    return "<p class='mn-line name-hint' data-name-hint hidden></p>"
+
+
+def _table(head: tuple, rows: list, cls: str = "") -> str:
+    """一张记录表。`cls` 是手机上怎么排的那一类（ops-nodes / ops-metrics / ops-files / ops-finds，样式见 panel_view
+    `.addbox table.ops-rows`：手机上一行拆成两三行，不用横滑）。"""
     if not rows:
         return ""
     th = "".join(f"<th>{_e(h)}</th>" for h in head)
-    return f"<div class=tablewrap><table class=dl><thead><tr>{th}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+    kind = f"'dl ops-rows {cls}'" if cls else "dl"
+    return (f"<div class=tablewrap><table class={kind}><thead><tr>{th}</tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>")
 
 
 def _add_id(code: str, kind: str) -> str:
     return f"out-{code}-{_KIND_ID.get(kind, 'x')}"
 
 
-def _add_form(code: str, kind: str, today: str, fields: str, label: str) -> str:
+def _add_form(code: str, kind: str, day: str, fields: str, label: str, *, after: str = "") -> str:
+    """「加节点」「加指标」「加发现」那几张表单。`day` 是日期框（带字，_day_input）；`after` 摆在结果位置后面
+    （指标名称框下面那一句）。"""
     return (f"<form class=row data-ops=add>{_hidden('code', code)}{_hidden('kind', kind)}"
-            f"{_day_input(today)}{fields}{_submit(label)}{_out(_add_id(code, kind))}</form>")
+            f"{day}{fields}{_submit(label)}{_out(_add_id(code, kind))}{after}</form>")
 
 
 # ---------- 一个项目的几小节 ----------
 
 
+_NODE_HEAD = ("日期", "事项", "还剩几天", "")
+
+
 def _nodes(code: str, notes, today) -> str:
-    rows = []
+    """节点：主表只放还没过的（按日期）；已经过了的折在表尾「已过的 N 个」里（12-13 夜，原来混在一张表里）。"""
+    ahead, past = [], []
     for note in sorted(pn.of(notes, code, (pn.NODE,)), key=lambda n: (n.day, n.row)):
         days = (note.day - today).days
         edit = _edit(note, _day_input(note.day.isoformat())
                      + _text_input("text", note.text, "事项", ops.MAX_TEXT))
-        rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td>"
-                    f"<td>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
-                    f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("日期", "事项", "还剩几天", ""), rows) or _line("还没有节点。")
-    add = _add_form(code, pn.NODE, today.isoformat(), _text_input("text", "", "事项", ops.MAX_TEXT), "加节点")
+        (past if days < 0 else ahead).append(
+            f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td>"
+            f"<td>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
+            f"{_out(_row_out(note.record_id))}</td></tr>")
+    if ahead:
+        body = _table(_NODE_HEAD, ahead, "ops-nodes")
+    else:
+        body = _line(NODES_NONE_AHEAD if past else "还没有节点。")
+    if past:
+        body += (f"<details class=ops-past><summary>{_e(NODES_PAST.format(n=len(past)))}</summary>"
+                 f"{_table(_NODE_HEAD, past, 'ops-nodes')}</details>")
+    add = _add_form(code, pn.NODE, _day_input(today.isoformat(), DAY_NODE),
+                    _text_input("text", "", "事项", ops.MAX_TEXT), "加节点")
     return f"<div class=share><p class=addbox-t>节点</p>{body}{add}</div>"
 
 
@@ -270,18 +339,19 @@ def _metrics(code: str, notes, today) -> str:
     rows = []
     for note in sorted(pn.of(notes, code, (pn.METRIC,)), key=lambda n: (n.day, n.row)):
         target = note.target_text or _target(note.target)
-        edit = _edit(note, _day_input(note.day.isoformat())
-                     + _text_input("text", note.text, "指标名称", ops.MAX_TEXT)
-                     + _text_input("target", target, TARGET_PLACEHOLDER, ops.MAX_TARGET))
+        edit = _edit(note, _day_input(note.day.isoformat(), DAY_METRIC)
+                     + _metric_name(note.text)
+                     + _text_input("target", target, TARGET_PLACEHOLDER, ops.MAX_TARGET), after=_name_hint())
         rows.append(f"<tr><td>{_e(note.text)} <span class=muted>· {_e(_counted(note))}</span></td>"
                     f"<td>{_e(target)}</td><td>{_e(note.day.isoformat())}</td>"
                     f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.METRIC))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("名称", "目标", "截止日", ""), rows) or _line("还没有指标。")
-    add = _add_form(code, pn.METRIC, today.isoformat(),
-                    _text_input("text", "", "指标名称", ops.MAX_TEXT)
-                    + _text_input("target", "", TARGET_PLACEHOLDER, ops.MAX_TARGET), "加指标")
-    return (f"<div class=share><p class=addbox-t>指标（日期是截止日）</p>{body}{add}"
+    body = _table(("名称", "目标", "截止日", ""), rows, "ops-metrics") or _line("还没有指标。")
+    # 截止日不给默认值（12-13 夜）：原来默认今天，不改就存，策略面板「14 天内要到的」和复制汇报都跟着错。
+    add = _add_form(code, pn.METRIC, _day_input("", DAY_METRIC),
+                    _metric_name("") + _text_input("target", "", TARGET_PLACEHOLDER, ops.MAX_TARGET), "加指标",
+                    after=_name_hint())
+    return (f"<div class=share><p class=addbox-t>指标</p>{body}{add}"
             f"{_line(_e(NAME_HELP), 'mn-line muted')}{_line(_e(TARGET_HELP), 'mn-line muted')}</div>")
 
 
@@ -337,11 +407,20 @@ def _linked_line(link: "ops.Link", listed: Optional[dict]) -> str:
         return f"{text} · {_e(LINKED_UNLISTED.format(code=link.desk_code))}"
     if not entry.projects:
         return f"{text} · {_e(LINKED_IDLE)}"
-    # 几句固定的话里没有要转义的字：填进去的项目名先转义好（_names）。
-    text += " · " + LINKED_ACTIVE.format(n=len(entry.projects), names=_names(entry.projects))
-    if entry.inactive:
-        text += " · " + _e(LINKED_INACTIVE.format(n=entry.inactive))
-    return text
+    # 几句固定的话里没有要转义的字：填进去的项目名先转义好。最多摆 3 个，多的写「等 N 个项目」。
+    shown = "、".join(_e(name) for name in entry.projects[:NAMES_SHOWN])
+    more = len(entry.projects) > NAMES_SHOWN
+    return f"{text} · " + (LINKED_ACTIVE_MANY.format(names=shown, n=len(entry.projects)) if more
+                           else LINKED_ACTIVE.format(names=shown))
+
+
+def _inactive_line(link: "ops.Link", listed: Optional[dict]) -> str:
+    """「换」点开以后下拉上面那一行小灰字：这个代号下另有几个写作台项目近 30 天没写稿（0 个、代号下一个在写的都
+    没有、代号表没读到都不出：那时代号那一行自己说）。"""
+    entry = (listed or {}).get(link.desk_code)
+    if entry is None or not entry.projects or not entry.inactive:
+        return ""
+    return _line(_e(LINKED_INACTIVE.format(n=entry.inactive)), "mn-line muted")
 
 
 def _link_block(code: str, names: list, link: "ops.Link", desk_codes: Optional[list], *, help_line: bool) -> str:
@@ -353,7 +432,7 @@ def _link_block(code: str, names: list, link: "ops.Link", desk_codes: Optional[l
         if listed is None:
             return line
         unlink = _set_form(code, "", UNLINK) if link.explicit else ""
-        return (f"{line}<details><summary>{_e(CHANGE)}</summary>"
+        return (f"{line}<details><summary>{_e(CHANGE)}</summary>{_inactive_line(link, listed)}"
                 f"{_picker(code, desk_codes, link.desk_code)}{unlink}</details>")
     if listed is None:
         return _line(_e(NOT_LINKED_UNREAD))
@@ -392,7 +471,7 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
     found = sorted(pn.of(notes, code, ops.FILE_KINDS), key=lambda n: (n.day, n.row), reverse=True)
     for note in found:
         shown = "" if note.files and note.text == note.files[0].name else note.text
-        edit = _edit(note, _day_input(note.day.isoformat())
+        edit = _edit(note, _day_input(note.day.isoformat(), DAY_FILE)
                      + _text_input("text", shown, "一句话说明", ops.MAX_NOTE, required=note.kind == pn.DIRECTION))
         resend = (f"<button type=button class=sm data-ops-resend='{_e(note.record_id)}' "
                   f"data-out='{_e(_row_out(note.record_id))}'>{_e(RESEND)}</button>" if note.files else "")
@@ -404,9 +483,8 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
     parts = ["<div class=share><p class=addbox-t>方向和知识文件</p>"]
     if not desk_on:
         parts.append(_note(_e(DESK_OFF), icon="alert-circle"))
-    parts.append(_table(("日期", "类别", "一句话说明", "文件", ""), rows) or _line("还没有传过文件。"))
-    if rows:
-        parts.append(_line(_e(DELETE_WARNING), "mn-line muted"))
+    # 「删了这一行，写手那边…」只在点「删」的确认框里说（12-13 夜，原来每张表下面常驻一行）。
+    parts.append(_table(("日期", "类别", "一句话说明", "文件", ""), rows, "ops-files") or _line("还没有传过文件。"))
     if ai_on:
         # AI 草稿摆在这里（页面脚本按 #opsDraftTpl 填）：离点的那一行近，草稿没存之前不进上面任何一张表。
         # 草稿存好了刷新回来，那句话写在紧跟着的结果位置（草稿那时已经没了）。
@@ -414,11 +492,16 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
     parts.append(
         f"<form data-ops=upload id='up-{_e(code)}'>{_hidden('code', code)}"
         "<p class=mn-line>上传一份：</p>"
-        f"<label><input type=radio name=kind value='{pn.DIRECTION}' checked> 方向</label>"
-        f"<label><input type=radio name=kind value='{pn.KNOWLEDGE}'> 知识</label>"
-        f"<div class=row>{_day_input(today.isoformat())}"
+        f"<div class=ops-kind><label><input type=radio name=kind value='{pn.DIRECTION}' checked> {_e(KIND_DIRECTION)}</label>"
+        f"<label><input type=radio name=kind value='{pn.KNOWLEDGE}'> {_e(KIND_KNOWLEDGE)}</label></div>"
+        f"<div class=row>{_day_input(today.isoformat(), DAY_FILE)}"
         f"{_text_input('note', '', '一句话说明（方向必填，100 字以内）', ops.MAX_NOTE, required=False)}</div>"
-        f"<div class=row><input type=file name=file accept='{','.join(ops.EXTENSIONS)}' aria-label=文件></div>"
+        f"{_line(_e(NOTE_SHOWN), 'mn-line muted')}"
+        # 「选文件」（12-13 夜）：原来是浏览器自带的那个灰框。换成和别的一样的灰按钮，真的文件框 hidden、
+        # 按钮点了由页面脚本点它；选了以后把文件名写在旁边。交的时候还是照 input[type=file] 取。
+        f"<div class=row><button type=button class=sm data-pick-file>{_e(PICK_FILE)}</button>"
+        f"<input type=file name=file hidden accept='{','.join(ops.EXTENSIONS)}' aria-label=文件>"
+        f"<span class=muted data-file-name>{_e(NO_FILE)}</span></div>"
         f"<textarea name=paste rows=4 maxlength={ops.MAX_PASTE_CHARS} "
         "placeholder='或者把文字直接粘贴在这里（和上面的文件二选一）' aria-label=粘贴的文字></textarea>"
         "<p class=mn-line>能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。</p>"
@@ -451,11 +534,27 @@ def _why(error_class: str) -> str:
     return FAIL_WHY.get(error_class) or CARD_FAILED_WHY
 
 
-def _card_state(card: "ops_desk.Card", *, now_ms: Optional[int] = None, has_files: bool = False) -> str:
+def _point_to(text_html: str, files_at: str) -> str:
+    """文件不在这一块、在对上同一个写作台代号的另一块里（`files_at` 是转义好的那几块的名字）：句子里「在下面文件那一行」
+    改成「在「X」那一块的文件那一行」，「下面传过的文件」改成「「X」那一块传过的文件」（12-13 夜）。"""
+    if not files_at:
+        return text_html
+    return (text_html.replace("在下面文件那一行", f"在「{files_at}」那一块的文件那一行")
+            .replace("下面传过的文件", f"「{files_at}」那一块传过的文件")
+            .replace("，在文件那一行点", "，在那一块的文件那一行点"))
+
+
+def _card_state(card: "ops_desk.Card", *, now_ms: Optional[int] = None, has_files: bool = False,
+                files_at: str = "") -> str:
     """一张背景卡的状态，一句话（转义好的）：整理好了（第 3 版，12-12 10:09）/ 正在整理… / 没整理成…
 
     12-13 加：没整理成的按写作台回的失败类别说为什么、下一步做什么；攒着 / 整理中超过 30 分钟说比平时久、找技术；
-    整理好的后面又传了一版在整理的，括号里带一句；一版都没有、下面却有传过的文件，叫人点「重新交给写作台」。"""
+    整理好的后面又传了一版在整理的，括号里带一句；一版都没有、下面却有传过的文件，叫人点「重新交给写作台」。
+    12-13 夜：文件只在同一个写作台代号的另一块里（`files_at`），叫人去那一块点（`_point_to`）。"""
+    return _point_to(_state_text(card, now_ms=now_ms, has_files=has_files), files_at)
+
+
+def _state_text(card: "ops_desk.Card", *, now_ms: Optional[int], has_files: bool) -> str:
     if card.status == "ready":
         bits = [b for b in (_e(_version(card.version)), _at(card.at) if card.at else "") if b]
         if card.open:
@@ -489,9 +588,9 @@ def _history(project: "ops_desk.DeskProject") -> str:
 
 
 def _card_line(code: str, project: "ops_desk.DeskProject", *, now_ms: Optional[int] = None,
-               has_files: bool = False) -> str:
+               has_files: bool = False, files_at: str = "") -> str:
     """一个写作台项目的背景卡：「背景卡 · 名字：整理好了（第 3 版，12-12 10:09）」+ 折起来的全文（最近几版在全文底下）；
-    写作台说还缺的资料紧跟着一行，后面一个「去传文件」跳到这个项目的上传表单。"""
+    写作台说还缺的资料紧跟着一行，后面一个「去传文件」跳到这个项目的上传表单。`files_at` 见 `_point_to`。"""
     card = project.card
     history = _history(project)
     more = ""
@@ -501,13 +600,13 @@ def _card_line(code: str, project: "ops_desk.DeskProject", *, now_ms: Optional[i
     elif history:
         more = history
     line = (f"<div class=mn-line>{_e(CARD)} · <b>{_e(project.name or '（没有名字）')}</b>："
-            f"{_card_state(card, now_ms=now_ms, has_files=has_files)}{more}</div>")
+            f"{_card_state(card, now_ms=now_ms, has_files=has_files, files_at=files_at)}{more}</div>")
     newer = card.newer_failed
     if card.status == "ready" and newer and newer[1] != "superseded":
         # 整理好的卡后面又有一版没整理成（12-13 加）：写手用的还是整理好的那版，运营要知道新传的没进去。
         said = CARD_NEWER_FAILED.format(n="?" if newer[0] is None else newer[0], why=_why(newer[1]),
                                         m="?" if card.version is None else card.version)
-        line += f"<p class=mn-line>{_e(said)}</p>"
+        line += f"<p class=mn-line>{_point_to(_e(said), files_at)}</p>"
     if card.gaps:                                   # 写作台整理时说还缺的资料: 运营照着补(Codex 复审 12-11)
         line += (f"<p class='mn-line'>{_e(CARD_GAPS)}{'；'.join(_e(g) for g in card.gaps)}"
                  f" · <a href='#up-{_e(code)}'>{_e(CARD_UPLOAD)}</a></p>")
@@ -515,7 +614,7 @@ def _card_line(code: str, project: "ops_desk.DeskProject", *, now_ms: Optional[i
 
 
 def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool, now_ms: Optional[int] = None,
-          has_files: bool = False) -> str:
+          has_files: bool = False, files_at: str = "") -> str:
     """代号那一行下面的背景卡（写作台接上了才有）：没对上、没读到写作台（写作台不认钥匙的单说）、写作台上没在写的
     项目各说一句；有卡的每个写作台项目一句状态，最后一句写手写稿时能不能看到。"""
     if not linked:
@@ -525,7 +624,8 @@ def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool, n
         return _line(_e(CARD_DENIED if denied else DESK_UNREAD))
     if not status.projects:
         return _line(_e(NO_DESK_PROJECT))
-    lines = "".join(_card_line(code, project, now_ms=now_ms, has_files=has_files) for project in status.projects)
+    lines = "".join(_card_line(code, project, now_ms=now_ms, has_files=has_files, files_at=files_at)
+                    for project in status.projects)
     return lines + _line(_e(IN_BRIEF_ON if status.in_brief else IN_BRIEF_OFF))
 
 
@@ -541,28 +641,53 @@ def _findings(code: str, notes, today) -> str:
         rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td><td>{link}</td>"
                     f"<td>{_delete(note.record_id, done=_add_id(code, pn.FINDING))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("日期", "内容", "链接", ""), rows) or _line("还没有发现。")
-    add = _add_form(code, pn.FINDING, today.isoformat(),
+    body = _table(("日期", "内容", "链接", ""), rows, "ops-finds") or _line("还没有发现。")
+    add = _add_form(code, pn.FINDING, _day_input(today.isoformat(), DAY_NODE),
                     _text_input("text", "", "发现", ops.MAX_TEXT)
                     + _text_input("link", "", "链接（可不填）", ops.MAX_LINK, required=False), "加发现")
-    return ("<details class=fold><summary>"
-            f"{_icon('pin')}<span class=fold-t>发现（策略的） · {len(rows)} 条</span>"
+    # 12-13 夜：原来叫「发现（策略的）」、警告黄底；这一块不是要处理的问题，换成白底发丝线（`.fold.plain`）。
+    return ("<details class='fold plain'><summary>"
+            f"{_icon('pin')}<span class=fold-t>{_e(FINDINGS.format(n=len(rows)))}</span>"
             "<span class=fold-hint><span class=fold-open>点开看</span><span class=fold-close>收起</span></span>"
             f"</summary>{body}{add}</details>")
+
+
+def _same_name(a: str, b: str) -> bool:
+    """两个名字只差大小写、空格（全角半角也不算）。"""
+    def plain(text: str) -> str:
+        return "".join(period_check._nfkc(text).split()).casefold()
+    return plain(a) == plain(b)
+
+
+def _block_links(codes: list) -> str:
+    """几个面板项目名，转义好、点了跳到那一块，顿号隔开。"""
+    return "、".join(f"<a href='#p-{_e(code)}'>{_e(code)}</a>" for code in codes)
+
+
+def _has_files(notes, code: str) -> bool:
+    return any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
 
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
              status: Optional["ops_desk.DeskStatus"], link: Optional["ops.Link"] = None,
              desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False,
-             now_ms: Optional[int] = None) -> str:
+             now_ms: Optional[int] = None, siblings: tuple = ()) -> str:
+    """一个项目那一块。`siblings` = 对上同一个写作台代号的另几个面板项目（12-13 夜）：背景卡下面说一句两边是同一张卡；
+    这一块没传过文件、那几块传过的，背景卡上叫人「去那一块的文件那一行」点「重新交给写作台」。"""
     names = "、".join(labels)
     link = link if link is not None else ops.link_of(code, {})
     top = card = ""
     if desk_on:
         top = _link_block(code, labels, link, desk_codes, help_line=help_line)
-        has_files = any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
-        card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files)
-    return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2><p class=sub>{_e(names)}</p>"
+        has_files = _has_files(notes, code)
+        files_at = "" if has_files else _block_links([c for c in siblings if _has_files(notes, c)])
+        card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files or bool(files_at),
+                     files_at=files_at)
+        if link.desk_code and siblings:
+            card += _line(LINKED_SHARED.format(others=_block_links(list(siblings))))
+    # 标题下面那行小字是面板上的项目名；和标题只差大小写、空格时不再写一遍（12-13 夜）。
+    sub = "" if labels and all(_same_name(label, code) for label in labels) else f"<p class=sub>{_e(names)}</p>"
+    return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2>{sub}"
             f"<div class=addbox data-code='{_e(code)}'>{_out(_say_id(code))}{top}{card}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
             f"{_files(code, notes, today, desk_on=desk_on, ai_on=ai_on)}"
@@ -708,37 +833,85 @@ def _top(here: str) -> str:
 def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["manual_numbers.Snapshot"],
          labels, closed=(), now_ms: int, desk: Optional[dict], csrf: str = "",
          offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None,
-         ai_on: bool = False, desk_denied: bool = False) -> str:
+         ai_on: bool = False, desk_denied: bool = False, feishu_base: str = "") -> str:
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数表
     有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {面板代号: DeskStatus}
     （只有对上了写作台代号的），None = 写作台没接上。`links` 是 {面板代号: ops.Link}（不给 = 只认面板代号本身就是
     写作台那种代号的），`desk_codes` 是写作台的代号表（[DeskCode, …]，None = 这次没读到）；这两样都在
     ops.Ops.desk_view 里一起拿。`ai_on` = 配了 AI 的钥匙（每个方向 / 知识文件那一行多一个「AI 找节点和指标」）。
-    `desk_denied` = 写作台最近一次回 401 / 404（钥匙不对、没开这个接口），页头说一句（12-13 加）。"""
+    `desk_denied` = 写作台最近一次回 401 / 404（钥匙不对、没开这个接口），页头说一句（12-13 加）。
+    `feishu_base` 拼读不懂的那几行「去飞书这一行」的链接（12-13 夜）。"""
     top = _top("/ops")
-    header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
-              f"<p class=lede>{_e(LEDE)}</p></header>"
-              "<div class=out id=opsSay role=status aria-live=polite></div>")
     blocked = _table_state(notes, manual)
+    lede = _e(LEDE)
     if blocked is not None:
         body = blocked
     else:
-        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on,
-                      desk_denied=desk_denied)
+        body, now_lede = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on,
+                                desk_denied=desk_denied, feishu_base=feishu_base)
+        lede = now_lede or lede
+    header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
+              f"<p class=lede>{lede}</p></header>"
+              "<div class=out id=opsSay role=status aria-live=polite></div>")
     inner = f"<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div>"
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
+def _clip(text: str, limit: int = LEDE_TEXT_MAX) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _failed_card(status: Optional["ops_desk.DeskStatus"]) -> bool:
+    return bool(status is not None and status.ok
+                and any(p.card.status in ("failed", "invalid") for p in status.projects))
+
+
+def _lede_now(codes: dict, notes, today, waiting: list, desk: Optional[dict]) -> str:
+    """页头那一句现状（转义好的）：「3 个项目：最近的节点是 DEMO「示例节点一」，2 天后到；1 个还没对上写作台代号；
+    DEMO2 的背景卡没整理成。」最近的节点、没对上的、没整理成的一样都没有就回空串（页头退回 LEDE）。"""
+    bits = []
+    ahead = [(note.day, note.row, code, note) for code in codes for note in pn.of(notes, code, (pn.NODE,))
+             if note.day >= today]
+    if ahead:
+        day, _, code, note = min(ahead, key=lambda item: item[:2])
+        days = (day - today).days
+        when = LEDE_NODE_IN.format(n=days) if days else LEDE_NODE_TODAY
+        bits.append(_e(LEDE_NODE.format(code=code, text=_clip(note.text), when=when)))
+    if waiting:
+        bits.append(_e(LEDE_UNLINKED.format(n=len(waiting))))
+    failed = [code for code in codes if _failed_card((desk or {}).get(code))]
+    if failed:
+        names = "、".join(failed[:NAMES_SHOWN]) + (f"等 {len(failed)} 个" if len(failed) > NAMES_SHOWN else "")
+        bits.append(_e(LEDE_FAILED.format(names=names)))
+    if not bits:
+        return ""
+    return LEDE_NOW.format(n=len(codes), bits="；".join(bits))
+
+
+def _problems(found, feishu_base: str, location: Optional[dict]) -> str:
+    """读不懂的那几行就在这一页列出来（第几行 · 哪天 · 哪里不对 · 去飞书这一行，和监控面板那一小块同一个写法），
+    最多 NOTES_SHOWN 行，多的说还有几条。"""
+    items = "".join(_notes_problem(p, feishu_base, location) for p in found.problems[:NOTES_SHOWN])
+    left = len(found.problems) - NOTES_SHOWN
+    if left > 0:
+        items += f"<li class=muted>{_e(NOTES_MORE.format(n=left))}</li>"
+    return (_note(_e(PROBLEM_ROWS.format(n=len(found.problems))))
+            + f"<ul class='mn-list ops-problems'>{items}</ul>")
+
+
 def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float,
            links: Optional[dict] = None, desk_codes: Optional[list] = None, *, ai_on: bool = False,
-           desk_denied: bool = False) -> str:
+           desk_denied: bool = False, feishu_base: str = "") -> tuple:
+    """表能用时整页的正文 + 页头那一句现状（拼不出是空串）。"""
     parts = []
     today = period_check.beijing_today(now_ms)
     codes = period_check.codes_of(labels)
     desk_on = desk is not None
     if desk_on and desk_denied:
         parts.append(_note(_e(DESK_DENIED), icon="alert-circle"))
-    parts.append(_unlinked_tip(unlinked(codes, links, desk_codes, desk_on=desk_on)))
+    waiting = unlinked(codes, links, desk_codes, desk_on=desk_on)
+    parts.append(_unlinked_tip(waiting))
     if notes.error:
         read_ms = int(notes.read_at * 1000) if notes.read_at else None
         at = _clock(read_ms, now_ms, offset_hours) if read_ms else "?"
@@ -749,20 +922,27 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
                      f"{_e(FILES_BUTTON)}</button></p>{_out('opsFilesOut')}")
     found = pn.sheet(notes.rows, labels, today, closed=closed)
     if found.problems:
-        parts.append(_note(_e(PROBLEM_ROWS.format(n=len(found.problems)))))
+        parts.append(_problems(found, feishu_base, notes.location))
     if not codes:
         parts.append(_empty(_e(NO_CODES)))
-        return "".join(parts)
+        return "".join(parts), ""
+    link_of = {code: (links or {}).get(code) or ops.link_of(code, {}) for code in codes}
+    # 写作台代号 → 对上它的面板项目（照面板顺序）：两个以上的，每一块都说一句是同一张背景卡（12-13 夜）。
+    shared: dict = {}
+    for code, link in link_of.items():
+        if link.desk_code:
+            shared.setdefault(link.desk_code, []).append(code)
     explained = False                       # 「代号是写作台那边的项目代号…」整页只说一次（第一个要选的项目下面）
     for code, names in codes.items():
-        link = (links or {}).get(code) or ops.link_of(code, {})
+        link = link_of[code]
         explain = desk_on and not explained and not link.desk_code and desk_codes is not None
         explained = explained or explain
+        siblings = tuple(c for c in shared.get(link.desk_code, ()) if c != code) if link.desk_code else ()
         parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
-                              desk_codes, help_line=explain, ai_on=ai_on, now_ms=now_ms))
+                              desk_codes, help_line=explain, ai_on=ai_on, now_ms=now_ms, siblings=siblings))
     if ai_on:
         parts.append(draft_templates())
-    return "".join(parts)
+    return "".join(parts), _lede_now(codes, found.notes, today, waiting, desk)
 
 
 def file_error_page() -> str:
@@ -788,12 +968,21 @@ _DRAFT_TEXT = json.dumps({
     "quote": DRAFT_QUOTE, "unpicked": DRAFT_UNPICKED, "missing": DRAFT_MISSING, "saving": DRAFT_SAVING,
     "net": DRAFT_NET,
 }, ensure_ascii=False).replace("<", "\\u003c")
+# 指标名称框下那句（12-13 夜）：auto = 系统自己数的名字（project_notes.AUTO_METRICS，键已经去空白、小写，和
+# project_notes.auto_metric 同一个认法，脚本照着认）；guesses = 认不出时「是不是…」按名字里的字猜（先长的、具体的）。
+_NAME_TEXT = json.dumps({
+    "auto": {pn._same_text(name): kind for name, kind in pn.AUTO_METRICS.items()},
+    "suffixes": list(pn.AUTO_SUFFIXES),
+    "guesses": [["置顶", "置顶"], ["大爆", "大爆"], ["爆", "爆贴"], ["篇", "篇数"], ["笔记", "篇数"], ["发", "篇数"]],
+    "guess": NAME_GUESS, "use": NAME_USE, "none": NAME_NONE, "nofile": NO_FILE,
+}, ensure_ascii=False).replace("<", "\\u003c")
 _OPS_SCRIPT = r"""
 (function(){
   var token = document.body.dataset.csrf || "";
   var KEY = "linkcheck.ops.say";
   var MAX = 10 * 1024 * 1024;
   var DRAFT = __DRAFT_TEXT__;
+  var NAME = __NAME_TEXT__;
   var top = document.getElementById("opsSay");
   var toast = document.getElementById("opsToast");
   var said = [];          // 这一页上写过的结果（成功的、没成的）：下一次操作开始时清掉
@@ -940,6 +1129,76 @@ _OPS_SCRIPT = r"""
       reader.onerror = function(){ fail(out, "文件没读出来：重新选一次"); };
       if (out) tell(out, "正在读文件…", "");
       reader.readAsDataURL(file);
+    });
+  });
+  // 「选文件」（12-13 夜）：按钮点了去点藏着的文件框；选了以后文件名写在旁边，没选写「还没选文件」。
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-pick-file]"), function(b){
+    var form = b.closest ? b.closest("form") : null;
+    var input = form ? form.querySelector("input[type=file]") : null;
+    var shown = form ? form.querySelector("[data-file-name]") : null;
+    if (!input) return;
+    b.addEventListener("click", function(){ input.click(); });
+    input.addEventListener("change", function(){
+      var file = input.files && input.files[0];
+      if (shown) shown.textContent = file ? file.name : NAME.nofile;
+    });
+  });
+  // 指标名称（12-13 夜）：框失焦时照 project_notes.auto_metric 的认法看系统数不数得了；数不了就在框下说一句，
+  // 猜得出是哪一种的带一个「用「篇数」」按钮，点了把字换进去。
+  function plainName(s){
+    s = String(s || "");
+    if (s.normalize) s = s.normalize("NFKC");
+    return s.replace(/\s+/g, "").toLowerCase();
+  }
+  function dropParen(s){
+    var t = s.replace(/\s+$/, "");
+    if (t.charAt(t.length - 1) !== ")") return s;
+    var depth = 0;
+    for (var k = t.length - 1; k >= 0; k--) {
+      var c = t.charAt(k);
+      if (c === ")") depth += 1;
+      else if (c === "(") { depth -= 1; if (depth === 0) return t.slice(0, k); }
+    }
+    return s;
+  }
+  function known(name){ return Object.prototype.hasOwnProperty.call(NAME.auto, name) ? NAME.auto[name] : ""; }
+  function countsAs(text){
+    var raw = String(text || "");
+    if (raw.normalize) raw = raw.normalize("NFKC");
+    var name = plainName(dropParen(raw.trim()));
+    if (!name) return "";
+    if (known(name)) return known(name);
+    for (var i = 0; i < NAME.suffixes.length; i++) {
+      var sfx = NAME.suffixes[i];
+      if (name.slice(-sfx.length) === sfx && known(name.slice(0, -sfx.length))) return known(name.slice(0, -sfx.length));
+    }
+    if (name.slice(-2) === "数量" && known(name.slice(0, -1))) return known(name.slice(0, -1));
+    return "";
+  }
+  function guessOf(text){
+    var name = plainName(text);
+    for (var i = 0; i < NAME.guesses.length; i++) {
+      if (name.indexOf(NAME.guesses[i][0]) >= 0) return NAME.guesses[i][1];
+    }
+    return "";
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("input[data-metric-name]"), function(input){
+    var hint = input.form ? input.form.querySelector("[data-name-hint]") : null;
+    if (!hint) return;
+    function clear(){ hint.textContent = ""; hint.hidden = true; }
+    input.addEventListener("input", clear);
+    input.addEventListener("blur", function(){
+      var text = String(input.value || "").trim();
+      if (!text || countsAs(text)) { clear(); return; }
+      var kind = guessOf(text);
+      hint.textContent = kind ? NAME.guess.replace("{kind}", kind) : NAME.none;
+      if (kind) {
+        var use = document.createElement("button");
+        use.type = "button"; use.className = "sm"; use.textContent = NAME.use.replace("{kind}", kind);
+        use.addEventListener("click", function(){ input.value = kind; clear(); input.focus(); });
+        hint.appendChild(use);
+      }
+      hint.hidden = false;
     });
   });
   // 行上、页上的按钮：data-out 是没成写在哪，data-done 是成功以后写在哪（不给就和 data-out 一样）。
@@ -1134,4 +1393,4 @@ _OPS_SCRIPT = r"""
     });
   });
 })();
-""".replace("__DRAFT_TEXT__", _DRAFT_TEXT)
+""".replace("__DRAFT_TEXT__", _DRAFT_TEXT).replace("__NAME_TEXT__", _NAME_TEXT)
