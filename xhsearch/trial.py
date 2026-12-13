@@ -715,7 +715,7 @@ def outage_words(result: visibility.RunResult) -> str:
                 "不是词或表的问题。过一个小时再点一次同一个按钮（只补没拿到的）")
     return (f"这次没拿到的 {result.failed} 页 TikHub 全回了 HTTP 400{free}，一页都没拿到：多半是它的搜索"
             "这会儿整段不通（同一时间日检也会拿不到），不是词或表的问题，现在再点也是一样。"
-            "等至少一个小时再点；想先确认好没好，看策略面板「搜索可见（每天一次）」那一块今天拿没拿到页")
+            "等至少一个小时再点；想先确认好没好，看这一栏上面「今天的日检拿没拿到页」那一句")
 
 
 def has_pages(state: visibility.State, round_name: str) -> bool:

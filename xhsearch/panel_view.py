@@ -5454,9 +5454,11 @@ def _projects_section(config) -> str:
 </div>"""
 
 
-def _trial_section() -> str:
+def _trial_section(daily_html: str = "") -> str:
     """搜索可见试跑。**内容由前端异步拉**（/api/trial，见 trial.py）——它要读登记表、
     开了「搜索检查」的那几张表和账本，读不到不该让整个面板变空白。
+    `daily_html`：说明下面那一小段「今天的日检拿没拿到页」（search_daily_view.monitor_brief，
+    服务端拼好、已转义）；空串 = 不摆。
 
     顺序是给第一次用的人排的：先看现在的情况（不花钱）→ 空跑（不花钱）→ 真跑
     （会花钱，先看最多花多少再点确认）→ 看报告。上限这些数由服务端给，这里不写死。
@@ -5468,6 +5470,7 @@ def _trial_section() -> str:
 其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」里点要试的表的
 「参数」勾上「搜索检查」，再让运营把要查的词填进那张飞书表的「搜索关键词」列（一个标签一个词，
 几张表加起来最多 15 个）。</p>
+""" + daily_html + """
 <div class='addbox share' id=trial>
   <div id=trialStatus><div class=sk style='margin:16px 0;width:70%'></div><div class=sk style='margin:16px 0;width:55%'></div></div>
   <div id=trialActs></div>
@@ -5931,11 +5934,12 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   resolvable: bool = False, reports=None,
                   standby=None, streak=None, trouble=None, keep_enabled: bool = False,
                   risk_tag: str = Tags.risk, manual_html: str = "",
-                  manual_count: str = "") -> str:
+                  manual_count: str = "", search_daily_html: str = "") -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
     # risk_tag = 配置里的风控标签名（Settings.tags.risk），「转交执行」按它数行。
     # manual_html / manual_count = 「搜索指数（每周一贴）」那一块和它要改的处数（period_view.monitor_section）；
     # 空串 = 不摆这一块（只测渲染的用例），侧栏也不出那一项。
+    # search_daily_html = 「搜索可见试跑」说明下面那一小段「今天的日检拿没拿到页」（search_daily_view.monitor_brief）。
     if overview is None:
         # 四态里的「骨架加载」。给骨架而不是一句「正在取数」，是因为这一屏
         # 要读完整张表，第一次可能要好几秒——一个空盒子看着像坏了。
@@ -6115,7 +6119,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
 
     {manual_html}
 
-    {_trial_section()}
+    {_trial_section(search_daily_html)}
 
     {_balance_section(balances or [], balance_error, runway, config, outages or [],
                       standby, offset_hours)}

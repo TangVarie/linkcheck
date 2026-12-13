@@ -254,6 +254,128 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
     return f"{lead}<p class=strat-dy>{text}</p>"
 
 
+# ---------- 监控面板「搜索可见试跑」上面那一小段 ----------
+
+BRIEF_TITLE = "今天的日检拿没拿到页"
+
+
+def monitor_brief(view: Optional[dict], offset_hours: float = 8.0) -> str:
+    """监控面板「搜索可见试跑」标题下面那一小段（2026-12-13 搜索可见测试方要的）：每天一次的日检
+    今天拿没拿到页。试跑和日检用的是同一个 TikHub 搜索接口：日检一页都没拿到的时候，试跑点了多半
+    也拿不到，先看这一段再点，不用跑到策略面板去看。数和策略面板那一块是同一份（`search_daily.view`）。
+    **只看**：没有按钮、表单、链接，不发请求。None = 面板没接登记表，不摆。出错只说一句。"""
+    if view is None:
+        return ""
+    try:
+        return _monitor_brief(view, offset_hours)
+    except Exception:                                           # noqa: BLE001
+        return f"<p class=strat-dy><b>{BRIEF_TITLE}</b>：{_e(search_daily.BROKEN)}。</p>"
+
+
+def _word_pages(tables: list) -> tuple[int, int, int, int]:
+    """今天这一份里的词（按 K 编号去重：同一个词在几张表里，页是同一份）→
+    (都拿到了, 只给了第 1 页, 拿到一部分, 一页没拿到)。
+
+    「都拿到了」= 该翻的都翻了（翻满了，或者翻到底了）。「只给了第 1 页」= 第 1 页有笔记、却没给
+    翻页要回传的值（`first_only`）：后面的页翻不了，日检不会再为它发请求——这不是搜索不通，也不会
+    「补完」，单数。「拿到一部分」「一页没拿到」是日检还可能再补的（今天还没收工的话）。"""
+    seen: dict[str, tuple[int, bool, bool]] = {}
+    for t in tables:
+        if not isinstance(t, dict):
+            continue
+        for word in _items(t.get("words")):
+            if not isinstance(word, dict):
+                continue
+            key = str(word.get("k") or "") or f"#{len(seen)}"
+            seen.setdefault(key, (_int(word.get("pages")), bool(word.get("complete")),
+                                  bool(word.get("first_only"))))
+    full = sum(1 for _p, complete, _f in seen.values() if complete)
+    first = sum(1 for pages, complete, only in seen.values() if not complete and only and pages > 0)
+    none = sum(1 for pages, complete, _f in seen.values() if not complete and pages <= 0)
+    return full, first, len(seen) - full - first - none, none
+
+
+def _limits() -> str:
+    return (f"每个词一天最多 {search_daily.CALLS_PER_WORD_PER_DAY} 次、"
+            f"跑满 {search_daily.MAX_PASSES} 遍就停")
+
+
+def _monitor_brief(view: dict, offset_hours: float) -> str:
+    title = f"<b>{BRIEF_TITLE}</b>（每天一次，北京时间 11:00 以后巡查顺手查；和下面的试跑是同一个搜索接口）："
+    result = view.get("result") if isinstance(view.get("result"), dict) else None
+    if not view.get("enabled") or view.get("problem"):
+        return f"<p class=strat-dy>{title}日检没开，这里没有参照；试跑照常能点。</p>"
+    read_error = str(view.get("read_error") or "")
+    if result is None:
+        if read_error == search_daily.BROKEN:
+            return f"<div class=note>{title}{_e(read_error)}。这会儿没有参照，点试跑拿不拿得到页说不准。</div>"
+        if read_error:
+            # 面板读「面板设置」那一格没读成（飞书那边），手里也没有上一份：不是「还没有结果」。
+            return (f"<div class=note>{title}这一次没读到日检结果（读飞书那一格没读成），1 分钟后会再读，"
+                    "刷新这一页再看。没读到之前没有参照，点试跑拿不拿得到页说不准。</div>")
+        if view.get("loading") or view.get("refreshing"):
+            return f"<p class=strat-dy>{title}还在读，几秒钟后刷新这一页。</p>"
+        return f"<p class=strat-dy>{title}还没有日检结果：11:00 以后第一轮巡查查完一遍才有。</p>"
+    today = result.get("today") if isinstance(result.get("today"), dict) else {}
+    day = str(today.get("day") or "")
+    now_day = str(view.get("day") or "")
+    if _capped(result, view):
+        return f"<p class=strat-dy>{title}本月上限到了，这个月不再查；试跑另记一本账，照常能点。</p>"
+    if day != now_day:
+        if view.get("refreshing"):
+            return f"<p class=strat-dy>{title}后台正在重读，几秒钟后刷新这一页。</p>"
+        if read_error:
+            return (f"<div class=note>{title}这一次没读到日检结果（读飞书那一格没读成），手里只有"
+                    f" {_e(day[5:])} 的，不能当今天的参照；1 分钟后会再读，刷新这一页再看。</div>")
+        if int(view.get("hour") or 0) < int(view.get("start_hour") or search_daily.START_HOUR):
+            return f"<p class=strat-dy>{title}今天（{_e(now_day[5:])}）的还没开始，11:00 以后第一轮巡查查。</p>"
+        return (f"<div class=note>{title}今天（{_e(now_day[5:])}）的还没写出来：11:00 以后的巡查会查；"
+                "过了中午还这样，截图告诉技术。</div>")
+    full, first, part, none = _word_pages(_items(today.get("tables")))
+    total = full + first + part + none
+    done = bool(today.get("done"))
+    started = _ms(today.get("started_at"))
+    when = f"{_e(_stamp(started, offset_hours)[6:])} 开始查，" if started else ""
+    state = "查完了（今天不再补）" if done else "还没查完，没拿到的页下一轮巡查会接着试"
+    # 手里这一份不是刚读的：读飞书没读成（留着上一份），或者放久了、后台正在重读。说清楚是几点读的。
+    read_at = _ms(view.get("read_at"))
+    cached = ""
+    if read_error or view.get("refreshing"):
+        at = _clock(read_at, int(view.get("now") or 0) * 1000, offset_hours) if read_at else "之前"
+        why = "这一次没读到最新的" if read_error else "后台正在重读"
+        cached = f"（下面是面板 {_e(at)} 读到的那一份，{why}，刷新这一页再看）"
+    free = _int(today.get("free_today"))
+    free_text = (f"今天有 <span class=num>{free}</span> 次 TikHub 回了「这次不扣费」的 400"
+                 "（就是搜索那边那会儿不通）。") if free else ""
+    if not total:
+        return (f"<p class=strat-dy>{title}{cached}{when}{state}。今天没有要查的词"
+                "（没有表勾「搜索检查」，或者表里「搜索关键词」是空的）。</p>")
+    counts = (f"<span class=num>{total}</span> 个词：<span class=num>{full}</span> 个前 3 页都拿到了"
+              + (f"，<span class=num>{first}</span> 个只给了第 1 页" if first else "")
+              + (f"，<span class=num>{part}</span> 个只拿到一部分" if part else "")
+              + (f"，<span class=num>{none}</span> 个一页没拿到" if none else "") + "。")
+    first_text = ("「只给了第 1 页」是搜索那边给了第 1 页、没给翻页要用的值，后面的页翻不了，"
+                  "日检、试跑都只看得到前 20 位；不是不通，也不会再补。") if first else ""
+    head = f"{title}{cached}{when}{state}。{counts}{free_text}{first_text}"
+    if none == total:
+        if done:
+            return (f"<div class='note bad'>{head}<b>今天的日检收工了，到最后也一页都没拿到：TikHub 搜索"
+                    "多半一直不通。</b>这里今天不会再变了；要试跑就隔至少一个小时再点。</div>")
+        return (f"<div class='note bad'>{head}<b>一页都没拿到：TikHub 搜索这会儿多半不通，"
+                "下面试跑点了也拿不到。</b>等至少一个小时，再刷新这一页看这里。</div>")
+    if part or none:
+        if done:
+            return (f"<div class=note>{head}有没拿到的页，今天的日检已经收工，这几页今天不再补"
+                    f"（{_limits()}），这里不会再变成都拿到了。搜索那边多半时通时不通："
+                    "试跑可以点，拿不到的页隔一个小时以上再点一次补。</div>")
+        return (f"<div class=note>{head}有没拿到的页：多半是搜索那边时通时不通。日检今天还会再试"
+                f"（{_limits()}）：等这里变成都拿到了、或者写着「查完了」再点试跑，"
+                "成功的机会大。</div>")
+    if cached:
+        return f"<p class=strat-dy>{head}那时候搜索那边是通的；刷新确认一下再按下面第 1 步做。</p>"
+    return f"<p class=strat-dy>{head}搜索那边是通的，可以按下面第 1 步做。</p>"
+
+
 def _head() -> str:
     return f"<h2 id=s-search>搜索可见（每天一次）</h2><p class=sub>{SUB}</p>"
 

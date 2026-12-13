@@ -3608,7 +3608,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()),
+            **self._search_daily_brief(overview),
             **self._manual_section(overview, paste=self._paste_reminder()))
+
+    def _search_daily_brief(self, overview) -> dict:
+        """「搜索可见试跑」上面那一小段「今天的日检拿没拿到页」：只拿日检 Feed 内存里那一份（不等飞书，
+        和策略面板同一个 Feed）。没接登记表、骨架页都不摆。"""
+        if overview is None or getattr(self.deps, "search_daily", None) is None:
+            return {}
+        return {"search_daily_html": search_daily_view.monitor_brief(self._search_daily_view())}
 
     def _manual_section(self, overview, paste: str = "") -> dict:
         """「搜索指数（每周一贴）」那一块：只拿 Feed 内存里那一份（不等飞书）。没接登记表也摆出来，
