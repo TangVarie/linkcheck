@@ -569,8 +569,10 @@ class TestPages(unittest.TestCase):
             self.assertNotIn(panel_view.FIRST_READ, html)
             self.assertNotIn(panel_view.READ_FAILED, html)
             self.assertIn(panel_view.FIRST_READ_FAILED, html)
+            # 团队里没有技术，叫人求助一律「截图发 owner」（12-13 夜）。
             self.assertEqual(panel_view.FIRST_READ_FAILED,
-                             "第一次读飞书没读成，过几分钟再开这一页；还这样截图给技术。")
+                             "第一次读飞书没读成，过几分钟再开这一页；还这样截图发 owner。")
+            self.assertNotIn("截图给技术", html)
             self.assertIn(f"<div class=empty title='{err}'>", html, "错误原话只在悬停提示里")
         # 看不懂的筛选条件照旧说
         bad_query, problems = board.parse_query({"cmin": ["abc"]})

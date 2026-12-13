@@ -562,12 +562,12 @@ def _collect_one(label, table, settings, api_keys, *,
         # 要消灭的动作。所以要在项目卡上说清楚差什么、怎么补。
         tried = "」「".join(summary.LABEL_CANDIDATES)
         snap.health = list(snap.health) + ([
-            f"技术设的内容列叫「{label_column}」，这张表没有这一列，"
-            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名可能写错了，找技术核对。"
+            f"面板设的内容列叫「{label_column}」，这张表没有这一列，"
+            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名可能写错了，截图发 owner。"
         ] if label_column else [
             f"这张表里没有笔记内容列（试过「{tried}」），「哪一条」那一栏"
             f"只能退回用「{f.link}」抠掉链接之后剩的文字。"
-            f"把内容列改名成其中之一，或者找技术配。"])
+            f"把内容列改名成其中之一，或者截图发 owner。"])
     if f.last_updated not in known:
         snap.estimate_blocked = (
             f"表里没有「{f.last_updated}」列，判不了哪些行到期——"
@@ -839,8 +839,9 @@ class LogFeed(_SlowFeed):
 
     def _missing_hint(self) -> str:
         gaps = self._config.railway.missing()
-        # 还差哪几样只进悬停提示（页面上那一栏见 panel_view._runs_section），技术照 docs/面板.md 配。
-        return ("运行记录还没接上，找技术配（还差 " + "、".join(gaps) + "）")
+        # 只进悬停提示（页面上那一栏见 panel_view._runs_section）。悬停提示也是页面字，不写设置名，只说差几样
+        # （12-13 夜）；差的是哪几个，服务启动时日志里「Railway 日志：未接入（差 …）」那一行写着，对照 docs/面板.md「运行历史」那一节配。
+        return f"运行记录还没接上（面板还差 {len(gaps)} 样设置），截图发 owner。"
 
     def _fetch_now(self) -> list:
         return self._fetch(self._config.railway, secrets=self._config.secrets)
@@ -895,8 +896,8 @@ class BalanceFeed(_SlowFeed):
 
     def why_disabled(self) -> str:
         if not self._config.show_balance:
-            return "技术把余额这一块关掉了"
-        return ("面板还没配取数通道的钥匙，读不到余额。看余额不花钱，找技术配")
+            return "余额这一块在后台关掉了；要看，截图发 owner"
+        return ("面板还没配取数通道的钥匙，读不到余额。看余额不花钱，截图发 owner")
 
     def _fetch_now(self) -> list:
         return self._read(
@@ -1074,8 +1075,8 @@ class Queueing:
         return result
 
 
-# 面板还没接上飞书（技术那边少配了飞书应用）时页面上那一句。
-NOT_LINKED = "面板还没接上飞书，找技术配。"
+# 面板还没接上飞书（少配了飞书应用）时页面上那一句。团队里没有技术，整套系统只有 owner 一个人维护（12-13 夜）。
+NOT_LINKED = "面板还没接上飞书，截图发 owner。"
 
 
 class Projects:
@@ -1100,8 +1101,8 @@ class Projects:
     def why_disabled(self) -> str:
         if not self.config.app_id:
             return NOT_LINKED
-        # 技术照 docs/面板.md「注册表」那一节配（init-registry），页面上不写命令和设置名。
-        return "加表、删表、存面板设置，要先有一张存清单的飞书表，现在还没有。找技术配。"
+        # owner 照 docs/面板.md「注册表」那一节配（init-registry），页面上不写命令和设置名。
+        return "加表、删表、存面板设置，要先有一张存清单的飞书表，现在还没有。截图发 owner。"
 
     def _bitable(self, app_token: str, table_id: str) -> feishu.Bitable:
         return feishu.Bitable(app_id=self.config.app_id,
@@ -2011,7 +2012,7 @@ class Standby:
         if forced is not None:
             return forced
         if not self.projects.enabled:
-            return standby_mod.State(error="开关还没地方存，找技术配")
+            return standby_mod.State(error="开关还没地方存，截图发 owner")
         with self._lock:
             now = self._clock()
             if self._state is not None and self._read_at is not None:
@@ -2028,7 +2029,7 @@ class Standby:
         why = ""
         if state.locked:
             why = (state.error or
-                   f"技术在后台把它定成了「{'开' if state.enabled else '关'}」，面板上改不了；要改找技术。")
+                   f"后台把它定成了「{'开' if state.enabled else '关'}」，面板上改不了；要改截图发 owner。")
         elif not self.projects.enabled:
             why = self.projects.why_disabled()
         return standby_mod.View(state=state, platforms=tuple(self.platforms()), why_locked=why,
@@ -3006,7 +3007,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"reports": [], "error": "日报的记录还没地方存，找技术配。"})
+                return self._send_json(200, {"reports": [], "error": "日报的记录还没地方存，截图发 owner。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -3022,7 +3023,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"periods": [], "error": "日报的记录还没地方存，找技术配。"})
+                return self._send_json(200, {"periods": [], "error": "日报的记录还没地方存，截图发 owner。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -3144,7 +3145,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         """
         trial = self.deps.trial
         if trial is None:
-            return self._send_json(400, {"error": "试跑没接上：要先有一张存面板设置的飞书表。找技术配。"})
+            return self._send_json(400, {"error": "试跑没接上：要先有一张存面板设置的飞书表。截图发 owner。"})
         body = self._read_body()
         if body is None:
             return None
@@ -3365,10 +3366,10 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _report_ai_action(self):
         """按需生成单项目日报草稿。AI 调用是 POST + CSRF，不进入任何轮询。"""
         if self.deps.reports is None:
-            return self._send_json(400, {"error": "日报的记录还没地方存，找技术配。"})
+            return self._send_json(400, {"error": "日报的记录还没地方存，截图发 owner。"})
         if self.deps.report_drafts is None:
             return self._send_json(200, {
-                "status": "unavailable", "error": "未配置 DEEPSEEK_API_KEY",
+                "status": "unavailable", "error": "AI 草稿没开，可人工填写；要开，截图发 owner。",
                 "features": "", "competitors": []})
         body = self._read_body()
         if body is None:
@@ -4195,7 +4196,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         另带每一条的结果（`results`）。"""
         ops = self.deps.ops
         if ops is None:
-            return self._send_json(400, {"error": "运营面板没开：面板还没接上飞书里的登记表，找技术配"})
+            return self._send_json(400, {"error": "运营面板没开：面板还没接上飞书里的登记表，截图发 owner"})
         body = self._read_body(ops_mod.UPLOAD_BODY_BYTES if action == "upload" else MAX_BODY_BYTES)
         if body is None:
             return None

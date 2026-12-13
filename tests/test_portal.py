@@ -76,20 +76,26 @@ class TestPortalPage(unittest.TestCase):
         cards = re.findall(r"<a class=card href='([^']+)'><h3>([^<]+)<span class=go aria-hidden=true>→</span></h3>"
                            r"<p class=who>([^<]+)</p><p>([^<]+)</p></a>", html)
         # 12-14 前界面小改：每张卡写「给谁 + 来做什么」，不写功能清单，也不写「交给后台 AI」。
+        # 12-13 夜：监控卡「给谁」带上执行（按建议，执行从监控面板「待办」里交给执行的行开始），不加第四张卡；
+        # 策略卡写「在冒头」（和策略面板块①一个说法，「在起量」不再出现）。
         self.assertEqual(cards, [
-            ("/monitor", "监控面板", "给监控投流",
+            ("/monitor", "监控面板", "给监控投流、执行",
              "看哪些帖子出了问题要人管、排队刷新；每周一贴搜索指数；看余额还够跑几天。"),
             ("/ops", "运营面板", "给运营",
              "记甲方给的节点和指标；传会上定的方向、甲方给的资料，写作台把它们整理成写手用的背景卡。"),
             ("/strategy", "策略面板", "给策略",
-             "看这一期做出来没有、哪个方向在起量、爆贴之后搜索动没动。只看，不改。"),
+             "看这一期做出来没有、哪个方向在冒头、爆贴之后搜索动没动。只看，不改。"),
         ])
+        self.assertNotIn("在起量", html)
         for word in ("后台", "AI", "要人管的行"):
             self.assertNotIn(word, "".join(c[3] for c in cards))
         # 三张卡，再加卡下面一行「常用页」三个子页（owner 12-13 批的放宽），别的没有链接。
         self.assertEqual(len(re.findall(r"<a\b", html)), 6, "三张卡 + 常用页三个")
+        # 流量看板最下面能填执行期，所以不能说「不改东西」（12-13 夜）。
         self.assertIn("<p class=portal-more>常用页：<a href='/board'>流量看板</a> · <a href='/data'>数据大库</a>"
-                      " · <a href='/people'>素人发帖</a><span class=muted>（只看数，不改东西）</span></p>", html)
+                      " · <a href='/people'>素人发帖</a><span class=muted>（只看数；流量看板最下面能填执行期）</span></p>",
+                      html)
+        self.assertNotIn("不改东西", html)
         self.assertLess(html.index("<div class='grid portal-cards'>"), html.index("<p class=portal-more>"),
                         "常用页在三张卡下面")
         top = top_bar(html)
