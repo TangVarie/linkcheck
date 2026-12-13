@@ -202,6 +202,54 @@ class TestNotesTableOverHttp(unittest.TestCase):
         names = [t["name"] for t in self.workspace.tables[self.workspace.bases[0]]]
         self.assertEqual(names, ["数据表", "搜索指数", "项目要事"], "权限没开成也照样建「项目要事」")
 
+    def test_ops_both_tables_half_built_still_names_permissions(self):
+        """第二步（「项目要事」）没成：回的错误前面接上第一步的结果，没开成的权限照样点名（那个多维表格记上「开过」以后
+        不会再开、不会再说）；再点一次只补建「项目要事」，不再开权限。"""
+        self.workspace.fail_members = {CHAT}
+        real = self.workspace.create_table
+
+        def create_table(app, name, fields, **kwargs):
+            if name == manual_numbers.NOTES_TABLE:
+                raise feishu.FeishuError(1254290, "TooManyRequest")
+            return real(app, name, fields, **kwargs)
+
+        self.workspace.create_table = create_table
+        headers = self._login()
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 400, body)
+        result = json.loads(body)
+        self.assertEqual(result["error"],
+                         "「搜索指数」表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加："
+                         + result["share_failures"][0] + "。「项目要事」表没建成：TooManyRequest。"
+                         "再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。")
+        self.assertIn(CHAT, result["share_failures"][0])
+        self.assertEqual((result["stay"], result["code"]), (True, 1254290))
+        app = self.workspace.bases[0]
+        self.assertEqual([t["name"] for t in self.workspace.tables[app]], ["数据表", "搜索指数"])
+        tries = len([e for e in self.workspace.events if e[0] == "add_member"])
+        self.workspace.create_table = real
+        status, body = self._post_ops("tables_create", headers)
+        result = json.loads(body)
+        self.assertEqual((status, result["index"]["state"], result["notes"]["state"]), (200, "exists", "created"))
+        self.assertEqual(result["message"], "两张表建好了。")
+        self.assertEqual(len([e for e in self.workspace.events if e[0] == "add_member"]), tries, "再点不再开权限")
+
+    def test_ops_both_tables_half_built_without_permission_trouble(self):
+        real = self.workspace.create_table
+
+        def create_table(app, name, fields, **kwargs):
+            if name == manual_numbers.NOTES_TABLE:
+                raise RuntimeError("连接断了")
+            return real(app, name, fields, **kwargs)
+
+        self.workspace.create_table = create_table
+        status, body = self._post_ops("tables_create", self._login())
+        result = json.loads(body)
+        self.assertEqual(status, 500, "状态码照第二步原来的翻")
+        self.assertEqual(result["error"], "「搜索指数」表建好了。「项目要事」表没建成：RuntimeError: 连接断了。"
+                                          "再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。")
+        self.assertEqual(result["share_failures"], [])
+
     def test_the_monitor_page_names_rows_to_fix(self):
         headers = self._login()
         self._post("manual_table", headers)

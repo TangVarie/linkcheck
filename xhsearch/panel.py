@@ -127,6 +127,17 @@ class ConfigError(RuntimeError):
     """配置不对，拒绝启动。"""
 
 
+class _HalfBuilt(Exception):
+    """「两张表一起建」第一步（「搜索指数」表、开权限）成了、第二步（「项目要事」表）没成：带着第一步的回执往外抛，
+    出错那句前面接上第一步的结果（建好了、哪几处权限没开成）。不接的话没开成的权限就没人知道了：
+    那个多维表格记上「开过」以后不会再开，也不会再说一遍。`cause` 是第二步原来的异常，状态码和错误照它翻。"""
+
+    def __init__(self, index: dict, cause: Exception):
+        super().__init__(str(cause))
+        self.index = index
+        self.cause = cause
+
+
 @dataclass
 class PanelConfig:
     password: str
@@ -4681,21 +4692,31 @@ class PanelHandler(BaseHTTPRequestHandler):
 
         try:
             return self._send_json(200, self._run_action(action, payload))
-        except tablespec_BadTarget as exc:
-            return self._send_json(400, {"error": str(exc)})
-        except feishu.FeishuError as exc:
-            return self._send_json(
-                400, {"error": exc.msg, "hint": exc.hint, "code": exc.code})
-        except registry.RegistryError as exc:
-            return self._send_json(400, {"error": str(exc)})
-        except ValueError as exc:
+        except _HalfBuilt as half:
+            # 「两张表一起建」只成了一半：状态码、错误照第二步原来的翻，那句话前面接上第一步的结果，不淡出。
+            status, said = self._action_error(half.cause, action)
+            said = dict(said, error=ops_view.tables_half_said(half.index, str(said.get("error") or "")),
+                        stay=True, share_failures=list(half.index.get("share_failures") or []))
+            return self._send_json(status, said)
+        except Exception as exc:                                # noqa: BLE001
+            return self._send_json(*self._action_error(exc, action))
+
+    @staticmethod
+    def _action_error(exc: Exception, action: str) -> tuple:
+        """项目页写路径出错 → (状态码, 回给页面的 JSON)。"""
+        if isinstance(exc, tablespec_BadTarget):
+            return 400, {"error": str(exc)}
+        if isinstance(exc, feishu.FeishuError):
+            return 400, {"error": exc.msg, "hint": exc.hint, "code": exc.code}
+        if isinstance(exc, registry.RegistryError):
+            return 400, {"error": str(exc)}
+        if isinstance(exc, ValueError):
             # _run_action 里对请求内容的校验（空项目名、不认识的模板、阈值不是
             # 整数）都抛 ValueError——那是请求的错，不是服务器的错，给 400。
-            return self._send_json(400, {"error": str(exc)})
-        except NotImplementedError:
-            return self._send_json(404, {"error": f"没有这个动作：{action}"})
-        except Exception as exc:                                # noqa: BLE001
-            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return 400, {"error": str(exc)}
+        if isinstance(exc, NotImplementedError):
+            return 404, {"error": f"没有这个动作：{action}"}
+        return 500, {"error": f"{type(exc).__name__}: {exc}"}
 
     def _run_action(self, action: str, payload: dict) -> dict:
         projects = self.deps.projects
@@ -4804,9 +4825,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             # 运营面板「两张表一起建」（POST /api/ops/tables_create，12-13 夜）：先走上面 manual_table 那一套
             # （建多维表格和「搜索指数」表、按「新建的表给谁开权限」开权限，选了群的群里收到一条飞书通知），
             # 再走 notes_table 那一套（同一个多维表格里建「项目要事」，不另开权限、不发通知）。已经有的那张不再建；
-            # 第二步没成时第一步建好的留着，页面刷新出来就是「建「项目要事」表」那个按钮。
+            # 第二步没成时第一步建好的留着，页面刷新出来就是「建「项目要事」表」那个按钮；回的错误前面接上第一步的结果
+            # （_HalfBuilt：哪几处权限没开成只在这一次回包里有，丢了以后就没人知道）。
             index = self._run_action("manual_table", payload)
-            notes = self._run_action("notes_table", payload)
+            try:
+                notes = self._run_action("notes_table", payload)
+            except Exception as exc:                            # noqa: BLE001
+                raise _HalfBuilt(index, exc) from exc
             # 有没开成的权限：那句话不淡出（stay），留到下一次点按钮。
             return {"index": index, "notes": notes, "message": ops_view.tables_said(index),
                     "stay": bool(index.get("share_failures"))}

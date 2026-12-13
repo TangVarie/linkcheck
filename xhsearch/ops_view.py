@@ -40,10 +40,12 @@ TITLE = "运营面板"
 WHEN = "运营面板 · 写进「项目要事」表"
 # 顶栏只有「工作台」（回 /）：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11），不链监控面板、策略面板。
 TOP_LINKS = (("/", "工作台"),)
+# 背景卡是什么（U-03）：固定那句末尾和现状句后面都接这一句，页头换成现状句时第一次来的人也看得到。
+CARD_WHAT = "传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。"
 LEDE = ("运营在这一页上记节点、指标，上传方向、知识文件，不用打开飞书表。"
-        "写进去的就是策略页读的那一份。传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。")
+        "写进去的就是策略页读的那一份。" + CARD_WHAT)
 # 页头那一句（12-13 夜）：能拼出现状就说现状（几个项目、最近的节点、几个没对上写作台、谁的背景卡没整理成），
-# 一样都拼不出（没项目、表不能用、都没事）才退回上面的 LEDE。
+# 后面照样接 CARD_WHAT；一样都拼不出（没项目、表不能用、都没事）才退回上面的 LEDE。
 LEDE_NOW = "{n} 个项目：{bits}。"
 LEDE_NODE = "最近的节点是 {code}「{text}」，{when}"
 LEDE_NODE_IN = "{n} 天后到"
@@ -66,6 +68,11 @@ BOTH_ASK = (f"建「{manual_numbers.TABLE_NAME}」「{manual_numbers.NOTES_TABLE
             f"「{manual_numbers.NOTES_TABLE}」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
 BOTH_DONE = "两张表建好了。"
 BOTH_SHARE_FAILED = "这几处权限没开成，去飞书这个多维表格的「分享」里手动加：{failures}"
+# 只成了一半（第一张建好、第二张没成）：先说第一张怎么样了（有没开成的权限照样点名），再说第二张为什么没成、怎么补。
+BOTH_HALF_INDEX = f"「{manual_numbers.TABLE_NAME}」表建好了。"
+BOTH_HALF_INDEX_THERE = f"「{manual_numbers.TABLE_NAME}」表已经有了。"
+BOTH_HALF_NOTES = (f"「{manual_numbers.NOTES_TABLE}」表没建成：{{error}}。"
+                   f"再点一次「{BOTH_BUTTON}」只补建这一张，不再开权限、不再发通知。")
 NO_TABLE_WAIT = "它要和「搜索指数」表放在一起，面板这次还没读到那张表，读到才知道能不能建。过 1 分钟刷新这一页再看。"
 NO_TABLE_WAIT_WHY = "读到「搜索指数」表以后才能点。"
 NO_TABLE_BROKEN = "它要和「搜索指数」表放在一起，可面板记的那张表的位置读不懂（可能被人手改过），这一页先建不了：找技术看一下。"
@@ -822,6 +829,16 @@ def tables_said(index: dict) -> str:
     return BOTH_DONE + BOTH_SHARE_FAILED.format(failures="；".join(failures))
 
 
+def tables_half_said(index: dict, error: str) -> str:
+    """「两张表一起建」只成了一半时那句话：第一张建好了（或者本来就有），有没开成的权限照样点名（这一次不说就再没地方说了），
+    再说「项目要事」为什么没建成、再点一次只补这一张。`error` 是第二步原来那句错误。"""
+    failures = [str(f) for f in (index or {}).get("share_failures") or [] if str(f).strip()]
+    head = BOTH_HALF_INDEX_THERE if (index or {}).get("state") == "exists" else BOTH_HALF_INDEX
+    if failures:
+        head += BOTH_SHARE_FAILED.format(failures="；".join(failures)).rstrip("。") + "。"
+    return head + BOTH_HALF_NOTES.format(error=(error.strip().rstrip("。.") or "?"))
+
+
 def unlinked(codes, links: Optional[dict], desk_codes: Optional[list], *, desk_on: bool) -> list:
     """还没对上写作台代号的面板代号（照面板顺序），页头下面那张提示卡数的就是它。
 
@@ -871,7 +888,7 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     else:
         body, now_lede = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on,
                                 desk_denied=desk_denied, feishu_base=feishu_base)
-        lede = now_lede or lede
+        lede = (now_lede + _e(CARD_WHAT)) if now_lede else lede
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{lede}</p></header>"
               "<div class=out id=opsSay role=status aria-live=polite></div>")
@@ -1207,20 +1224,28 @@ _OPS_SCRIPT = r"""
   Array.prototype.forEach.call(document.querySelectorAll("input[data-metric-name]"), function(input){
     var hint = input.form ? input.form.querySelector("[data-name-hint]") : null;
     if (!hint) return;
-    function clear(){ hint.textContent = ""; hint.hidden = true; }
+    var shownFor = "";
+    function clear(){ hint.textContent = ""; hint.hidden = true; shownFor = ""; }
     input.addEventListener("input", clear);
     input.addEventListener("blur", function(){
       var text = String(input.value || "").trim();
       if (!text || countsAs(text)) { clear(); return; }
       var kind = guessOf(text);
-      hint.textContent = kind ? NAME.guess.replace("{kind}", kind) : NAME.none;
+      var said = kind ? NAME.guess.replace("{kind}", kind) : NAME.none;
+      // 已经摆着同一句就不重摆：点「用「…」」时按下那一下先让名称框失焦，这里要是把按钮换成新的，
+      // 鼠标下面那个旧按钮没了，这一下点击就丢了（名称框又点回来过、没打字再点按钮时）。
+      if (!hint.hidden && shownFor === said) return;
+      hint.textContent = said;
       if (kind) {
         var use = document.createElement("button");
         use.type = "button"; use.className = "sm"; use.textContent = NAME.use.replace("{kind}", kind);
+        // 按下按钮不抢名称框的焦点：不失焦就不走上面那段。
+        use.addEventListener("mousedown", function(ev){ ev.preventDefault(); });
         use.addEventListener("click", function(){ input.value = kind; clear(); input.focus(); });
         hint.appendChild(use);
       }
       hint.hidden = false;
+      shownFor = said;
     });
   });
   // 行上、页上的按钮：data-out 是没成写在哪，data-done 是成功以后写在哪（不给就和 data-out 一样）。

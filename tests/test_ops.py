@@ -1057,6 +1057,16 @@ class TestPage(unittest.TestCase):
         self.assertEqual(ops_view.tables_said({"share_failures": ["群 A：应用不在群里", " "]}),
                          "两张表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加：群 A：应用不在群里")
 
+    def test_both_tables_half_built_says_both_halves(self):
+        tail = "「项目要事」表没建成：飞书限流了。再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。"
+        self.assertEqual(ops_view.tables_half_said({"state": "created", "share_failures": ["群 A：应用不在群里", " "]},
+                                                   "飞书限流了。"),
+                         "「搜索指数」表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加：群 A：应用不在群里。"
+                         + tail)
+        self.assertEqual(ops_view.tables_half_said({"state": "exists", "share_failures": []}, " 飞书限流了 "),
+                         "「搜索指数」表已经有了。" + tail, "点之前别人刚建好")
+        self.assertIn("没建成：?。", ops_view.tables_half_said({}, ""))
+
     def test_table_not_created_while_the_search_index_table_is_unread_or_broken(self):
         feed = FakeFeed(snap((), state="missing"))
         for manual, text, why in ((None, ops_view.NO_TABLE_WAIT, ops_view.NO_TABLE_WAIT_WHY),
@@ -1189,7 +1199,8 @@ class TestPage(unittest.TestCase):
         html = page(desk=None)
         self.assertIn(ops_view.DESK_OFF, html)
         self.assertNotIn(ops_view.DESK_UNREAD, html)
-        self.assertNotIn(ops_view.CARD, content(html).replace("背景卡不会跟着退", "").replace("整理成背景卡", ""))
+        self.assertNotIn(ops_view.CARD, content(html).replace(ops_view.CARD_WHAT, "")
+                         .replace("背景卡不会跟着退", "").replace("整理成背景卡", ""))
 
     def test_desk_failed(self):
         html = page(desk={"DEMO": ops_desk.DeskStatus(ok=False), "DEMO2": ops_desk.DeskStatus(ok=False)})
@@ -1764,11 +1775,16 @@ class TestOpsNight1213(unittest.TestCase):
                 row("recN2", "2026-12-08", "DEMO", "节点", "已经过了的")]
         html = content(shared_page(rows, listed=[ops_desk.DeskCode("DEMO", ("DEMO_示例项目",))]))
         lede = html[html.index("<p class=lede>"):html.index("</header>")]
+        card = "传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。"
         self.assertEqual(lede, "<p class=lede>3 个项目：最近的节点是 DEMO「示例节点一示例节点一示例节点一示…」，2 天后到；"
-                               "2 个还没对上写作台代号；DEMOX第一期、DEMOX第二期、DEMO 的背景卡没整理成。</p>")
+                               "2 个还没对上写作台代号；DEMOX第一期、DEMOX第二期、DEMO 的背景卡没整理成。"
+                               f"{card}</p>", "现状句后面照样说背景卡是什么")
+        self.assertEqual(ops_view.CARD_WHAT, card)
+        self.assertNotIn(ops_view.LEDE, html)
         today = content(shared_page([row("recN1", "2026-12-11", "DEMO", "节点", "今天的")],
                                     card=ops_desk.Card(status="ready")))
-        self.assertIn("<p class=lede>3 个项目：最近的节点是 DEMO「今天的」，今天到。</p>", today)
+        self.assertIn(f"<p class=lede>3 个项目：最近的节点是 DEMO「今天的」，今天到。{card}</p>", today)
+        self.assertEqual(today.count("整理成「背景卡」"), 1, "只说一遍")
 
     def test_lede_falls_back_when_there_is_nothing_to_say(self):
         quiet = content(shared_page(card=ops_desk.Card(status="ready")))
@@ -1837,6 +1853,8 @@ class TestOpsNight1213(unittest.TestCase):
         for text in (ops_view.LINKED_ACTIVE, ops_view.LINKED_ACTIVE_MANY, ops_view.LINKED_INACTIVE,
                      ops_view.LINKED_SHARED, ops_view.LEDE, ops_view.LEDE_NODE, ops_view.LEDE_UNLINKED,
                      ops_view.LEDE_FAILED, ops_view.NAME_GUESS, ops_view.NAME_USE, ops_view.NAME_NONE,
+                     ops_view.CARD_WHAT, ops_view.BOTH_HALF_INDEX, ops_view.BOTH_HALF_INDEX_THERE,
+                     ops_view.BOTH_HALF_NOTES,
                      ops_view.NOTE_SHOWN, ops_view.KIND_DIRECTION, ops_view.KIND_KNOWLEDGE, ops_view.FINDINGS,
                      ops_view.NODES_PAST, ops_view.NODES_NONE_AHEAD, ops_view.PROBLEM_ROWS):
             with self.subTest(text=text):
@@ -1851,6 +1869,10 @@ class TestOpsNightScript(unittest.TestCase):
     function el(props){ var o = {dataset: {}, listeners: {}, textContent: "", hidden: false, children: [],
         value: "", files: null};
       for (var k in props) o[k] = props[k];
+      // 和真的 DOM 一样：写 textContent 把里面的元素（按钮）都换掉。
+      var text = o.textContent;
+      Object.defineProperty(o, "textContent", {enumerable: true,
+        get: function(){ return text; }, set: function(v){ text = String(v); o.children = []; }});
       o.addEventListener = function(t, f){ o.listeners[t] = f; };
       o.appendChild = function(c){ o.children.push(c); };
       o.focus = function(){};
@@ -1890,11 +1912,25 @@ class TestOpsNightScript(unittest.TestCase):
       out.names[n] = {hidden: hint.hidden, text: hint.textContent,
                       button: hint.children.length ? hint.children[0].textContent : ""};
     });
+    nameInput.listeners.input();               // 打字：提示先收起
     nameInput.value = "笔记发布";
-    hint.children = [];
     nameInput.listeners.blur();
     hint.children[0].listeners.click();
     out.used = {value: nameInput.value, hidden: hint.hidden};
+    // 提示出来以后点回名称框、不打字，再去点按钮：按下那一下名称框又失焦一次。
+    nameInput.value = "笔记发布";
+    nameInput.listeners.blur();
+    var first = hint.children[0], prevented = 0;
+    if (first.listeners.mousedown) first.listeners.mousedown({preventDefault: function(){ prevented += 1; }});
+    nameInput.listeners.blur();
+    var still = hint.children.indexOf(first) >= 0;
+    if (still) first.listeners.click();       // 按钮被换掉了的话，这一下点击落不到它上面
+    out.again = {still: still, prevented: prevented, value: nameInput.value, hidden: hint.hidden};
+    // 改了名字再失焦：提示跟着换。
+    nameInput.listeners.input();
+    nameInput.value = "爆款率";
+    nameInput.listeners.blur();
+    out.changed = hint.children.length ? hint.children[0].textContent : "";
     console.log(JSON.stringify(out));
     """
 
@@ -1927,6 +1963,12 @@ class TestOpsNightScript(unittest.TestCase):
 
     def test_use_button_puts_the_name_in(self):
         self.assertEqual(self.run_script()["used"], {"value": "篇数", "hidden": True})
+
+    def test_use_button_survives_a_second_blur(self):
+        """名称框点回来过、没打字就去点「用「篇数」」：按下那一下不抢焦点，提示也不重摆，这一下点击照样把名字换进去。"""
+        got = self.run_script()
+        self.assertEqual(got["again"], {"still": True, "prevented": 1, "value": "篇数", "hidden": True})
+        self.assertEqual(got["changed"], "用「爆贴」", "名字换了，提示跟着换")
 
 
 if __name__ == "__main__":
