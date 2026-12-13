@@ -21,7 +21,7 @@ from tests.test_failover import FailoverTest, KEYS, sdx_ok_comments, sdx_ok_deta
 
 QUOTA_402 = ("[quota/402] 免费额度以及余额不足，此路由需要付费，可接受免费额度，前往充值或获取免费额度："
              "https://user.tikhub.io/users/add_credit（request_id=r-1）")
-NO_CHANNEL = "[auth/no_channel] xhs 没有可用的数据通道了（key 没配，或本轮全部失效）"
+NO_CHANNEL = "[auth/no_channel] xhs 没有可用的数据通道了（钥匙没配，或本轮全部失效）"
 TIKHUB_ONLY = {"tikhub": "t-key"}
 
 
@@ -221,7 +221,7 @@ class TestRunCause(unittest.TestCase):
     def test_no_channel_does_not_borrow_another_platforms_reason(self):
         """Codex #158 第三轮：小红书 TikHub 没钱，抖音只配了 SocialDataX 却没 Key——
         抖音那句「没有可用通道」不能换成 TikHub 的「余额不足」（runner 按平台换过了，还剩这句就是没 Key）。"""
-        dy_none = "[auth/no_channel] douyin 没有可用的数据通道了（key 没配，或本轮全部失效）"
+        dy_none = "[auth/no_channel] douyin 没有可用的数据通道了（钥匙没配，或本轮全部失效）"
         trouble = channels.run_cause(_run(_table({"xhs": QUOTA_402, "douyin": dy_none},
                                                  {"tikhub": QUOTA_402}), exit_code=1))
         self.assertEqual((trouble.cause, trouble.channel, trouble.platforms),
@@ -399,7 +399,7 @@ class TestRunTrouble(unittest.TestCase):
 
     def test_platforms_inside_one_group_clear_one_by_one(self):
         """Codex #158 第七轮：两个平台都没 Key 并成一组，后来只给小红书配上了——抖音还要说。"""
-        dy_none = "[auth/no_channel] douyin 没有可用的数据通道了（key 没配，或本轮全部失效）"
+        dy_none = "[auth/no_channel] douyin 没有可用的数据通道了（钥匙没配，或本轮全部失效）"
         both = _run(_table({"xhs": NO_CHANNEL, "douyin": dy_none}), started=100.0, exit_code=1)
         self.assertEqual(channels.run_cause(both).platforms, ("douyin", "xhs"))
         xhs_ok = _run(_table(counts={"正常": 2}, answered={"xhs": 2}), started=200.0)
@@ -479,8 +479,10 @@ class TestBanner(unittest.TestCase):
         self.assertIn("40 行没刷", html)
         self.assertIn("截图发 owner 充值", html)
         self.assertNotIn("去 TikHub 充值", html)
-        # 告警带不放备用通道按钮（2026-12-13）：开不开由 owner 定。
-        self.assertIn(panel_view.STANDBY_ASK, html)
+        # 告警带不放备用通道按钮（2026-12-13）：开不开由 owner 定。前面已经叫人截图发 owner 充值了，
+        # 备用通道那句只说「也由 owner 定」，不说第二遍「截图发 owner」。
+        self.assertIn(panel_view.STANDBY_ALSO, html)
+        self.assertEqual(html.count("截图发 owner"), 1)
         self.assertNotIn("data-standby", html)
         self.assertNotIn("先打开它", html)
         self.assertIn("原话：[quota/402]", html)
@@ -493,7 +495,7 @@ class TestBanner(unittest.TestCase):
     def test_locked_standby_still_just_asks_the_owner(self):
         """面板改不了开关时也一样只说找 owner；为什么改不了留在余额区那张开关卡上说。"""
         html = panel_view._trouble_note(self.trouble(), [], _view(False, writable=False))
-        self.assertIn(panel_view.STANDBY_ASK, html)
+        self.assertIn(panel_view.STANDBY_ALSO, html)
         self.assertNotIn("data-standby", html)
 
     def test_no_switch_for_a_program_error(self):
@@ -569,7 +571,11 @@ class TestLogLine(unittest.TestCase):
                                standby.State(enabled=False))
         self.assertTrue(line.startswith("❌ 本轮卡住了：TikHub 余额不足（小红书，3 行没刷、留到下一轮）。"))
         self.assertIn("余额用完了：截图发 owner 充值", line)
-        self.assertIn("打开 SocialDataX 备用通道", line)
+        # 和告警带同一句：开不开由 owner 定，不叫人自己先开（2026-12-13 复核）。
+        self.assertTrue(line.endswith(channels.STANDBY_ALSO), line)
+        for gone in ("等不及", "打开", "SocialDataX"):
+            self.assertNotIn(gone, line)
+        self.assertEqual(line.count("截图发 owner"), 1)
 
     def test_no_standby_hint_when_it_is_on_or_not_a_standby(self):
         reports = [self.report({"xhs": QUOTA_402}, {"tikhub": QUOTA_402})]

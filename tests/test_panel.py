@@ -2469,6 +2469,9 @@ class TestQueueRefusesTablesNotUnderWatch(unittest.TestCase):
             self.assertIn("页面已过期", by_name[name])
             self.assertIn("刷新页面", by_name[name])
         self.assertNotIn("刷新", by_name["坏的"])
+        # 指向那一节用它在页面上的标题（M-3：「项目」改叫「加表 / 改配置」）。
+        self.assertIn("先在下面「加表 / 改配置」那一节里点「启用」再勾", by_name["停了"])
+        self.assertNotIn("「项目」", joined)
 
     def test_a_disabled_duplicate_row_does_not_shadow_the_live_one(self):
         """注册表允许同一张表「一行在用 + 一行停用的历史」（查重只看在用的行）。
@@ -2505,7 +2508,9 @@ class TestQueueRefusesTablesNotUnderWatch(unittest.TestCase):
         body = '{"rows":[{"app_token":"bascnA","table_id":"tblON","record_id":"r1"}]}'
         status, text = self._call(body.encode(), self._auth())
         self.assertEqual(status, 400)
-        self.assertIn("注册表", json.loads(text)["error"])
+        # 页面上全站叫「登记表」（2026-12-13 第二轮），不另起一个「注册表」。
+        self.assertIn("读不到登记表", json.loads(text)["error"])
+        self.assertNotIn("注册表", json.loads(text)["error"])
         self.queueing.queue.assert_not_called()
 
 

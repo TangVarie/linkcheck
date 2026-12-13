@@ -570,6 +570,15 @@ CHANNEL_CAUSES = frozenset({CAUSE_QUOTA, CAUSE_AUTH, CAUSE_RATE, CAUSE_TRANSPORT
 # 钱和钥匙的事页面上怎么说（advice 用；2026-12-13 起不出充值链接、不叫人找技术）。
 QUOTA_ASK = "余额用完了：截图发 owner 充值"
 AUTH_ASK = "钥匙失效或没配：截图发 owner"
+# 备用通道关着、开了能顶上时那一句（告警带和 cron 日志最后一行共用；owner 12-12 定了不开备用通道，
+# 开不开由 owner 定，不叫人自己先开）。同一处前面已经说过「截图发 owner」时用 STANDBY_ALSO，不说两遍。
+STANDBY_ASK = "备用通道开不开由 owner 定（另外计费），先截图发 owner。"
+STANDBY_ALSO = "备用通道开不开也由 owner 定（另外计费）。"
+
+
+def standby_ask(said: str) -> str:
+    """接在 `said` 后面的那句备用通道：前面已经叫人截图发 owner 了就只说「也由 owner 定」。"""
+    return STANDBY_ALSO if "截图发 owner" in said else STANDBY_ASK
 _DEFERRED = "留待下一轮"          # runner.STATUS_DEFERRED
 # 真问到了数据通道、拿到了回答的行（rows.STATUS_OK / STATUS_SUSPECT / STATUS_GONE）。
 # 冷却跳过、留待下一轮、跳过、同篇未刷到都没碰通道，刷新失败是没问成：这几样都证明不了通道好了。

@@ -11,6 +11,7 @@
 
 import pathlib
 import re
+import shutil
 import unittest
 
 from xhsearch import balance, channels, panel, panel_fonts, panel_view, schema, standby, summary
@@ -71,7 +72,28 @@ class TestAlertBands(unittest.TestCase):
                 for phrase in OPEN_IT:
                     self.assertNotIn(phrase, html)
                 self.assertIsNone(GO_TOP_UP.search(_visible(html)), _visible(html))
-                self.assertIn(panel_view.STANDBY_ASK, html)
+                text = _visible(html)
+                self.assertIn("备用通道", text)
+                self.assertIn("由 owner 定", text)
+                self.assertIn("另外计费", text)
+                # 同一条带子里「截图发 owner」只说一次：充值、备用通道并成一句（复核 nit）。
+                self.assertEqual(text.count("截图发 owner"), 1, text)
+
+    def test_outage_merges_top_up_and_standby_into_one_ask(self):
+        html = panel_view._outage_note([_stopped_outage()], _off())
+        self.assertIn(panel_view.OUTAGE_BOTH_ASK, html)
+        self.assertNotIn(channels.QUOTA_ASK, html)
+        self.assertNotIn(panel_view.STANDBY_ASK, html)
+        # 备用通道开着、或者跟它无关时，照旧只说充值那一句。
+        self.assertIn(channels.QUOTA_ASK, panel_view._outage_note([_stopped_outage()], None))
+
+    def test_trouble_says_the_standby_part_without_a_second_ask(self):
+        html = panel_view._trouble_note(_quota_trouble(), [], _off())
+        self.assertIn(channels.QUOTA_ASK, html)
+        self.assertIn(panel_view.STANDBY_ALSO, html)
+        self.assertNotIn(panel_view.STANDBY_ASK, html)
+        self.assertEqual(channels.standby_ask("看下面的原话。"), panel_view.STANDBY_ASK)
+        self.assertEqual(channels.standby_ask("钥匙失效或没配：截图发 owner。"), panel_view.STANDBY_ALSO)
 
     def test_the_ask_is_the_agreed_sentence(self):
         self.assertEqual(panel_view.STANDBY_ASK, "备用通道开不开由 owner 定（另外计费），先截图发 owner。")
@@ -173,7 +195,19 @@ class TestReasonHelp(unittest.TestCase):
         help_box = re.search(r"<details class=monitor-help open>.*?</details>", html, re.S).group(0)
         self.assertIn("<table class=reason-help>", help_box)
         for tag, who, what, done in panel_view.REASON_HELP:
-            self.assertIn(f"<td>{panel_view._e(what)}</td>", help_box)
+            self.assertIn(f"<td data-k='做什么'>{panel_view._e(what)}</td>", help_box)
+            self.assertIn(f"<td data-k='谁'>{panel_view._e(who)}</td>", help_box)
+            self.assertIn(f"<td data-k='做完'>{panel_view._e(done)}</td>", help_box)
+
+    def test_the_table_does_not_scroll_sideways_on_phones(self):
+        """390px 上 640px 宽的表会把「做完」挤到屏外：≤700px 一行拆开，去掉最小宽度（复核）。"""
+        style = panel_view._STYLE
+        at = style.index("table.reason-help thead{display:none}")
+        self.assertIn("@media (max-width:700px)", style[at - 300:at])
+        block = style[at:style.index("}\n}", at)]
+        self.assertIn("table.reason-help tr{display:grid", block)
+        self.assertIn("table.reason-help td[data-k]::before", block)
+        self.assertIn(".tablewrap table.reason-help{min-width:0", style[at - 300:at])
 
     def test_chips_carry_the_same_sentence(self):
         title = panel_view.reason_title("风控中")
@@ -204,6 +238,8 @@ class TestCostLine(unittest.TestCase):
         for thing in ("排队刷新", "老帖继续查", "「启用」一张表", "「参数」", "AI 归纳",
                       "备用通道", "搜索可见试跑"):
             self.assertIn(thing, panel_view.COST_LINE)
+        # 展开每日汇报（侧栏、「展开看」）选了单个项目就自动做一次 AI 归纳：要说是「展开」花钱（复核）。
+        self.assertIn("选了单个项目再展开每日汇报，会自动做一次 AI 归纳", panel_view.COST_LINE)
         self.assertTrue(panel_view.COST_LINE.startswith("会花钱的："))
         self.assertIsNone(re.search(r"¥\s*\d", panel_view.COST_LINE), "不写单价")
         manual = (ROOT / "docs" / "运营手册.md").read_text(encoding="utf-8")
@@ -222,6 +258,11 @@ class TestDailyShortcut(unittest.TestCase):
         self.assertIn("id=copyReport", row)
         self.assertIn("id=openReport", row)
         self.assertEqual(html.count("id=copyReport"), 1)
+        # 复制不用展开，但内容特征、竞品、注意点在折叠里：按钮旁边一行小字说一声（复核）。
+        self.assertIn(f"<span class='muted daily-quick-hint'>{panel_view._e(panel_view.DAILY_COPY_HINT)}</span>", row)
+        self.assertIn("「展开看」", panel_view.DAILY_COPY_HINT)
+        for part in ("内容特征", "竞品", "注意点"):
+            self.assertIn(part, panel_view.DAILY_COPY_HINT)
 
     def test_the_sidebar_links_to_it_and_the_script_opens_the_folds(self):
         nav = _nav(_page([_snap()]))
@@ -239,6 +280,16 @@ class TestDailyShortcut(unittest.TestCase):
         self.assertNotIn("本期运营操作", r["text"])
         self.assertIn("本期做了什么（含存量）", panel_view._SCRIPT)
         self.assertNotIn("本期运营操作", panel_view._SCRIPT)
+
+
+class TestPhoneHeadings(unittest.TestCase):
+    def test_the_long_heading_wraps_as_a_whole_on_phones(self):
+        """390px 上「加表 / 改配置」后半句太长会把标题挤断成「加表 / 改配」+「置」：
+        ≤700px 让 h2 换行，后半句整句落到下一行（复核）。"""
+        style = panel_view._STYLE
+        at = style.index(".content>h2{flex-wrap:wrap")
+        self.assertIn("@media (max-width:700px){", style[at - 40:at])
+        self.assertLess(style.index("h2 .h2-who{"), at)
 
 
 class TestOneNameForTheSection(unittest.TestCase):
@@ -267,11 +318,38 @@ class TestOneNameForTheSection(unittest.TestCase):
         self.assertNotIn("PANEL_", html)
         self.assertIn("要打开，截图发 owner", html)
 
+    @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
     def test_member_list_only_offers_enable(self):
+        """真跑一遍画清单的两个函数：外面成员那份只有「启用」（而且只给停用的表），没有补列 / 参数 /
+        移除，也不露飞书表的链接；折叠里负责人那份才有这些。"""
+        funcs = "".join(keep_tests.script_function(name)
+                        for name in ("projChip", "memberRow", "ownerRow"))
+        program = (
+            "function esc(s){ return String(s); } function attr(s){ return String(s); }\n"
+            "function thresholdForm(e){ return '<div class=thr></div>'; }\n" + funcs +
+            "var on = {label: 'DEMO_on', enabled: true, record_id: 'recA', target: 'https://x.feishu.cn/base/BASE?table=TBL',"
+            " app_token: 'BASE', table_id: 'TBL'};\n"
+            "var off = {label: 'DEMO_off', enabled: false, record_id: 'recB', target: 'https://x.feishu.cn/base/BASE?table=TB2',"
+            " app_token: 'BASE', table_id: 'TB2'};\n"
+            "process.stdout.write(JSON.stringify({member_on: memberRow(on), member_off: memberRow(off),"
+            " owner_on: ownerRow(on), owner_off: ownerRow(off)}));")
+        out = keep_tests.run_node(program)
+        for key in ("member_on", "member_off"):
+            for act in ("build", "remove", "thresholds"):
+                self.assertNotIn(f"data-act={act}", out[key])
+            self.assertNotIn("feishu.cn", out[key])
+            self.assertNotIn("TBL", out[key])
+        self.assertNotIn("data-act=enable", out["member_on"])
+        self.assertIn("data-act=enable data-rec='recB' data-on='1'>启用</button>", out["member_off"])
+        for key in ("owner_on", "owner_off"):
+            for act in ("build", "remove", "thresholds"):
+                self.assertIn(f"data-act={act}", out[key])
+            self.assertIn("feishu.cn", out[key])
+        self.assertIn("data-on='0'>停用</button>", out["owner_on"])
+        self.assertNotIn("data-on='1'", out["owner_off"])
         script = panel_view._SCRIPT
-        member = script[script.index("function projChip(e)"):script.index("function wireProjects(host)")]
-        self.assertIn("ownerList", member)
-        self.assertIn("启用", member)
+        self.assertIn("list.innerHTML = j.entries.map(memberRow).join(\"\");", script)
+        self.assertIn("ownerList.innerHTML = j.entries.map(ownerRow).join(\"\");", script)
 
     def test_every_sentence_that_points_there_uses_the_name(self):
         self.assertIn(self.NAME, panel_view.CHECK_NOTE)
@@ -359,6 +437,23 @@ class TestSmallWords(unittest.TestCase):
         for phrase in ASK_TECH:
             self.assertNotIn(phrase, text)
         self.assertNotIn("爆帖", text)
+
+    def test_index_section_without_a_registry_asks_the_owner(self):
+        """没接登记表时「搜索指数（每周一贴）」那一块只说一句：截图发 owner，不叫人找技术（复核）。"""
+        from xhsearch import period_view
+        html, count = period_view.monitor_section(None, None, [], feishu_base="", now_ms=1756209600000)
+        self.assertEqual(count, "")
+        self.assertIn(period_view._e(period_view.NO_REGISTRY), html)
+        text = _visible(html)
+        self.assertIn("截图发 owner", text)
+        for phrase in ASK_TECH:
+            self.assertNotIn(phrase, text)
+
+    def test_no_model_name_on_the_page(self):
+        """每日汇报「正在归纳」那句不写模型名（复核 nit）。"""
+        script = panel_view._SCRIPT
+        self.assertNotIn("DeepSeek", script)
+        self.assertEqual(script.count('"AI 正在归纳本期内容特征…"'), 2)
 
     def test_runner_line_that_reaches_the_diagnosis(self):
         source = (ROOT / "xhsearch" / "runner.py").read_text(encoding="utf-8")

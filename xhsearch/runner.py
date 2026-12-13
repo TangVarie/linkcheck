@@ -899,7 +899,7 @@ def _call(
                            definitive=True)
         return protocol.Err(
             protocol.Failure.AUTH, "no_channel",
-            f"{call.platform} 没有可用的数据通道了（key 没配，或本轮全部失效）",
+            f"{call.platform} 没有可用的数据通道了（钥匙没配，或本轮全部失效）",
             definitive=True,
         )
 
@@ -1466,10 +1466,9 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
 
 
-# 两个 TikHub 详情端点都没查成时，诊断信息里接的那句提示（运营定的：到这一步才提备用通道，
-# 不自动切——SocialDataX 少置顶等字段）。
-BACKUP_HINT = ("主接口和网页接口都不行；一直这样的话，可以在面板「余额」那一栏打开 "
-               "SocialDataX 备用通道（它不给置顶等字段）")
+# 两个 TikHub 详情端点都没查成时，诊断信息里接的那句提示。2026-12-13：不再叫人自己开备用通道
+# （开不开由 owner 定），也不在页面上写第三方的名字——只说一直这样就截图发 owner。
+BACKUP_HINT = "主接口和网页接口都不行；一直这样的话，截图发 owner"
 
 
 def _web_detail_note(answer: protocol.Err) -> str:

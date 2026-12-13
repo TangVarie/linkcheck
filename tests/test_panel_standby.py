@@ -341,8 +341,10 @@ class TestOutagesFollowTheSwitch(unittest.TestCase):
         found = self.outages(False)
         self.assertTrue(found and all(o.stopped for o in found))
         html = panel_view._outage_note(found, _view(False))
-        self.assertIn("备用通道关着", html)
-        self.assertIn(panel_view.STANDBY_ASK, html)
+        self.assertIn("备用通道也关着", html)
+        # 充值和备用通道并成一句，「截图发 owner」只说一次（2026-12-13 复核）。
+        self.assertIn(panel_view.OUTAGE_BOTH_ASK, html)
+        self.assertEqual(html.count("截图发 owner"), 1)
         self.assertNotIn("data-standby", html)
 
     def test_on_means_it_falls_back(self):
