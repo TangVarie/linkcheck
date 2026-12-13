@@ -209,6 +209,8 @@ h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);fon
 h2[id]{scroll-margin-top:72px}
 h2 .n{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t3);
   font-variant-numeric:tabular-nums}
+/* 标题后面的「（负责人用）」：正文字体、小一档、灰，不走显示字体（那几个字不在子集里） */
+h2 .h2-who{font-family:var(--f-sans);font-size:var(--sm);font-weight:600;color:var(--t3)}
 .enter{font-size:var(--sm);font-weight:600}
 .sub{margin:-8px 0 16px;max-width:60em;font-size:var(--sm);color:var(--t3)}
 .sub b{color:var(--t1)}
@@ -230,8 +232,10 @@ h2 .n{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t
 .kpi .lead{--focus:#FFFFFF;background:var(--deep);color:var(--on-deep-2)}
 .kpi .lead .k,.kpi .lead .n{color:var(--on-deep)}
 .kpi .lead .s{color:var(--on-deep-2)}
-/* 要现在做决定的那一格：数字转危险色加深档 */
-.kpi .box.warn .n{color:var(--danger-deep)}
+/* 两档：要留意 = 警告色加深档（余额还够跑 ≤14 天）；现在就要管 = 危险色加深档
+ * （余额 ≤5 天、有一家发不出请求、卡住了）。 */
+.kpi .box.warn .n{color:var(--warning-deep)}
+.kpi .box.danger .n{color:var(--danger-deep)}
 
 /* ---------- 表格：三线制（2px 深青顶线 · 表头强线 · 行间发丝线），数字列右对齐等宽 ---------- */
 /* 表格自己横向滚动，不把整页撑宽。七列在手机上放不下是必然的，
@@ -305,6 +309,11 @@ tr.fresh .todo-title::after{content:"新";margin-left:8px;font-size:var(--mi);fo
   font-variant-numeric:tabular-nums}
 .project-refresh{margin-top:8px;font-size:var(--mi);line-height:1.6;color:var(--t3)}
 .project-refresh>span:first-child{margin:0 4px;color:var(--t2)}
+/* 项目卡上不影响巡查的体检：一行灰字，点开是清单（要紧的那几种还是 .problem 红框） */
+.card-check{margin-top:8px;font-size:var(--sm);color:var(--t3)}
+.card-check>summary{padding:4px 0}
+.card-check ul{margin:4px 0 0;padding-left:20px;line-height:1.6}
+.card-check li{margin:4px 0}
 
 /* ---------- 留在出事的地方：语义浅底 + 加深档字 ----------
  * 里面是一句连着读的话（金额、天数夹在句子里），所以按正文排，不用弹性布局——
@@ -449,7 +458,7 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .searchbox{position:relative;display:flex;align-items:center}
 .searchbox>.icon{position:absolute;left:12px;top:10px;z-index:1;color:var(--t3);pointer-events:none}
 .searchbox input{height:36px;padding-left:36px}
-/* 找帖子：放在待办工作台里、项目选择旁边。处理完回来点「已处理」时，
+/* 找帖子：放在「待办」那一块里、项目选择旁边。处理完回来点「已处理」时，
  * 待办一多就靠它定位，不能藏在顶栏角落里。 */
 .work-find{flex:1 1 320px;min-width:0}
 .work-find input{width:100%;min-width:0}
@@ -671,7 +680,7 @@ tr.resolvedNote button.link{margin-left:8px}
 .monitor-help p{margin:4px 0 0;padding:16px 20px;max-width:none;background:var(--tint-primary);
   line-height:1.75;color:var(--t2)}
 
-/* ---------- 待办工作台：项目、问题层级和处理状态常显；统计与日报按需展开 ---------- */
+/* ---------- 待办：项目、问题层级和处理状态常显；统计与日报按需展开 ---------- */
 .workbench{margin:16px 0 0;background:var(--surface)}
 .work-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:20px 24px 16px}
 .work-head h2{margin-right:4px}
@@ -783,7 +792,7 @@ tr.resolvedNote button.link{margin-left:8px}
 .todos tbody tr.in-drawer td{background:var(--tint-primary)}
 /* ---------- 行详情抽屉 ----------
  * 这一行的全部信息：原因、处理状态、直达链接、完整诊断、负面评论快照，最下面才是标题正文。
- * 不遮罩、不锁页面：开着它也能点别的行（内容跟着换）。上、中、下各一个「关闭」，都钉在抽屉上
+ * 不遮罩、不锁页面：开着它也能点别的行（内容跟着换）。只有顶栏一个「关闭」，钉在抽屉上
  * 不跟着内容滚。抽屉是全系统唯一带阴影的东西；从右侧滑入，共享元素曲线。 */
 .drawer{position:fixed;top:0;right:0;bottom:0;z-index:100;width:min(480px,100vw);display:flex;
   flex-direction:column;background:var(--surface);border-left:1px solid var(--hl);
@@ -795,13 +804,6 @@ tr.resolvedNote button.link{margin-left:8px}
 .drawer-meta{flex:1;min-width:0;font-size:var(--body);font-weight:700;line-height:1.5;color:var(--t1);
   overflow-wrap:anywhere}
 .drawer-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px 24px 24px}
-.drawer-foot{flex:none;padding:12px 24px;border-top:1px solid var(--hl)}
-.drawer-foot button{width:100%}
-.drawer-handle{position:absolute;left:-29px;top:50%;width:28px;height:72px;margin-top:-36px;padding:0;
-  flex-direction:column;gap:4px;border:1px solid var(--hl);border-right:0;border-radius:0;
-  background:var(--surface);font-size:var(--mi);color:var(--t2);white-space:normal}
-.drawer-handle:hover:not(:disabled),.drawer-handle:active:not(:disabled){background:var(--fill);
-  color:var(--t1);transform:none}
 .drawer-facts{display:flex;gap:32px;margin:16px 0 0;font-size:var(--sm)}
 .drawer-facts dt{font-size:var(--mi);font-weight:600;color:var(--t3)}
 .drawer-facts dd{margin:4px 0 0;font-family:var(--f-num);font-size:var(--body);font-weight:700;
@@ -823,12 +825,9 @@ tr.resolvedNote button.link{margin-left:8px}
   color:var(--t3)}
 .handoff-note{margin:8px 0;font-size:var(--mi);line-height:1.7;color:var(--t3)}
 .drawer-handoff .daily-text{margin-bottom:8px}
-/* 抽屉占满整屏宽时左边沿外面没有地方了：把手收进来，内容让出位置。 */
+/* 抽屉占满整屏宽时不圆角。 */
 @media (max-width:480px){
   .drawer{border-radius:0}
-  .drawer-handle{left:0;border-left:0;border-right:1px solid var(--hl);
-    border-radius:0 var(--radius-control) var(--radius-control) 0}
-  .drawer-scroll,.drawer-head,.drawer-foot{padding-left:40px}
 }
 /* 行里的「处理」一格：三段分段「待处理 | 正在处理 | 已处理」，当前状态那一段是选中块；
  * 下面一行「去飞书这一行」。 */
@@ -861,7 +860,6 @@ tr.resolvedNote button.link{margin-left:8px}
 .chip,.tabs .cnt,.metric-delta,.work-source,code,.sk{border-radius:calc(var(--radius-control) - 4px)}
 .sk.tall{border-radius:var(--radius-container)}
 .drawer{border-radius:var(--radius-container) 0 0 var(--radius-container)}
-.drawer-handle{border-radius:var(--radius-control) 0 0 var(--radius-control)}
 @media (max-width:900px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .content{padding:24px 16px 72px}
@@ -1315,30 +1313,62 @@ _SCRIPT = r"""
   //
   // 注意：判据**不能**只看 isIntersecting。区块标题就 24px 高，一旦滚过顶部
   // 那条带子它就不再相交，于是「待办表格」那种长区块的绝大部分时间侧栏
-  // 是没有高亮的。所以回调里按几何位置重算：取最后一个已经越过顶线的标题。
-  // 区块只有五个，走一遍是 O(5)，比每帧跑一次便宜得多。
+  // 是没有高亮的。所以回调里按几何位置重算：越过顶线的标题里取**页面上最靠下**的那个。
+  // 不能按侧栏顺序取「最后一个越过的」：侧栏按多久用一次分组，顺序和页面上各节不一样
+  // （余额、运行历史在侧栏「每天」里，在页面下半截）。区块不到十个，走一遍很便宜。
+  //
+  // 两处补丁（2026-12-13，原来「点运行历史亮的是余额」）：
+  // ① 点了侧栏哪一项就立刻亮哪一项，一直亮到你自己再滚（滚轮、触屏、键盘）——
+  //    点「运行历史」时页面到底了，它的标题顶不到判线，按位置算会亮上一节。
+  // ② 滚到页底就亮页面上最后一节：最后一节的标题同样顶不到判线。到没到底靠一个
+  //    被动 scroll 监听，只在「到底 / 没到底」变了的那一下重画。
   var links = Array.prototype.slice.call(
     document.querySelectorAll(".side nav a[data-sec]"));
   if (links.length && window.IntersectionObserver) {
     var TOP = 72;                       // 顶栏 56 + 呼吸 16，和 scroll-margin 对齐
+    var pinned = "";                    // 刚点过的那一项；你自己一滚就作废
+    function light(sec){
+      links.forEach(function(a){ a.classList.toggle("on", a.dataset.sec === sec); });
+    }
+    function atBottom(){
+      return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    }
     function paint(){
-      var active = "";
+      if (pinned) { light(pinned); return; }
+      var active = "", activeTop = -Infinity, last = "", lastTop = -Infinity;
       links.forEach(function(a){
         var el = document.getElementById(a.dataset.sec);
-        if (el && el.getBoundingClientRect().top <= TOP) active = a.dataset.sec;
+        if (!el) return;
+        var top = el.getBoundingClientRect().top;
+        if (top <= TOP && top > activeTop) { active = a.dataset.sec; activeTop = top; }
+        if (top > lastTop) { last = a.dataset.sec; lastTop = top; }
       });
+      if (last && atBottom()) active = last;
       // 一个都没越过顶线 = 还在页面最上面，highlight 第一个，别留空。
       if (!active) active = links[0].dataset.sec;
-      links.forEach(function(a){
-        a.classList.toggle("on", a.dataset.sec === active);
-      });
+      light(active);
     }
+    links.forEach(function(a){
+      a.addEventListener("click", function(){ pinned = a.dataset.sec; light(pinned); });
+    });
+    ["wheel", "touchstart", "keydown"].forEach(function(name){
+      window.addEventListener(name, function(e){
+        // 在侧栏链接上按回车 = 点它，不算自己滚
+        if (name === "keydown" && e.target && e.target.closest && e.target.closest(".side nav")) return;
+        pinned = "";
+      }, {passive: true});
+    });
     var spy = new IntersectionObserver(paint, {
       rootMargin: "-" + TOP + "px 0px 0px 0px", threshold: [0, 1]});
     links.forEach(function(a){
       var el = document.getElementById(a.dataset.sec);
       if (el) spy.observe(el);
     });
+    var wasBottom = atBottom();
+    window.addEventListener("scroll", function(){
+      var now = atBottom();
+      if (now !== wasBottom) { wasBottom = now; paint(); }
+    }, {passive: true});
     paint();
   }
   var btn = document.getElementById("refresh");
@@ -1372,7 +1402,7 @@ _SCRIPT = r"""
     for (var i = 0; i < tabs.length; i++) if (tabs[i].classList.contains("on")) return tabs[i];
     return null;
   }
-  // 「还在」= 没被筛掉、也没点「已解决」收起来。
+  // 「还在」= 没被筛掉、也没点「已处理」收起来。
   function shown(tr){ return tr.style.display !== "none" && !tr.hidden; }
   function countShown(rows){
     var n = 0;
@@ -2414,15 +2444,20 @@ _SCRIPT = r"""
       '<button type="button" class="link unresolve">撤销</button></td>';
     var main = findTodo(t.table_id, t.record_id, false); if (main && !main.dataset.busy) updateRowState(main, "resolved");
   }
-  function updateKpi(label, value, sub, warn){
+  // level：""（不着色）、"warn"（要留意）、"danger"（现在就要管），和服务端 _kpi_box 同一套类名。
+  function updateKpi(label, value, sub, level){
     document.querySelectorAll(".kpi .box").forEach(function(card){
       var key = card.querySelector(".k"); if (!key || key.textContent !== label) return;
       var n = card.querySelector(".n"), s = card.querySelector(".s");
       if (n) n.textContent = value; if (s) s.textContent = sub;
-      card.classList.toggle("warn", !!warn);
+      card.classList.toggle("warn", level === "warn");
+      card.classList.toggle("danger", level === "danger");
     });
   }
   function updateOverviewSummary(j){
+    // 页头小标「飞书 12-11 22:47 读的」：和服务端 _stamp 同一个写法（月-日 时:分）。
+    if (typeof j.fetched_at === "number" && j.fetched_at > 0)
+      setText("ebWhen", chinaTime(j.fetched_at * 1000, true).replace("/", "-"));
     var projects = j.projects || [], total = 0, queued = 0, due = 0, dueRows = 0, stale = 0, blocked = 0;
     projects.forEach(function(p){
       total += Number(p.total_rows || 0); queued += Number(p.queued_rows || 0);
@@ -2430,9 +2465,10 @@ _SCRIPT = r"""
       stale += Number(p.stale_rows || 0); if (p.estimate_blocked) blocked++;
     });
     setText("totalRows", total); setText("projectCount", projects.length); setText("queuedRows", queued);
-    updateKpi("下一轮预计花费", "¥" + due.toFixed(2) + (blocked ? "+" : ""),
-      blocked ? blocked + " 张表算不出，这是下界" : dueRows + " 行到期待刷", false);
-    updateKpi("卡住了", String(stale), stale ? "早该刷到却一直没轮到" : "没有积压", stale > 0);
+    // 「余额」那一节里那一行（服务端 _due_line）。
+    setText("dueCost", "¥" + due.toFixed(2) + (blocked ? "+" : ""));
+    setText("dueSub", blocked ? blocked + " 张表算不出，这是下界" : dueRows + " 行到期");
+    updateKpi("卡住了", String(stale), stale ? "早该刷到却一直没轮到" : "没有积压", stale > 0 ? "danger" : "");
     if (typeof j.fetched_at === "number" && j.fetched_at > 0)
       setText("dataWhen", "数据于 " + chinaTime(j.fetched_at * 1000, true) + " 取得");
   }
@@ -2450,13 +2486,17 @@ _SCRIPT = r"""
       if (p.negatives_accumulate) accumulating[p.table_id] = true; else delete accumulating[p.table_id]; });
     if (j.work_stats) workStats = j.work_stats;
     if (typeof j.todos_hidden === "number") {
-      var todoCount = String((j.todos || []).length) + (j.todos_hidden ? "+" : "");
+      var listed = j.todos || [];
+      var todoCount = String(listed.length) + (j.todos_hidden ? "+" : "");
       var lead = document.querySelector(".kpi .lead .n"); if (lead) lead.textContent = todoCount;
-      var titleCount = document.querySelector("#s-todo .n"); if (titleCount) titleCount.textContent = todoCount;
       var navCount = document.querySelector(".side a[data-sec='s-todo'] .cnt"); if (navCount) navCount.textContent = todoCount;
-      var ledeCount = document.getElementById("todoLede");
-      if (ledeCount) ledeCount.innerHTML = '<b>' + (j.todos || []).length + '</b> 行现在需要人看一眼' +
-        (j.todos_hidden ? '（另有 <b>' + j.todos_hidden + '</b> 行因条数上限没列出来）' : '');
+      // 「最急」：带红档原因的行（和服务端 _worst_count 同一个口径），通道整片报错时的「刷新失败」不算。
+      var worst = listed.filter(function(t){
+        var o = outageFor(t);
+        return (t.reasons || []).some(function(r){ return reasonClass(r) === "r" && !(r === "刷新失败" && o); });
+      }).length;
+      updateKpi("最急", String(worst) + (j.todos_hidden && listed.length && worst === listed.length ? "+" : ""),
+        "风控 / 失效 / 刷新失败", "");
     }
     var live = {}, done = {};
     ensureFlowOptions([].concat(j.todos || [], j.archived_todos || [], j.resolved || []));
@@ -4527,12 +4567,11 @@ _LOGO_INK = (f'<svg viewBox="{_LOGO_INK_VIEWBOX}" width="163" height="20" role="
 
 
 # 行详情抽屉的骨架：内容由脚本在点「详情」/ 点行时从那一行搬进来（fillDrawer）。
+# 只有顶上一个「关闭」（2026-12-13：原来上、中、下三个，一个东西只留一个关闭）；Esc 照旧能关。
 _DRAWER = (
     "<aside class=drawer id=rowDrawer hidden aria-label=帖子详情>"
     "<div class=drawer-head><div class=drawer-meta id=drawerMeta></div>"
     "<button type=button class='link drawer-close' id=drawerClose>关闭</button></div>"
-    "<button type=button class='drawer-close drawer-handle' aria-label=关闭>"
-    "<span>关</span><span>闭</span></button>"
     "<div class=drawer-scroll>"
     "<div class=drawer-chips id=drawerReasons></div>"
     "<dl class=drawer-facts><div><dt>评论数</dt><dd id=drawerComments></dd></div>"
@@ -4560,7 +4599,6 @@ _DRAWER = (
     "<div class=drawer-snapshot id=drawerSnapshot></div></div>"
     "<h4>标题与正文</h4><div class=drawer-title id=drawerTitle></div>"
     "</div>"
-    "<div class=drawer-foot><button type=button class=drawer-close>关闭</button></div>"
     "</aside>")
 
 
@@ -4725,7 +4763,8 @@ def _build_line(config) -> str:
     commit = getattr(config, "commit", "") or ""
     if not commit:
         return ""
-    return f"<br><span class=muted>版本 {_e(commit)}</span>"
+    # 侧栏底下只留这一行（2026-12-13 删了上面三行说明），前面不再垫 <br>。
+    return f"<span class=muted>版本 {_e(commit)}</span>"
 
 
 def _chips(values, mapping=None) -> str:
@@ -5023,7 +5062,7 @@ def _find_text(todo) -> str:
 
 
 def _resolved_list(rows, offset_hours: float) -> str:
-    """标了「已解决」、暂时收起来的行。收着放在待办底下，点了「撤销」就回来。"""
+    """标了「已处理」、暂时收起来的行。收着放在待办底下，点了「撤销」就回来。"""
     body = "".join(
         f"<tr data-tbl='{_e(t.table_id)}' data-rec='{_e(t.record_id)}' "
         f"data-project='{_e(t.project)}' data-work-state='resolved' "
@@ -5041,7 +5080,7 @@ def _resolved_list(rows, offset_hours: float) -> str:
         for t in rows)
     return (
         f"<details class=resolved id=resolvedList{'' if rows else ' hidden'}>"
-        f"<summary><span id=resolvedCount>{str(len(rows)) + ' 行标了「已解决」' if rows else '已处理记录'}</span></summary>"
+        f"<summary><span id=resolvedCount>{str(len(rows)) + ' 行标了「已处理」' if rows else '已处理记录'}</span></summary>"
         "<div class=tablewrap><table><thead><tr><th>所属项目</th><th>哪一条</th>"
         "<th>当时的问题</th><th>标记于</th><th></th></tr></thead>"
         f"<tbody>{body}</tbody></table></div></details>")
@@ -5142,6 +5181,25 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
             f"{''.join(panels)}</div>{_resolved_list(resolved, offset_hours)}")
 
 
+# 项目卡上「不影响巡查」的体检（缺投流 / 封面文案、业务列、截图读数那几列……）：一行灰字，点开看。
+CHECK_SUMMARY = "体检：{n} 处要补（不影响巡查）"
+# 「各项目」标题下面那一行，有这种卡才出。
+CHECK_NOTE = "{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，在下面「加表 / 改配置」里补。"
+
+
+def _patrol_unaffected(problem: str) -> bool:
+    """这条体检自己说了「巡查不受影响」（schema.schema_problems 里人工列、截图读数、
+    搜索检查那几种都这么写）。这种不用红框。"""
+    return "巡查不受影响" in problem
+
+
+def _check_note(projects) -> str:
+    """「各项目」标题下面那一行灰字：几个项目有不影响巡查的体检要补。一个都没有就不出。"""
+    n = sum(1 for p in projects
+            if not p.error and any(_patrol_unaffected(x) for x in p.health))
+    return f"<p class=sub>{_e(CHECK_NOTE.format(n=n))}</p>" if n else ""
+
+
 def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
     if p.error:
         return (f"<div class='card bad'><h3>{_e(p.label)}</h3>"
@@ -5150,15 +5208,24 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
                 f"<div class=rows><div><a href='{_e(p.table_url)}' target=_blank "
                 "rel='noopener noreferrer' class=enter>打开这张表</a></div></div></div>")
 
-    health = ""
     problems = list(p.health)
     if p.estimate_blocked:
         problems.insert(0, p.estimate_blocked)
-    if problems:
-        items = "".join(f"<li>{_e(problem)}</li>" for problem in problems)
+    # 体检分两种（2026-12-13）：原来每张卡一个红框「体检发现 N 个问题」，六张卡说的多半是同一件
+    # 不要紧的事（投流 / 封面文案那几列没建）。自己写明「巡查不受影响」的那几种收成一行灰字、
+    # 点开看；其余（缺必备列、类型不对、对外视图露了列、读到 0 行……）照旧红框。
+    serious = [x for x in problems if not _patrol_unaffected(x)]
+    minor = [x for x in problems if _patrol_unaffected(x)]
+    health = ""
+    if serious:
+        items = "".join(f"<li>{_e(problem)}</li>" for problem in serious)
         health = (f"<div class=problem>{_icon('alert-circle')}<span>"
-                  f"<b>体检发现 {len(problems)} 个问题</b>"
+                  f"<b>体检发现 {len(serious)} 个问题</b>"
                   f"<ul>{items}</ul></span></div>")
+    if minor:
+        items = "".join(f"<li>{_e(problem)}</li>" for problem in minor)
+        health += (f"<details class=card-check><summary>{CHECK_SUMMARY.format(n=len(minor))}</summary>"
+                   f"<ul>{items}</ul></details>")
 
     due_text = (f"<span class=num>{p.due_rows} 行 ≈ ¥{p.due_yuan:.2f}</span>"
                 if not p.estimate_blocked
@@ -5462,9 +5529,13 @@ def _trial_section(daily_html: str = "") -> str:
 
     顺序是给第一次用的人排的：先看现在的情况（不花钱）→ 空跑（不花钱）→ 真跑
     （会花钱，先看最多花多少再点确认）→ 看报告。上限这些数由服务端给，这里不写死。
+
+    这一节是负责人用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
+    侧栏也放在最后一组「负责人用」。「（负责人用）」单独一个 span、不走显示字体——
+    「负责用」三个字不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
-    return """<h2 id=s-trial>搜索可见试跑</h2>
-<p class=intro>只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
+    return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>
+<p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
 搜索结果的前几页里<b>看不看得见</b>。它<b>不会自己跑</b>：只有你在这里点了才查。
 会花钱的只有「跑…」那几个按钮，点了先告诉你最多花多少，你再点一次确认才开始；
 其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」里点要试的表的
@@ -5492,6 +5563,10 @@ def _standby_button(view, *, enabled: bool, primary: bool) -> str:
     cls = " class=primary" if primary else ""
     return (f"<button type=button{cls} data-standby={'on' if enabled else 'off'}>"
             f"{label}</button>")
+
+
+# 备用通道关着时，「打开」按钮上面那一句。
+STANDBY_HINT = "<b>平时不用点</b>：只有技术或负责人说要开时才开（另外计费，少置顶等字段）。"
 
 
 def _standby_box(view, offset_hours: float = 8.0) -> str:
@@ -5526,11 +5601,14 @@ def _standby_box(view, offset_hours: float = 8.0) -> str:
     else:
         foot = ("<p class=muted>改了 5 分钟内生效。已经「刷新失败」的行要等"
                 "各自的下次检查时间；急的话在上面「要人管的行」里勾上它们点「排队刷新」。</p>")
-    button = _standby_button(view, enabled=not state.enabled, primary=not state.enabled)
+    # 应急开关平时不填色（2026-12-13）：它原来是关着时整页唯一一直露着的填色主按钮，
+    # 第一次打开面板的人最容易点的就是它。关着时按钮上面先说一句平时不用点。
+    button = _standby_button(view, enabled=not state.enabled, primary=False)
+    hint = (f"<p class=muted>{STANDBY_HINT}</p>" if button and not state.enabled else "")
     acts = (f"<div class=row>{button}<span class=muted id=standbyStatus role=status "
             f"aria-live=polite></span></div>" if button else "")
     return (f"<div class=addbox id=standbyBox><p class=addbox-t>SocialDataX 备用通道 {chip}</p>"
-            f"<p>{now}</p>{cost}{acts}{foot}</div>")
+            f"<p>{now}</p>{cost}{hint}{acts}{foot}</div>")
 
 
 def alerts_html(*, outages=None, trouble=None, streaks=None, standby=None,
@@ -5736,8 +5814,21 @@ def _outage_note(outages, standby=None) -> str:
             f"<span>{''.join(blocks)}{fix}</span></div>")
 
 
+def _due_line(due) -> str:
+    """「余额」那一节里一行：下一轮预计花费 ¥x（n 行到期）。原来是第一屏的一格数字卡
+    （2026-12-13 挪来）。`due` = (预计花费元, 到期行数, 算不出的表数)；None = 不摆。
+    算不出的表不当 0：金额后面带 `+`，括号里说是下界。前端每 15 秒换 #dueCost / #dueSub。"""
+    if due is None:
+        return ""
+    yuan, rows, blocked = due
+    cost = f"¥{yuan:.2f}" + ("+" if blocked else "")
+    sub = f"{blocked} 张表算不出，这是下界" if blocked else f"{rows} 行到期"
+    return (f"<p class='muted lead-in'>下一轮预计花费 <b class=num id=dueCost>{_e(cost)}</b>"
+            f"（<span id=dueSub>{_e(sub)}</span>）</p>")
+
+
 def _balance_section(balances, balance_error: str, runway, config, outages=(),
-                     standby=None, offset_hours: float = 8.0) -> str:
+                     standby=None, offset_hours: float = 8.0, *, due=None) -> str:
     """余额那一块，连同「SocialDataX 备用通道」那张开关卡（它和两家的余额是同一件事：
     此刻靠谁在跑、跑不动了怎么办）。
 
@@ -5746,10 +5837,11 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
     这和「缺列时 estimate 报 ¥0.00」是同一类错误。
     """
     switch = _standby_box(standby, offset_hours)
+    due_html = _due_line(due)
     if not balances and not balance_error:
-        return f"<h2 id=s-balance>余额</h2>{switch}" if switch else ""
+        return f"<h2 id=s-balance>余额</h2>{due_html}{switch}" if switch else ""
     if not balances:
-        return (f"<h2 id=s-balance>余额</h2><div class=empty>"
+        return (f"<h2 id=s-balance>余额</h2>{due_html}<div class=empty>"
                 + _icon("wallet") + f"{_e(balance_error)}</div>{switch}")
 
     warn_days = getattr(config, "runway_warn_days", 14.0)
@@ -5815,7 +5907,7 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
     err = (f"<div class=note>{_icon('alert-triangle')}<span>"
            f"取余额失败：{_e(balance_error)}，"
            "下面是上一次还能用的读数。</span></div>" if balance_error else "")
-    return (f"<h2 id=s-balance>余额</h2>{err}{note}"
+    return (f"<h2 id=s-balance>余额</h2>{err}{note}{due_html}"
             f"<div class=grid>{''.join(cards)}</div>{switch}"
             "<p class=foot-note>这两个查询端点是两家"
             "<b>官方标明零费用</b>的（TikHub 计价表 <code>endpoint_cost: 0.0</code>；"
@@ -5837,7 +5929,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
     return f"""<section class=workbench id=s-work data-resolvable={'true' if resolvable else 'false'}
   data-reports='{initial}' data-accumulating='{accumulating}'>
   <div class=work-head>
-    <h2>待办工作台</h2>
+    <h2>待办</h2>
     <span class='searchbox work-find'>{_icon('search')}<input id=filter type=search
       placeholder='找帖子：标题、素人编号或链接' aria-label='找帖子'
       title='标题里的几个字、素人编号、帖子链接（含短链或作品 ID）、飞书行号都能搜；多个词用空格隔开；回车跳到第一条'
@@ -5957,8 +6049,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   <div class=top><span class=when>正在第一次取数…</span><span class=tools>{HOME_LINK}{_THEME_BTN}</span></div>
   <div class=content aria-busy=true>
     <header class=ph>
-      <p class=eb>小红书 / 抖音笔记巡检</p>
-      <h1>内容监控面板</h1>
+      <p class=eb>内部，勿外发</p>
+      <h1>监控面板</h1>
       <p class=lede>正在把每张表读一遍，第一次要几秒钟。这一步<b>不花钱</b>——
         飞书读表不计费。</p>
     </header>
@@ -6002,7 +6094,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                      "停用的表不巡查、不统计，行也不在上面的待办里；"
                      "要恢复，去下面「项目」里点「启用」。</p>")
     projects = overview.projects
-    resolve_hint = ("；处理完了点「已解决」先收起来，下次刷新又查出问题会自动回来"
+    resolve_hint = ("；处理完了点「已处理」先收起来，下次刷新又查出问题会自动回来"
                     if resolvable else "")
     stale_note = ""
     if error:
@@ -6019,38 +6111,33 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     # 眼睛落不到「今天该干什么」上。
     #
     # 主块给「要人管」：那是这个面板存在的理由。其余按「要不要现在做决定」
-    # 挑三个：待刷多少钱（下一轮的支出）、还够跑多久（要不要充值）、
+    # 挑三个：最急的几行（风控 / 失效 / 刷新失败，先处理哪几行）、还够跑多久（要不要充值）、
     # 卡住了多少（机器是不是没在干活）。在管行数、排队中、项目数这些
     # 属于背景信息，降到主块下面那行 meta 里。
+    # 「下一轮预计花费」原来占第二格（2026-12-13 挪走）：手册自己说这个数大不是问题，
+    # 第一次打开的人却会盯着它。挪进「余额」那一节一行（_due_line），位子给「最急」。
     lead_sub = (f"另有 {todos_hidden} 行未显示" if todos_hidden
                 else ("按严重度排序" if todos else "这一屏是干净的"))
-    cost = f"¥{overview.due_yuan:.2f}"
-    cost_sub = (f"{len(overview.unestimatable)} 张表算不出，这是下界"
-                if overview.unestimatable else f"{overview.due_rows} 行到期待刷")
     kpi = [
         _kpi_lead(f"{len(todos)}" + ("+" if todos_hidden else ""),
                   "要人管", lead_sub),
-        _kpi_box(cost + ("+" if overview.unestimatable else ""),
-                 "下一轮预计花费", cost_sub),
+        _kpi_box(_worst_count(todos, todos_hidden), "最急", WORST_SUB),
         *_runway_box(runway, config, outages or []),
         _kpi_box(overview.stale_rows, "卡住了",
                  "早该刷到却一直没轮到" if overview.stale_rows
-                 else "没有积压", warn=bool(overview.stale_rows)),
+                 else "没有积压", danger=bool(overview.stale_rows)),
     ]
+    due = (overview.due_yuan, overview.due_rows, len(overview.unestimatable))
     bar = "".join(kpi[:4])
 
     # 编辑式导语：一行，15px 基色 50%，重点词 90% + semibold。
     # 后台轨把它收敛成一行放在页面标题下方（scenarios/03「文字」）。
     # 它替代了上一版顶栏那一排读不出主次的数字。
-    # 截断的时候导语也不能按精确值说。它和侧栏计数是页面上最显眼的两处，
-    # 大面积事故时在这两处少报，正是最不该少报的时候。
-    # 导语是句子，有地方把话讲清楚——不像 KPI 只能挂一个 `+`。
-    todo_text = (f"<b>{len(todos)}</b> 行现在需要人看一眼"
-                 f"（另有 <b>{todos_hidden}</b> 行因条数上限没列出来）"
-                 if todos_hidden else
-                 f"<b>{len(todos)}</b> 行现在需要人看一眼")
+    # 「要人管 N」只在深青主块上说一次、侧栏角标留着（2026-12-13）：原来导语、
+    # 「要人管的行」标题旁、主块、侧栏一屏说好几遍。截断时主块和侧栏都带 `+`，
+    # 主块下面那行写「另有 N 行未显示」，不会少报。
     lede = (f"在管 <b id=totalRows>{overview.total_rows}</b> 行，分在 "
-            f"<b id=projectCount>{len(projects)}</b> 个项目里；其中 <span id=todoLede>{todo_text}</span>，"
+            f"<b id=projectCount>{len(projects)}</b> 个项目里，"
             f"<b id=queuedRows>{overview.queued_rows}</b> 行已排队等下一轮刷新。")
 
     nav = _sidebar_nav(
@@ -6065,14 +6152,15 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   or bool(standby is not None and standby.relevant)),
         manual=manual_count if manual_html else None)
     when = _stamp(int(fetched_at * 1000) if fetched_at else None, offset_hours)
+    # 侧栏底下只留版本号；读不到版本号就整块不出（不留一条空的分隔线）。
+    build = _build_line(config)
+    side_foot = f"<div class=foot>{build}</div>" if build else ""
 
     inner = f"""<div class=app>
 <aside class=side>
   <div class=brand>{_LOGO}<span>监控</span></div>
   {nav}
-  <div class=foot>面板只读飞书表，<b>不发巡查的付费请求</b>。<br>
-    要刷新某一行，勾「排队刷新」，机器五分钟内接手。<br>
-    会花钱的只有「搜索可见试跑」里你点了确认的按钮。{_build_line(config)}</div>
+  {side_foot}
 </aside>
 <div class=main>
   <div class=top>
@@ -6087,8 +6175,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   </div>
   <div class=content>
     <header class=ph>
-      <p class=eb>小红书 / 抖音笔记巡检</p>
-      <h1>内容监控面板</h1>
+      <p class=eb>内部，勿外发 · 飞书 <span id=ebWhen>{_e(when)}</span> 读的</p>
+      <h1>监控面板</h1>
       <p class=lede>{lede}</p>
     </header>
     <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{domain_note}
@@ -6097,7 +6185,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_workbench(projects, resolvable=resolvable, reports=reports,
                 todos=[*todos, *overview.archived_todos(), *overview.resolved])}
 
-    <h2 id=s-todo>要人管的行 <span class=n>{len(todos)}{'+' if todos_hidden else ''}</span></h2>
+    <h2 id=s-todo>要人管的行</h2>
     <details class=monitor-help><summary>查看与处理说明</summary><p>按项目分开看：每个项目一行，左边的数字是这个项目还没处理完的行数
       （= 右边的待处理 + 正在处理，连不再自动查的老帖一起算；红 = 有风控 / 失效 / 刷新失败），
       每一页里按严重度排序。点了「已处理」的收进最下面的「已处理记录」，可撤销。
@@ -6113,18 +6201,18 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_keep_section(overview, offset_hours, keep_enabled)}
 
     <h2 id=s-proj>各项目 <span class=n>{len(projects)}</span></h2>
-    {empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
+    {_check_note(projects)}{empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
 
     {_projects_section(config)}
 
     {manual_html}
 
-    {_trial_section(search_daily_html)}
-
     {_balance_section(balances or [], balance_error, runway, config, outages or [],
-                      standby, offset_hours)}
+                      standby, offset_hours, due=due)}
 
     {_runs_section(runs or [], log_error, offset_hours)}
+
+    {_trial_section(search_daily_html)}
   </div>
 </div>
 </div>{_drawer(keep_on)}"""
@@ -6137,21 +6225,24 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 
     带上每一项的条数：侧栏在这个面板里不只是跳转，它是**第二处**告诉你
     「哪儿有事」的地方——收着的时候也能一眼看出待办有多少。
+
+    按多久用一次分五组（2026-12-13，原来是「日常 / 系统与配置」两组，每周贴的搜索指数
+    藏在配置里）：每天 / 每周 / 设置 / 查数 / 负责人用。侧栏顺序和页面上各节的顺序
+    不一样（余额、运行历史在页面下半截），所以高亮按各节标题在页面上的位置算（_SCRIPT 里 paint）。
     """
-    operational = [
-        ("s-work", "list-todo", "待办工作台", ""),
+    daily = [
+        ("s-work", "list-todo", "待办", ""),
         ("s-todo", "alert-circle", "要人管的行", str(todos)),   # 可能带 `+`
         ("s-keep", "history", "老帖继续查", keep),              # `N/20`
-        ("s-proj", "layout-grid", "各项目", str(projects)),
     ]
-    system = [("s-manage", "folder", "加表 / 改配置", "")]
-    if manual is not None:
-        # 「搜索指数（每周一贴）」那一块；数字是要改的处数（没有就不写）。
-        system.append(("s-index", "table", "搜索指数", manual))
-    system.append(("s-trial", "search", "搜索可见试跑", ""))
     if balances:
-        system.append(("s-balance", "wallet", "余额", ""))
-    system.append(("s-runs", "history", "运行历史", str(runs) if runs else ""))
+        daily.append(("s-balance", "wallet", "余额", ""))
+    daily.append(("s-runs", "history", "运行历史", str(runs) if runs else ""))
+    # 「搜索指数（每周一贴）」那一块；数字是要改的处数（没有就不写）。没有这一块就没有「每周」这一组。
+    weekly = [("s-index", "table", "搜索指数·周一", manual)] if manual is not None else []
+    setup = [("s-proj", "layout-grid", "各项目", str(projects)),
+             ("s-manage", "folder", "加表 / 改配置", "")]
+    owner_only = [("s-trial", "search", "搜索可见试跑", "")]
 
     def links_for(items):
         return "".join(
@@ -6164,12 +6255,29 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略面板（/strategy）、运营面板（/ops）
     # 都不挂在监控侧栏，回工作台的链接在顶栏。
     # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是监控这边的子页，不是这一页里的锚点：
-    # 不带 data-sec，侧栏高亮不管它们。分组名叫「日常」（原来叫「运营」，和运营面板撞名，12-11 改）。
-    strategy = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
-                 f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
-                 f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
-    return (f"<nav><div class=grp>日常</div>{links_for(operational)}{strategy}"
-            f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
+    # 不带 data-sec，侧栏高亮不管它们。分组不叫「运营」（和运营面板撞名，12-11 改）。
+    lookup = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
+              f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
+              f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
+    week = f"<div class=grp>每周</div>{links_for(weekly)}" if weekly else ""
+    return (f"<nav><div class=grp>每天</div>{links_for(daily)}{week}"
+            f"<div class=grp>设置</div>{links_for(setup)}"
+            f"<div class=grp>查数</div>{lookup}"
+            f"<div class=grp>负责人用</div>{links_for(owner_only)}</nav>")
+
+
+# 「最急」那一格：带红档原因的行（_REASON_CLASS 里值为 r 的那几样）。
+WORST_SUB = "风控 / 失效 / 刷新失败"
+
+
+def _worst_count(todos, hidden: int = 0) -> str:
+    """「最急」那一格的数：待办里带红档原因（风控中 / 已失效 / 刷新失败）的行数。
+
+    待办按严重度排、截断截的是最不急的：列出来的全是红档、又有没列出来的，
+    没列出来的里可能还有红档，这时带 `+`，和主块一个口径。前端每 15 秒按同一个口径重算
+    （applyOverview；那边还认通道故障：通道整片报错时的「刷新失败」不算急）。"""
+    worst = sum(1 for t in todos if any(_REASON_CLASS.get(r) == "r" for r in t.reasons))
+    return f"{worst}" + ("+" if hidden and todos and worst == len(todos) else "")
 
 
 def _kpi_lead(value, key: str, sub: str = "") -> str:
@@ -6183,9 +6291,12 @@ def _kpi_lead(value, key: str, sub: str = "") -> str:
             f"<div class=s>{_e(sub)}</div></div>")
 
 
-def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False,
+def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False, danger: bool = False,
              unit: str = "", sub_money: bool = False) -> str:
     """白 surface KPI 卡。**最多三张**，且必须配一个主块。
+
+    两档颜色（2026-12-13）：`warn` = 要留意（数字转警告色），`danger` = 现在就要管
+    （数字转危险色）。两个都给按 danger。
 
     `unit` 单独一个参数而不是让调用方把 `<small>` 拼进 value —— value 要
     转义，混进去的标签会被转义成字面量。
@@ -6196,7 +6307,8 @@ def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False,
     # 不分它在主位还是说明位）。sub 是要转义的纯文本，所以靠这个开关
     # 给容器加类，而不是让调用方往里拼标签。
     sub_cls = "s num" if sub_money else "s"
-    return (f"<div class='box{' warn' if warn else ''}'>"
+    level = " danger" if danger else (" warn" if warn else "")
+    return (f"<div class='box{level}'>"
             f"<div class=k>{_e(key)}</div>"
             f"<div class='n num'>{_e(value)}{tail}</div>"
             f"<div class='{sub_cls}'>{_e(sub)}</div></div>")
@@ -6219,7 +6331,7 @@ def _runway_box(runway, config, outages=()) -> list:
         names = "、".join(o.label for o in outages)
         return [_kpi_box(f"{runway.days:.0f}", "余额还够跑",
                          f"但 {names} 已经发不出请求，见上面的告警",
-                         unit="天", warn=True)]
+                         unit="天", danger=True)]
     sub = f"按 ¥{runway.yuan_per_day:.2f}/天 的实际花速"
     if runway.partial:
         sub += "，有一家读不到，这是下界"
@@ -6229,9 +6341,12 @@ def _runway_box(runway, config, outages=()) -> list:
         # 只在 TikHub 余额算进来了、两家都读到时说：没配 TikHub 就无从谈起；
         # 有一家读不到时前半句说的是「下界」，再说「实际更少」两句就打架了。
         sub += "（TikHub 余额另与外部抓取共用，实际能跑的天数约少两成）"
+    # 两档（2026-12-13）：≤ warn_days（默认 14 天）警告色，≤ alert_days（默认 5 天）危险色。
+    # 和下面「余额」那一节那一行（problem / note）同一个分档。
     return [_kpi_box(f"{runway.days:.0f}", "余额还够跑", sub, unit="天",
                      sub_money=True,
-                     warn=runway.days <= max(alert_days, warn_days))]
+                     warn=runway.days <= warn_days,
+                     danger=runway.days <= alert_days)]
 
 
 # ---------- 策略面板（/strategy，见 strategy.py）----------

@@ -265,10 +265,17 @@ class TestPortalOverHttp(unittest.TestCase):
         _s, _l, auth = self._login()
         status, html, _ = self._call("/monitor", headers=auth)
         self.assertEqual(status, 200)
-        self.assertIn("<h1>内容监控面板</h1>", html)
+        # 叫法统一（2026-12-13）：标题就叫「监控面板」，不再是「内容监控面板 / 笔记巡检」。
+        self.assertIn("<h1>监控面板</h1>", html)
+        self.assertNotIn("内容监控面板", html)
+        self.assertNotIn("笔记巡检", html)
+        self.assertIn("<p class=eb>内部，勿外发 · 飞书 <span id=ebWhen>", html)
         self.assertIn("id=s-todo", html)
-        self.assertIn("<div class=grp>日常</div>", html, "侧栏分组改叫「日常」，不和运营面板撞名")
+        # 侧栏按多久用一次分组；不叫「运营」，不和运营面板撞名。
+        groups = re.findall(r"<div class=grp>([^<]+)</div>", html)
+        self.assertEqual([g for g in groups if g != "每周"], ["每天", "设置", "查数", "负责人用"])
         self.assertNotIn("<div class=grp>运营</div>", html)
+        self.assertNotIn("系统与配置", html)
 
     # —— 三个面板不互相跳 ——
 

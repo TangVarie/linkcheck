@@ -2960,14 +2960,30 @@ class TestChannelOutageOnThePage(unittest.TestCase):
         """顶上四个数是大多数人唯一会看的地方。主通道下线时这一格还显示
         绿油油的「还够跑 41 天」，等于把最该被看见的事藏起来。"""
         boxes = panel_view._runway_box(self._Runway(), config(), [self._Outage()])
-        self.assertIn("warn", boxes[0])
+        self.assertIn("box danger", boxes[0], "有一家发不出请求：危险色，不是要留意的那一档")
         self.assertIn("TikHub", boxes[0])
         self.assertIn("发不出请求", boxes[0])
 
     def test_runway_kpi_unchanged_when_everything_is_fine(self):
         boxes = panel_view._runway_box(self._Runway(), config(), [])
         self.assertNotIn("warn", boxes[0])
+        self.assertNotIn("danger", boxes[0])
         self.assertIn("实际花速", boxes[0])
+
+    def test_runway_kpi_has_two_levels(self):
+        """余额天数两档（2026-12-13）：≤14 天要留意（警告色），≤5 天现在就要管（危险色）。
+        原来只有一档，5 天和 14 天一个颜色。"""
+        def box(days):
+            runway = type("R", (self._Runway,), {"days": days})()
+            return panel_view._runway_box(runway, config(), [])[0]
+        self.assertIn("class='box warn'", box(10))
+        self.assertIn("class='box warn'", box(14))
+        self.assertIn("class='box danger'", box(5))
+        self.assertIn("class='box danger'", box(2))
+        self.assertIn("class='box'", box(15))
+        css = panel_view._STYLE
+        self.assertIn(".kpi .box.warn .n{color:var(--warning-deep)}", css)
+        self.assertIn(".kpi .box.danger .n{color:var(--danger-deep)}", css)
 
     def test_balance_card_turns_red_for_the_dead_channel(self):
         """余额是正数但不够发一次时，一张普通白卡上的 "$0.00" 看着完全正常
@@ -3213,7 +3229,9 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         page = self._page([summary.ProjectSnapshot(label="TUGE", app_token="t", table_id="a")],
                           resolvable=True, resolved=[gone])
         self.assertIn("没有需要处理的行", page)
-        self.assertIn("1 行标了「已解决」", page)
+        # 按钮叫「已处理」，收起来的那一栏也叫「已处理」（2026-12-13 统一叫法）。
+        self.assertIn("1 行标了「已处理」", page)
+        self.assertNotIn("已解决", page)
         self.assertIn("class='link unresolve'", page)
         self.assertNotIn("<details class=resolved open", page)
 
@@ -3763,7 +3781,7 @@ class TestResolveRoute(unittest.TestCase):
         _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
         todos = page[page.index("id=s-todo"):page.index("id=s-proj")]
         self.assertIn("没有需要处理的行", todos)
-        self.assertIn("1 行标了「已解决」", todos)
+        self.assertIn("1 行标了「已处理」", todos)
         _, api = self._req("/api/overview", headers={"Cookie": auth["Cookie"]})
         self.assertEqual(json.loads(api)["todos"], [])
         self.assertEqual(json.loads(api)["resolved"][0]["record_id"], "rec1")
@@ -3772,7 +3790,7 @@ class TestResolveRoute(unittest.TestCase):
         status, _ = self._resolve({"table_id": "tblA", "record_id": "rec1", "undo": True}, auth)
         self.assertEqual(status, 200)
         _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
-        self.assertNotIn("标了「已解决」", page)
+        self.assertNotIn("标了「已处理」", page)
         self.assertIn("那条笔记", page)
 
     def test_a_store_failure_is_reported_not_swallowed(self):

@@ -246,7 +246,10 @@ class TestCard(unittest.TestCase):
         self.assertIn("已关闭", html)
         self.assertIn("刷新失败", html)
         self.assertIn("data-standby=on", html)
-        self.assertIn("class=primary", html)
+        # 应急开关平时不填色：关着时「打开」是浅灰次按钮，上面先说一句平时不用点。
+        self.assertNotIn("class=primary", html)
+        self.assertIn("平时不用点", html)
+        self.assertLess(html.index("平时不用点"), html.index("data-standby=on"))
 
     def test_on_says_when_and_offers_to_close(self):
         view = standby.View(state=standby.State(enabled=True, changed_at_ms=1795822000000,
@@ -256,6 +259,8 @@ class TestCard(unittest.TestCase):
         self.assertIn("已打开", html)
         self.assertIn("小红书的请求先走 TikHub", html)
         self.assertIn("data-standby=off", html)
+        self.assertNotIn("class=primary", html)
+        self.assertNotIn("平时不用点", html)
 
     def test_locked_shows_why_and_no_button(self):
         html = panel_view._standby_box(_view(True, writable=False))

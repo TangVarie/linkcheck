@@ -226,26 +226,30 @@ class TestPanelDailyUI(unittest.TestCase):
         row = panel_view._todo_row(self.todo(), 8, False, main=True, resolvable=True)
         self.assertNotIn("<details", row, "行里不再有要点开的小三角")
 
-    def test_drawer_puts_the_post_text_last_and_has_three_close_buttons(self):
+    def test_drawer_puts_the_post_text_last_and_has_one_close_button(self):
         """标题正文是整段笔记文案，放在抽屉最上面会把原因、处理状态、诊断全挤下去：
-        挪到最下面。「关闭」上、中、下各一个，都不跟着内容滚（2026-11-12）。"""
+        挪到最下面（2026-11-12）。「关闭」只留顶上一个，钉在抽屉上不跟着内容滚——原来上、中、下
+        三个（2026-12-13 删了左边沿的竖排把手和底栏）；Esc 照旧能关。"""
         drawer = panel_view._DRAWER
-        scroll = drawer[drawer.index("<div class=drawer-scroll>"):drawer.index("<div class=drawer-foot>")]
+        scroll = drawer[drawer.index("<div class=drawer-scroll>"):drawer.index("</aside>")]
         order = [scroll.index(mark) for mark in (
             "id=drawerReasons", "id=drawerComments", "id=drawerActs", "id=drawerError",
             "id=drawerBody", "<h4>标题与正文</h4>", "id=drawerTitle")]
         self.assertEqual(order, sorted(order))
         self.assertTrue(scroll.rstrip().endswith("id=drawerTitle></div></div>"), "标题正文后面什么都没有")
-        self.assertEqual(drawer.count("drawer-close"), 3)
+        self.assertEqual(drawer.count("drawer-close"), 1)
+        self.assertEqual(drawer.count(">关闭<"), 1)
         head = drawer[drawer.index("<div class=drawer-head>"):drawer.index("<div class=drawer-scroll>")]
         self.assertIn("id=drawerClose", head)
-        self.assertIn("drawer-handle", head, "中间那个是抽屉左边沿的把手，在滚动区外面")
-        self.assertNotIn("drawer-close", scroll, "三个都钉在抽屉上，不在滚动的内容里")
-        self.assertIn("drawer-close", drawer[drawer.index("<div class=drawer-foot>"):])
+        self.assertNotIn("drawer-close", scroll, "关闭钉在抽屉上，不在滚动的内容里")
+        for gone in ("drawer-handle", "drawer-foot", "<span>关</span><span>闭</span>"):
+            self.assertNotIn(gone, drawer)
         style = panel_view._STYLE
         self.assertIn(".drawer-scroll{flex:1;min-height:0;overflow-y:auto", style)
         self.assertIn(".drawer-head{flex:none", style)
-        self.assertIn(".drawer-foot{flex:none", style)
+        self.assertNotIn(".drawer-foot", style, "底栏删了，样式跟着删")
+        self.assertNotIn(".drawer-handle", style, "把手删了，样式跟着删")
+        self.assertIn('ev.key === "Escape" && drawer && !drawer.hidden', panel_view._SCRIPT)
 
     def test_drawer_shows_the_negative_comment_snapshot(self):
         """诊断里只写「有负面，详见负面评论快照」，运营还得去飞书找那一格。现在详情里
