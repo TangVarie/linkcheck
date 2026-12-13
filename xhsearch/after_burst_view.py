@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Optional
 
 from . import after_burst, board, config, period_check
-from .directions_view import _span
+from .directions_view import _span, same_block, same_say, same_summary
 from .panel_view import _e, _icon, _strat_how
 
 BLOCK_TITLE = "爆帖之后搜索动没动？"
@@ -98,7 +98,7 @@ def summary_lines(result: Optional["after_burst.Result"]) -> list:
     块②没有搜索指数（整块只有那一句说明）= []。"""
     if result is None or result.no_index:
         return []
-    return [(project.label, project.sentence) for project in result.projects]
+    return same_summary([(project.label, project.sentence) for project in result.projects])
 
 
 def _section(result: Optional["after_burst.Result"]) -> str:
@@ -106,7 +106,10 @@ def _section(result: Optional["after_burst.Result"]) -> str:
     if result is None or result.no_index:
         parts.append(f"<div class=empty>{_icon('inbox')}{_e(after_burst.NO_INDEX)}</div>")
         return "".join(parts)
-    parts += [_project(project) for project in result.projects]
+    # 各项目那一句都一样（比如都「等搜索指数填上再看」那一整句）：只说一次，逐项目那几段收进「展开看各项目」。
+    each = "".join(_project(project) for project in result.projects)
+    say = same_say(project.sentence for project in result.projects)
+    parts.append(same_block(len(result.projects), say, each) if say else each)
     if result.grouped:
         parts.append(f"<p class=pc-do>{_e(after_burst.SUGGESTION)}</p>")
     parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))

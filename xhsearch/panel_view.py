@@ -943,6 +943,11 @@ tr.resolvedNote button.link{margin-left:8px}
 .strat-page h1,.strat-page .content>h2{font-family:var(--f-sans)}
 .strat-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .strat-page .eb{color:var(--t2)}
+/* 策略页的折叠条不用警告黄（12-13 交接前，方案 30）：白底细线、图标灰，条上的数照旧加粗、不用警告色。
+ * 监控面板归档那几个 .fold 不动。 */
+.strat-page .fold>summary{background:var(--surface);border:1px solid var(--hl)}
+.strat-page .fold>summary .icon{color:var(--t3)}
+.strat-page .fold-t b,.strat-page .fold>summary b{color:var(--t1)}
 .strat td.which b{display:block;font-weight:600;color:var(--t1)}
 .strat .todo-meta{margin-top:4px}
 .strat-flag{display:block;margin-top:4px;font-size:var(--mi);font-weight:600;line-height:1.5;
@@ -987,18 +992,17 @@ ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);li
   color:var(--t2)}
 ul.strat-others li{margin:4px 0}
 ul.strat-others b{color:var(--t1)}
-/* 「自己查（数据大库）」：一个项目一行，四个链接；没设执行期的灰字跟在后面。 */
-ul.strat-self{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.8;
-  color:var(--t2)}
-ul.strat-self li{margin:4px 0}
-ul.strat-self b{color:var(--t1)}
-ul.strat-self a{white-space:nowrap}
-/* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行，「下一步」（每行一样，表头上面
- * 加粗写着）折成两行。笔记本上框比表窄时，要横滑才看全的只剩「下一步」。 */
+/* 「自己查（数据大库）」：下拉框选项目，后面一排四个链接跟着换；没设执行期的灰字跟在后面（12-13 改，
+ * 原来一个项目一行）。 */
+.strat-self{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0;max-width:60em;
+  font-size:var(--sm);line-height:1.8;color:var(--t2)}
+.strat-self label{font-weight:600;color:var(--t1)}
+.strat-self a{white-space:nowrap}
+/* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行。
+ * 「下一步」那一列每行都一样，12-13 删了，只在表上面那句说一次。 */
 .strat-new th{white-space:normal}
 .strat-new td.which{min-width:0}
 .strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}
-.strat-new td.c-next{min-width:8.5em}
 /* 素人编号不拆成「S-」「100777」两截（和清单②一样）。 */
 .strat-cmt td.c-persona,.strat-drop td.c-persona{white-space:nowrap}
 /* 清单④一个项目分两张表（先显示的几行 + 收起来的其余几行）：固定列宽，两张表的列对得齐；项目之间空一截。 */
@@ -1024,9 +1028,14 @@ p.strat-group{margin-top:24px}
   overflow-wrap:anywhere}
 .pc-do{margin:8px 0 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2);
   overflow-wrap:anywhere}
+/* 各项目那一句都一样（directions_view.same_block）：「N 个项目都…」说一次，逐项目那几段收进这个折叠。 */
+.pc-same{margin:8px 0 32px}
+.pc-same>summary{cursor:pointer;font-size:var(--sm);line-height:1.6;color:var(--t2)}
+.pc-same>summary+.pc{margin-top:16px}
 .pc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;
   max-width:880px;margin:16px 0 0}
-.pc-card{min-width:0;padding:16px 20px;background:var(--fill);border-radius:var(--radius-container)}
+/* 卡片白底（12-13 交接前改，原来是灰底 --fill）：页面底是灰的，白卡才分得开、不像禁用。 */
+.pc-card{min-width:0;padding:16px 20px;background:var(--surface);border-radius:var(--radius-container)}
 .pc-card ul{margin:0;padding:0;list-style:none}
 .pc-card li{margin:8px 0 0}
 .pc-ct{margin:0;font-size:var(--mi);font-weight:600;color:var(--t3)}
@@ -1095,8 +1104,7 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-pin td.c-next{order:80}
   .strat-pin td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单②：「项目 · 素人编号 · 撰稿人 …… 打开」/「第 N 天 · 评论 87（09:40）上次 60 · 增量 +27 · 起量 … ·
-   * 档位 评估中 · 离爆贴线 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「为什么在这 起量、离线不到 20 条 →
-   * 策略定：…」。 */
+   * 档位 评估中 · 离爆贴线 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「为什么在这 起量、离线不到 20 条」。 */
   .strat-new tbody tr::before,.strat-new tbody tr::after{content:"";flex-basis:100%;height:0}
   .strat-new tbody tr::before{order:35}
   .strat-new tbody tr::after{order:65}
@@ -1121,8 +1129,6 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-new td.c-why::before{content:"为什么在这 ";color:var(--t3)}
   .strat-new td.c-dir{order:60}
   .strat-new td.c-dir::before{content:"· 方向 ";color:var(--t3)}
-  .strat-new td.c-next{order:80}
-  .strat-new td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单③：「项目 · 素人编号 …… 打开」/「第 N 天 · 评论 87（09:40）· 评论显示 … · 负面 …」/「→ 转交评论区」。
    * 清单④：「项目 · 素人编号 …… 打开」/「已失效 上次结算后新出现」/「第 N 天 · 评论 87（09:40）」。 */
   .strat-cmt tbody tr::before,.strat-cmt tbody tr::after,
@@ -6275,6 +6281,20 @@ _STRATEGY_SCRIPT = r"""
     var target = reveal(location.hash.slice(1));
     if (target) target.scrollIntoView();
   }
+  // 「自己查（数据大库）」：选一个项目，四个链接换成那个项目的（服务端放在 <option> 的 data-href0～3 上），
+  // 后面那句灰字换成它的 data-note。打开页面时也跑一次：浏览器「后退」回来会记着上次选的项目。
+  var selfPick = document.getElementById("selfPick");
+  function pickSelf(){
+    var opt = selfPick.options[selfPick.selectedIndex];
+    if (!opt) return;
+    Array.prototype.forEach.call(document.querySelectorAll("a[data-self]"), function(a){
+      var href = opt.getAttribute("data-href" + a.getAttribute("data-self"));
+      if (href) a.setAttribute("href", href);
+    });
+    var note = document.getElementById("selfNote");
+    if (note) note.textContent = opt.getAttribute("data-note") || "";
+  }
+  if (selfPick) { selfPick.addEventListener("change", pickSelf); pickSelf(); }
   // 「复制这几条」：把页面上已经拼好的那段字（素人编号 + 链接）放进剪贴板。不发请求、不写表。
   // 浏览器不让自动复制时，把那段字摊开、选中，自己复制。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
@@ -6721,8 +6741,7 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
             f"<td class='nowrap c-surge'>{surge}</td><td class=c-tier>{tier}</td>"
             f"<td class='nowrap c-line'>{line}</td><td class='nowrap c-shown'>{shown}</td>"
             f"<td class='nowrap c-neg'>{negative}</td><td class='nowrap c-exp'>"
-            f"{_new_exposure(r, settings)}</td>"
-            f"<td class=c-next><b>{_e(strategy_mod.NEXT_NEW)}</b></td></tr>")
+            f"{_new_exposure(r, settings)}</td></tr>")
 
 
 def _new_notes(settings: Settings) -> str:
@@ -6773,7 +6792,7 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
         tally += (f"；{lacking} 篇的表缺「{_e(f.surge_time)}」或「{_e(f.comment_status)}」那一列，"
                   "判不全（一样都没判出来的写「待核实」）")
     head = (f"<h2 id=s-new>近 {hours} 小时的新帖（投流、加评论用） <span class=n>{len(rows)}</span></h2>"
-            f"<p class=sub><b>下一步由策略定：投流 / 加评论 / 不动。</b>勾了「{_e(f.monitoring)}」、"
+            f"<p class=sub>下一步由策略定：投流 / 加评论 / 不动。勾了「{_e(f.monitoring)}」、"
             f"发布不满 {hours} 小时的帖子，小红书和抖音都在（抖音的标着「抖音」），按评论数从高到低排，"
             f"不设行数上限。「为什么在这」：{tally}；写「—」的三样都没见到，只是新帖。</p>")
     failed = [p.label for p in (*board.projects, *board.others) if p.error]
@@ -6788,15 +6807,12 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     direction = "<th>方向</th>" if board.direction_column else ""
     table_head = (f"<tr><th>项目</th><th>素人编号</th>{writer}<th>帖子</th><th>为什么在这</th>"
                   f"{direction}<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
-                  "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th>"
-                  "<th>下一步</th></tr>")
+                  "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th></tr>")
     body = "".join(_new_row(r, now_ms, offset_hours, settings, board.writer_column,
                             board.direction_column) for r in rows)
     flag = f"<p class=strat-flag>{gaps}。</p>" if gaps else ""
-    fixed = ("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
-             "<p class=strat-fixed>要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上"
-             f"「{_e(settings.fields.queued)}」，一般 5～10 分钟内查完，每行约 "
-             f"<span class=num>{_row_yuan()}</span> 起。</p>")
+    # 「要更新的数：…勾排队刷新、每行约 ¥… 起」那句删了（12-13 交接前）：数是旧的在页头浅红块说一次，不再补。
+    fixed = "<p class=strat-fixed>评论数里有我们铺的，进这张表不等于会爆。</p>"
     return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-new'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
             f"{fixed}{_strat_how(_new_notes(settings))}")
@@ -6868,7 +6884,7 @@ def _comment_notes(settings: Settings, archived: int) -> str:
         "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着，转交前先看监控面板那一行有没有「已转交」。",
         f"挂着「{_e(strategy_mod.drop_names(settings)['link_dead'])}」的帖子取不到评论页，评论数、评论状态、"
         f"负面都停在失效之前那次检查，下一步只写「{strategy_mod.NEXT_DEAD}」，排在最后；"
-        f"挂着「{_e(settings.tags.risk)}」的照样列、标出来，它本身怎么处理归执行（见清单④）。"
+        f"挂着「{_e(settings.tags.risk)}」的照样列、标出来，它本身怎么处理归执行（见「掉了的帖」）。"
         f"评论数后面的时刻是那个数量到的时刻；「{_e(f.count_observed_at)}」空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」。",
         "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话用电脑点那一行的「表里这一行」，"
@@ -6905,8 +6921,8 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
              f"{_comment_tally(board, f.comment_status, '评论没显示', sum(r.hidden for r in rows))}"
              f"{f'，其中 {dead} 篇已失效' if dead else ''}")
     head = (f"<h2 id=s-cmt>评论区要动的 <span class=n>{len(rows)}</span></h2>"
-            f"<p class=sub><b>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
-            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。</b>"
+            f"<p class=sub>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
+            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。"
             f"勾了「{_e(f.monitoring)}」、"
             f"归档线以内的帖子里，「{_e(f.negative_status)}」是「{_e(settings.negative_status.found)}」或"
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
@@ -7018,7 +7034,7 @@ def _drop_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     rows = board.dropped
     preview = strategy_mod.DROP_PREVIEW
     head = (f"<h2 id=s-drop>掉了的帖 <span class=n>{len(rows)}</span></h2>"
-            "<p class=sub><b>只看不处理，处理归执行。</b>挂着已失效、风控中或疑似限流的帖子，"
+            "<p class=sub>只看不处理，处理归执行。挂着已失效、风控中或疑似限流的帖子，"
             "小红书和抖音都在，按项目排，每个项目里上次结算后新出现的在前、再新发的在前；"
             f"每个项目先显示 {preview} 行，点开看全部。过了归档线的收在最下面。</p>"
             f"<p class=strat-dy>{_drop_since(board, offset_hours)}</p>")
@@ -7167,7 +7183,9 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     只看 `board.projects`（项目条上的，照项目条的顺序），其他项目、什么都没挂着的不管；最多点
     `UNSET_PERIOD_MAX` 个名，多的写「等 N 个」（N 是总数）。读到流量看板以前（board 是 None）、执行期还没读到
     （periods 是 None，「自己查」那一块已经说了一句）、一个都没有：空串，整页和加它以前一字不差。
-    用页头现成的灰字小样式（和「14 天内要到的」同一个），不带链接、按钮；不进「复制小结」，不进 /api/strategy。"""
+    用页头现成的灰字小样式（和「14 天内要到的」同一个）；不进「复制小结」，不进 /api/strategy。
+    句末一个「去流量看板填执行期」链接（owner 批过的三处放宽之一，12-13 交接前加）：到 /board#bdPeriods，
+    流量看板那边见到这个井号就把最下面「设置各项目执行期」展开、滚过去（_BOARD_SCRIPT）。"""
     if board is None or periods is None:
         return ""
     names = [line.label for line in board.projects if _period_unset(periods, line.table_id)]
@@ -7177,7 +7195,8 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     more = f" 等 {len(names)} 个" if len(names) > UNSET_PERIOD_MAX else ""
     return (f"<p class=strat-answer>没设执行期的项目：{shown}{more}。"
             f"这一页按最近 {board_mod.DEFAULT_DAYS} 天数；流量看板把没设执行期的算作已结束、数全部帖子，"
-            "所以两边的数不一样。还在跑的项目，去流量看板最下面「设置各项目执行期」填上。</p>")
+            "所以两边的数不一样。还在跑的项目，去流量看板最下面「设置各项目执行期」填上。"
+            " <a class=sm href='/board#bdPeriods'>去流量看板填执行期</a></p>")
 
 
 def _plain(text_html: str) -> str:
@@ -7204,7 +7223,8 @@ def _strat_summary(read_at: str, period_head: str, decide: str, blocks, notes=()
             lines += [question, SUMMARY_FAILED]
         elif said:
             lines.append(question)
-            lines += [f"{label}：{say}" for label, say in said]
+            # 项目名空着 = 各项目那一句都一样、收成了一行「N 个项目都…」（块③④的 same_summary），不加「：」。
+            lines += [f"{label}：{say}" if label else say for label, say in said]
     return "\n".join(lines)
 
 
@@ -7269,10 +7289,14 @@ def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
 
 
 def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings: Settings) -> str:
-    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：项目条上每个项目一行，四个链接跳到数据大库、
-    条件带好（strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
+    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：四个链接跳到数据大库、条件带好
+    （strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
     「这一期做出来没有」同一份）；None = 还没读到，「本期」都按最近 30 天，说一句。只是普通链接：不发请求、
-    不读飞书。默认展开（就几行字）。项目条空着 = 整块不放（项目条那里已经说了）。"""
+    不读飞书。默认展开。项目条空着 = 整块不放（项目条那里已经说了）。
+
+    12-13 交接前改成一个下拉框选项目 + 一排四个链接（原来一个项目一行四个链接，项目多就是一大片）：每个项目的
+    四条链接、「没设执行期」那句灰字由服务端放在 <option> 的 data-href0～3、data-note 上，_STRATEGY_SCRIPT 按选中的
+    换；不开脚本时链接是项目条第一个项目的。"""
     if not board.projects:
         return ""
     days = board_mod.DEFAULT_DAYS
@@ -7283,18 +7307,22 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
            "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
     if periods is None:
         sub += f"执行期这一趟还没读到（没接登记表，或者还在读），「本期」先都按最近 {days} 天。"
-    items = []
-    for line in board.projects:
+    options, first = [], None
+    for i, line in enumerate(board.projects):
         period = (periods or {}).get(line.table_id)
-        links = " · ".join(
-            f"<a href='{_e('/data?' + _urlencode(params))}'>{_e(name)}</a>"
-            for name, params in strategy_mod.self_queries(line.table_id, period, settings))
-        note = ""
-        if _period_unset(periods, line.table_id):
-            note = f" <span class=muted>没设执行期，按最近 {days} 天</span>"
-        items.append(f"<li><b>{_e(line.label)}</b>：{links}{note}</li>")
+        queries = [(name, "/data?" + _urlencode(params))
+                   for name, params in strategy_mod.self_queries(line.table_id, period, settings)]
+        note = f"没设执行期，按最近 {days} 天" if _period_unset(periods, line.table_id) else ""
+        hrefs = "".join(f" data-href{k}='{_e(href)}'" for k, (_name, href) in enumerate(queries))
+        options.append(f"<option value={i}{hrefs} data-note='{_e(note)}'>{_e(line.label)}</option>")
+        if first is None:
+            first = (queries, note)
+    queries, note = first
+    links = " · ".join(f"<a data-self={k} href='{_e(href)}'>{_e(name)}</a>"
+                       for k, (name, href) in enumerate(queries))
     return (f"<h2 id=s-self>自己查（数据大库）</h2>{sub}</p>"
-            f"<ul class=strat-self>{''.join(items)}</ul>")
+            f"<p class=strat-self><label for=selfPick>项目</label><select id=selfPick>{''.join(options)}</select>"
+            f"<span class=strat-self-links>{links}</span><span class=muted id=selfNote>{_e(note)}</span></p>")
 
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
@@ -7365,13 +7393,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if board is None:
         lede = "这一页只看不改、不花钱。"
     else:
+        # 不教策略去飞书勾「排队刷新」、不报每行单价（12-13 交接前，方案 30：那是监控面板的事）。
         lede = (("下面名单里的帖子交给执行去补置顶；" if board.live else "名单空着；")
-                + "这一页只看不改、不花钱。")
-        if board.live or board.archived:
-            whose = "名单那一行" if board.live else "已归档那一块里它那一行"
-            lede += (f"想马上看某一篇的新状态：用电脑点{whose}的「表里这一行」，在飞书里勾上"
-                     f"「{_e(settings.fields.queued)}」，每行约 <span class=num>{_row_yuan()}</span> 起"
-                     "（手机上没有这个链接，办法见名单下面的小字）。")
+                + "这一页只看不改。")
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
     # 标题 → 「今天要你定的」→「14 天内要到的」→「搜索指数填到 …」→「指数异动：…」（12-14 前界面小改）。
     filled = (period_head[3:] if period_head.startswith(" · ") else period_head) if board is not None else ""
@@ -7430,7 +7454,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 清单①③④和「其他项目」都是交给执行、评论、监控的活（12-10 改版）：整块收进最下面一个折叠，
     # 一字不删，「复制这几条」照常能用；页头那句的跳转链接会先把它打开（_STRATEGY_SCRIPT）。
     hand = (f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
-            f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
+            f"<p class=sub>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。"
             "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
             f"{douyin}{live}{archived}{_strat_notes(settings)}"
             f"{_comment_section(board, settings, now_ms, offset_hours, notes_comment)}"
@@ -7507,6 +7531,13 @@ _BOARD_SCRIPT = r"""
       }).catch(manual);
     });
   });
+  // 从策略面板「去流量看板填执行期」点过来（网址带 #bdPeriods）：把最下面「设置各项目执行期」展开、滚过去。
+  // 能填、填不了（没接登记表、读挂了）三种都是这一个 details.bd-periods，填不了的也展开，看得到为什么。
+  // 只动展开、滚动，看板的显示、取数、分组都不碰（owner 12-13「流量看板不动」）。
+  if (location.hash === "#bdPeriods") {
+    var periodsBox = document.querySelector("details.bd-periods");
+    if (periodsBox) { periodsBox.open = true; periodsBox.scrollIntoView(); }
+  }
   // 「设置各项目执行期」：只把改了的那几行发过去（两头都清空 = 删掉那个项目的）。
   // 带上读到的那一份是哪一刻写的（base）：别人刚改过就拦下，让人刷新再改。只写「面板设置」，不花钱。
   var periodForm = document.getElementById("bdPeriods");

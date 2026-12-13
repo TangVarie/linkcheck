@@ -766,26 +766,27 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("看名单", text)
 
     def test_says_who_acts(self):
-        """第一屏那句：谁动手、这一页不花钱、想马上刷新去哪里勾、多少钱；手机上没有那个链接。"""
-        text = visible_text(self._page())
-        self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改、不花钱。"
-                      "想马上看某一篇的新状态：用电脑点名单那一行的「表里这一行」，在飞书里勾上"
-                      "「排队刷新」，每行约 ¥0.07 起（手机上没有这个链接，办法见名单下面的小字）。", text)
-        self.assertIn("下一步交给执行：安排置顶 / 补置顶。", text)
+        """「交给执行的」开头那句：谁动手、这一页只看不改。12-13 交接前起不再教策略去飞书勾「排队刷新」、
+        不报每行单价（方案 30：那是监控面板的事）。"""
+        html = self._page()
+        lede = re.search(r"<p class=lede>(.*?)</p>", html).group(1)
+        self.assertEqual(visible_text(lede), "下面名单里的帖子交给执行去补置顶；这一页只看不改。")
+        self.assertNotIn("想马上看某一篇的新状态", visible_text(html))
+        self.assertIn("下一步交给执行：安排置顶 / 补置顶。", visible_text(html))
+        # 整句不加粗（只留判词和数字加粗）。
+        self.assertIn("<p class=sub>下一步交给执行：安排置顶 / 补置顶。", html)
 
     def test_lede_does_not_point_at_rows_that_are_not_there(self):
         """名单两块都空：第一屏那句不指着不存在的行和链接说话。只有已归档的：指到那一块。"""
         empty = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶成功")]))
         lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=empty, error="", fetched_at=NOW.timestamp())).group(1)
-        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改、不花钱。")
+        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改。")
         only_old = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=40)]))
         lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=only_old, error="", fetched_at=NOW.timestamp())).group(1)
-        self.assertEqual(visible_text(lede),
-                         "名单空着；这一页只看不改、不花钱。想马上看某一篇的新状态：用电脑点"
-                         "已归档那一块里它那一行的「表里这一行」，在飞书里勾上「排队刷新」，每行约 ¥0.07 起"
-                         "（手机上没有这个链接，办法见名单下面的小字）。")
+        # 只有已归档的：也不再指到飞书去勾「排队刷新」、不报价（12-13 交接前）。
+        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改。")
         first = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=None, error="", fetched_at=0)).group(1)
         self.assertEqual(first, "这一页只看不改、不花钱。")

@@ -546,6 +546,7 @@ HOW = (
 )
 MORE_TITLE = "再比一段"
 MORE_WHY = "只比数、不下判词。加的段只在这个网址里，不存，流量看板那一格不改。"
+# 手改网址的写法：12-13 交接前起不上页面（团队第一次用，不教人改网址；以后另做日期小表单），常量留给技术查。
 MORE_HINT = ("别的段：把网址改成 /strategy?vs={table_id}:2026-09-01:2026-10-31:第一期"
              "（日期写成这样，名字最多 {chars} 个字、可以不写，最多 {most} 段；不存）")
 MORE_FULL = "网址里已经加了 {n} 段，最多 {most} 段。"
@@ -585,7 +586,8 @@ LABEL_GAP = 40
 # 竖线、小三角各带一个 <title>（鼠标停上去看得到）；画了至少一个记号，图下面才有一行灰字图例。
 BOOST_TITLE = "{day} 投流记录 {k} 次"
 SURGE_TITLE = "{label} 组爆帖起量（{n} 篇）"
-MARKS_LEGEND = "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组"
+# 「不等于实际投没投」只在块①标题下面说一次（rising.BOOST_NOTE）；页面上不露「块③」这类编号，用标题原名（12-13）。
+MARKS_LEGEND = "竖虚线 = 表里的投流记录；顶上的小三角 = 「爆帖之后搜索动没动」里的爆帖起量组"
 SURGE_TOP = PLOT_TOP + 2          # 小三角的尖：图顶往里一点，不碰顶上两行段名
 SURGE_H, SURGE_HALF = 6, 4
 # 搜索指数异动（飞轮更新第 7 步，index_marks）：高点那天在线上的点外面一个圈（半径 RING_R，用逐日那条线的样式
@@ -635,7 +637,7 @@ def _cards(line: "period_check.Line") -> str:
 
 
 def _links(result: "period_check.Result", line: "period_check.Line") -> str:
-    """「再比一段」：普通 GET 链接（不存、不是表单），网址里原来加的段照带；外加一句怎么自己改网址。"""
+    """「再比一段」：普通 GET 链接（不存、不是表单），网址里原来加的段照带。怎么自己改网址（MORE_HINT）不上页面。"""
     if line.stretch is None:
         return ""
     items = []
@@ -648,8 +650,6 @@ def _links(result: "period_check.Result", line: "period_check.Line") -> str:
         parts.append(f"<ul class=pc-links>{''.join(items)}</ul>")
     elif len(result.vs) >= period_check.MAX_VS:
         parts.append(f"<p class=foot-note>{_e(MORE_FULL.format(n=len(result.vs), most=period_check.MAX_VS))}</p>")
-    parts.append("<p class=foot-note>" + _e(MORE_HINT.format(
-        table_id=line.table_id, chars=period_check.VS_NAME_CHARS, most=period_check.MAX_VS)) + "</p>")
     if result.vs:
         parts.append(f"<p class=foot-note>{_e(MORE_CLEAR)}<a href='/strategy{ANCHOR}'>"
                      f"{_e(MORE_CLEAR_LINK)}</a></p>")

@@ -56,9 +56,11 @@ MODE_NONE = "none"                          # 6 其余
 # 句子（`sentence`）。{days} = 近几天（window_days），{line} = strategy.NEAR_LINE，{column} = 「起量时间」那一列的名字。
 UNREAD = "这一趟没读全，答不了。"
 NO_NEW = "近 {days} 天没有新帖。"
-ONE = "近 {days} 天 1 篇在冒头：{what}。"
-SEVERAL = "近 {days} 天 {s} 篇在冒头，评论最多的是{direction}那篇：{what}。"
-SEVERAL_NO_COLUMN = "近 {days} 天 {s} 篇在冒头，评论最多的那篇：{what}。"
+# {who} = 那一篇的素人编号（空着写 WHO_BLANK）：「复制小结」发到群里，执行看编号才知道是哪篇（12-13 交接前加）。
+ONE = "近 {days} 天 1 篇在冒头：{who}（{direction}），{what}。"
+ONE_NO_COLUMN = "近 {days} 天 1 篇在冒头：{who}，{what}。"
+SEVERAL = "近 {days} 天 {s} 篇在冒头，评论最多的是 {who}（{direction}那篇）：{what}。"
+SEVERAL_NO_COLUMN = "近 {days} 天 {s} 篇在冒头，评论最多的是 {who}：{what}。"
 NEAR_TAIL = "另 {m} 篇快到线。"
 NO_SURGE_COLUMN = "近 {days} 天 {n} 篇新帖；这张表没有「{column}」这一列，在冒头判不出。"
 NEAR_AFTER = "{m} 篇快到线（离爆贴线不到 {line} 条）。"
@@ -91,6 +93,8 @@ DIRECTIONS_FAILED = "各方向{period}的数这一趟没算出来"
 DIRECTION_LINE = "「{name}」{period} {n} 篇 {h} 爆"
 SEVERAL_DIRECTIONS = "（{k} 个方向）"
 NO_PERSONA = "（没填素人编号）"
+# 句子里的 {who} 空着时：和卡片同一个说法，不带括号（后面还要跟「（方向）」，两层括号不好读）。
+WHO_BLANK = NO_PERSONA.strip("（）")
 CARD_DELTA = "比上次 {x}"
 SURGE_AT = "起量 {at}（北京时间）"
 ON_LINE = "已到线"
@@ -104,7 +108,7 @@ BOOST_LAST = "本项目最近一次投流记录：{day}。"
 BOOST_NONE = "本项目表里没有投流记录。"
 BOOST_NO_COLUMNS = "本项目表里没有投流列。"
 # 投流记录卡（`_boost_card`）：第一行近 30 天几次、最近一次哪天、其中「没投上」几次；最近 boosts.SHOWN 条一条一行
-# （日子 · 哪一列 · 平台 · 结果，带「表里这一行」）；认不出的格子数一句灰字；最后固定一句说明。
+# （日子 · 哪一列 · 平台 · 结果，带「表里这一行」）；认不出的格子数一句灰字。
 CARD_BOOST = "投流记录"
 BOOST_COUNT = "近 {days} 天 {n} 次"
 BOOST_LAST_DAY = "最近一次 {day}"
@@ -112,7 +116,9 @@ BOOST_NOT_PLACED = "其中「{word}」{k} 次"
 BOOST_EMPTY = "表里没有投流记录"
 BOOST_COLUMNS_GONE = "表里没有投流列"
 BOOST_UNREADABLE = "另 {n} 格写了字但认不出日子"
-BOOST_NOTE = "表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。"
+# 这一句以前每张投流记录卡末尾各说一遍（项目多就是一屏好几遍）；12-13 交接前起只在块①标题下面那段说一次
+# （rising_view.SUB 接在末尾）。「投了请填…」那半句建议里已经有（SUGGESTION），不再重复。
+BOOST_NOTE = "表里的投流记录不等于实际投没投。"
 # 负数用真减号（U+2212），正数和 0 带「+」。
 MINUS = "−"
 
@@ -260,13 +266,14 @@ def _this_direction(row: strategy.NewRow, tallies: dict, period: str) -> str:
 
 def _rising_sentence(project: ProjectRising, tallies: dict, now_ms: int) -> str:
     days, top, s = window_days(), project.rising[0], len(project.rising)
-    what, direction = _what(top, now_ms), direction_text(top)
+    what, direction, who = _what(top, now_ms), direction_text(top), top.persona or WHO_BLANK
     if s == 1:
-        text = ONE.format(days=days, what=f"{direction}，{what}" if direction else what)
+        text = (ONE.format(days=days, who=who, direction=direction, what=what) if direction
+                else ONE_NO_COLUMN.format(days=days, who=who, what=what))
     elif direction:
-        text = SEVERAL.format(days=days, s=s, direction=direction, what=what)
+        text = SEVERAL.format(days=days, s=s, who=who, direction=direction, what=what)
     else:
-        text = SEVERAL_NO_COLUMN.format(days=days, s=s, what=what)
+        text = SEVERAL_NO_COLUMN.format(days=days, s=s, who=who, what=what)
     text += _this_direction(top, tallies, project.period)
     return text + (NEAR_TAIL.format(m=len(project.near)) if project.near else "")
 
@@ -449,7 +456,8 @@ def cards(project: ProjectRising, now_ms: int) -> list:
 
 def _boost_card(project: ProjectRising) -> Card:
     """投流记录卡：近 30 天几次 · 最近一次哪天 · 其中「没投上」几次；最近几条一条一行（日子 · 哪一列 · 平台 · 结果，
-    「表里这一行」链到飞书那一行，拼法和清单②一样）；认不出的格子数（灰字）；最后固定一句说明。"""
+    「表里这一行」链到飞书那一行，拼法和清单②一样）；认不出的格子数（灰字）。「不等于实际投没投」那句不在卡上，
+    在块①标题下面说一次（BOOST_NOTE）。"""
     log = project.boosts
     if log.columns_missing:
         lines = [CardLine(BOOST_COLUMNS_GONE)]
@@ -468,7 +476,6 @@ def _boost_card(project: ProjectRising) -> Card:
             lines.append(CardLine(main, record_url=url))
         if log.unreadable:
             lines.append(CardLine(small=BOOST_UNREADABLE.format(n=log.unreadable)))
-    lines.append(CardLine(small=BOOST_NOTE))
     return Card(CARD_BOOST, tuple(lines))
 
 

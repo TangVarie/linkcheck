@@ -495,10 +495,10 @@ class TestAgreesWithBlockFour(unittest.TestCase):
         project, dproject = golden()
         lines = [cl.main for card in d.cards(dproject, ab.products_by_table(SimpleNamespace(projects=[project]))
                                              .get("tblP2")) if card.title == d.CARD_PRODUCT for cl in card.lines]
-        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆帖起量后 2 天内的 4 篇（和块③同一批）"])
+        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆帖起量后 2 天内的 4 篇（和「爆帖之后搜索动没动」同一批）"])
         without = [cl.main for card in d.cards(dproject) for cl in card.lines]
         self.assertFalse(any("起量后" in text for text in without), "块③算不出来不写，也不写 0")
-        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆帖起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和块③同一批）")
+        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆帖起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和「爆帖之后搜索动没动」同一批）")
 
     def test_no_line_when_block_three_cannot_count(self):
         for posts, kw in (([post(day(12, 2), A, hot=True), post(day(12, 3), B)], {}),

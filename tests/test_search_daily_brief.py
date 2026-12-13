@@ -145,6 +145,21 @@ class TestBrief(unittest.TestCase):
         empty = search_daily_view.monitor_brief(view_of(words()))
         self.assertIn("今天没有要查的词", empty)
 
+    def test_the_money_lines_moved_here_from_the_strategy_page(self):
+        # 12-13 交接前：日检那天和本月花了多少、上限多少只在监控面板这一小段末尾说，策略面板那一块不写钱。
+        view = view_of(words(("K01", 3, True, "甲"), free=2))
+        html = search_daily_view.monitor_brief(view)
+        self.assertRegex(html, r"<p class=strat-dy>12-08 日检记了 <span class=num>6</span> 次请求（约 <span class=num>¥\d+\.\d\d</span>"
+                         r"；其中 <span class=num>2</span> 次 TikHub 写明不扣费，没记钱）。</p>")
+        self.assertIn("本月（2026-12）日检发了 <span class=num>3</span> 次请求", html)
+        self.assertRegex(html, r"/ 上限 <span class=num>¥\d+\.\d\d</span>")
+        self.assertTrue(html.endswith("<p class=foot-note>下面的「搜索可见试跑」另记一本账、另有自己的上限，"
+                                      "不算在日检这个每月上限里。</p>"), html[-120:])
+        strategy = search_daily_view.section(view)
+        for money in ("¥", "上限", "不扣费", "另记一本账"):
+            self.assertNotIn(money, strategy)
+        self.assertNotIn("¥", search_daily_view.monitor_brief(view_of(None)), "还没有日检结果：不摆钱")
+
     def test_a_failed_read_is_not_called_no_result_or_current(self):
         # Codex 审 linkcheck#172：读飞书那一格没读成——手里没有就不说「还没有日检结果」，
         # 手里有上一份就说清楚是几点读的、不当成现在的。

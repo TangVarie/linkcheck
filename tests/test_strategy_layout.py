@@ -148,8 +148,8 @@ class TestLayout(unittest.TestCase):
         self.assertNotIn("<details class='fold strat-hand' id=s-hand open", html)
         summary_text = visible_text(fold[:fold.index("</summary>")])
         self.assertIn("交给执行的：爆了没置顶、置顶掉了 1 篇 · 评论区要动的 1 篇 · 掉了的帖 1 篇", summary_text)
-        # 原来第一屏那句（谁动手、不花钱、想马上刷新去哪勾）挪进这一块开头，一字不删。
-        self.assertIn("<p class=lede>下面名单里的帖子交给执行去补置顶；这一页只看不改、不花钱。", fold)
+        # 原来第一屏那句挪进这一块开头；12-13 交接前起只说谁动手、只看不改（不教去飞书勾、不报价）。
+        self.assertIn("<p class=lede>下面名单里的帖子交给执行去补置顶；这一页只看不改。</p>", fold)
         header = html[:html.index("</header>")]
         self.assertNotIn("<p class=lede>", header)
 
@@ -327,7 +327,8 @@ class TestUnsetPeriodLine(unittest.TestCase):
     流量看板把它们算作已结束、数全部帖子（linkcheck#149，不动），所以两边的数不一样。只改字，不改取数。"""
 
     TAIL = ("。这一页按最近 30 天数；流量看板把没设执行期的算作已结束、数全部帖子，所以两边的数不一样。"
-            "还在跑的项目，去流量看板最下面「设置各项目执行期」填上。</p>")
+            "还在跑的项目，去流量看板最下面「设置各项目执行期」填上。"
+            " <a class=sm href='/board#bdPeriods'>去流量看板填执行期</a></p>")
 
     def board(self, *names):
         """项目条上的几个项目，照给的顺序，表 ID 是 tbl0、tbl1……"""
@@ -361,12 +362,13 @@ class TestUnsetPeriodLine(unittest.TestCase):
         periods = {"tbl0": Period("2026-12-01", ""), "tbl2": Period("", "")}
         html = page(self.board(), periods=periods)
         start = html.index("<h2 id=s-self>")
-        rows = html[start:html.index("</ul>", start)].split("<li>")[1:]
-        noted = [re.match(r"<b>(.*?)</b>", r).group(1) for r in rows if "没设执行期" in r]
+        block = html[start:html.index("</select>", start)]
+        # 「自己查」12-13 起是一个下拉框：没设执行期那句灰字在每个项目 <option> 的 data-note 上。
+        noted = re.findall(r"<option [^>]*data-note='没设执行期[^']*'>(.*?)</option>", block)
         self.assertEqual(noted, ["DEMO2", "DEMO3"])
         self.assertIn("没设执行期的项目：DEMO2、DEMO3。", self.line(html))
 
-    def test_sits_after_the_index_lines_with_the_grey_style_and_no_link(self):
+    def test_sits_after_the_index_lines_with_the_grey_style_and_one_link(self):
         html = page(self.board(), periods={}, period_head=" · 搜索指数填到 12-13",
                     index_head="<p class=eb>指数异动：DEMO 12-13 搜索指数 3210</p>")
         header = self.header(html)
@@ -375,10 +377,23 @@ class TestUnsetPeriodLine(unittest.TestCase):
         self.assertTrue(header.endswith("<p class=eb>搜索指数填到 12-13</p>"
                                         "<p class=eb>指数异动：DEMO 12-13 搜索指数 3210</p>" + line), header[-400:])
         self.assertLess(header.index("<p class=strat-decide>"), header.index(line))
-        self.assertNotIn("<a ", line)
+        # 句末一个「去流量看板填执行期」（owner 批过的三处放宽之一，12-13 交接前加），只有这一个链接、不是按钮。
+        self.assertEqual(re.findall(r"<a [^>]*>[^<]*</a>", line),
+                         ["<a class=sm href='/board#bdPeriods'>去流量看板填执行期</a>"])
         self.assertNotIn("<button", line)
         # 不新加样式：用的是页头现成的灰字小样式（「14 天内要到的」那一句同一个）。
         self.assertIn(".strat-answer{margin:8px 0 0;", html)
+
+    def test_the_board_opens_its_period_box_for_that_link(self):
+        """「去流量看板填执行期」到 /board#bdPeriods：流量看板见到这个井号，把最下面「设置各项目执行期」展开、滚过去。
+        能填、填不了都是那一个 details.bd-periods；看板的显示、取数、分组不动（只多几行脚本）。"""
+        script = panel_view._BOARD_SCRIPT
+        at = script.index('if (location.hash === "#bdPeriods")')
+        hook = script[at:script.index("}", script.index("periodsBox.open = true", at)) + 1]
+        self.assertIn('document.querySelector("details.bd-periods")', hook)
+        self.assertIn("periodsBox.scrollIntoView()", hook)
+        self.assertNotIn("_STRATEGY_SCRIPT", hook)
+        self.assertNotIn("#bdPeriods", panel_view._STRATEGY_SCRIPT)
 
     def test_days_follow_the_default(self):
         with mock.patch.object(board_mod, "DEFAULT_DAYS", 14):
@@ -440,6 +455,42 @@ class TestUnsetPeriodLine(unittest.TestCase):
         text = html[html.index("<textarea id=copySummary"):html.index("</textarea>")]
         self.assertNotIn("没设执行期", text)
         self.assertNotIn("流量看板", text)
+
+
+
+class TestPlainerPage(unittest.TestCase):
+    """12-13 交接前（方案 30）：页面上不再用「块③」「清单②」「清单④」这种编号，写那一块的标题；折叠条、卡片白底；
+    整句不加粗（判词和数照旧）。"""
+
+    def board(self):
+        return TestLayout().board()
+
+    def test_no_block_numbers_on_the_page(self):
+        from xhsearch import directions, period_view, rising_view
+        text = visible_text(page(self.board()))
+        for word in ("块③", "块④", "清单②", "清单④"):
+            self.assertNotIn(word, text)
+        self.assertIn("「爆帖之后搜索动没动」", directions.AFTER_BURST)
+        self.assertIn("「爆帖之后搜索动没动」", period_view.MARKS_LEGEND)
+        self.assertIn("「近 {hours} 小时的新帖」", rising_view.SUB)
+
+    def test_folds_and_cards_are_white_and_only_on_this_page(self):
+        css = panel_view._STYLE
+        self.assertIn(".strat-page .fold>summary{background:var(--surface);border:1px solid var(--hl)}", css)
+        self.assertIn(".strat-page .fold>summary .icon{color:var(--t3)}", css)
+        self.assertIn(".pc-card{min-width:0;padding:16px 20px;background:var(--surface);", css)
+        # 监控面板归档那几个折叠照旧（警告色图标那一条还在、没改成白底）。
+        self.assertIn(".fold>summary .icon{color:var(--warning-deep)}", css)
+        self.assertIn("<div class='main strat-page'>", page(self.board()))
+
+    def test_whole_sentences_are_not_bold(self):
+        html = page(self.board())
+        for sentence in ("下一步交给执行：安排置顶 / 补置顶。", "下一步由策略定：投流 / 加评论 / 不动。",
+                         "只看不处理，处理归执行。", "评论数里有我们铺的，进这张表不等于会爆。"):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, html)
+                self.assertNotIn(f"<b>{sentence}</b>", html)
+        self.assertNotIn("<b>下一步：", html)
 
 
 if __name__ == "__main__":

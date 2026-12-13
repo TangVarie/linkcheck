@@ -194,6 +194,9 @@ def _sd_trend(history: list, key: str) -> str:
 
 
 def _month_line(result: dict, view: dict, offset_hours: float) -> str:
+    """本月花了多少、上限多少、一次多少钱、哪些不扣费，上限到了怎么办。12-13 交接前起只在监控面板
+    「今天的日检拿没拿到页」后面出（monitor_brief）：钱的事归监控，策略面板这一块不写钱（上限到了只说
+    「本月不再查，数停在哪天」，_capped_line）。"""
     month = result.get("month") if isinstance(result.get("month"), dict) else {}
     cap = result.get("cap")
     price = _float(result.get("price"))
@@ -217,6 +220,18 @@ def _month_line(result: dict, view: dict, offset_hours: float) -> str:
     return out
 
 
+def _capped_line(result: dict, view: dict, offset_hours: float) -> str:
+    """策略面板上「上限到了」那一句：不说钱、不说上限，只说这个月不再查、数停在哪天（cron 记下上限到了的那一刻；
+    没记的话用最后一份的日子）。没到 = 空串。"""
+    if not _capped(result, view):
+        return ""
+    month = result.get("month") if isinstance(result.get("month"), dict) else {}
+    today = result.get("today") if isinstance(result.get("today"), dict) else {}
+    at = _ms(month.get("capped_at"))
+    day = _stamp(at, offset_hours)[:5] if at else str(today.get("day") or "")[5:]
+    return f"<p class=strat-flag>本月不再查{('，数停在 ' + _e(day)) if day else ''}。</p>"
+
+
 def _capped(result: dict, view: dict) -> bool:
     """这个月的上限到了（cron 记下的）：这个月剩下的日子不再查，也就没有「今天的」。"""
     month = result.get("month") if isinstance(result.get("month"), dict) else {}
@@ -230,15 +245,11 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
     if today.get("done"):
         state = "查完了"
     elif capped:
-        state = "本月上限到了，停了（这个月不再查）"
+        state = "停了（这个月不再查）"
     else:
         state = "还没查完，下一轮巡查接着查"
-    text = (f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
-            f"今天记了 <span class=num>{_int(today.get('requests_today'))}</span> 次请求"
-            f"（约 <span class=num>¥{_float(today.get('yuan_today')):.2f}</span>"
-            + (f"；其中 <span class=num>{_int(today.get('free_today'))}</span> 次 TikHub 写明不扣费，没记钱"
-               if _int(today.get("free_today")) else "")
-            + "）。")
+    # 今天发了几次请求、花了多少、哪些不扣费：12-13 交接前起不写在策略面板（钱的事归监控面板，见 _day_money）。
+    text = f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
     if today.get("note"):
         text += _e(today["note"]) + "。"
     lead = ""
@@ -263,13 +274,39 @@ def monitor_brief(view: Optional[dict], offset_hours: float = 8.0) -> str:
     """监控面板「搜索可见试跑」标题下面那一小段（2026-12-13 搜索可见测试方要的）：每天一次的日检
     今天拿没拿到页。试跑和日检用的是同一个 TikHub 搜索接口：日检一页都没拿到的时候，试跑点了多半
     也拿不到，先看这一段再点，不用跑到策略面板去看。数和策略面板那一块是同一份（`search_daily.view`）。
+    后面跟着日检那天和本月花了多少、上限多少（`_day_money`、`_month_line`，12-13 交接前从策略面板挪过来：钱的事
+    只在监控面板说）。
     **只看**：没有按钮、表单、链接，不发请求。None = 面板没接登记表，不摆。出错只说一句。"""
     if view is None:
         return ""
     try:
-        return _monitor_brief(view, offset_hours)
+        return _monitor_brief(view, offset_hours) + _monitor_money(view, offset_hours)
     except Exception:                                           # noqa: BLE001
         return f"<p class=strat-dy><b>{BRIEF_TITLE}</b>：{_e(search_daily.BROKEN)}。</p>"
+
+
+def _monitor_money(view: dict, offset_hours: float) -> str:
+    """监控面板那一小段末尾：日检这一份那天的钱（`_day_money`）、本月的钱（`_month_line`）+ 一句试跑另记一本账。
+    还没有日检结果 = 空串。"""
+    result = view.get("result") if isinstance(view.get("result"), dict) else None
+    if result is None:
+        return ""
+    today = result.get("today") if isinstance(result.get("today"), dict) else {}
+    return (_day_money(today) + _month_line(result, view, offset_hours)
+            + "<p class=foot-note>下面的「搜索可见试跑」另记一本账、另有自己的上限，不算在日检这个每月上限里。</p>")
+
+
+def _day_money(today: dict) -> str:
+    """日检这一份那天记了几次请求、约多少钱、几次 TikHub 写明不扣费（12-13 交接前从策略面板「今天」那一句挪过来）。
+    这一份没有日子 = 空串。"""
+    day = str(today.get("day") or "")
+    if not day:
+        return ""
+    free = _int(today.get("free_today"))
+    return (f"<p class=strat-dy>{_e(day[5:])} 日检记了 <span class=num>{_int(today.get('requests_today'))}</span> 次请求"
+            f"（约 <span class=num>¥{_float(today.get('yuan_today')):.2f}</span>"
+            + (f"；其中 <span class=num>{free}</span> 次 TikHub 写明不扣费，没记钱" if free else "")
+            + "）。</p>")
 
 
 def _word_pages(tables: list) -> tuple[int, int, int, int]:
@@ -419,9 +456,9 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
         return "".join(parts)
     if not view.get("enabled"):
         parts.append("<p class=strat-dy><b>关之前查的</b>（不再更新）：</p>")
-    parts.append(_month_line(result, view, offset_hours))
-    parts.append("<p class=foot-note>监控面板的「搜索可见试跑」另记一本账、另有自己的上限"
-                 "（每本账 <span class=num>¥20.00</span>），不算在这个每月上限里。</p>")
+    # 本月花了多少、上限多少、哪家不扣费不写在这里（12-13 交接前挪去监控面板，monitor_brief）；
+    # 上限到了只说一句「本月不再查，数停在哪天」。
+    parts.append(_capped_line(result, view, offset_hours))
     today = result.get("today") if isinstance(result.get("today"), dict) else {}
     parts.append(_today_line(today, view, offset_hours, capped=_capped(result, view)))
     tables = _items(today.get("tables"))
