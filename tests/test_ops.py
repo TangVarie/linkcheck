@@ -1536,11 +1536,13 @@ class TestCardWhy1213(unittest.TestCase):
         for cls, part in (("budget", "资料太长"), ("balance", "模型账户"), ("auth", "模型账户"),
                           ("not_configured", "模型账户"), ("timeout", "没调通"), ("vendor_error", "没调通"),
                           ("stale", "没调通"), ("attempts", "没调通"), ("content_filter", "不肯处理"),
-                          ("invalid_card", "没过检查"), ("superseded", "后面又传了一版")):
+                          ("invalid_card", "没过检查"), ("superseded", "后面又传了一版"),
+                          ("truncated", "写到一半被截断")):
             with self.subTest(cls=cls):
                 said = self.state(ops_desk.Card(status="failed", error_class=cls))
                 self.assertTrue(said.startswith("没整理成，"), said)
                 self.assertIn(part, said)
+        self.assertIn("别重传", self.state(ops_desk.Card(status="failed", error_class="truncated")))
         for cls in ("other", "", "brand_new"):
             with self.subTest(cls=cls):
                 self.assertEqual(self.state(ops_desk.Card(status="failed", error_class=cls)),

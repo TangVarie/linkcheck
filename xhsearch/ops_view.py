@@ -104,6 +104,8 @@ FAIL_WHY = {
     "lost_claim": _FAIL_RETRY, "stopping": _FAIL_RETRY,
     "content_filter": "资料里有模型不肯处理的说法（两家都拒了）：看看文件里有没有敏感内容，删改以后再传",
     "invalid_json": CARD_INVALID, "invalid_card": CARD_INVALID, "bad_request": CARD_INVALID,
+    # 12-13 加：整理时模型写到输出上限、卡写了一半被截断（三省六部那边不再白调第二次）。重传还是一样。
+    "truncated": "整理时模型写到一半被截断了，是系统这边的问题，不是文件的问题：找技术，别重传",
     "superseded": "后面又传了一版，这一版不整理了",
 }
 CARD_VERSION = "第 {n} 版"
