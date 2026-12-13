@@ -30,7 +30,12 @@ def top_bar(html: str) -> str:
 
 
 def when(html: str) -> str:
-    return re.search(r"<div class=top>\s*<span class=when>([^<]*)</span>", html).group(1)
+    return re.search(r"<div class=top>\s*<span class=(?:when|'when where')>([^<]*)</span>", html).group(1)
+
+
+def when_tag(html: str) -> str:
+    """顶栏左边那个 <span …>（带类名），看它挂没挂 where。"""
+    return re.search(r"<div class=top>\s*(<span class=[^>]*>)", html).group(1)
 
 
 def board_page(**kw):
@@ -187,9 +192,11 @@ class TestResultsFirst(unittest.TestCase):
                                                "<form class=dl-form", "<table class='dl'>")]
         self.assertEqual(order, sorted(order), "常用 → 共 N 篇 → 改条件 → 表")
         # 带了条件（点链接过来、筛过了）：收起来，先看结果。
+        # 收起来以后折叠上写带了几个条件（12-13 夜：以前收着时看不出筛过）。
         narrowed = data_page({"cmin": ["30"]})
-        self.assertIn("<details class=dl-cond><summary>改条件</summary><form class=dl-form", narrowed)
+        self.assertIn("<details class=dl-cond><summary>改条件（已带 1 个条件）</summary><form class=dl-form", narrowed)
         self.assertNotIn("dl-cond open", narrowed)
+        self.assertIn("<summary>改条件</summary>", html, "没带条件：还是光写「改条件」")
         css = css_without_comments()
         self.assertIn(".dl-cond>summary{cursor:pointer;", css)
 
@@ -222,10 +229,16 @@ class TestResultsFirst(unittest.TestCase):
         self.assertIn("<button type=button class='sm primary' data-copy=ppTsv>复制四列</button>", posts)
         # 带了条件：收起来
         narrowed = people_page(view="people", idle="7")
-        self.assertIn("<details class=dl-cond><summary>改条件</summary>", narrowed)
+        self.assertIn("<details class=dl-cond><summary>改条件（已带 1 个条件）</summary>", narrowed)
         self.assertNotIn("dl-cond open", narrowed)
+        # 点人进来（who）：收起来先看这个人的；who 在「改条件」里没有这一格，不算条件，光写「改条件」
+        # （页面上「某某 发的：」已经写着）。
         who = people_page(who="S-1001")
         self.assertNotIn("dl-cond open", who)
+        self.assertIn("<details class=dl-cond><summary>改条件</summary>", who)
+        self.assertNotIn("已带", who)
+        # 看法（view）不算条件：切到「按素人」、别的什么都没带，还是展开、光写「改条件」。
+        self.assertIn("<details class=dl-cond open><summary>改条件</summary>", html)
 
     def test_people_export_sits_after_the_copy_button(self):
         # 「导出 CSV」跟在复制按钮后面（同一行），不在收起来的「改条件」里。
@@ -245,6 +258,125 @@ class TestResultsFirst(unittest.TestCase):
         self.assertIn("没有符合条件的帖子", html)
         self.assertNotIn("data-copy=ppTsv", html)
         self.assertNotIn("导出 CSV", html.split("<div class=content>", 1)[1])
+
+
+class TestConditionsAreSaid(unittest.TestCase):
+    """12-13 夜第一轮复核：数据大库、素人发帖带着条件进来时「改条件」收着，页面上看不出筛过——
+    折叠上写「已带 N 个条件」；带着条件一个都没筛到时，空状态后面接一句「点「改条件」放宽。」。"""
+
+    def test_count_is_by_form_field(self):
+        count = panel_view._cond_count
+        self.assertEqual(count([]), 0)
+        # 同一栏勾了几个只算一个；「从 / 到」「大于 / 小于」两格都填也只算一个。
+        self.assertEqual(count([("tag", "爆贴"), ("tag", "大爆")]), 1)
+        self.assertEqual(count([("from", "2026-12-01"), ("to", "2026-12-07")]), 1)
+        self.assertEqual(count([("cmin", "29"), ("cmax", "50")]), 1)
+        self.assertEqual(count([("to", "2026-12-07")]), 1)
+        # 排序不算条件（12-13 夜复核：一篇都不筛掉，也放宽不了）
+        self.assertEqual(count([("t", "tblA"), ("t", "tblB"), ("days", "7"), ("sort", "publish")]), 2)
+        self.assertEqual(count([("sort", "publish")]), 0)
+        # 素人发帖的看法不是条件；who（点人进来的，「改条件」里改不了）也不算
+        self.assertEqual(count([("view", "people")], skip=("view",)), 0)
+        self.assertEqual(count([("view", "posts"), ("who", "S-1"), ("q", "S")], skip=("view",)), 1)
+        self.assertEqual(count([("who", "S-1")]), 0)
+        # 「最近一次发帖在这一天之前」和「或者：至少几天没发」是同一个条件（填了天数就不看日期）
+        self.assertEqual(count([("before", "2026-12-01"), ("idle", "15")]), 1)
+        self.assertEqual(count([("before", "2026-12-01"), ("idle", "15"), ("sort", "posts")]), 1)
+
+    def test_data_page(self):
+        html = data_page({"tag": ["爆贴", "大爆"], "cmin": ["29"], "cmax": ["50"], "sort": ["publish"]})
+        self.assertIn("<summary>改条件（已带 2 个条件）</summary>", html)
+        # 常用「所有项目最近 7 天发的」（days=7&sort=publish）只筛了一样
+        week = data_page({"days": ["7"], "sort": ["publish"]})
+        self.assertIn("<details class=dl-cond><summary>改条件（已带 1 个条件）</summary>", week)
+        # 带着条件、一篇都没筛到：说一句怎么放宽
+        empty = data_page({"q": ["没有这一篇"]}).split("<div class=content>", 1)[1]
+        self.assertIn("没有符合条件的帖子。点「改条件」放宽。</div>", empty)
+        self.assertIn("<summary>改条件（已带 1 个条件）</summary>", empty)
+
+    def test_data_page_without_conditions_does_not_say_loosen(self):
+        # 表里一篇帖子都没有、什么条件都没带：放宽不了，不说那一句。
+        query, problems = board.parse_query({})
+        found = board.search(tb.overview(tb.project([])), Settings(), query, now_ms=tb.NOW_MS)
+        self.assertEqual(found.posts, [])
+        html = panel_view.data_page(query=query, problems=problems, found=found, error="",
+                                    fetched_at=tb.NOW_MS / 1000).split("<div class=content>", 1)[1]
+        self.assertIn("没有符合条件的帖子。</div>", html)
+        self.assertNotIn(panel_view.DL_LOOSEN, html)
+        self.assertIn("<details class=dl-cond open><summary>改条件</summary>", html)
+
+    def test_sort_only_is_not_a_condition(self):
+        # 只改了排序、表里一篇都没有：排序放宽不了，不说「点「改条件」放宽」，也不写「已带 1 个条件」；
+        # 折叠照旧收着（带了参数就收）。
+        query, problems = board.parse_query({"sort": ["publish"]})
+        found = board.search(tb.overview(tb.project([])), Settings(), query, now_ms=tb.NOW_MS)
+        self.assertEqual(found.posts, [])
+        html = panel_view.data_page(query=query, problems=problems, found=found, error="",
+                                    fetched_at=tb.NOW_MS / 1000).split("<div class=content>", 1)[1]
+        self.assertIn("没有符合条件的帖子。</div>", html)
+        self.assertNotIn(panel_view.DL_LOOSEN, html)
+        self.assertIn("<details class=dl-cond><summary>改条件</summary>", html)
+        self.assertNotIn("已带", html)
+        # 素人发帖「按素人」只改了排序：同样不算条件
+        people_sorted = people_page(view="people", sort="posts")
+        self.assertIn("<details class=dl-cond><summary>改条件</summary>", people_sorted)
+        self.assertNotIn("已带", people_sorted)
+
+    def test_people_page(self):
+        empty = people_page(q="没有这个人")
+        self.assertIn("没有符合条件的帖子。点「改条件」放宽。</div>", empty)
+        nobody = people_page(view="people", q="没有这个人")
+        self.assertIn("没有符合条件的人。点「改条件」放宽。</div>", nobody)
+        self.assertIn("<summary>改条件（已带 1 个条件）</summary>", nobody)
+        # 日期、天数两格都填：表单上是同一个条件
+        both = people_page(view="people", before="2026-12-01", idle="15")
+        self.assertIn("<summary>改条件（已带 1 个条件）</summary>", both)
+
+
+class TestSubPageEyebrow(unittest.TestCase):
+    """页头小标还没读到飞书时以前拼成「面板 还没 读的飞书」，读不通（12-13 夜）。"""
+
+    def test_not_read_yet(self):
+        query, _ = people.parse_query({})
+        dquery, _ = board.parse_query({})
+        pages = (panel_view.board_page(query=board.BoardQuery(), problems=[], board=None, error="", fetched_at=0),
+                 panel_view.data_page(query=dquery, problems=[], found=None, error="", fetched_at=0),
+                 panel_view.people_page(query=query, problems=[], found=None, error="", fetched_at=0))
+        for html in pages:
+            self.assertIn("<p class=eb>内部，勿外发 · 飞书还没读到</p>", html)
+            self.assertNotIn("还没 读", html)
+
+    def test_read(self):
+        for html in (board_page(), data_page(), people_page()):
+            self.assertRegex(html, r"<p class=eb>内部，勿外发 · 面板 [0-9:\- ]+ 读的飞书</p>")
+            self.assertNotIn("飞书还没读到", html)
+
+
+class TestWhereOnPhones(unittest.TestCase):
+    """顶栏左边的「在哪」（「策略面板 › 流量看板」）手机上也要看得到（12-13 夜第一轮复核）：
+    全局那条窄屏规则把 .top .when 藏了（监控、策略面板窄屏上让给按钮），流量看板那几页压回来、不被挤扁。"""
+
+    def test_sub_pages_show_it_below_900px(self):
+        css = css_without_comments()
+        self.assertIn("@media (max-width:900px){.bd-page .top .when.where{display:inline;flex:none}}", css)
+        # 只放开挂了 where 的：不能是整个 .bd-page（运营面板也借 .bd-page）
+        self.assertNotIn(".bd-page .top .when{display:inline", css)
+        # 选择器比全局那条 .top .when{display:none} 多一级，谁先谁后都压得住
+        narrow = re.search(r"@media \(max-width:900px\)\{(.*?)\n\}", css, re.S).group(1)
+        self.assertIn(".top .when{display:none}", narrow)
+        # 注释说的是现在的意思（「在哪」），不再说「时间戳藏起来」
+        self.assertNotIn("时间戳藏起来", panel_view._STYLE)
+
+    def test_only_sub_pages_carry_where(self):
+        """流量看板、数据大库、素人发帖（含从策略面板进的）挂 where；运营面板借 .bd-page 和 _bd_top，
+        可那里只写「运营面板」、和 h1 同字，不挂（窄屏照全局那条藏着）。"""
+        for name, html in (("流量看板", board_page()), ("数据大库", data_page()), ("素人发帖", people_page()),
+                           ("策略 › 流量看板", board_page(via=board.VIA_STRATEGY)),
+                           ("策略 › 数据大库", data_page(via=board.VIA_STRATEGY))):
+            self.assertEqual(when_tag(html), "<span class='when where'>", name)
+        for name, html in (("运营面板", ops_page()), ("运营面板 · 原文件打不开", ops_view.file_error_page())):
+            self.assertEqual(when_tag(html), "<span class=when>", name)
+            self.assertIn("运营面板", when(html))
 
 
 class TestPeopleSayProject(unittest.TestCase):

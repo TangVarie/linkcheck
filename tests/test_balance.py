@@ -287,7 +287,8 @@ class TestBalanceFeed(unittest.TestCase):
         self.assertFalse(feed.enabled)
         _, why = feed.get()
         self.assertIn("看余额不花钱", why)
-        self.assertIn("找技术配", why)
+        self.assertIn("截图发 owner", why)
+        self.assertNotIn("技术", why)
         self.assertNotIn("_API_KEY", why)
 
     def test_the_switch_turns_it_off(self):

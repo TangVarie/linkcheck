@@ -380,7 +380,9 @@ class TestPage(unittest.TestCase):
             text = visible_text(html)
             self.assertIn("粉丝团 YR", text)
             self.assertNotIn("小鱼干3", text.split("名单上")[-1])
-            self.assertIn("不在运营给的名单上（也算粉丝团）：XY（1 人）", text)
+            # 「运营」在团队里另有所指（运营面板那个岗位），这份名单是给定的（12-13 夜）。
+            self.assertIn("这些粉丝团前缀不在给定的名单上（也算粉丝团）：XY（1 人）", text)
+            self.assertNotIn("运营给的", text)
             self.assertIn(f"href='/people.csv?view={view}&amp;kind=fan&amp;g=YR'", html)
         # 没有认不出的人就不摆那一项
         self.assertNotIn("value='other'", self.page(view="people"))

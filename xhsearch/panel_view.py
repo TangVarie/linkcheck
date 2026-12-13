@@ -901,8 +901,9 @@ tr.resolvedNote button.link{margin-left:8px}
 @media (max-width:900px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .content{padding:24px 16px 72px}
-  /* 顶栏在窄屏会溢出：按钮 + 时间戳 + 退出，375px 排不下。
-   * 时间戳藏起来（那个宽度下它不是决策信息），按钮各自缩到图标或短字。 */
+  /* 顶栏左边是「在哪」（「监控面板」「策略面板」……，2026-12-13 起不再是时间戳）。窄屏上右边的按钮
+   * 排不下（320px 宽时策略面板那一排会压到左边的字上），这里先让给按钮——这几页 h1 就是面板名；
+   * 流量看板、数据大库、素人发帖照样露着（运营面板不露，同上），那几页右边的链接排不下会横滑，见 .bd-page .top .when.where。 */
   .top{padding:0 16px;gap:8px}
   .tools{flex:1;min-width:0}
   .work-find{flex:1 1 100%}
@@ -1225,6 +1226,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .bd-page h1,.bd-page .content>h2{font-family:var(--f-sans)}
 .bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
+/* 顶栏左边的「在哪」（「监控面板 › 流量看板」「策略面板 › 数据大库」）手机上也要看得到：上面窄屏那条把
+ * .top .when 藏了，这几页压回来；不折行、不被挤扁，右边的链接排不下就横滑（max-width:700px 那一段）。
+ * 只认 .where（_bd_top 只给这几个子页挂）：运营面板也借 .bd-page 和 _bd_top，可它那里只写「运营面板」，
+ * 和 h1 同字，窄屏照全局那条藏着。 */
+@media (max-width:900px){.bd-page .top .when.where{display:inline;flex:none}}
 .bd-page .eb{color:var(--t2)}
 .bd-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
 .bd-tools a.act{font-size:var(--sm);font-weight:600}
@@ -4426,7 +4432,7 @@ def _icon(name: str, cls: str = "icon") -> str:
 # 读飞书没读成时各页顶上那一句（监控、策略、流量看板、数据大库、素人发帖共用；12-14 前界面小改）：
 # 不露错误原话（放进悬停提示给技术看），只说下面的数是哪一份、你要做什么。
 READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，看清上面那个时刻。"
-               "过几分钟刷新这一页还这样，截图给技术。")
+               "过几分钟刷新这一页还这样，截图发 owner。")
 
 # 面板刚起来、第一次读飞书还没读完时，策略面板、流量看板、数据大库、素人发帖空状态里那一句（2026-12-13 改：以前叫人
 # 「几秒钟后刷新这一页」，现在页面自己隔 FIRST_READ_RELOAD_MS 毫秒重开一次，读完了就出数）。重开只是再拿一次面板缓存里
@@ -4435,7 +4441,7 @@ FIRST_READ = "正在读飞书，第一次要几秒，好了自动出来。"
 FIRST_READ_RELOAD_MS = 4000
 # 第一次就没读成（手里一份数都没有）时那一句：不重开（重开拿到的还是同一个错，页面只会每几秒闪一下、一直闪下去），
 # 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示给技术看。
-FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图给技术。"
+FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图发 owner。"
 
 
 def _first_read_empty(error: str = "") -> str:
@@ -4745,17 +4751,20 @@ PORTAL_TITLE_MAX = 30
 PORTAL_EYEBROW = "内部，勿外发"
 # 每张卡：路径、面板名、给谁、来做什么（12-14 前界面小改：写「给谁 + 来做什么」，不写功能清单，
 # 也不写「交给后台 AI」——整理文件的是写作台）。
+# 监控卡「给谁」带上执行（12-13 夜，按建议、owner 还没点头）：执行看监控面板「要人管的行」里标着「已转交执行」
+# 的行（监控投流点「转交执行」转过来的），做完点「已处理」；不另加第四张卡。策略卡写「在冒头」（和策略面板块①一个说法）。
 PORTAL_CARDS = (
-    ("/monitor", "监控面板", "给监控投流",
+    ("/monitor", "监控面板", "给监控投流、执行",
      "看哪些帖子出了问题要人管、排队刷新；每周一贴搜索指数；看余额还够跑几天。"),
     ("/ops", "运营面板", "给运营",
      "记甲方给的节点和指标；传会上定的方向、甲方给的资料，写作台把它们整理成写手用的背景卡。"),
     ("/strategy", "策略面板", "给策略",
-     "看这一期做出来没有、哪个方向在起量、爆贴之后搜索动没动。只看，不改。"),
+     "看这一期做出来没有、哪个方向在冒头、爆贴之后搜索动没动。只看，不改。"),
 )
 # 首页三张卡下面一行「常用页」（owner 12-13 批的放宽）：监控面板的三个子页，谁都能直接点进去看数。
+# 后面那句小字不能说「不改东西」：流量看板最下面能填执行期（只写面板设置，不改飞书表）。
 PORTAL_MORE = (("/board", "流量看板"), ("/data", "数据大库"), ("/people", "素人发帖"))
-PORTAL_MORE_NOTE = "只看数，不改东西"
+PORTAL_MORE_NOTE = "只看数；流量看板最下面能填执行期"
 # 三个面板各自顶栏上那一个「工作台」链接。除了它，三个面板之间不放互相指的链接——owner 批过的放宽只有三处
 # （12-13）：首页下面一行「常用页」（PORTAL_MORE）；从策略面板进流量看板 / 数据大库时带 via=strategy，那两页顶栏
 # 有「回策略面板」（_BD_LINKS_STRATEGY）；策略面板「没设执行期」那句后面一个「去流量看板填执行期」。
@@ -7876,6 +7885,16 @@ def _bd_where(page: str, via: str = "") -> str:
     return (_BD_WHERE_STRATEGY if via == board_mod.VIA_STRATEGY else _BD_WHERE).format(page=page)
 
 
+# 页头小标后半句还没读到飞书时那几个字（2026-12-13 夜：以前拼成「面板 还没 读的飞书」，读不通）。
+BD_NOT_READ = "飞书还没读到"
+
+
+def _bd_eyebrow(fetched_ms: Optional[int], now_ms: int, offset_hours: float) -> str:
+    """流量看板、数据大库、素人发帖页头那行小标：读到过写「面板 HH:MM 读的飞书」，还没读到写 BD_NOT_READ。"""
+    read = (f"面板 {_clock(fetched_ms, now_ms, offset_hours)} 读的飞书" if fetched_ms else BD_NOT_READ)
+    return f"<p class=eb>内部，勿外发 · {_e(read)}</p>"
+
+
 def _via_href(path: str, via: str) -> str:
     """看板、大库里的站内链接接上来源（via=strategy）；没带来源原样。path 自己可以已经带着查询串。"""
     extra = board_mod.via_params(via)
@@ -7886,13 +7905,16 @@ def _via_href(path: str, via: str) -> str:
 
 def _bd_top(here: str, when: str, links=_BD_LINKS, *, via: str = "") -> str:
     """`links`：顶栏的那几个链接（路径, 字）；运营面板只给「工作台」一个（ops_view）。
-    `via` = board.VIA_STRATEGY 时（从策略面板点进看板 / 大库）换成 _BD_LINKS_STRATEGY，看板、大库两个链接带着它。"""
+    `via` = board.VIA_STRATEGY 时（从策略面板点进看板 / 大库）换成 _BD_LINKS_STRATEGY，看板、大库两个链接带着它。
+    流量看板、数据大库、素人发帖（links 是这两套之一）的「在哪」多挂一个 where 类：手机上只露这几页的
+    （见样式 .bd-page .top .when.where）；运营面板那里只写「运营面板」，和 h1 同字，窄屏照旧藏着。"""
     if via == board_mod.VIA_STRATEGY:
         links = _BD_LINKS_STRATEGY
     nav = "".join(f"<a class=on aria-current=page>{_e(label)}</a>" if path == here
                   else f"<a href='{_e(_via_href(path, via) if path in ('/board', '/data') else path)}'>"
                        f"{_e(label)}</a>" for path, label in links)
-    return (f"<div class=top><span class=when>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
+    cls = "'when where'" if links in (_BD_LINKS, _BD_LINKS_STRATEGY) else "when"
+    return (f"<div class=top><span class={cls}>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
             "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
             "</span></div>")
 
@@ -8079,9 +8101,8 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(
         datetime.now(timezone.utc).timestamp() * 1000)
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     top = _bd_top("/board", _bd_where("流量看板", via), via=via)
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
               "<h1>流量看板</h1><p class=lede>一列一个项目，默认按<b>各项目自己的执行期</b>数这段时间"
               "（按发布时间）发的帖子，<b>同一篇只算一篇</b>。填了执行期的是进行中，在左边；"
               "没填的算已结束，数全部帖子，在最右边。"
@@ -8132,10 +8153,31 @@ def _dl_picks(name: str, values: list, chosen: tuple, labels: Optional[dict] = N
         f"{' checked' if v in chosen else ''}>{_e(labels.get(v, v))}</label>" for v in items) + "</div>"
 
 
-def _dl_cond(form: str, bare: bool) -> str:
+# 查询串里算作同一个条件的几个键（表单上是同一栏的两格）：日期的「从 / 到」、评论数的「大于 / 小于」；
+# 素人发帖「最近一次发帖在这一天之前」和「或者：至少几天没发」也只算一个（填了天数就不看日期那一格）。
+_COND_PAIRS = {"to": "from", "cmax": "cmin", "idle": "before"}
+# 查询串里不算条件的键（12-13 夜复核）：排序（一篇都不筛掉，也谈不上放宽）；素人发帖的 who（点人进来的
+# 「只看这个人」，「改条件」里没有这一格、改不了，页面上「某某 发的：」已经写着）。
+_NOT_CONDS = ("sort", "who")
+
+
+def _cond_count(params: list, skip=()) -> int:
+    """查询串里带了几个条件：按表单上的栏数，同一栏勾了几个、填了两格都只算一个；排序、who 不算（_NOT_CONDS），
+    skip 里的键也不算（素人发帖的 view 是「看法」，不是条件）。"""
+    return len({_COND_PAIRS.get(k, k) for k, _ in params if k not in skip and k not in _NOT_CONDS})
+
+
+# 结果是空的、又真筛过（_cond_count > 0）时，空状态后面接的那一句。
+DL_LOOSEN = "点「改条件」放宽。"
+
+
+def _dl_cond(form: str, count: int, bare: bool) -> str:
     """数据大库、素人发帖的筛选收进一个「改条件」折叠（2026-12-13：以前第一屏全是筛选，结果在下面）。
-    bare = 没带任何条件（刚打开）：展开，好直接挑；带了条件（点链接过来、筛过了）就收起，先看结果。"""
-    return f"<details class=dl-cond{' open' if bare else ''}><summary>改条件</summary>{form}</details>"
+    bare = 查询串里什么都没带（看法除外）：展开，好直接挑；带了什么（点链接过来、筛过了、只改了排序）就收起，
+    先看结果。count = _cond_count：收着时折叠上写「已带 N 个条件」（12-13 夜：收起来以后页面上看不出筛过）；
+    只带了排序这类不算条件的，光写「改条件」。"""
+    label = f"改条件（已带 {count} 个条件）" if count else "改条件"
+    return f"<details class=dl-cond{' open' if bare else ''}><summary>{label}</summary>{form}</details>"
 
 
 def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
@@ -8239,9 +8281,8 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
     settings = settings or Settings()
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     top = _bd_top("/data", _bd_where("数据大库", via), via=via)
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
               "<h1>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
               "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
               "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
@@ -8288,8 +8329,9 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
     # 「导出 CSV」跟在「共 N 篇」后面（2026-12-13；以前在筛选表单最下面，筛选收进「改条件」以后带了条件就看不见）。
     # 一篇都没有就不摆。
+    params = board_mod.query_params(query)
+    conds = _cond_count(params)
     if posts:
-        params = board_mod.query_params(query)
         export = "/data.csv" + ("?" + _urlencode(params) if params else "")
         summary_line = (f"<div class=dl-sumrow>{summary_line}"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
@@ -8300,8 +8342,9 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
                  f"<tbody>{rows}</tbody></table></div>")
     else:
-        table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
-    cond = _dl_cond(_dl_form(query, found, settings, via), not board_mod.query_params(query))
+        table = (f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。"
+                 + (DL_LOOSEN if conds else "") + "</div>")
+    cond = _dl_cond(_dl_form(query, found, settings, via), conds, bare=not params)
     content = f"{header}{notes}{quick}{summary_line}{cond}{table}"
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
@@ -8429,10 +8472,9 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
     if now_ms is None:
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
     top = _bd_top("/people", _bd_where("素人发帖"))
     # 「品牌」那一列其实是面板上的项目名（登记表里的名字），页面上一律叫「项目」（2026-12-13，全站一个叫法）。
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
               "<h1>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
               "「发帖明细」一篇一行（编号、项目、素人编号、发帖日期）；「按素人」一人一行，"
               "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
@@ -8455,6 +8497,9 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                   f"不知道是谁发的，不在结果里：{_e('、'.join(collected.no_column))}。</span></div>")
     today = board_mod.today(now_ms)
     copy_id = "ppTsv"
+    asked = [(k, v) for k, v in people_mod.query_params(query) if k != "view"]    # 看法不算带了什么
+    conds = _cond_count(asked)
+    loosen = DL_LOOSEN if conds else ""
     if found.view == people_mod.VIEW_POSTS:
         rows_found = found.entries
         brands = {e.brand for e in rows_found}
@@ -8480,7 +8525,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。{loosen}</div>"
         count = len(rows_found)
     else:
         rows_found = found.people
@@ -8510,7 +8555,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。</div>"
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。{loosen}</div>"
         count = len(rows_found)
     # 「复制名单」「复制四列」是这一页最常用的一下（交给客服、粘进素人总表）：填色，跟在「共 N …」那一行后面
     # （2026-12-13；以前是普通小按钮，排在筛选下面）。「导出 CSV」排在它后面（以前在筛选表单最下面，
@@ -8526,13 +8571,12 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                         f"<textarea id={copy_id} class=daily-text readonly hidden>"
                         f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
     if found.kinds and found.kinds.off_list:
-        quick += ("<p class=dl-quick>这些粉丝团前缀不在运营给的名单上（也算粉丝团）："
+        quick += ("<p class=dl-quick>这些粉丝团前缀不在给定的名单上（也算粉丝团）："
                   + "、".join(f"{_e(g)}（{n} 人）" for g, n in found.kinds.off_list)
                   + "。是新的粉丝团就不用管；是编号填错了，去执行单里改。</p>")
     # 版面（2026-12-13）：看法 → 常用 → 共 N … + 复制 + 导出 CSV → 「改条件」（没带条件时展开）→ 结果表。
-    bare = len(people_mod.query_params(query)) == 1          # 只有 view：一个条件都没带
     content = (f"{header}{notes}{_pp_views(query)}{quick}{summary_line}"
-               f"{_dl_cond(_pp_form(query, found), bare)}{table}")
+               f"{_dl_cond(_pp_form(query, found), conds, bare=not asked)}{table}")
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 

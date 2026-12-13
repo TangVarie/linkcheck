@@ -51,7 +51,9 @@ class TestReadFailed(unittest.TestCase):
         note = panel_view._read_failed_note("KeyError: app_token")
         self.assertIn(panel_view.READ_FAILED, note)
         self.assertNotIn("KeyError", visible(note))
-        self.assertIn("截图给技术", note)
+        # 团队里没有技术，整套系统只有 owner 一个人维护（12-13 夜）。
+        self.assertIn("截图发 owner", note)
+        self.assertNotIn("技术", visible(note))
         self.assertIn("title='KeyError: app_token'", note)
 
 

@@ -550,7 +550,8 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW)
         notes = " ".join(overview.projects[0].health)
         self.assertIn("笔记内容", notes)
-        self.assertIn("找技术配", notes)
+        self.assertIn("或者截图发 owner", notes)
+        self.assertNotIn("技术", notes)
         self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_configured_column_that_the_table_lacks_is_called_out(self):
@@ -560,7 +561,9 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW, label_column="打错的列名")
         notes = " ".join(overview.projects[0].health)
         self.assertIn("打错的列名", notes)
-        self.assertIn("找技术核对", notes)
+        self.assertIn("面板设的内容列叫「打错的列名」", notes)
+        self.assertIn("列名可能写错了，截图发 owner", notes)
+        self.assertNotIn("技术", notes)
         self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_column_that_exists_raises_no_complaint(self):
@@ -1274,13 +1277,15 @@ class TestLogFeed(unittest.TestCase):
         cfg.secrets = ("sk-live-abcdefghijklmnop",)
         return panel.LogFeed(cfg, ttl, fetch=fetch)
 
-    def test_disabled_says_exactly_which_variable_is_missing(self):
-        """「日志不可用」这种话没用。"""
+    def test_disabled_says_how_many_settings_are_missing(self):
+        """「日志不可用」这种话没用：说清没接上、差几样、找谁。这句进页面的悬停提示，悬停提示也是页面字，
+        不写设置名（12-13 夜）；差的是哪几个，启动日志「Railway 日志：未接入（差 …）」那一行写着。"""
         feed = self._feed(lambda *a, **k: [], enabled=False,
-                          missing=["RAILWAY_API_TOKEN"])
+                          missing=["RAILWAY_API_TOKEN", "RAILWAY_ENVIRONMENT_ID"])
         lines, message = feed.get()
         self.assertEqual(lines, [])
-        self.assertIn("RAILWAY_API_TOKEN", message)
+        self.assertEqual(message, "运行记录还没接上（面板还差 2 样设置），截图发 owner。")
+        self.assertNotIn("RAILWAY", message)
 
     def test_secrets_are_handed_to_the_fetcher(self):
         seen = {}
@@ -1613,8 +1618,12 @@ class TestProjectRoutes(unittest.TestCase):
         cfg.app_id = "cli_x"
         projects = panel.Projects(cfg, Settings())
         self.assertFalse(projects.enabled)
-        self.assertIn("找技术配", projects.why_disabled())
+        self.assertIn("截图发 owner", projects.why_disabled())
+        self.assertNotIn("技术", projects.why_disabled())
         self.assertNotIn("FEISHU_REGISTRY", projects.why_disabled())
+        cfg.app_id = ""
+        self.assertEqual(panel.Projects(cfg, Settings()).why_disabled(), "面板还没接上飞书，截图发 owner。")
+        self.assertEqual(panel.NOT_LINKED, "面板还没接上飞书，截图发 owner。")
 
     def test_missing_app_id_is_reported_distinctly(self):
         projects = panel.Projects(config(), Settings())
@@ -3838,6 +3847,7 @@ class TestResolveWithoutRegistry(unittest.TestCase):
             json.dumps({"table_id": "tblA", "record_id": "rec1", "reasons": ["有负面"]}).encode(),
             auth)
         self.assertEqual(status, 400)
-        self.assertIn("找技术配", out)
+        self.assertIn("截图发 owner", out)
+        self.assertNotIn("找技术", out)
         _, page = TestResolveRoute._req(holder, "/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("class='resolve'", page)
