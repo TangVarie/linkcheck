@@ -5,7 +5,7 @@
 * 从策略面板点进流量看板 / 数据大库（via=strategy）：顶栏是「工作台 · 回策略面板 · 流量看板 · 数据大库」，不挂
   监控面板、素人发帖；数字链接、筛选表单、「清空」「常用」都带着 via。不叫 from：那是两页的「开始日期」。
 * 数据大库、素人发帖：常用 → 共 N … → 「改条件」折叠（没带条件时展开）→ 结果表；素人发帖的复制按钮填色、
-  跟在「共 N …」那一行。素人发帖页上「品牌」一律叫「项目」，标题叫「素人发帖」。
+  跟在「共 N …」那一行；「导出 CSV」也在那一行（不在收起来的「改条件」里）。素人发帖页上「品牌」一律叫「项目」，标题叫「素人发帖」。
 * 登录页：口令框上面有看得见的「口令」；输错、连错的那两句说清还能怎样。
 * 深浅开关：浅色露月亮、深色露太阳。
 """
@@ -134,6 +134,14 @@ class TestFromStrategy(unittest.TestCase):
         self.assertIn("<form class=dl-form method=get action=/board><input type=hidden name=via value='strategy'>",
                       html)
         self.assertIn("<a href='/board?via=strategy'>清空（回到各项目执行期）</a>", html)
+        # 选了别的时间以后的「按各项目执行期」也带着（不然点一下顶栏就变回监控那一套）。
+        rows = tb.project([tb.row("a1", 1, tags=["爆贴"])])
+        week = tb.page(tb.build(rows, query=board.BoardQuery(days=7)), via=board.VIA_STRATEGY)
+        self.assertIn("<a class=act href='/board?via=strategy'>按各项目执行期</a>", week)
+        picked = tb.page(tb.build(rows, query=board.BoardQuery(days=7, tables=("tblA",))),
+                         via=board.VIA_STRATEGY)
+        self.assertIn("<a class=act href='/board?t=tblA&amp;via=strategy'>按各项目执行期</a>", picked)
+        self.assertNotIn("<a class=act href='/board'>按各项目执行期</a>", week)
 
     def test_board_without_it_is_unchanged(self):
         html = board_page()
@@ -185,6 +193,22 @@ class TestResultsFirst(unittest.TestCase):
         css = css_without_comments()
         self.assertIn(".dl-cond>summary{cursor:pointer;", css)
 
+    def test_data_export_sits_after_the_count(self):
+        # 「导出 CSV」跟在「共 N 篇」后面，不在收起来的「改条件」里：带了条件也在第一屏。
+        narrowed = data_page({"cmin": ["30"]}).split("<div class=content>", 1)[1]   # 样式表注释里也有这几个字
+        fold = narrowed.index("<details class=dl-cond>")
+        self.assertRegex(narrowed, r"<div class=dl-sumrow><p class=dl-sum>共 <b>\d+</b> 篇[^<]*(<[^d][^>]*>[^<]*)*"
+                                   r"</p><a class=act href='/data\.csv\?cmin=30'>导出 CSV（\d+ 篇）</a></div>")
+        self.assertLess(narrowed.index("导出 CSV"), fold)
+        self.assertEqual(narrowed.count("导出 CSV（"), 1)
+        self.assertNotIn("导出 CSV", narrowed[fold:])
+        self.assertIn("<a class=act href='/data.csv'>导出 CSV（", data_page())
+        # 一篇都没有：不摆
+        empty = data_page({"q": ["没有这一篇"]}).split("<div class=content>", 1)[1]
+        self.assertIn("没有符合条件的帖子", empty)
+        self.assertNotIn("导出 CSV", empty)
+        self.assertIn(".dl-sumrow a.act{", css_without_comments())
+
     def test_people_order_fold_and_copy_button(self):
         html = people_page(view="people")
         body = html.split("<div class=content>", 1)[1]
@@ -203,10 +227,24 @@ class TestResultsFirst(unittest.TestCase):
         who = people_page(who="S-1001")
         self.assertNotIn("dl-cond open", who)
 
+    def test_people_export_sits_after_the_copy_button(self):
+        # 「导出 CSV」跟在复制按钮后面（同一行），不在收起来的「改条件」里。
+        for html, export, unit in ((people_page(view="people", idle="7"), "/people.csv?view=people&amp;idle=7", "人"),
+                                   (people_page(), "/people.csv?view=posts", "篇")):
+            html = html.split("<div class=content>", 1)[1]          # 样式表注释里也有这几个字
+            self.assertEqual(html.count("导出 CSV（"), 1)
+            row = re.search(r"<div class=dl-sumrow>.*?</div>", html, re.S).group(0)
+            self.assertLess(row.index("data-copy=ppTsv"), row.index("导出 CSV"))
+            self.assertRegex(row, rf"<a class=act href='{re.escape(export)}'>导出 CSV（\d+ {unit}）</a></div>$")
+            fold = html.index("<details class=dl-cond")
+            self.assertLess(html.index("导出 CSV"), fold)
+            self.assertNotIn("导出 CSV", html[fold:])
+
     def test_no_results_no_copy_button(self):
         html = people_page(q="没有这个人")
         self.assertIn("没有符合条件的帖子", html)
         self.assertNotIn("data-copy=ppTsv", html)
+        self.assertNotIn("导出 CSV", html.split("<div class=content>", 1)[1])
 
 
 class TestPeopleSayProject(unittest.TestCase):

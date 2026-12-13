@@ -414,6 +414,12 @@ class TestPage(unittest.TestCase):
         self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", loading)
         self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", loading)
         self.assertNotIn("几秒钟后刷新这一页", loading)
+        # 第一次就没读成：不重开、不说「下面还是之前读到的数」，换一句。
+        failed = panel_view.people_page(query=query, problems=[], found=None,
+                                        error="读登记表失败：TimeoutError", fetched_at=0)
+        self.assertNotIn("setTimeout(function(){location.reload()}", failed)
+        self.assertNotIn(panel_view.READ_FAILED, failed)
+        self.assertIn(panel_view.FIRST_READ_FAILED, failed)
 
 
 class TestReadOnlyModule(unittest.TestCase):

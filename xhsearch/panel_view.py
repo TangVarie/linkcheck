@@ -1253,10 +1253,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .dl-quick a{margin-right:12px;white-space:nowrap}
 .dl-sum{margin:24px 0 12px;font-size:var(--sm);color:var(--t2)}
 .dl-sum b{font-family:var(--f-num);color:var(--t1)}
-/* 素人发帖：「共 N …」那一行后面跟着复制按钮和一句灰字，排不下就折行 */
+/* 数据大库、素人发帖：「共 N …」那一行后面跟着（复制按钮和一句灰字、）「导出 CSV」，排不下就折行 */
 .dl-sumrow{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:24px 0 12px}
 .dl-sumrow .dl-sum{margin:0}
 .dl-sumrow .muted{font-size:var(--sm)}
+.dl-sumrow a.act{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .dl td.c-label{min-width:12em;max-width:22em;color:var(--t1)}
 .dl td.c-tags .chip{margin:0 4px 0 0}
 .dl td.c-dir{min-width:6em;max-width:16em;color:var(--t1)}
@@ -4344,10 +4345,17 @@ READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，�
 # 那一份（panel.Cache 是后台一个线程按点读），不会多读飞书。
 FIRST_READ = "正在读飞书，第一次要几秒，好了自动出来。"
 FIRST_READ_RELOAD_MS = 4000
+# 第一次就没读成（手里一份数都没有）时那一句：不重开（重开拿到的还是同一个错，页面只会每几秒闪一下、一直闪下去），
+# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示给技术看。
+FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图给技术。"
 
 
-def _first_read_empty() -> str:
-    """第一次读飞书还没读完时的空状态：一句话 + 一小段到点重开这一页的脚本。"""
+def _first_read_empty(error: str = "") -> str:
+    """手里还没有一份数时的空状态。error 空 = 第一次还没读完：一句话 + 一小段到点重开这一页的脚本；
+    error 非空 = 第一次就没读成：换一句，不带重开的脚本。"""
+    if error:
+        return (f"<div class=empty title='{_e(error)}'>{_icon('alert-triangle')}{FIRST_READ_FAILED}"
+                "<div class=two>读表不花钱。</div></div>")
     return (f"<div class=empty>{_icon('inbox')}{FIRST_READ}<div class=two>读表不花钱。</div></div>"
             f"<script>setTimeout(function(){{location.reload()}},{FIRST_READ_RELOAD_MS})</script>")
 
@@ -7438,7 +7446,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if error:
         problem = _read_failed_note(error)
     if board is None:
-        body = f"{problem}{_first_read_empty()}{search_daily_html}"
+        # 一份数都没有：不摆 READ_FAILED（它说「下面还是之前读到的数」），没读成的话由空状态自己说。
+        body = f"{_first_read_empty(error)}{search_daily_html}"
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
@@ -7824,12 +7833,12 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
               "没填的算已结束，数全部帖子，在最右边。"
               "直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；点格子里的数字，看是哪几篇。</p></header>")
     problem = ""
-    if error:
+    if error and board is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         problem += _read_failed_note(error)
     for text in problems:
         problem += f"<div class=note>{_icon('alert-triangle')}<span>{_e(text)}</span></div>"
     if board is None:
-        body = _first_read_empty()
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{body}</div></div>"
         return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     if periods_error:
@@ -7895,9 +7904,6 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
             (board_mod.CAT_HOT, f"{tags.hot}（不含{tags.super_hot}）"),
             (board_mod.CAT_SUPER, tags.super_hot),
             (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
-    count = len(found.posts)
-    export = "/data.csv" + (("?" + _urlencode(board_mod.query_params(query)))
-                            if board_mod.query_params(query) else "")
     return (
         f"<form class=dl-form method=get action=/data>{_via_input(via)}"
         f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>"
@@ -7932,8 +7938,7 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         f"<div><span class=lbl>排序</span>"
         f"{_dl_select('sort', list(board_mod.SORTS.items()), query.sort, '排序')}</div>"
         "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
-        f"<a href='{_e(_via_href('/data', via))}'>清空</a>"
-        f"<a class=act href='{_e(export)}'>导出 CSV（{count} 篇）</a></div></form>")
+        f"<a href='{_e(_via_href('/data', via))}'>清空</a></div></form>")
 
 
 def _urlencode(params: list) -> str:
@@ -7976,7 +7981,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
               offset_hours: float = 8.0, via: str = "") -> str:
     """/data 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。
     `via`：board.parse_via 的结果，从策略面板点进来的顶栏是「回策略面板」那一套，链接、筛选都带着它。
-    版面（2026-12-13）：常用 → 共 N 篇 → 「改条件」（筛选收在折叠里，没带条件时展开）→ 结果表。"""
+    版面（2026-12-13）：常用 → 共 N 篇 + 导出 CSV → 「改条件」（筛选收在折叠里，没带条件时展开）→ 结果表。"""
     settings = settings or Settings()
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
@@ -7987,12 +7992,12 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
               "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
               "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
     notes = ""
-    if error:
+    if error and found is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         notes += _read_failed_note(error)
     for problem in problems:
         notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
     if found is None:
-        body = _first_read_empty()
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
         return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     if found.failed:
@@ -8027,7 +8032,13 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                        if found.no_time else "")
                     + (f"页面上只摆前 {board_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
+    # 「导出 CSV」跟在「共 N 篇」后面（2026-12-13；以前在筛选表单最下面，筛选收进「改条件」以后带了条件就看不见）。
+    # 一篇都没有就不摆。
     if posts:
+        params = board_mod.query_params(query)
+        export = "/data.csv" + ("?" + _urlencode(params) if params else "")
+        summary_line = (f"<div class=dl-sumrow>{summary_line}"
+                        f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
         head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
                 "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
                 "<th>最近检查</th></tr>")
@@ -8063,11 +8074,9 @@ def _pp_views(query: "people_mod.Query") -> str:
     return f"<nav class='seg pp-views' aria-label=看法>{''.join(items)}</nav>"
 
 
-def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -> str:
+def _pp_form(query: "people_mod.Query", found: "people_mod.Found") -> str:
     collected = found.collected
     brands = dict(collected.projects)
-    params = people_mod.query_params(query)
-    export = "/people.csv?" + _urlencode(params)
     hidden = f"<input type=hidden name=view value='{_e(query.view)}'>"
     if query.who:
         hidden += f"<input type=hidden name=who value='{_e(query.who)}'>"
@@ -8095,7 +8104,6 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
             f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
             f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
             f"{search}")
-        unit = "篇"
     else:
         fields = (
             f"<div class=wide><span class=lbl>在这些项目发过帖的人（都不勾 = 所有人；"
@@ -8114,12 +8122,10 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
             f"{search}"
             f"<div><span class=lbl>排序</span>"
             f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
-        unit = "人"
     return (
         f"<form class=dl-form method=get action=/people>{hidden}{fields}"
         "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
-        f"<a href='/people?view={_e(query.view)}'>清空</a>"
-        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div></form>")
+        f"<a href='/people?view={_e(query.view)}'>清空</a></div></form>")
 
 
 def _pp_entry_row(entry: "people_mod.Entry") -> str:
@@ -8178,12 +8184,12 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
               "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
               "素人编号纯数字的是<b>纯素人</b>，带前缀的是<b>粉丝团</b>，两边可以分开筛。</p></header>")
     notes = ""
-    if error:
+    if error and found is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         notes += _read_failed_note(error)
     for problem in problems:
         notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
     if found is None:
-        body = _first_read_empty()
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
         return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     collected = found.collected
@@ -8253,11 +8259,15 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
             table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。</div>"
         count = len(rows_found)
     # 「复制名单」「复制四列」是这一页最常用的一下（交给客服、粘进素人总表）：填色，跟在「共 N …」那一行后面
-    # （2026-12-13；以前是普通小按钮，排在筛选下面）。
+    # （2026-12-13；以前是普通小按钮，排在筛选下面）。「导出 CSV」排在它后面（以前在筛选表单最下面，
+    # 筛选收进「改条件」以后带了条件就看不见）。一篇 / 一人都没有就都不摆。
     if count:
+        export = "/people.csv?" + _urlencode(people_mod.query_params(query))
+        unit = "篇" if found.view == people_mod.VIEW_POSTS else "人"
         summary_line = (f"<div class=dl-sumrow>{summary_line}"
                         f"<button type=button class='sm primary' data-copy={copy_id}>{copy_label}</button>"
-                        f"<span class=muted>{_e(copy_hint)}</span></div>"
+                        f"<span class=muted>{_e(copy_hint)}</span>"
+                        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div>"
                         f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
                         f"<textarea id={copy_id} class=daily-text readonly hidden>"
                         f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
@@ -8265,10 +8275,10 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
         quick += ("<p class=dl-quick>这些粉丝团前缀不在运营给的名单上（也算粉丝团）："
                   + "、".join(f"{_e(g)}（{n} 人）" for g, n in found.kinds.off_list)
                   + "。是新的粉丝团就不用管；是编号填错了，去执行单里改。</p>")
-    # 版面（2026-12-13）：看法 → 常用 → 共 N … + 复制 → 「改条件」（没带条件时展开）→ 结果表。
+    # 版面（2026-12-13）：看法 → 常用 → 共 N … + 复制 + 导出 CSV → 「改条件」（没带条件时展开）→ 结果表。
     bare = len(people_mod.query_params(query)) == 1          # 只有 view：一个条件都没带
     content = (f"{header}{notes}{_pp_views(query)}{quick}{summary_line}"
-               f"{_dl_cond(_pp_form(query, found, count), bare)}{table}")
+               f"{_dl_cond(_pp_form(query, found), bare)}{table}")
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 

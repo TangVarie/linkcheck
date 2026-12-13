@@ -822,6 +822,15 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("几秒钟后刷新这一页", html)
         self.assertIn("<p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p>", html)
 
+    def test_first_read_failed_does_not_keep_reloading(self):
+        # 第一次就没读成（一份数都没有）：不重开（一直闪），也不说「下面还是之前读到的数」。
+        html = panel_view.strategy_page(board=None, error="读登记表失败：TimeoutError", fetched_at=0)
+        self.assertNotIn("location.reload", html)          # 这一页的脚本里本来就没有重开
+        self.assertNotIn(panel_view.FIRST_READ, html)
+        self.assertNotIn(panel_view.READ_FAILED, html)
+        self.assertIn(panel_view.FIRST_READ_FAILED, html)
+        self.assertIn("<div class=empty title='读登记表失败：TimeoutError'>", html)
+
     def test_no_action_buttons_on_the_page(self):
         """只看不改：除了「复制这几条」、深浅模式和退出，页面上没有别的按钮和表单。"""
         html = self._page()
