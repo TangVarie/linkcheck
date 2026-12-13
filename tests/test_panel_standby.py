@@ -250,6 +250,9 @@ class TestCard(unittest.TestCase):
         self.assertNotIn("class=primary", html)
         self.assertIn("平时不用点", html)
         self.assertLess(html.index("平时不用点"), html.index("data-standby=on"))
+        # 和顶上告警带说得通：TikHub 出事时告警带叫人打开它，这一句不能只说「技术或负责人说要开时才开」。
+        self.assertIn("页面顶上的告警说可以打开它，或者技术 / 负责人让开时，才开", html)
+        self.assertNotIn("只有技术或负责人说要开时才开", html)
 
     def test_on_says_when_and_offers_to_close(self):
         view = standby.View(state=standby.State(enabled=True, changed_at_ms=1795822000000,

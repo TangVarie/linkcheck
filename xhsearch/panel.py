@@ -4807,17 +4807,20 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
+        todos = overview.todos() if overview else []
         payload = {
             "error": error,
             "fetched_at": fetched_at,
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
-            "todos": [_todo_json(t) for t in (overview.todos() if overview else [])],
+            "todos": [_todo_json(t) for t in todos],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
             "archived_todos": [_todo_json(t) for t in (overview.archived_todos() if overview else [])],
             "work_stats": self._work_stats(),
             "revision": self.deps.resolutions._version if self.deps.resolutions else 0,
             "todos_hidden": (overview.todos_dropped + overview.todos_dropped_by()
                               if overview else 0),
+            # 「最急」那一格带不带「+」：没列出来的行里还可能有红档（见 panel_view.worst_more）。
+            "worst_more": panel_view.worst_more(overview, todos) if overview else False,
             # 详情抽屉里给不给「继续查这一篇 / 停止继续查」（见 panel_view.keep_usable）。
             "keep_on": panel_view.keep_usable(
                 overview, bool(self.deps.keeping and self.deps.keeping.enabled)),

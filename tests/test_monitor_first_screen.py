@@ -19,10 +19,16 @@ def _config(commit: str = ""):
     return cfg
 
 
-def _todo(rid: str, *reasons: str) -> summary.TodoRow:
-    return summary.TodoRow(record_id=rid, project="DEMO_phase1", record_url=f"https://x/{rid}",
+def _todo(rid: str, *reasons: str, project: str = "DEMO_phase1",
+          table_id: str = "tbl1") -> summary.TodoRow:
+    return summary.TodoRow(record_id=rid, project=project, record_url=f"https://x/{rid}",
                            link_cell="https://www.xiaohongshu.com/explore/abc", label=f"帖子{rid}",
-                           table_id="tbl1", reasons=list(reasons))
+                           table_id=table_id, reasons=list(reasons))
+
+
+def _rows(n: int, reason: str, project: str, table_id: str) -> list:
+    return [_todo(f"{project}-{i:04d}", reason, project=project, table_id=table_id)
+            for i in range(n)]
 
 
 def _snap(todos=(), health=(), label="DEMO_phase1", table_id="tbl1", **kw):
@@ -61,11 +67,73 @@ class TestKpi(unittest.TestCase):
                       "<div class='s'>风控 / 失效 / 刷新失败</div>", kpi)
         self.assertNotIn("预计花费", kpi)
 
-    def test_the_count_carries_a_plus_only_when_hidden_rows_could_be_urgent_too(self):
-        self.assertEqual(panel_view._worst_count([_todo("a", "风控中"), _todo("b", "已失效")], 4), "2+")
-        self.assertEqual(panel_view._worst_count([_todo("a", "风控中"), _todo("b", "有负面")], 4), "1")
-        self.assertEqual(panel_view._worst_count([_todo("a", "风控中")], 0), "1")
-        self.assertEqual(panel_view._worst_count([], 3), "0")
+    def test_the_count_carries_a_plus_when_told_more_could_be_hidden(self):
+        self.assertEqual(panel_view._worst_count([_todo("a", "风控中"), _todo("b", "已失效")], True), "2+")
+        self.assertEqual(panel_view._worst_count([_todo("a", "风控中"), _todo("b", "有负面")]), "1")
+        self.assertEqual(panel_view._worst_count([], False), "0")
+
+    @staticmethod
+    def _shown(*snaps):
+        return summary.for_display(summary.Overview(projects=list(snaps)), {}, summary.Settings())
+
+    def test_a_table_cut_at_its_own_cap_can_hide_urgent_rows(self):
+        """每张表先在自己里面截到 200 行：一张表 201 行已失效截掉 1 行、另一张表 1 行有负面，
+        列出来的不全是红档，没列出来的那行却是已失效——「最急」要带 +，不能少报。"""
+        shown = self._shown(_snap(_rows(201, "已失效", "DEMO_A", "tblA"), label="DEMO_A", table_id="tblA"),
+                            _snap(_rows(1, "有负面", "DEMO_B", "tblB"), label="DEMO_B", table_id="tblB"))
+        self.assertTrue(panel_view.worst_more(shown))
+        html = panel_view.overview_page(overview=shown, error="", fetched_at=1756209600.0,
+                                        config=_config(), balances=[], runs=[])
+        kpi = _kpi(html)
+        self.assertIn("<div class=k>要人管</div><div class='n num'>201+</div>"
+                      "<div class=s>另有 1 行未显示</div>", kpi)
+        self.assertIn("<div class=k>最急</div><div class='n num'>200+</div>", kpi)
+
+    def test_no_plus_when_what_was_cut_is_not_urgent(self):
+        shown = self._shown(_snap(_rows(201, "有负面", "DEMO_A", "tblA"), label="DEMO_A", table_id="tblA"),
+                            _snap(_rows(1, "已失效", "DEMO_B", "tblB"), label="DEMO_B", table_id="tblB"))
+        self.assertFalse(panel_view.worst_more(shown), "截掉的是有负面那张表的尾巴，红档都列出来了")
+        html = panel_view.overview_page(overview=shown, error="", fetched_at=1756209600.0,
+                                        config=_config(), balances=[], runs=[])
+        self.assertIn("<div class=k>最急</div><div class='n num'>1</div>", _kpi(html))
+
+    def test_the_cut_across_tables_counts_too(self):
+        """每张表都没截（各 200 行），拉平之后按 500 行再截一次：截掉的那 100 行同样可能是红档。"""
+        red = [_snap(_rows(200, "风控中", f"DEMO_{k}", f"tbl{k}"), label=f"DEMO_{k}", table_id=f"tbl{k}")
+               for k in "ABC"]
+        self.assertTrue(panel_view.worst_more(self._shown(*red)))
+        mixed = [_snap(_rows(200, "有负面", f"DEMO_{k}", f"tbl{k}"), label=f"DEMO_{k}", table_id=f"tbl{k}")
+                 for k in "ABC"]
+        mixed.append(_snap(_rows(1, "风控中", "DEMO_D", "tblD"), label="DEMO_D", table_id="tblD"))
+        self.assertFalse(panel_view.worst_more(self._shown(*mixed)))
+        self.assertFalse(panel_view.worst_more(self._shown(_snap(_rows(3, "已失效", "DEMO_A", "tblA")))),
+                         "一行没截就不带 +")
+
+    def test_the_api_says_whether_to_add_the_plus(self):
+        """前端每 15 秒重算「最急」，「+」照 /api/overview 的 worst_more 加，不自己猜。"""
+        import json
+        import threading
+        from unittest import mock
+        from tests.test_panel import GOOD_PASSWORD, TestQueueRoute, TestResolveRoute
+        snaps = [_snap(_rows(201, "已失效", "DEMO_A", "tblA"), label="DEMO_A", table_id="tblA"),
+                 _snap(_rows(1, "有负面", "DEMO_B", "tblB"), label="DEMO_B", table_id="tblB")]
+        cfg = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0, cache_seconds=999)
+        cache = panel.Cache(lambda: summary.Overview(projects=snaps), ttl=999)
+        cache.refresh()
+        self.addCleanup(cache.stop)
+        quiet = mock.patch.object(panel.PanelHandler, "log_message", lambda self, fmt, *args: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        server = panel.build_server(cfg, cache, host="127.0.0.1")
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        holder = type("H", (), {"port": server.server_address[1], "config": cfg})()
+        auth = TestQueueRoute._auth(holder)
+        _, api = TestResolveRoute._req(holder, "/api/overview", headers={"Cookie": auth["Cookie"]})
+        body = json.loads(api)
+        self.assertEqual(body["todos_hidden"], 1)
+        self.assertIs(body["worst_more"], True)
 
     def test_the_cost_moved_into_the_balance_section(self):
         snap = _snap()
@@ -88,6 +156,9 @@ class TestKpi(unittest.TestCase):
         self.assertIn('setText("dueCost"', script)
         self.assertIn('setText("dueSub"', script)
         self.assertIn('updateKpi("最急"', script)
+        # 「+」照服务端的 worst_more，不再按「列出来的全是红档」自己猜（每张表各自截断时会少报）。
+        self.assertIn('String(worst) + (j.worst_more === true ? "+" : "")', script)
+        self.assertNotIn("worst === listed.length", script)
         # 通道整片报错时的「刷新失败」不算急（和待办里「刷新失败 · 通道故障」同一个判法）。
         self.assertIn('reasonClass(r) === "r" && !(r === "刷新失败" && o)', script)
 
@@ -97,6 +168,43 @@ class TestKpi(unittest.TestCase):
         kpi = _kpi(_page([snap]))
         self.assertIn("<div class='box danger'><div class=k>卡住了</div>", kpi)
         self.assertIn('stale > 0 ? "danger" : ""', panel_view._SCRIPT)
+
+
+class TestRunwayLevels(unittest.TestCase):
+    """余额天数分档拿**显示出来的整数**比：同一个「5 天」不能一会儿黄一会儿红。"""
+
+    @staticmethod
+    def _runway(days):
+        return panel.Runway(days=days, yuan_per_day=1.0, yuan_left=days, runs_used=4,
+                            hours_covered=24.0)
+
+    def _box(self, days):
+        return panel_view._runway_box(self._runway(days), _config(), [])[0]
+
+    def test_the_colour_follows_the_number_shown(self):
+        for days in (5.4, 4.6, 5.0):
+            box = self._box(days)
+            self.assertIn("class='box danger'", box, days)
+            self.assertIn("<div class='n num'>5<small> 天</small></div>", box, days)
+        self.assertIn("class='box warn'", self._box(14.4))
+        self.assertIn("<div class='n num'>14<small> 天</small></div>", self._box(14.4))
+        self.assertIn("class='box warn'", self._box(5.6))
+        self.assertIn("<div class='n num'>6<small> 天</small></div>", self._box(5.6))
+        self.assertIn("class='box'", self._box(14.6))
+        self.assertIn("<div class='n num'>15<small> 天</small></div>", self._box(14.6))
+
+    def test_the_balance_line_uses_the_same_level(self):
+        balances = [balance.Balance(channel="tikhub", label="TikHub", amount=12.5,
+                                    unit="USD", yuan=90.0, rate=7.2)]
+
+        def line(days):
+            html = panel_view._balance_section(balances, "", self._runway(days), _config())
+            return re.search(r"<div class='([^']+)'>按最近 4 轮.*?</div>", html).group(0)
+        self.assertIn("<div class='problem'>", line(5.4))
+        self.assertIn("<b class=num>5 天</b>", line(5.4))
+        self.assertIn("<div class='note'>", line(14.4))
+        self.assertIn("<b class=num>14 天</b>", line(14.4))
+        self.assertIn("<div class='muted lead-in'>", line(14.6))
 
 
 class TestSidebar(unittest.TestCase):
@@ -200,8 +308,11 @@ class TestProjectCardCheck(unittest.TestCase):
                       _snap(health=[self.MINOR], label="DEMO_phase2", table_id="tbl2"),
                       _snap(label="DEMO2_phase1", table_id="tbl3")])
         head = html[html.index("<h2 id=s-proj>"):html.index("<div class=grid>", html.index("<h2 id=s-proj>"))]
-        self.assertIn("2 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，在下面「加表 / 改配置」里补。",
-                      head)
+        self.assertIn("2 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
+                      "多数到下面「项目」那一节点这张表的「补齐缺的列」就能补上。", head)
+        # 那一节页面上的标题叫「项目」，体检原文、停用那句也叫「项目」：三行之内不出第二个名字。
+        self.assertNotIn("加表 / 改配置", head)
+        self.assertIn("<h2 id=s-manage>项目</h2>", html)
         clean = _page([_snap()])
         self.assertNotIn("个项目的表有几处要补", clean)
 

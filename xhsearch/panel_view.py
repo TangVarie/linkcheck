@@ -2491,11 +2491,13 @@ _SCRIPT = r"""
       var lead = document.querySelector(".kpi .lead .n"); if (lead) lead.textContent = todoCount;
       var navCount = document.querySelector(".side a[data-sec='s-todo'] .cnt"); if (navCount) navCount.textContent = todoCount;
       // 「最急」：带红档原因的行（和服务端 _worst_count 同一个口径），通道整片报错时的「刷新失败」不算。
+      // 「+」照服务端算好的 worst_more（没列出来的行里可能还有红档，见 panel_view.worst_more）：
+      // 只看「列出来的是不是全红」会在每张表各自截断时少报。
       var worst = listed.filter(function(t){
         var o = outageFor(t);
         return (t.reasons || []).some(function(r){ return reasonClass(r) === "r" && !(r === "刷新失败" && o); });
       }).length;
-      updateKpi("最急", String(worst) + (j.todos_hidden && listed.length && worst === listed.length ? "+" : ""),
+      updateKpi("最急", String(worst) + (j.worst_more === true ? "+" : ""),
         "风控 / 失效 / 刷新失败", "");
     }
     var live = {}, done = {};
@@ -5183,8 +5185,12 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
 
 # 项目卡上「不影响巡查」的体检（缺投流 / 封面文案、业务列、截图读数那几列……）：一行灰字，点开看。
 CHECK_SUMMARY = "体检：{n} 处要补（不影响巡查）"
-# 「各项目」标题下面那一行，有这种卡才出。
-CHECK_NOTE = "{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，在下面「加表 / 改配置」里补。"
+# 「各项目」标题下面那一行，有这种卡才出。那一节在页面上的标题叫「项目」（侧栏那一项叫
+# 「加表 / 改配置」），这里和体检原文（schema.py「在面板「项目」里点这张表的「补齐缺的列」」）、
+# 上面停用那句（「去下面「项目」里点「启用」」）一个叫法。字段类型不对的那几种这样补不了，原文里写着怎么办，
+# 所以说「多数」。
+CHECK_NOTE = ("{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
+              "多数到下面「项目」那一节点这张表的「补齐缺的列」就能补上。")
 
 
 def _patrol_unaffected(problem: str) -> bool:
@@ -5565,8 +5571,12 @@ def _standby_button(view, *, enabled: bool, primary: bool) -> str:
             f"{label}</button>")
 
 
-# 备用通道关着时，「打开」按钮上面那一句。
-STANDBY_HINT = "<b>平时不用点</b>：只有技术或负责人说要开时才开（另外计费，少置顶等字段）。"
+# 备用通道关着时，「打开」按钮上面那一句。要和顶上告警带说得通：TikHub 出事时告警带里写着
+# 「可以先打开它顶上」还带一个打开按钮，这一句不能只说「技术或负责人说要开时才开」，
+# 否则同一页上两句话相反。这张卡不跟着告警每 15 秒刷新，所以不按「这会儿有没有告警」换字，
+# 一句话把两种情况都说到。
+STANDBY_HINT = ("<b>平时不用点</b>：页面顶上的告警说可以打开它，或者技术 / 负责人让开时，才开"
+                "（另外计费，少置顶等字段）。")
 
 
 def _standby_box(view, offset_hours: float = 8.0) -> str:
@@ -5844,8 +5854,6 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
         return (f"<h2 id=s-balance>余额</h2>{due_html}<div class=empty>"
                 + _icon("wallet") + f"{_e(balance_error)}</div>{switch}")
 
-    warn_days = getattr(config, "runway_warn_days", 14.0)
-    alert_days = getattr(config, "runway_alert_days", 5.0)
     down = {o.channel: o for o in (outages or [])}
     cards = []
     for b in balances:
@@ -5894,14 +5902,16 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
     note = ""
     if runway is not None and runway.known:
         # 平安无事时是一行灰字，下面紧贴着余额卡——给它和 .sub 一样的 12px 底距。
-        cls = "problem" if runway.days <= alert_days else (
-            "note" if runway.days <= warn_days else "muted lead-in")
+        # 分档和顶上那一格同一个函数、同一个显示出来的整数（_runway_shown / _runway_level）。
+        shown = _runway_shown(runway)
+        cls = {"danger": "problem", "warn": "note"}.get(_runway_level(shown, config),
+                                                        "muted lead-in")
         partial = ("；<b>只算了读得到的那家</b>，实际比这个多"
                    if runway.partial else "")
         note = (f"<div class='{cls}'>按最近 {runway.runs_used} 轮"
                 f"（{runway.hours_covered:.1f} 小时）的实际花速 "
                 f"<span class=num>¥{runway.yuan_per_day:.2f}/天</span>，余额还够跑 "
-                f"<b class=num>{runway.days:.0f} 天</b>{partial}</div>")
+                f"<b class=num>{shown} 天</b>{partial}</div>")
     elif runway is not None and runway.reason:
         note = f"<div class=muted>还算不出「够跑多久」：{_e(runway.reason)}</div>"
     err = (f"<div class=note>{_icon('alert-triangle')}<span>"
@@ -6121,7 +6131,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     kpi = [
         _kpi_lead(f"{len(todos)}" + ("+" if todos_hidden else ""),
                   "要人管", lead_sub),
-        _kpi_box(_worst_count(todos, todos_hidden), "最急", WORST_SUB),
+        _kpi_box(_worst_count(todos, worst_more(overview, todos)), "最急", WORST_SUB),
         *_runway_box(runway, config, outages or []),
         _kpi_box(overview.stale_rows, "卡住了",
                  "早该刷到却一直没轮到" if overview.stale_rows
@@ -6270,14 +6280,36 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 WORST_SUB = "风控 / 失效 / 刷新失败"
 
 
-def _worst_count(todos, hidden: int = 0) -> str:
+def _is_worst(todo) -> bool:
+    return any(_REASON_CLASS.get(r) == "r" for r in todo.reasons)
+
+
+def _worst_count(todos, more: bool = False) -> str:
     """「最急」那一格的数：待办里带红档原因（风控中 / 已失效 / 刷新失败）的行数。
 
-    待办按严重度排、截断截的是最不急的：列出来的全是红档、又有没列出来的，
-    没列出来的里可能还有红档，这时带 `+`，和主块一个口径。前端每 15 秒按同一个口径重算
-    （applyOverview；那边还认通道故障：通道整片报错时的「刷新失败」不算急）。"""
-    worst = sum(1 for t in todos if any(_REASON_CLASS.get(r) == "r" for r in t.reasons))
-    return f"{worst}" + ("+" if hidden and todos and worst == len(todos) else "")
+    `more` = 没列出来的行里可能还有红档（worst_more 算），这时带 `+`，和主块一个口径：
+    大面积出事时最不能少报。前端每 15 秒按同一个口径重算（applyOverview，`+` 照
+    /api/overview 的 worst_more 加；那边还认通道故障：通道整片报错时的「刷新失败」不算急）。"""
+    worst = sum(1 for t in todos if _is_worst(t))
+    return f"{worst}" + ("+" if more else "")
+
+
+def worst_more(overview, todos=None) -> bool:
+    """没列出来的待办里还可能有红档吗（「最急」带不带 `+`）。
+
+    截断有两层，都是先按严重度排好再截（summary._todo_sort_key，红档的三样排在最前）：
+    ① 每张表自己截到 MAX_TODOS（summary.for_display，todos_dropped / adhoc_dropped）；
+    ② 跨表拉平之后再截一次（Overview.todos，todos_dropped_by）。哪一层截掉了东西、
+    而它留下的最后一行还是红档，截掉的里就可能还有红档。只看「列出来的是不是全红」不够：
+    一张表 201 行已失效截掉 1 行、另一张表 1 行有负面，列出来的不全红，没列出来的那行却是已失效。
+    `todos` = 页面上列出来的那份（overview.todos()），不给就现算。"""
+    for p in overview.projects:
+        for kept, dropped in ((p.todos, p.todos_dropped), (p.adhoc_todos, p.adhoc_dropped)):
+            if dropped and (not kept or _is_worst(kept[-1])):
+                return True
+    if todos is None:
+        todos = overview.todos()
+    return bool(overview.todos_dropped_by()) and (not todos or _is_worst(todos[-1]))
 
 
 def _kpi_lead(value, key: str, sub: str = "") -> str:
@@ -6325,11 +6357,10 @@ def _runway_box(runway, config, outages=()) -> list:
     """
     if runway is None or not runway.known:
         return []
-    alert_days = getattr(config, "runway_alert_days", 5.0)
-    warn_days = getattr(config, "runway_warn_days", 14.0)
+    shown = _runway_shown(runway)
     if outages:
         names = "、".join(o.label for o in outages)
-        return [_kpi_box(f"{runway.days:.0f}", "余额还够跑",
+        return [_kpi_box(shown, "余额还够跑",
                          f"但 {names} 已经发不出请求，见上面的告警",
                          unit="天", danger=True)]
     sub = f"按 ¥{runway.yuan_per_day:.2f}/天 的实际花速"
@@ -6342,11 +6373,29 @@ def _runway_box(runway, config, outages=()) -> list:
         # 有一家读不到时前半句说的是「下界」，再说「实际更少」两句就打架了。
         sub += "（TikHub 余额另与外部抓取共用，实际能跑的天数约少两成）"
     # 两档（2026-12-13）：≤ warn_days（默认 14 天）警告色，≤ alert_days（默认 5 天）危险色。
-    # 和下面「余额」那一节那一行（problem / note）同一个分档。
-    return [_kpi_box(f"{runway.days:.0f}", "余额还够跑", sub, unit="天",
+    # 拿**显示出来的那个整数**比，不拿原值：原值 5.4 显示「5 天」却是黄的、4.6 也显示「5 天」
+    # 却是红的，同一个「5 天」两种颜色，和手册「≤5 天变红」对不上。
+    # 和下面「余额」那一节那一行（problem / note）同一个分档（_runway_level）。
+    level = _runway_level(shown, config)
+    return [_kpi_box(shown, "余额还够跑", sub, unit="天",
                      sub_money=True,
-                     warn=runway.days <= warn_days,
-                     danger=runway.days <= alert_days)]
+                     warn=level == "warn",
+                     danger=level == "danger")]
+
+
+def _runway_shown(runway) -> int:
+    """「余额还够跑 N 天」显示出来的那个整数。分档（_runway_level）也按它算，
+    数字和颜色永远对得上。和原来的 `f"{days:.0f}"` 同一个舍入（逢五取偶）。"""
+    return int(round(runway.days))
+
+
+def _runway_level(shown: int, config) -> str:
+    """按显示出来的天数分档：≤ runway_alert_days 是 danger，≤ runway_warn_days 是 warn，其余空串。"""
+    if shown <= getattr(config, "runway_alert_days", 5.0):
+        return "danger"
+    if shown <= getattr(config, "runway_warn_days", 14.0):
+        return "warn"
+    return ""
 
 
 # ---------- 策略面板（/strategy，见 strategy.py）----------
