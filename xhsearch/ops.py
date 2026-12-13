@@ -73,6 +73,16 @@ DELIVERED = (ops_desk.QUEUED, ops_desk.DUPLICATE)
 DESK_FAILED = "文件已存，交给写作台没成功：过几分钟在这一行点「重新交给写作台」"
 DESK_FAILED_NO_FILE = "这一行记下了，但原文件没存进飞书、交给写作台也没成功：过几分钟重新上传一次"
 DESK_DONE = "已交给写作台，几分钟后整理成背景卡，在这个项目顶上看"
+# 写作台回 401 / 404（12-13 加）：重交没用，要找技术核对两边的设置；不在页面上写变量名。
+DESK_DENIED = ("文件已存，但写作台不认运营面板的钥匙（或者还没开这个接口）：重交没用，找技术核对两边的设置；"
+               "修好以后在这一行点「重新交给写作台」")
+DESK_DENIED_NO_FILE = ("这一行记下了，但原文件没存进飞书；写作台也不认运营面板的钥匙（或者还没开这个接口）："
+                       "找技术核对两边的设置，修好以后重新上传一次")
+# 写作台 5xx 时说了一句的（比如这会儿读不了库、背景卡表还没建），把那一句给人看（12-13 加）。
+DESK_SAID = "文件已存，写作台这次没收：{said}"
+DESK_SAID_NO_FILE = "这一行记下了，但原文件没存进飞书；写作台这次也没收：{said}"
+DESK_SAID_TAIL = "（文件不用重传，好了以后在这一行点「重新交给写作台」）"
+RESEND_HINT = "在这一行点「重新交给写作台」"
 FILE_NOT_STORED = "原文件没存进飞书（这一行照样记下了）"
 NO_FILES_COLUMN = "表里缺「附件」列，原文件没存进飞书：先在这一页点「补上「附件」列」"
 ROW_FAILED = "这一行没写进「项目要事」表（飞书报错 {code}），文件没交给写作台：过一会儿再传一次"
@@ -152,6 +162,7 @@ class DeskView:
     links: dict
     codes: Optional[list]
     statuses: dict
+    denied: bool = False         # 写作台最近一次回 401 / 404（钥匙不对、没开这个接口），页头说一句（12-13 加）
 
 
 # ---------- 写作台代号（纯函数）----------
@@ -170,6 +181,12 @@ def desk_words(text: str) -> str:
     「写作台」：运营面板上同一个东西只有一个叫法（12-12 界面小改排期第 10 行）。"""
     text = (text or "").replace("交给了后台", "交上去了")      # 「1 个写作台项目交给了后台」→「…交上去了」
     return text.replace("后台 AI ", "写作台").replace("后台 AI", "写作台").replace("后台", "写作台")
+
+
+def _no_reupload(text: str, stored: bool) -> str:
+    """写作台那句话叫人「重新上传一次」的，原文件已经存进飞书时改成在这一行点「重新交给写作台」：重新上传会在表里
+    多记一行（12-13 加）。"""
+    return text.replace("重新上传一次", RESEND_HINT) if stored else text
 
 
 def link_of(code: str, mapping: dict) -> Link:
@@ -606,9 +623,17 @@ class Ops:
             return (NOT_LINKED if stored else NOT_LINKED_NO_FILE), False
         sub = self.desk.submit(desk_code, kind, day.isoformat(), note, filename, data)
         if sub.outcome in ops_desk.ANSWERED:
-            return desk_words(sub.message) or DESK_DONE, sub.outcome in DELIVERED
+            return _no_reupload(desk_words(sub.message), stored) or DESK_DONE, sub.outcome in DELIVERED
         if sub.outcome == ops_desk.REJECTED:
             return desk_words(sub.message), False
+        if sub.outcome == ops_desk.DENIED:
+            return (DESK_DENIED if stored else DESK_DENIED_NO_FILE), False
+        if sub.message:
+            said = desk_words(sub.message)
+            if not stored:
+                return DESK_SAID_NO_FILE.format(said=said), False
+            said = _no_reupload(said, True)
+            return DESK_SAID.format(said=said) + ("" if RESEND_HINT in said else DESK_SAID_TAIL), False
         return (DESK_FAILED if stored else DESK_FAILED_NO_FILE), False
 
     def resend(self, payload: dict, labels, closed, today: date) -> dict:
@@ -895,7 +920,7 @@ class Ops:
             listed = pool.submit(self._codes)
             statuses = self.desk_statuses(codes, mapping) or {}
             found = listed.result()
-        return DeskView(links=links, codes=found, statuses=statuses)
+        return DeskView(links=links, codes=found, statuses=statuses, denied=bool(getattr(self.desk, "denied", False)))
 
     def desk_statuses(self, codes, mapping: Optional[dict] = None) -> Optional[dict]:
         """每个面板代号的整理结果 {面板代号: ops_desk.DeskStatus}；没接上回 None。只问写作台代号、一个代号只问一次

@@ -18,6 +18,8 @@
   `fresh=True`（运营面板上点「对上」时）不看缓存现读一遍。
 * `extract` 不缓存、不存东西：写作台回 `{"chars","text","truncated"}`（前 4 万字）；422 `no_text` = 读不出字
   （扫描件、图片）；别的都算这次没读成。
+* 写作台回 401（钥匙不对）/ 404（没开这几个路由，或者写作台还是旧版本）：交文件算 `denied`（重交没用，找技术），
+  读卡带上 HTTP 状态；客户端记住最近一次是不是这样（`denied`，回 200 就清掉），页面在页头说一句（12-13 加）。
 * **日志只打写作台代号、字节数、状态、个数**：文件内容、文件名、一句话说明、面板上的项目名、写作台的项目名一个字都不打
   （`extract` 只打字节数、字数和 HTTP 状态）。
 """
@@ -55,6 +57,12 @@ QUEUED, NO_PROJECT, REJECTED, FAILED = "queued", "no_project", "rejected", "fail
 # `extract` 的结果（FAILED 共用）。
 READ, NO_TEXT = "read", "no_text"
 DUPLICATE, PARTIAL = "duplicate", "partial"
+# 写作台回 401 / 404：不是一会儿就好的那种，交文件、读卡、读代号表都一样（12-13 加，见模块说明）。
+DENIED = "denied"
+DENIED_HTTP = (401, 404)
+# 卡上的失败类别：写作台只回小写字母和下划线（project_context.error_class 的样子），别的一律当 other。
+ERROR_CLASS = re.compile(r"[a-z_]{1,40}")
+OPEN_STATES = ("pending", "building")
 # 写作台回 200 时认的几种：交上了、代号没对上、这份之前传过（没重复整理）、只存上一部分。都把写作台那句话原样给人看。
 ANSWERED = (QUEUED, NO_PROJECT, DUPLICATE, PARTIAL)
 
@@ -63,7 +71,8 @@ ANSWERED = (QUEUED, NO_PROJECT, DUPLICATE, PARTIAL)
 class Submitted:
     """交给写作台的结果。`outcome`：queued（交上了）/ no_project（代号没对上写作台项目）/
     duplicate（这份之前传过，写作台没重复整理）/ partial（几个写作台项目里只存上一部分）/
-    rejected（写作台回 4xx，`message` 是它回的那句）/ failed（超时、5xx、回包读不懂）。"""
+    rejected（写作台回 4xx，`message` 是它回的那句）/ denied（写作台回 401 / 404：钥匙不对、没开这个接口）/
+    failed（超时、5xx、回包读不懂；写作台 5xx 时说了一句的，`message` 是那一句）。"""
 
     outcome: str
     message: str = ""
@@ -74,11 +83,20 @@ class Submitted:
 
 @dataclass(frozen=True)
 class Card:
+    """一个写作台项目的背景卡。后四样 12-13 加（写作台 TangVarie/autowriter#214），旧写作台不回就是空的：
+    `error_class` 失败那一版的类别（status 是 failed 时）；`open` / `open_at` 整理好的卡后面又传了一版、
+    正在攒 / 整理（pending / building）和那一版进来的时刻，status 是 pending / building 时 `open_at` 就是它自己的；
+    `newer_failed` 整理好的卡后面又有一版没整理成：(版本, 类别)。"""
+
     status: str = "none"
     version: Optional[int] = None
     at: str = ""
     show: str = ""
     gaps: tuple = ()
+    error_class: str = ""
+    open: str = ""
+    open_at: str = ""
+    newer_failed: Optional[tuple] = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +113,7 @@ class DeskStatus:
     ok: bool
     in_brief: bool = False
     projects: tuple = ()
+    http: int = 0                # 没读到时写作台回的 HTTP 状态（0 = 没连上）
 
 
 @dataclass(frozen=True)
@@ -135,6 +154,13 @@ class Desk:
         self._cache: dict[str, tuple[float, DeskStatus]] = {}
         self._codes: Optional[tuple[float, Optional[tuple]]] = None
         self._lock = threading.Lock()
+        self.denied = False          # 最近一次写作台回的是 401 / 404（回 200 就清掉）
+
+    def _seen(self, status: int) -> None:
+        if status in DENIED_HTTP:
+            self.denied = True
+        elif status == 200:
+            self.denied = False
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}",
@@ -152,6 +178,7 @@ class Desk:
             return Submitted(FAILED)
         resp = self._send("POST", self.base + PATH, self._headers(), body, timeout=SUBMIT_TIMEOUT)
         status = int(getattr(resp, "status", 0) or 0)
+        self._seen(status)
         payload = _json(resp)
         message = _str(payload.get("message")) if isinstance(payload, dict) else ""
         if status == 200 and isinstance(payload, dict) and payload.get("status") in ANSWERED:
@@ -161,11 +188,14 @@ class Desk:
             self.forget(code)
             self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → {outcome}，{len(projects)} 个项目")
             return Submitted(outcome, message, status, _int(payload.get("chars")) or 0, projects)
+        if status in DENIED_HTTP:
+            self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → 写作台不认（HTTP {status}）")
+            return Submitted(DENIED, "", status)
         if 400 <= status < 500 and message:
             self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → HTTP {status}")
             return Submitted(REJECTED, message, status)
         self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → 没成功（HTTP {status}）")
-        return Submitted(FAILED, "", status)
+        return Submitted(FAILED, message if status >= 500 else "", status)
 
     def status(self, code: str) -> DeskStatus:
         """GET 这个代号的整理结果。60 秒内同一个代号只问一次；永远不抛。"""
@@ -177,10 +207,11 @@ class Desk:
         url = self.base + PATH + "?" + urllib.parse.urlencode({"code": code})
         resp = self._send("GET", url, self._headers(), "", timeout=STATUS_TIMEOUT)
         status = int(getattr(resp, "status", 0) or 0)
+        self._seen(status)
         result = parse_status(_json(resp)) if status == 200 else None
         if result is None:
             self._log(f"[运营面板] 读写作台：{code} → 没读到（HTTP {status}）")
-            result = DeskStatus(ok=False)
+            result = DeskStatus(ok=False, http=status)
         with self._lock:
             self._cache[code] = (now, result)
         return result
@@ -200,6 +231,7 @@ class Desk:
         try:
             resp = self._send("GET", self.base + CODES_PATH, self._headers(), "", timeout=STATUS_TIMEOUT)
             status = int(getattr(resp, "status", 0) or 0)
+            self._seen(status)
             parsed = parse_codes(_json(resp)) if status == 200 else None
             found = None if parsed is None else tuple(parsed)
         except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读到
@@ -224,6 +256,7 @@ class Desk:
         try:
             resp = self._send("POST", self.base + EXTRACT_PATH, self._headers(), body, timeout=EXTRACT_TIMEOUT)
             status = int(getattr(resp, "status", 0) or 0)
+            self._seen(status)
             payload = _json(resp)
         except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读成
             status = 0
@@ -282,10 +315,16 @@ def parse_status(payload: Any) -> Optional[DeskStatus]:
             continue
         raw = item.get("card") if isinstance(item.get("card"), dict) else {}
         state = _str(raw.get("status")) or "none"
+        opened = _str(raw.get("open"))
+        newer = raw.get("newer_failed")
         card = Card(status=state if state in CARD_STATES else "unavailable",
                     version=_int(raw.get("version")), at=_str(raw.get("at")), show=_str(raw.get("show")),
                     gaps=tuple(_str(g) for g in (raw.get("gaps") if isinstance(raw.get("gaps"), list) else [])
-                               if _str(g))[:GAPS_MAX])
+                               if _str(g))[:GAPS_MAX],
+                    error_class=_class(raw.get("error_class")),
+                    open=opened if opened in OPEN_STATES else "", open_at=_str(raw.get("open_at")),
+                    newer_failed=((_int(newer.get("version")), _class(newer.get("error_class")) or "other")
+                                  if isinstance(newer, dict) else None))
         history = tuple((_int(h.get("version")), _str(h.get("status")), _str(h.get("at")))
                         for h in (item.get("history") or ())[:HISTORY_MAX] if isinstance(h, dict))
         projects.append(DeskProject(name=_str(item.get("name")), card=card, history=history))
@@ -311,6 +350,13 @@ def parse_codes(payload: Any) -> Optional[list]:
         found.append(DeskCode(code=code, projects=projects, inactive=max(0, inactive or 0)))
         seen.add(code)
     return found
+
+
+def _class(value: Any) -> str:
+    """失败类别：没有是空串，样子不对的一律 other（不把写作台回的别的字放上页面）。"""
+    if value is None or value == "":
+        return ""
+    return value if isinstance(value, str) and ERROR_CLASS.fullmatch(value) else "other"
 
 
 def _json(resp: Any) -> Any:

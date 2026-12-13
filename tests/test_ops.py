@@ -570,15 +570,23 @@ class TestUpload(OpsCase):
         self.assertEqual(len(self.table.created), 1, "行照样建了")
 
     def test_desk_no_project_message(self):
-        said = "代号 DEMO 还没对上在写的写作台项目，文件先存着；对上以后要重新上传一次"
-        self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.NO_PROJECT, said, 200)))
-        self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], said)
+        # 写作台 12-13 起的说法（TangVarie/autowriter#214）原样给人看；旧写作台叫人「重新上传一次」的，原文件已经
+        # 存进飞书，改成在这一行点「重新交给写作台」（重新上传会多记一行）。
+        new = ("写作台上代号 DEMO 近 30 天没有写过稿的项目，这次没整理（文件在运营面板上存着）；"
+               "写手在写作台写过一批以后，在这一行点「重新交给写作台」")
+        old = "代号 DEMO 还没对上在写的写作台项目，文件先存着；对上以后要重新上传一次"
+        for said, shown in ((new, new),
+                            (old, "代号 DEMO 还没对上在写的写作台项目，文件先存着；对上以后要在这一行点「重新交给写作台」")):
+            with self.subTest(said=said):
+                self.make(desk=FakeDesk(ops_desk.Submitted(ops_desk.NO_PROJECT, said, 200)))
+                self.assertEqual(self.act("upload", dict(self.PAYLOAD))["message"], shown)
 
     def test_desk_duplicate_and_partial_messages(self):
         for outcome, said, shown in (
                 (ops_desk.DUPLICATE, "这份文件之前传过，没有重复整理", "这份文件之前传过，没有重复整理"),
                 (ops_desk.PARTIAL, "1 个写作台项目交给了后台，1 个没存上（原因看各项目的说明），过几分钟重新上传一次",
-                 "1 个写作台项目交上去了，1 个没存上（原因看各项目的说明），过几分钟重新上传一次")):
+                 # 12-13 起：原文件已经存进飞书，叫人在这一行点「重新交给写作台」，不重新上传（会多记一行）。
+                 "1 个写作台项目交上去了，1 个没存上（原因看各项目的说明），过几分钟在这一行点「重新交给写作台」")):
             with self.subTest(outcome=outcome):
                 self.make(desk=FakeDesk(ops_desk.Submitted(outcome, said, 200)))
                 message = self.act("upload", dict(self.PAYLOAD))["message"]
@@ -1248,7 +1256,8 @@ class TestDeskLinkPage(unittest.TestCase):
         self.assertEqual(ops_view.unlinked(codes, links, LISTED, desk_on=True), ["DEMOX第二期"])
         self.assertEqual(ops_view.unlinked(codes, None, LISTED, desk_on=True), ["示例乐园第一期", "DEMOX第二期"],
                          "没给 links：只认面板代号本身就是写作台代号的")
-        self.assertEqual(ops_view.unlinked(codes, {}, [], desk_on=True), ["示例乐园第一期", "DEMOX第二期"])
+        # 12-13 起：代号表读到了、里面没有的代号也算没对上（DEMO 本身像写作台代号，可写作台没有它）。
+        self.assertEqual(ops_view.unlinked(codes, {}, [], desk_on=True), ["DEMO", "示例乐园第一期", "DEMOX第二期"])
 
     def test_unlinked_is_empty_when_nobody_can_pick(self):
         codes = ["示例乐园第一期"]
@@ -1260,7 +1269,7 @@ class TestDeskLinkPage(unittest.TestCase):
         html = cn_page()
         body = content(html)
         tip = ("<div class=tip><p>3 个项目还没对上写作台代号（<a href='#p-示例乐园第一期'>示例乐园第一期</a>、"
-               "<a href='#p-DEMOX第二期'>DEMOX第二期</a>、<a href='#p-样例山庄'>样例山庄</a>）：传上去的文件写作台不收。"
+               "<a href='#p-DEMOX第二期'>DEMOX第二期</a>、<a href='#p-样例山庄'>样例山庄</a>）：传上去的文件先存着，写作台不整理。"
                "在每个项目顶上那一行选好代号。</p></div>")
         self.assertIn(tip, body)
         self.assertLess(body.index(tip), body.index("<h2 id='p-DEMO'>"), "在第一个项目上面")
@@ -1299,7 +1308,9 @@ class TestDeskLinkPage(unittest.TestCase):
         html = cn_page()
         top = top_of(html, "示例乐园第一期")
         self.assertIn(f"<p class='mn-line'>{ops_view.NOT_LINKED}</p>", top)
-        self.assertEqual(ops_view.NOT_LINKED, "还没对上写作台代号，交文件会被拒。")
+        # 12-13 起不说「会被拒」：没对上时文件照样存进表里，只是不交给写作台。
+        self.assertEqual(ops_view.NOT_LINKED,
+                         "还没对上写作台代号：传的文件先存着，不交给写作台；对上以后在文件那一行点「重新交给写作台」。")
         self.assertIn("<p class='mn-line'>建议：SLLY（写作台里叫 示例乐园-一号、示例乐园-二号）</p>"
                       "<form class=row data-ops=desk_code data-done='say-示例乐园第一期'>"
                       "<input type=hidden name=code value='示例乐园第一期'>"
@@ -1329,7 +1340,8 @@ class TestDeskLinkPage(unittest.TestCase):
 
     def test_mapped_code_the_desk_did_not_list(self):
         top = top_of(cn_page(mapping={"示例乐园第一期": "GONE"}), "示例乐园第一期")
-        self.assertIn("<p class='mn-line'>写作台：GONE（写作台这次没列出这个代号）</p>", top)
+        self.assertIn("<p class='mn-line'>写作台：GONE · 写作台的代号表里现在没有「GONE」，传上去不会整理："
+                      "点「换」选一个</p>", top)
         self.assertIn("<summary>换</summary>", top)
 
     def test_code_list_unreadable(self):
@@ -1473,6 +1485,124 @@ class TestScript(unittest.TestCase):
                                          "body": {"code": "示例乐园第一期", "desk_code": "SLLY"}}])
         self.assertEqual(got["said"], {"code": "示例乐园第一期", "text": "已交给写作台", "at": "say-示例乐园第一期"},
                          "对上以后那一行整个换了：话写回项目块顶上（表单上的 data-done）")
+
+
+
+class TestZeroInfo1213(OpsCase):
+    """owner 12-13「0 信息的情况也都需要能处理」：交文件、看卡时每种没成都说清为什么、下一步做什么。"""
+
+    def upload_with(self, result):
+        self.make(desk=FakeDesk(result))
+        return self.act("upload", dict(TestUpload.PAYLOAD))
+
+    def test_denied_says_find_tech_and_stays(self):
+        out = self.upload_with(ops_desk.Submitted(ops_desk.DENIED, "", 401))
+        self.assertEqual(out["message"], ops.DESK_DENIED)
+        self.assertTrue(out["stay"])
+        self.assertNotIn("DESKCORE", out["message"])
+        self.assertNotIn("OPS_DESK", out["message"])
+
+    def test_a_5xx_sentence_is_shown_and_points_at_resend(self):
+        out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "写作台这会儿读不了库，过几分钟重新上传一次", 503))
+        self.assertEqual(out["message"], "文件已存，写作台这次没收：写作台这会儿读不了库，过几分钟在这一行点「重新交给写作台」")
+        self.assertTrue(out["stay"])
+        out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "写作台的背景卡表还没建，找工程", 503))
+        self.assertEqual(out["message"], "文件已存，写作台这次没收：写作台的背景卡表还没建，找工程"
+                                         "（文件不用重传，好了以后在这一行点「重新交给写作台」）")
+        out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "", 0))
+        self.assertEqual(out["message"], ops.DESK_FAILED, "什么都没说的照旧")
+
+    def test_desk_view_carries_denied(self):
+        fake = FakeDesk()
+        fake.denied = True
+        self.make(desk=fake)
+        self.assertTrue(self.ops.desk_view(CN_LABELS).denied)
+        self.make()
+        self.assertFalse(self.ops.desk_view(CN_LABELS).denied, "假的没有这个属性：当没有")
+
+
+class TestCardWhy1213(unittest.TestCase):
+    """卡上：失败类别翻成人话、等太久说找技术、整理好的后面又传了一版、一版都没有却传过文件。"""
+
+    @staticmethod
+    def state(card, **kw):
+        return ops_view._card_state(card, now_ms=NOW_MS, **kw)
+
+    @staticmethod
+    def ago(minutes):
+        return datetime.fromtimestamp(NOW_MS / 1000 - minutes * 60, tz=period_check.BEIJING).isoformat()
+
+    def test_failure_classes(self):
+        for cls, part in (("budget", "资料太长"), ("balance", "模型账户"), ("auth", "模型账户"),
+                          ("not_configured", "模型账户"), ("timeout", "没调通"), ("vendor_error", "没调通"),
+                          ("stale", "没调通"), ("attempts", "没调通"), ("content_filter", "不肯处理"),
+                          ("invalid_card", "没过检查"), ("superseded", "后面又传了一版")):
+            with self.subTest(cls=cls):
+                said = self.state(ops_desk.Card(status="failed", error_class=cls))
+                self.assertTrue(said.startswith("没整理成，"), said)
+                self.assertIn(part, said)
+        for cls in ("other", "", "brand_new"):
+            with self.subTest(cls=cls):
+                self.assertEqual(self.state(ops_desk.Card(status="failed", error_class=cls)),
+                                 f"{ops_view.CARD_FAILED}，{ops_view.CARD_FAILED_WHY}")
+        self.assertIn("没过检查", self.state(ops_desk.Card(status="invalid")))
+        self.assertEqual(self.state(ops_desk.Card(status="unavailable")), ops_view.CARD_UNAVAILABLE)
+
+    def test_building_too_long_says_find_tech(self):
+        self.assertEqual(self.state(ops_desk.Card(status="pending", open="pending", open_at=self.ago(10))),
+                         ops_view.CARD_BUILDING)
+        slow = self.state(ops_desk.Card(status="building", open="building", open_at=self.ago(31)))
+        self.assertTrue(slow.startswith("从 12-11 11:29 起还在整理，比平时久"), slow)
+        self.assertIn("找技术，别重传", slow)
+        self.assertEqual(self.state(ops_desk.Card(status="pending", open_at="not a time")), ops_view.CARD_BUILDING)
+        self.assertEqual(ops_view._card_state(ops_desk.Card(status="pending", open_at=self.ago(90))),
+                         ops_view.CARD_BUILDING, "没给现在的时刻：不判断")
+
+    def test_ready_with_a_newer_version_open(self):
+        base = dict(status="ready", version=3, at="2026-12-12T10:09:00+08:00", open="pending")
+        self.assertEqual(self.state(ops_desk.Card(**base, open_at=self.ago(5))),
+                         "整理好了（第 3 版，12-12 10:09，新传的一版在整理）")
+        slow = self.state(ops_desk.Card(**base, open_at=self.ago(45)))
+        self.assertIn("新传的一版从 12-11 11:15 起还在整理，比平时久", slow)
+
+    def test_ready_with_a_newer_failed_version(self):
+        card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "budget"))
+        html = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card), now_ms=NOW_MS)
+        self.assertIn("<p class=mn-line>最新传的第 4 版没整理成：资料太长", html)
+        self.assertIn("写手现在用的还是第 3 版。</p>", html)
+        card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "superseded"))
+        self.assertNotIn("最新传的", ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card)))
+
+    def test_no_version_but_files_were_uploaded(self):
+        self.assertEqual(self.state(ops_desk.Card()), ops_view.CARD_NONE)
+        self.assertEqual(self.state(ops_desk.Card(), has_files=True), ops_view.CARD_NONE_FILES)
+        status = {"示例乐园第一期": ops_desk.DeskStatus(ok=True, projects=(
+            ops_desk.DeskProject(name="示例乐园-一号", card=ops_desk.Card()),))}
+        top = top_of(cn_page(mapping={"示例乐园第一期": "SLLY"}, desk=status), "示例乐园第一期")
+        self.assertIn(ops_view.CARD_NONE_FILES, top, "这个项目下面传过文件")
+        top = top_of(cn_page(mapping={"DEMOX第二期": "DEMOX"}, desk={"DEMOX第二期": status["示例乐园第一期"]}),
+                     "DEMOX第二期")
+        self.assertIn(ops_view.CARD_NONE, top, "没传过文件的照旧")
+
+    def test_denied_on_top_and_on_the_card(self):
+        self.assertIn(ops_view.CARD_DENIED,
+                      ops_view._card("DEMO", ops_desk.DeskStatus(ok=False, http=401), linked=True))
+        self.assertIn(ops_view.CARD_DENIED,
+                      ops_view._card("DEMO", ops_desk.DeskStatus(ok=False, http=404), linked=True))
+        self.assertIn(ops_view.DESK_UNREAD,
+                      ops_view._card("DEMO", ops_desk.DeskStatus(ok=False, http=503), linked=True))
+        feed = FakeFeed(snap(ROWS))
+        html = ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=LABELS, closed=[], now_ms=NOW_MS,
+                             desk={}, csrf="tok", desk_denied=True)
+        self.assertIn(ops_view.DESK_DENIED, content(html))
+        html = ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=LABELS, closed=[], now_ms=NOW_MS,
+                             desk=None, csrf="tok", desk_denied=True)
+        self.assertNotIn(ops_view.DESK_DENIED, content(html), "写作台没接上时不说")
+
+    def test_a_code_the_desk_does_not_have_counts_as_unlinked(self):
+        codes = ["DEMO", "NOPE"]
+        links = {code: ops.link_of(code, {}) for code in codes}
+        self.assertEqual(ops_view.unlinked(codes, links, LISTED, desk_on=True), ["NOPE"])
 
 
 if __name__ == "__main__":
