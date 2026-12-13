@@ -503,5 +503,62 @@ class TestTransportBytes(unittest.TestCase):
         self.assertEqual(resp.status, 200)
 
 
+
+class TestZeroInfo1213(unittest.TestCase):
+    """owner 12-13「0 信息的情况也都需要能处理」：写作台回 401 / 404 单算、5xx 说了一句的带上、卡上多四样。"""
+
+    def test_401_and_404_are_denied_and_remembered_until_a_200(self):
+        for status, payload in ((401, {"detail": "钥匙不对"}), (404, {"detail": "Not Found"})):
+            with self.subTest(status=status):
+                send = FakeSend((status, payload), (200, STATUS))
+                client = desk(send)
+                result = client.submit("DEMO", "方向", "2026-12-12", "x", "a.md", b"x")
+                self.assertEqual((result.outcome, result.message, result.http), ("denied", "", status))
+                self.assertTrue(client.denied)
+                self.assertTrue(client.status("DEMO").ok)
+                self.assertFalse(client.denied, "回 200 就清掉")
+
+    def test_status_and_codes_remember_denied_and_status_carries_the_http(self):
+        client = desk(FakeSend((401, {"detail": "x"})))
+        self.assertEqual(client.status("DEMO"), ops_desk.DeskStatus(ok=False, http=401))
+        self.assertTrue(client.denied)
+        client = desk(FakeSend((404, {"detail": "Not Found"})))
+        self.assertIsNone(client.codes())
+        self.assertTrue(client.denied)
+        client = desk(FakeSend((503, {"error": "unavailable", "message": "x"})))
+        self.assertEqual(client.status("DEMO"), ops_desk.DeskStatus(ok=False, http=503))
+        self.assertFalse(client.denied, "别的没读到不算")
+
+    def test_a_5xx_that_says_something_keeps_the_sentence(self):
+        said = "写作台这会儿读不了库，过几分钟重新上传一次"
+        result = desk(FakeSend((503, {"error": "unavailable", "message": said}))).submit(
+            "DEMO", "方向", "2026-12-12", "x", "a.md", b"x")
+        self.assertEqual((result.outcome, result.message, result.http), ("failed", said, 503))
+        result = desk(FakeSend((413, {"error": "x"}))).submit("DEMO", "方向", "2026-12-12", "x", "a.md", b"x")
+        self.assertEqual((result.outcome, result.message), ("failed", ""), "4xx 没说话的照旧")
+
+    def test_card_failure_class_open_and_newer_failed(self):
+        payload = {"projects": [
+            {"name": "a", "card": {"status": "failed", "error_class": "budget"}},
+            {"name": "b", "card": {"status": "failed", "error_class": "Budget <b>"}},
+            {"name": "c", "card": {"status": "ready", "version": 3, "open": "pending",
+                                   "open_at": "2026-12-13T08:00:00+00:00",
+                                   "newer_failed": {"version": 4, "error_class": "timeout"}}},
+            {"name": "d", "card": {"status": "ready", "open": "retired", "newer_failed": {"version": 5}}},
+            {"name": "e", "card": {"status": "pending", "open": "pending", "open_at": "2026-12-13T08:00:00+00:00"}},
+            {"name": "f", "card": {"status": "ready", "newer_failed": "x"}}]}
+        cards = [p.card for p in ops_desk.parse_status(payload).projects]
+        self.assertEqual(cards[0].error_class, "budget")
+        self.assertEqual(cards[1].error_class, "other", "样子不对的不放上页面")
+        self.assertEqual((cards[2].open, cards[2].open_at, cards[2].newer_failed),
+                         ("pending", "2026-12-13T08:00:00+00:00", (4, "timeout")))
+        self.assertEqual((cards[3].open, cards[3].newer_failed), ("", (5, "other")))
+        self.assertEqual(cards[4].open_at, "2026-12-13T08:00:00+00:00")
+        self.assertIsNone(cards[5].newer_failed)
+        old = ops_desk.parse_status(STATUS).projects[0].card
+        self.assertEqual((old.error_class, old.open, old.open_at, old.newer_failed), ("", "", "", None),
+                         "旧写作台不回这几样：都是空的")
+
+
 if __name__ == "__main__":
     unittest.main()

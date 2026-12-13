@@ -28,7 +28,7 @@ import json
 from datetime import datetime
 from typing import Optional
 
-from . import manual_numbers, milestones, ops, period_check, project_notes as pn
+from . import manual_numbers, milestones, ops, ops_desk, period_check, project_notes as pn
 from .milestones_view import _when
 from .panel_view import _BOARD_SCRIPT, _bd_top, _clock, _e, _icon, _shell
 from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, NOTES_WHY_AGAIN, READ_ERROR,
@@ -60,12 +60,17 @@ FILES_BUTTON = "补上「附件」列"
 PROBLEM_ROWS = "表里有 {n} 行读不懂，这一页不显示：去监控面板「项目要事」那一小块看是哪几行。"
 NO_CODES = "面板上还没有项目。"
 # 页头下面那张提示卡（排期第 6 行）：{n} 个、{names} 是转义好的项目名链接（点了跳到那一块）。
-UNLINKED = "{n} 个项目还没对上写作台代号（{names}）：传上去的文件写作台不收。在每个项目顶上那一行选好代号。"
+UNLINKED = ("{n} 个项目还没对上写作台代号（{names}）：传上去的文件先存着，写作台不整理。"
+            "在每个项目顶上那一行选好代号。")
 DELETE_WARNING = "删了这一行，写手那边已经整理好的背景卡不会跟着退，要退找 owner。"
 DESK_OFF = "写作台还没接上：文件照样存进表里，但不会整理成背景卡；接上以后要把文件再传一次。"
 # 背景卡（12-12 界面小改，排期第 10 行：原来叫「AI 整理结果」、在块最底下，现在一句话、在代号那一行下面）。
 CARD = "背景卡"
 DESK_UNREAD = "背景卡：这次没读到写作台，暂时看不到（传文件不受影响），过 1 分钟刷新再看。"
+# 写作台回 401 / 404（12-13 加）：不是过一会儿就好的那种。页头一句 + 每个项目的卡那里一句。
+DESK_DENIED = ("写作台不认运营面板的钥匙（或者还没开这个接口）：交文件、看背景卡、选代号现在都用不了，"
+               "文件照样存进表里。重交没用，找技术核对两边的设置。")
+CARD_DENIED = "背景卡：写作台不认运营面板的钥匙（或者还没开这个接口），看不到：找技术核对两边的设置。"
 IN_BRIEF_ON = "写手写稿时已经能看到这张卡。"
 IN_BRIEF_OFF = "写手写稿时还看不到这张卡：owner 看过第一批以后再打开。"
 NO_DESK_PROJECT = "背景卡：写作台上这个代号还没有在写的项目，所以还没有卡。"
@@ -77,6 +82,30 @@ CARD_BUILDING = "正在整理，一般几分钟，过一会儿刷新再看"
 CARD_FAILED = "没整理成"
 CARD_FAILED_WHY = "写作台没说原因，在下面文件那一行点「重新交给写作台」再试一次"
 CARD_NONE = "还没有：传一份方向或知识文件，写作台几分钟后整理出来"
+# 以下几句 12-13 加（owner：0 信息的情况也要能处理）：卡上说清为什么没整理成、等太久了怎么办。
+CARD_NONE_FILES = ("还没有：下面传过的文件没交到写作台（可能是对上代号以前传的），"
+                   "在文件那一行点「重新交给写作台」")
+CARD_UNAVAILABLE = "这次没读到这张卡，过 1 分钟刷新再看"
+CARD_INVALID = "整理出来的卡没过检查，在下面文件那一行点「重新交给写作台」再试一次；连着两次都这样就找技术"
+# 攒着 / 整理中超过这么久就说「比平时久」：平常几分钟就整理完。
+SLOW_MINUTES = 30
+CARD_SLOW = "从 {at} 起还在整理，比平时久：可能这个月的整理额度用完了，或者整理那边停了。找技术，别重传"
+CARD_OPEN = "新传的一版在整理"
+CARD_OPEN_SLOW = "新传的一版从 {at} 起还在整理，比平时久：可能这个月的整理额度用完了，或者整理那边停了，找技术"
+CARD_NEWER_FAILED = "最新传的第 {n} 版没整理成：{why}。写手现在用的还是第 {m} 版。"
+_FAIL_RETRY = ("整理用的模型这次没调通（超时或出错），过一会儿在下面文件那一行点「重新交给写作台」；"
+               "连着两次都这样就找技术")
+_FAIL_ACCOUNT = "整理用的模型账户出了问题（余额、钥匙或没配好）：找技术，别重传；修好以后在下面文件那一行点「重新交给写作台」"
+# 写作台回的失败类别（三省六部那边写进 project_context.error_class）→ 一句人话；不在这里的用 CARD_FAILED_WHY。
+FAIL_WHY = {
+    "budget": "资料太长：新传的会连着之前传的一起整理，合起来超过了一版的用量上限。找技术（调上限），或者把文件删短再传",
+    "balance": _FAIL_ACCOUNT, "auth": _FAIL_ACCOUNT, "not_configured": _FAIL_ACCOUNT,
+    "timeout": _FAIL_RETRY, "vendor_error": _FAIL_RETRY, "stale": _FAIL_RETRY, "attempts": _FAIL_RETRY,
+    "lost_claim": _FAIL_RETRY, "stopping": _FAIL_RETRY,
+    "content_filter": "资料里有模型不肯处理的说法（两家都拒了）：看看文件里有没有敏感内容，删改以后再传",
+    "invalid_json": CARD_INVALID, "invalid_card": CARD_INVALID, "bad_request": CARD_INVALID,
+    "superseded": "后面又传了一版，这一版不整理了",
+}
 CARD_VERSION = "第 {n} 版"
 RESEND = "重新交给写作台"
 UPLOAD = "上传"
@@ -109,8 +138,8 @@ LINKED = "写作台：{code}"
 LINKED_ACTIVE = "在写的 {n} 个：{names}"
 LINKED_INACTIVE = "另有 {n} 个近 30 天没写稿"
 LINKED_IDLE = "近 30 天没写稿，交上去不会整理（要先在写作台上写一批）"
-LINKED_UNLISTED = "（写作台这次没列出这个代号）"
-NOT_LINKED = "还没对上写作台代号，交文件会被拒。"
+LINKED_UNLISTED = "写作台的代号表里现在没有「{code}」，传上去不会整理：点「换」选一个"
+NOT_LINKED = "还没对上写作台代号：传的文件先存着，不交给写作台；对上以后在文件那一行点「重新交给写作台」。"
 NOT_LINKED_UNREAD = "还没对上写作台代号；这次没读到写作台的代号表，过一会儿刷新"
 SUGGEST = "建议：{code}（写作台里叫 {names}）"
 SUGGEST_IDLE = "建议：{code}（近 30 天没写稿）"
@@ -303,7 +332,7 @@ def _linked_line(link: "ops.Link", listed: Optional[dict]) -> str:
         return text
     entry = listed.get(link.desk_code)
     if entry is None:
-        return text + _e(LINKED_UNLISTED)
+        return f"{text} · {_e(LINKED_UNLISTED.format(code=link.desk_code))}"
     if not entry.projects:
         return f"{text} · {_e(LINKED_IDLE)}"
     # 几句固定的话里没有要转义的字：填进去的项目名先转义好（_names）。
@@ -402,19 +431,48 @@ def _version(version) -> str:
     return CARD_VERSION.format(n=version) if version is not None else ""
 
 
-def _card_state(card: "ops_desk.Card") -> str:
-    """一张背景卡的状态，一句话（转义好的）：整理好了（第 3 版，12-12 10:09）/ 正在整理… / 没整理成…"""
+def _slow_since(at: str, now_ms: Optional[int]) -> str:
+    """攒着 / 整理中的那一版进来超过 SLOW_MINUTES 了：回北京时间「12-12 10:09」（转义好的）；没超、读不懂、没给现在
+    的时刻回空串。"""
+    if not at or now_ms is None:
+        return ""
+    try:
+        moment = datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return ""
+    if moment.tzinfo is None or now_ms / 1000 - moment.timestamp() < SLOW_MINUTES * 60:
+        return ""
+    return _at(at)
+
+
+def _why(error_class: str) -> str:
+    return FAIL_WHY.get(error_class) or CARD_FAILED_WHY
+
+
+def _card_state(card: "ops_desk.Card", *, now_ms: Optional[int] = None, has_files: bool = False) -> str:
+    """一张背景卡的状态，一句话（转义好的）：整理好了（第 3 版，12-12 10:09）/ 正在整理… / 没整理成…
+
+    12-13 加：没整理成的按写作台回的失败类别说为什么、下一步做什么；攒着 / 整理中超过 30 分钟说比平时久、找技术；
+    整理好的后面又传了一版在整理的，括号里带一句；一版都没有、下面却有传过的文件，叫人点「重新交给写作台」。"""
     if card.status == "ready":
         bits = [b for b in (_e(_version(card.version)), _at(card.at) if card.at else "") if b]
+        if card.open:
+            slow = _slow_since(card.open_at, now_ms)
+            bits.append(CARD_OPEN_SLOW.format(at=slow) if slow else _e(CARD_OPEN))
         return _e(CARD_READY) + (f"（{'，'.join(bits)}）" if bits else "")
     if card.status in ("pending", "building"):
-        return _e(CARD_BUILDING)
+        slow = _slow_since(card.open_at, now_ms)
+        return CARD_SLOW.format(at=slow) if slow else _e(CARD_BUILDING)
     if card.status in ("failed", "invalid"):
-        # 写作台说了还缺什么的，下一行就是原因；什么都没说的，告诉人下一步。
-        return _e(CARD_FAILED if card.gaps else f"{CARD_FAILED}，{CARD_FAILED_WHY}")
+        # 写作台说了还缺什么、没说类别的，下一行就是原因；别的按类别告诉人下一步（invalid = 整理出来的卡读不出来）。
+        if card.gaps and not card.error_class:
+            return _e(CARD_FAILED)
+        return _e(f"{CARD_FAILED}，{CARD_INVALID if card.status == 'invalid' else _why(card.error_class)}")
+    if card.status == "unavailable":
+        return _e(CARD_UNAVAILABLE)
     if card.status == "retired":
         return _e(STATE_TEXT["retired"])
-    return _e(CARD_NONE)
+    return _e(CARD_NONE_FILES if has_files else CARD_NONE)
 
 
 def _history(project: "ops_desk.DeskProject") -> str:
@@ -428,7 +486,8 @@ def _history(project: "ops_desk.DeskProject") -> str:
     return f"<p class='mn-line muted'>最近几版：{'；'.join(items)}</p>"
 
 
-def _card_line(code: str, project: "ops_desk.DeskProject") -> str:
+def _card_line(code: str, project: "ops_desk.DeskProject", *, now_ms: Optional[int] = None,
+               has_files: bool = False) -> str:
     """一个写作台项目的背景卡：「背景卡 · 名字：整理好了（第 3 版，12-12 10:09）」+ 折起来的全文（最近几版在全文底下）；
     写作台说还缺的资料紧跟着一行，后面一个「去传文件」跳到这个项目的上传表单。"""
     card = project.card
@@ -440,23 +499,31 @@ def _card_line(code: str, project: "ops_desk.DeskProject") -> str:
     elif history:
         more = history
     line = (f"<div class=mn-line>{_e(CARD)} · <b>{_e(project.name or '（没有名字）')}</b>："
-            f"{_card_state(card)}{more}</div>")
+            f"{_card_state(card, now_ms=now_ms, has_files=has_files)}{more}</div>")
+    newer = card.newer_failed
+    if card.status == "ready" and newer and newer[1] != "superseded":
+        # 整理好的卡后面又有一版没整理成（12-13 加）：写手用的还是整理好的那版，运营要知道新传的没进去。
+        said = CARD_NEWER_FAILED.format(n="?" if newer[0] is None else newer[0], why=_why(newer[1]),
+                                        m="?" if card.version is None else card.version)
+        line += f"<p class=mn-line>{_e(said)}</p>"
     if card.gaps:                                   # 写作台整理时说还缺的资料: 运营照着补(Codex 复审 12-11)
         line += (f"<p class='mn-line'>{_e(CARD_GAPS)}{'；'.join(_e(g) for g in card.gaps)}"
                  f" · <a href='#up-{_e(code)}'>{_e(CARD_UPLOAD)}</a></p>")
     return line
 
 
-def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool) -> str:
-    """代号那一行下面的背景卡（写作台接上了才有）：没对上、没读到写作台、写作台上没在写的项目各说一句；
-    有卡的每个写作台项目一句状态，最后一句写手写稿时能不能看到。"""
+def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool, now_ms: Optional[int] = None,
+          has_files: bool = False) -> str:
+    """代号那一行下面的背景卡（写作台接上了才有）：没对上、没读到写作台（写作台不认钥匙的单说）、写作台上没在写的
+    项目各说一句；有卡的每个写作台项目一句状态，最后一句写手写稿时能不能看到。"""
     if not linked:
         return _line(_e(NOT_LINKED_RESULT))
     if status is None or not status.ok:
-        return _line(_e(DESK_UNREAD))
+        denied = status is not None and status.http in ops_desk.DENIED_HTTP
+        return _line(_e(CARD_DENIED if denied else DESK_UNREAD))
     if not status.projects:
         return _line(_e(NO_DESK_PROJECT))
-    lines = "".join(_card_line(code, project) for project in status.projects)
+    lines = "".join(_card_line(code, project, now_ms=now_ms, has_files=has_files) for project in status.projects)
     return lines + _line(_e(IN_BRIEF_ON if status.in_brief else IN_BRIEF_OFF))
 
 
@@ -484,13 +551,15 @@ def _findings(code: str, notes, today) -> str:
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
              status: Optional["ops_desk.DeskStatus"], link: Optional["ops.Link"] = None,
-             desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False) -> str:
+             desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False,
+             now_ms: Optional[int] = None) -> str:
     names = "、".join(labels)
     link = link if link is not None else ops.link_of(code, {})
     top = card = ""
     if desk_on:
         top = _link_block(code, labels, link, desk_codes, help_line=help_line)
-        card = _card(code, status, linked=bool(link.desk_code))
+        has_files = any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
+        card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files)
     return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2><p class=sub>{_e(names)}</p>"
             f"<div class=addbox data-code='{_e(code)}'>{_out(_say_id(code))}{top}{card}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
@@ -612,7 +681,11 @@ def unlinked(codes, links: Optional[dict], desk_codes: Optional[list], *, desk_o
     代号的（和 `_ready` 一样）。"""
     if not desk_on or desk_codes is None:
         return []
-    return [code for code in codes if not ((links or {}).get(code) or ops.link_of(code, {})).desk_code]
+    listed = {entry.code for entry in desk_codes}
+    # 12-13 起，对上的代号写作台的代号表里没有的（面板代号本身是大写字母和数字、写作台却没有这个代号）也算：
+    # 传上去写作台不会整理，项目顶上那一行叫人点「换」。
+    return [code for code in codes
+            if ((links or {}).get(code) or ops.link_of(code, {})).desk_code not in listed]
 
 
 def _unlinked_tip(codes: list) -> str:
@@ -633,12 +706,13 @@ def _top(here: str) -> str:
 def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["manual_numbers.Snapshot"],
          labels, closed=(), now_ms: int, desk: Optional[dict], csrf: str = "",
          offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None,
-         ai_on: bool = False) -> str:
+         ai_on: bool = False, desk_denied: bool = False) -> str:
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数表
     有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {面板代号: DeskStatus}
     （只有对上了写作台代号的），None = 写作台没接上。`links` 是 {面板代号: ops.Link}（不给 = 只认面板代号本身就是
     写作台那种代号的），`desk_codes` 是写作台的代号表（[DeskCode, …]，None = 这次没读到）；这两样都在
-    ops.Ops.desk_view 里一起拿。`ai_on` = 配了 AI 的钥匙（每个方向 / 知识文件那一行多一个「AI 找节点和指标」）。"""
+    ops.Ops.desk_view 里一起拿。`ai_on` = 配了 AI 的钥匙（每个方向 / 知识文件那一行多一个「AI 找节点和指标」）。
+    `desk_denied` = 写作台最近一次回 401 / 404（钥匙不对、没开这个接口），页头说一句（12-13 加）。"""
     top = _top("/ops")
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{_e(LEDE)}</p></header>"
@@ -647,17 +721,21 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     if blocked is not None:
         body = blocked
     else:
-        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on)
+        body = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on,
+                      desk_denied=desk_denied)
     inner = f"<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div>"
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
 def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float,
-           links: Optional[dict] = None, desk_codes: Optional[list] = None, *, ai_on: bool = False) -> str:
+           links: Optional[dict] = None, desk_codes: Optional[list] = None, *, ai_on: bool = False,
+           desk_denied: bool = False) -> str:
     parts = []
     today = period_check.beijing_today(now_ms)
     codes = period_check.codes_of(labels)
     desk_on = desk is not None
+    if desk_on and desk_denied:
+        parts.append(_note(_e(DESK_DENIED), icon="alert-circle"))
     parts.append(_unlinked_tip(unlinked(codes, links, desk_codes, desk_on=desk_on)))
     if notes.error:
         read_ms = int(notes.read_at * 1000) if notes.read_at else None
@@ -679,7 +757,7 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
         explain = desk_on and not explained and not link.desk_code and desk_codes is not None
         explained = explained or explain
         parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
-                              desk_codes, help_line=explain, ai_on=ai_on))
+                              desk_codes, help_line=explain, ai_on=ai_on, now_ms=now_ms))
     if ai_on:
         parts.append(draft_templates())
     return "".join(parts)

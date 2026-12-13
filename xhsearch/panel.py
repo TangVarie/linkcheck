@@ -4124,6 +4124,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                              now_ms=int(time.time() * 1000), desk=view.statuses if view is not None else None,
                              links=view.links if view is not None else None,
                              desk_codes=view.codes if view is not None else None,
+                             desk_denied=view is not None and view.denied,
                              csrf=csrf_token(self.deps.config, self._session_token()),
                              ai_on=self.deps.ops is not None and self.deps.ops.ai is not None)
 
