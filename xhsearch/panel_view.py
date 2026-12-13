@@ -903,7 +903,7 @@ tr.resolvedNote button.link{margin-left:8px}
   .content{padding:24px 16px 72px}
   /* 顶栏左边是「在哪」（「监控面板」「策略面板」……，2026-12-13 起不再是时间戳）。窄屏上右边的按钮
    * 排不下（320px 宽时策略面板那一排会压到左边的字上），这里先让给按钮——这几页 h1 就是面板名；
-   * 流量看板、数据大库、素人发帖（.bd-page）照样露着，那几页右边的链接排不下会横滑，见 .bd-page .top .when。 */
+   * 流量看板、数据大库、素人发帖照样露着（运营面板不露，同上），那几页右边的链接排不下会横滑，见 .bd-page .top .when.where。 */
   .top{padding:0 16px;gap:8px}
   .tools{flex:1;min-width:0}
   .work-find{flex:1 1 100%}
@@ -1210,8 +1210,10 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
 /* 顶栏左边的「在哪」（「监控面板 › 流量看板」「策略面板 › 数据大库」）手机上也要看得到：上面窄屏那条把
- * .top .when 藏了，这几页压回来；不折行、不被挤扁，右边的链接排不下就横滑（max-width:700px 那一段）。 */
-@media (max-width:900px){.bd-page .top .when{display:inline;flex:none}}
+ * .top .when 藏了，这几页压回来；不折行、不被挤扁，右边的链接排不下就横滑（max-width:700px 那一段）。
+ * 只认 .where（_bd_top 只给这几个子页挂）：运营面板也借 .bd-page 和 _bd_top，可它那里只写「运营面板」，
+ * 和 h1 同字，窄屏照全局那条藏着。 */
+@media (max-width:900px){.bd-page .top .when.where{display:inline;flex:none}}
 .bd-page .eb{color:var(--t2)}
 .bd-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
 .bd-tools a.act{font-size:var(--sm);font-weight:600}
@@ -4732,8 +4734,8 @@ PORTAL_TITLE_MAX = 30
 PORTAL_EYEBROW = "内部，勿外发"
 # 每张卡：路径、面板名、给谁、来做什么（12-14 前界面小改：写「给谁 + 来做什么」，不写功能清单，
 # 也不写「交给后台 AI」——整理文件的是写作台）。
-# 监控卡「给谁」带上执行（12-13 夜，按建议、owner 还没点头）：执行从监控面板「待办」里交给执行的行开始，
-# 做完点「已处理」；不另加第四张卡。策略卡写「在冒头」（和策略面板块①一个说法）。
+# 监控卡「给谁」带上执行（12-13 夜，按建议、owner 还没点头）：执行看监控面板「要人管的行」里标着「已转交执行」
+# 的行（监控投流点「转交执行」转过来的），做完点「已处理」；不另加第四张卡。策略卡写「在冒头」（和策略面板块①一个说法）。
 PORTAL_CARDS = (
     ("/monitor", "监控面板", "给监控投流、执行",
      "看哪些帖子出了问题要人管、排队刷新；每周一贴搜索指数；看余额还够跑几天。"),
@@ -7842,13 +7844,16 @@ def _via_href(path: str, via: str) -> str:
 
 def _bd_top(here: str, when: str, links=_BD_LINKS, *, via: str = "") -> str:
     """`links`：顶栏的那几个链接（路径, 字）；运营面板只给「工作台」一个（ops_view）。
-    `via` = board.VIA_STRATEGY 时（从策略面板点进看板 / 大库）换成 _BD_LINKS_STRATEGY，看板、大库两个链接带着它。"""
+    `via` = board.VIA_STRATEGY 时（从策略面板点进看板 / 大库）换成 _BD_LINKS_STRATEGY，看板、大库两个链接带着它。
+    流量看板、数据大库、素人发帖（links 是这两套之一）的「在哪」多挂一个 where 类：手机上只露这几页的
+    （见样式 .bd-page .top .when.where）；运营面板那里只写「运营面板」，和 h1 同字，窄屏照旧藏着。"""
     if via == board_mod.VIA_STRATEGY:
         links = _BD_LINKS_STRATEGY
     nav = "".join(f"<a class=on aria-current=page>{_e(label)}</a>" if path == here
                   else f"<a href='{_e(_via_href(path, via) if path in ('/board', '/data') else path)}'>"
                        f"{_e(label)}</a>" for path, label in links)
-    return (f"<div class=top><span class=when>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
+    cls = "'when where'" if links in (_BD_LINKS, _BD_LINKS_STRATEGY) else "when"
+    return (f"<div class=top><span class={cls}>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
             "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
             "</span></div>")
 
@@ -8087,26 +8092,31 @@ def _dl_picks(name: str, values: list, chosen: tuple, labels: Optional[dict] = N
         f"{' checked' if v in chosen else ''}>{_e(labels.get(v, v))}</label>" for v in items) + "</div>"
 
 
-# 查询串里算作同一个条件的几个键（表单上是同一栏的两格）：日期的「从 / 到」、评论数的「大于 / 小于」。
-_COND_PAIRS = {"to": "from", "cmax": "cmin"}
+# 查询串里算作同一个条件的几个键（表单上是同一栏的两格）：日期的「从 / 到」、评论数的「大于 / 小于」；
+# 素人发帖「最近一次发帖在这一天之前」和「或者：至少几天没发」也只算一个（填了天数就不看日期那一格）。
+_COND_PAIRS = {"to": "from", "cmax": "cmin", "idle": "before"}
+# 查询串里不算条件的键（12-13 夜复核）：排序（一篇都不筛掉，也谈不上放宽）；素人发帖的 who（点人进来的
+# 「只看这个人」，「改条件」里没有这一格、改不了，页面上「某某 发的：」已经写着）。
+_NOT_CONDS = ("sort", "who")
 
 
 def _cond_count(params: list, skip=()) -> int:
-    """查询串里带了几个条件：按表单上的栏数，同一栏勾了几个、填了两格都只算一个；skip 里的键不算
-    （素人发帖的 view 是「看法」，不是条件）。排序也算一个：它在「改条件」里，改了也会把折叠收起来。"""
-    return len({_COND_PAIRS.get(k, k) for k, _ in params if k not in skip})
+    """查询串里带了几个条件：按表单上的栏数，同一栏勾了几个、填了两格都只算一个；排序、who 不算（_NOT_CONDS），
+    skip 里的键也不算（素人发帖的 view 是「看法」，不是条件）。"""
+    return len({_COND_PAIRS.get(k, k) for k, _ in params if k not in skip and k not in _NOT_CONDS})
 
 
-# 结果是空的、又带着条件时，空状态后面接的那一句。
+# 结果是空的、又真筛过（_cond_count > 0）时，空状态后面接的那一句。
 DL_LOOSEN = "点「改条件」放宽。"
 
 
-def _dl_cond(form: str, count: int) -> str:
+def _dl_cond(form: str, count: int, bare: bool) -> str:
     """数据大库、素人发帖的筛选收进一个「改条件」折叠（2026-12-13：以前第一屏全是筛选，结果在下面）。
-    count = _cond_count：0（刚打开、一个条件都没带）展开，好直接挑；带了条件（点链接过来、筛过了）就收起，
-    先看结果，折叠上写「已带 N 个条件」（12-13 夜：收起来以后页面上看不出筛过）。"""
+    bare = 查询串里什么都没带（看法除外）：展开，好直接挑；带了什么（点链接过来、筛过了、只改了排序）就收起，
+    先看结果。count = _cond_count：收着时折叠上写「已带 N 个条件」（12-13 夜：收起来以后页面上看不出筛过）；
+    只带了排序这类不算条件的，光写「改条件」。"""
     label = f"改条件（已带 {count} 个条件）" if count else "改条件"
-    return f"<details class=dl-cond{'' if count else ' open'}><summary>{label}</summary>{form}</details>"
+    return f"<details class=dl-cond{' open' if bare else ''}><summary>{label}</summary>{form}</details>"
 
 
 def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
@@ -8273,7 +8283,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
     else:
         table = (f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。"
                  + (DL_LOOSEN if conds else "") + "</div>")
-    cond = _dl_cond(_dl_form(query, found, settings, via), conds)
+    cond = _dl_cond(_dl_form(query, found, settings, via), conds, bare=not params)
     content = f"{header}{notes}{quick}{summary_line}{cond}{table}"
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
@@ -8426,7 +8436,8 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                   f"不知道是谁发的，不在结果里：{_e('、'.join(collected.no_column))}。</span></div>")
     today = board_mod.today(now_ms)
     copy_id = "ppTsv"
-    conds = _cond_count(people_mod.query_params(query), skip=("view",))
+    asked = [(k, v) for k, v in people_mod.query_params(query) if k != "view"]    # 看法不算带了什么
+    conds = _cond_count(asked)
     loosen = DL_LOOSEN if conds else ""
     if found.view == people_mod.VIEW_POSTS:
         rows_found = found.entries
@@ -8504,7 +8515,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                   + "。是新的粉丝团就不用管；是编号填错了，去执行单里改。</p>")
     # 版面（2026-12-13）：看法 → 常用 → 共 N … + 复制 + 导出 CSV → 「改条件」（没带条件时展开）→ 结果表。
     content = (f"{header}{notes}{_pp_views(query)}{quick}{summary_line}"
-               f"{_dl_cond(_pp_form(query, found), conds)}{table}")
+               f"{_dl_cond(_pp_form(query, found), conds, bare=not asked)}{table}")
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 

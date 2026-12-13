@@ -76,7 +76,7 @@ class TestPortalPage(unittest.TestCase):
         cards = re.findall(r"<a class=card href='([^']+)'><h3>([^<]+)<span class=go aria-hidden=true>→</span></h3>"
                            r"<p class=who>([^<]+)</p><p>([^<]+)</p></a>", html)
         # 12-14 前界面小改：每张卡写「给谁 + 来做什么」，不写功能清单，也不写「交给后台 AI」。
-        # 12-13 夜：监控卡「给谁」带上执行（按建议，执行从监控面板「待办」里交给执行的行开始），不加第四张卡；
+        # 12-13 夜：监控卡「给谁」带上执行（按建议，执行看监控面板「要人管的行」里标着「已转交执行」的行），不加第四张卡；
         # 策略卡写「在冒头」（和策略面板块①一个说法，「在起量」不再出现）。
         self.assertEqual(cards, [
             ("/monitor", "监控面板", "给监控投流、执行",
