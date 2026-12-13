@@ -552,7 +552,7 @@ xhsearch/
   runlock.py     运行租约：同一时刻只允许一个付费执行者
   feishu.py      多维表格读写
   runner.py      编排：读表 → 调接口 → 判定 → 写回
-  tablespec.py   「哪张表」的解析和查重。纯函数（环境变量/注册表/面板共用）
+  tablespec.py   「哪张表」的解析和查重。纯函数（环境变量/登记表/面板共用）
   schema.py      表结构的期望值、体检判据、建列请求体。纯函数
   registry.py    表清单存取（一张飞书表）；面板加表删表落在这儿
   provision.py   接管一张表：免费体检 → 建缺的列（只追加，不改已有列的类型；
@@ -564,16 +564,16 @@ xhsearch/
   panel_fonts.py 面板自带的两份字体（标题 BW Display、数字 Archivo），由面板同源发出
   fonts/         上面那两份字体的子集文件、来源说明与 OFL 许可证
   report_ai.py   日报 AI 草稿：DeepSeek Flash，证据最小化、竞品必须可核验
-  panel_settings.py  面板上点出来的设置（存在注册表那个 base 里的一张键值表）
+  panel_settings.py  面板上点出来的设置（存在登记表那个 base 里的一张键值表）
   brand_views.py 品牌对外视图（「帖子清单」开头）的小保护：补列时新列自动藏，
                  每天查一遍露没露名单以外的列，只报在监控面板的项目卡上
   visibility.py  搜索可见试跑的规则：读词、发请求、记账、出报告（只有人亲手起才会走到：
                  面板「搜索可见试跑」那一栏，或 `cli.py search-trial`；
                  硬上限 280 次 / ¥20，不往项目表写，见 docs/搜索可见试跑.md）；
                  sweep 收尾的日检（search_daily.py）也用这里的规则，账本另记
-  trial.py       试跑在面板上点着跑的那一半：账本和租约存在注册表那个 base 里
+  trial.py       试跑在面板上点着跑的那一半：账本和租约存在登记表那个 base 里
                  （重新部署不丢、跨容器只放行一个），面板那一栏的按钮
-  search_daily.py  搜索可见日检：sweep 收尾每天一次（负责人设了每月上限才开），
+  search_daily.py  搜索可见日检：sweep 收尾每天一次（owner 设了每月上限才开），
                  自己的账本和租约（借 trial.py 的），结果只给策略面板看
   search_daily_view.py  策略面板「搜索可见（每天一次）」那一块的 HTML（只看）；监控面板「搜索可见试跑」上面那一句「今天的日检拿没拿到页」（monitor_brief）
 cli.py           命令行入口

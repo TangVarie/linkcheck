@@ -1217,7 +1217,7 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
       还有别的表（不管叫什么，都可能是第一次建上的）、读不出来、或者读到的里面连那张
       默认表都没有（这份列表信不过），不重发，报错（「表没建成」打头、带第一次的错误码）
       点名这个 base，说第一次的表可能已经在里面了。这时 base 还没给人开权限（`share_table`
-      在表建好之后），人找不到它，报错里叫人截图给工程。
+      在表建好之后），人找不到它，报错里叫人截图发 owner。
 
     结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
     `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、

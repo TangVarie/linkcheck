@@ -91,7 +91,7 @@ COL_BLUE_WORD_EXCLUDES = "蓝词排除词"
 # 关着的表一切照旧——老表不会因为多了一个新功能就集体变红。
 # 开关在面板上点（「加表 / 改配置」→ 这张表的「参数」→「搜索检查」，见 set_search_check）：
 # 老的注册表里没有这一列，保存时会自己建上。在飞书里手工勾也照样认。
-# 巡查本身不因它多发请求。2026-12 起 sweep 收尾有日检：负责人设了每月上限
+# 巡查本身不因它多发请求。2026-12 起 sweep 收尾有日检：owner 设了每月上限
 # （SEARCH_VISIBILITY_MONTHLY_CAP_YUAN）才查，查开了这个开关的表，钱算在那个上限里；没设就和以前
 # 一样，只有人在面板上（或命令行里）亲手起的试跑才发搜索请求。
 COL_SEARCH_CHECK = "搜索检查"
@@ -183,9 +183,9 @@ def read(table: feishu.Bitable) -> list[Entry]:
             "表格右上角「…」→「添加文档应用」，权限给「可编辑」")
     if not looks_like_registry(meta):
         raise RegistryError(
-            f"FEISHU_REGISTRY 指向的表不像登记表——缺 "
+            f"面板接的那张表不像登记表——缺 "
             f"{'、'.join(n for n in _SIGNATURE if n not in meta)} 这几列。"
-            "填成业务表了？机器绝不会往一张认不出来的表里写东西")
+            "多半是接成了业务表；截图发 owner。机器不会往认不出来的表里写东西")
 
     wanted = [c for c in (COL_LABEL, COL_TARGET, COL_ENABLED, COL_NOTE,
                           COL_STATUS, COL_FIRST_RUN, *THRESHOLD_COLUMNS,

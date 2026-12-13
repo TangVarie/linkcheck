@@ -597,7 +597,7 @@ def _card_state(card: "ops_desk.Card", *, now_ms: Optional[int] = None, has_file
                 files_at: str = "") -> str:
     """一张背景卡的状态，一句话（转义好的）：整理好了（第 3 版，12-12 10:09）/ 正在整理… / 没整理成…
 
-    12-13 加：没整理成的按写作台回的失败类别说为什么、下一步做什么；攒着 / 整理中超过 30 分钟说比平时久、找技术；
+    12-13 加：没整理成的按写作台回的失败类别说为什么、下一步做什么；攒着 / 整理中超过 30 分钟说比平时久、截图发 owner；
     整理好的后面又传了一版在整理的，括号里带一句；一版都没有、下面却有传过的文件，叫人点「重新交给写作台」。
     12-13 夜：文件只在同一个写作台代号的另一块里（`files_at`），叫人去那一块点（`_point_to`）。"""
     return _point_to(_state_text(card, now_ms=now_ms, has_files=has_files), files_at)

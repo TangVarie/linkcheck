@@ -4597,7 +4597,7 @@ def _icon(name: str, cls: str = "icon") -> str:
 
 
 # 读飞书没读成时各页顶上那一句（监控、策略、流量看板、数据大库、素人发帖共用；12-14 前界面小改）：
-# 不露错误原话（放进悬停提示给技术看），只说下面的数是哪一份、你要做什么。
+# 不露错误原话（放进悬停提示，排查用），只说下面的数是哪一份、你要做什么。
 READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，看清上面那个时刻。"
                "过几分钟刷新这一页还这样，截图发 owner。")
 
@@ -4607,7 +4607,7 @@ READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，�
 FIRST_READ = "正在读飞书，第一次要几秒，好了自动出来。"
 FIRST_READ_RELOAD_MS = 4000
 # 第一次就没读成（手里一份数都没有）时那一句：不重开（重开拿到的还是同一个错，页面只会每几秒闪一下、一直闪下去），
-# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示给技术看。
+# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示（排查用）。
 FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图发 owner。"
 
 
@@ -5477,7 +5477,7 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
 CHECK_SUMMARY = "体检：{n} 处要补（不影响巡查）"
 # 「各项目」标题下面那一行，有这种卡才出。那一节的标题和侧栏一样叫「加表 / 改配置」（2026-12-13
 # 第二轮统一，以前 h2 叫「项目」），这里和体检原文（schema.py）、停用那句一个叫法。
-# 「补齐缺的列」收在那一节的「负责人用的设置」折叠里，句子里要说出来，不然展开前找不到。
+# 「补齐缺的列」收在那一节的「owner 用的设置」折叠里，句子里要说出来，不然展开前找不到。
 # 字段类型不对的那几种这样补不了，原文里写着怎么办，所以说「多数」。
 CHECK_NOTE = ("{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
               "多数在下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能补上。")
@@ -5602,14 +5602,14 @@ def _run_row(run, offset_hours: float) -> str:
             # 熔断作废了一批结论：不能被「备用通道顶上了」这种黄字盖掉。
             badge += f" {_BREAKER_CHIP}"
     elif run.error:
-        # 错误名（KeyError 一类）不上页面，放进悬停提示给技术看。
+        # 错误名（KeyError 一类）不上页面，放进悬停提示（排查用）。
         badge = f"<span class='chip r' title='{_e(run.error)}'>中途出错停了</span>"
     elif run.breaker_tripped:
         badge = _BREAKER_CHIP
     elif run.channels_dead:
         badge = "<span class='chip r'>通道全倒</span>"
     elif run.exit_code:
-        # 「退出码 N」不上页面（12-14 前界面小改），放进悬停提示给技术看。
+        # 「退出码 N」不上页面（12-14 前界面小改），放进悬停提示（排查用）。
         badge = f"<span class='chip a' title='退出码 {run.exit_code}'>没正常结束</span>"
     elif run.stopped:
         badge = "<span class='chip a'>被终止</span>"
@@ -5766,7 +5766,7 @@ def _runs_section(runs, log_error: str, offset_hours: float) -> str:
     if isinstance(log_error, Loading):
         return (f"<h2 id=s-runs>运行历史</h2><div class=empty>{_icon('inbox')}"
                 f"{_e(log_error)}</div>")
-    # 读不到的原因（钥匙、限流一类）是给技术的，放进悬停提示；页面上只说怎么办。
+    # 读不到的原因（钥匙、限流一类）是排查用的，放进悬停提示；页面上只说怎么办。
     note = (f"<div class=note title='{_e(log_error)}'>{_icon('alert-triangle')}"
             "<span>运行记录这次没读到。过几分钟刷新再看；一直这样，截图发 owner。</span></div>"
             if log_error else "")
@@ -5795,7 +5795,7 @@ def _projects_section(config) -> str:
 
     成员只用「启用」（2026-12-13 第二轮 M-3）：外面一张短清单，每张表一行名字和状态，
     停用的那张旁边一个「启用」。其余操作（补齐缺的列、停用、参数、移除、加表、新建、
-    协作者、默认列顺序）都收进默认关着的「负责人用的设置」——按钮和接口一个没改，只是挪了地方。
+    协作者、默认列顺序）都收进默认关着的「owner 用的设置」——按钮和接口一个没改，只是挪了地方。
     标题后半句和「搜索可见试跑」一样单独一个 span、不走显示字体（那几个字不在子集里）。
     """
     patch = ("自动补选项：<b>已开</b>" if getattr(config, "allow_option_patch", False)
@@ -5837,9 +5837,9 @@ def _trial_section(daily_html: str = "") -> str:
     顺序是给第一次用的人排的：先看现在的情况（不花钱）→ 空跑（不花钱）→ 真跑
     （会花钱，先看最多花多少再点确认）→ 看报告。上限这些数由服务端给，这里不写死。
 
-    这一节是负责人用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
-    侧栏也放在最后一组「负责人用」。「（负责人用）」单独一个 span、不走显示字体——
-    「负责用」三个字不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
+    这一节是 owner 用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
+    侧栏也放在最后一组「owner 用」。「（owner 用）」单独一个 span、不走显示字体——
+    「owner」几个字母和「用」字都不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
     return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>
 <p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
@@ -6555,7 +6555,7 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     「哪儿有事」的地方——收着的时候也能一眼看出待办有多少。
 
     按多久用一次分五组（2026-12-13，原来是「日常 / 系统与配置」两组，每周贴的搜索指数
-    藏在配置里）：每天 / 每周 / 设置 / 查数 / 负责人用。侧栏顺序和页面上各节的顺序
+    藏在配置里）：每天 / 每周 / 设置 / 查数 / owner 用。侧栏顺序和页面上各节的顺序
     不一样（余额、运行历史在页面下半截），所以高亮按各节标题在页面上的位置算（_SCRIPT 里 paint）。
     """
     daily = [
