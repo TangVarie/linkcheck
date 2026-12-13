@@ -352,7 +352,7 @@ class TestPage(unittest.TestCase):
     def test_posts_view(self):
         html = self.page()
         text = visible_text(html)
-        self.assertIn("共 6 篇，2 个品牌，3 个素人", text)
+        self.assertIn("共 6 篇，2 个项目，3 个素人", text)
         self.assertIn("另有 1 篇素人编号空着", text)
         self.assertIn("S-1001品牌A 261201", text)
         self.assertIn("href='/people.csv?view=posts'", html)
@@ -410,8 +410,10 @@ class TestPage(unittest.TestCase):
         self.assertIn("没有「素人编号」这一列", text)
         self.assertIn("读表失败，不在结果里：品牌B", text)
         query, _ = people.parse_query({})
-        self.assertIn("第一次读表", panel_view.people_page(query=query, problems=[], found=None,
-                                                        error="", fetched_at=0))
+        loading = panel_view.people_page(query=query, problems=[], found=None, error="", fetched_at=0)
+        self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", loading)
+        self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", loading)
+        self.assertNotIn("几秒钟后刷新这一页", loading)
 
 
 class TestReadOnlyModule(unittest.TestCase):
@@ -525,9 +527,10 @@ class TestRoutes(unittest.TestCase):
             self.assertIn("href='/people'", self._call(path, headers=auth)[1], path)
         # 监控和策略分开：策略面板只链看板和数据大库（流量的数），不链素人发帖（派评论任务是执行的活）
         strategy = self._call("/strategy", headers=auth)[1]
-        self.assertNotIn("href='/people'", strategy)
-        self.assertIn("href='/board'", strategy)
-        self.assertIn("href='/data'", strategy)
+        self.assertNotIn("href='/people", strategy)
+        # 带 via=strategy（owner 12-13）：点进看板、大库，顶栏是「回策略面板」那一套。
+        self.assertIn("href='/board?via=strategy'", strategy)
+        self.assertIn("href='/data?via=strategy'", strategy)
 
     def test_no_business_table_write_and_no_extra_read(self):
         before = list(self.table.method_calls)

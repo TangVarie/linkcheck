@@ -548,11 +548,14 @@ class TestPages(unittest.TestCase):
         self.assertIn("href='/data?t=tblA&amp;days=30&amp;cat=dead'", page(build(*p)))
 
     def test_still_loading(self):
-        self.assertIn("第一次读表", panel_view.board_page(query=board.BoardQuery(), problems=[],
-                                                     board=None, error="", fetched_at=0))
+        # 2026-12-13：不再叫人「几秒钟后刷新这一页」，页面隔几秒自己重开（_first_read_empty）。
         query, _ = board.parse_query({})
-        self.assertIn("第一次读表", panel_view.data_page(query=query, problems=[], found=None,
-                                                    error="", fetched_at=0))
+        for html in (panel_view.board_page(query=board.BoardQuery(), problems=[], board=None, error="",
+                                           fetched_at=0),
+                     panel_view.data_page(query=query, problems=[], found=None, error="", fetched_at=0)):
+            self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", html)
+            self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", html)
+            self.assertNotIn("几秒钟后刷新这一页", html)
 
     def test_page_limit_and_export_link(self):
         rows = [row(f"r{i}", i, comments=i) for i in range(board.DISPLAY_LIMIT + 3)]

@@ -719,10 +719,14 @@ class TestPageText(unittest.TestCase):
         self.assertIn(f"<p class=foot-note>{panel_view.STRAT_FOOT}</p>", html)
         self.assertLess(html.index("id=s-hand"), html.index(panel_view.STRAT_FOOT))
         # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略顶栏只回工作台（/），不链监控面板、
-        # 运营面板；流量看板、数据大库照旧。
-        self.assertIn("<a href='/'>工作台</a><a href='/board'>流量看板</a><a href='/data'>数据大库</a>", html)
+        # 运营面板；流量看板、数据大库照旧，带 via=strategy（owner 12-13：点进去顶栏有「回策略面板」）。
+        self.assertIn("<a href='/'>工作台</a><a href='/board?via=strategy'>流量看板</a>"
+                      "<a href='/data?via=strategy'>数据大库</a>", html)
         self.assertNotIn("href='/monitor'", html)
         self.assertNotIn("href='/ops'", html)
+        # 顶栏左边只写在哪个面板（2026-12-13 各页统一），不再写「只看不改」。
+        self.assertIn("<div class=top><span class=when>策略面板</span>", html)
+        self.assertNotIn("策略面板 · 只看不改", html)
 
     def test_never_says_realtime(self):
         self.assertNotIn("实时", visible_text(self._page()))
@@ -811,7 +815,11 @@ class TestPageText(unittest.TestCase):
 
     def test_first_read_not_done_yet(self):
         html = panel_view.strategy_page(board=None, error="", fetched_at=0)
-        self.assertIn("面板还在第一次读表", html)
+        # 2026-12-13：不再叫人自己刷新，页面隔几秒自己重开（_first_read_empty）。
+        self.assertIn(panel_view.FIRST_READ, html)
+        self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", html)
+        self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", html)
+        self.assertNotIn("几秒钟后刷新这一页", html)
         self.assertIn("<p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p>", html)
 
     def test_no_action_buttons_on_the_page(self):

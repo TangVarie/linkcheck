@@ -465,10 +465,14 @@ class TestCards(unittest.TestCase):
         self.assertEqual(unknown, [])
         self.assertEqual((query.tables, query.start, query.end, query.days, query.dirs),
                          (("tblP2",), "2026-12-01", "2026-12-20", None, (A,)))
+        # 末尾带 via=strategy（2026-12-13）：这一块只在策略面板上，点过去的数据大库顶栏是「回策略面板」那一套。
         self.assertEqual(d.data_params(project, A),
-                         [("t", "tblP2"), ("from", "2026-12-01"), ("to", "2026-12-20"), ("dir", A)])
+                         [("t", "tblP2"), ("from", "2026-12-01"), ("to", "2026-12-20"), ("dir", A),
+                          ("via", "strategy")])
         open_end = one(many(2, A), periods={"tblP2": ("2026-12-01", "")})
-        self.assertEqual(d.data_params(open_end, A), [("t", "tblP2"), ("from", "2026-12-01"), ("dir", A)])
+        self.assertEqual(d.data_params(open_end, A), [("t", "tblP2"), ("from", "2026-12-01"), ("dir", A),
+                                                      ("via", "strategy")])
+        self.assertEqual(board.parse_via(parse_qs(urlencode(d.data_params(project, A)))), board.VIA_STRATEGY)
         last30 = one(many(2, A), periods={})
         query, _ = read(d.data_params(last30, board.BLANK_DIRECTION))
         self.assertEqual((query.days, query.dirs), (30, (board.BLANK_DIRECTION,)))
