@@ -1425,7 +1425,7 @@ def aggregate(events: list[dict], start: int, end: int, table_id: str, label: st
             f"本期检出预警的截至截止时状态（按整帖标记）：已处理 {post_states['resolved']} 篇（涉及 {comment_states['resolved']} 条），"
             f"正在处理 {post_states['processing']} 篇（涉及 {comment_states['processing']} 条），"
             f"待实施处理 {post_states['pending']} 篇（涉及 {comment_states['pending']} 条）。")
-    body += (f"本期运营操作（含存量问题）：已处理 {operations['resolved']} {operations_unit}、"
+    body += (f"本期做了什么（含存量问题）：已处理 {operations['resolved']} {operations_unit}、"
              f"标为正在处理 {operations['processing']} {operations_unit}、"
              f"退回待处理 {operations['pending']} {operations_unit}"
              f"（同一{operations_unit}可有状态流转，不重复推算存量评论条数）。")

@@ -550,7 +550,8 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW)
         notes = " ".join(overview.projects[0].health)
         self.assertIn("笔记内容", notes)
-        self.assertIn("找技术配", notes)
+        self.assertIn("或者截图发 owner", notes)
+        self.assertNotIn("技术", notes)
         self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_configured_column_that_the_table_lacks_is_called_out(self):
@@ -560,7 +561,9 @@ class TestCollect(unittest.TestCase):
                                  settings, {}, now=NOW, label_column="打错的列名")
         notes = " ".join(overview.projects[0].health)
         self.assertIn("打错的列名", notes)
-        self.assertIn("找技术核对", notes)
+        self.assertIn("面板设的内容列叫「打错的列名」", notes)
+        self.assertIn("列名可能写错了，截图发 owner", notes)
+        self.assertNotIn("技术", notes)
         self.assertNotIn("PANEL_LABEL_COLUMN", notes)
 
     def test_a_column_that_exists_raises_no_complaint(self):
@@ -898,7 +901,10 @@ class TestRendering(unittest.TestCase):
     def test_cold_start_page_does_not_crash(self):
         page = panel_view.overview_page(
             overview=None, error="", fetched_at=0.0, config=config(), csrf="")
-        self.assertIn("正在第一次取数", page)
+        # 顶栏左边只写在哪个面板（2026-12-13 各页统一）；「正在读」由标题下那句说。
+        self.assertIn("<div class=top><span class=when>监控面板</span>", page)
+        self.assertNotIn("正在第一次取数", page)
+        self.assertIn("正在把每张表读一遍", page)
 
     def test_login_page_escapes_its_message(self):
         page = panel_view.login_page("<script>alert(1)</script>")
@@ -1158,7 +1164,8 @@ class TestOverHttp(unittest.TestCase):
     def test_wrong_password_is_401_and_grants_nothing(self):
         status, body, headers = self._call("/login", data=b"password=nope")
         self.assertEqual(status, 401)
-        self.assertIn("口令不对", body)
+        self.assertIn(panel.LOGIN_WRONG, body)
+        self.assertIn("口令不对，再输一次。", body)
         self.assertNotIn("Set-Cookie", headers)
 
     def test_oversized_body_is_rejected_before_reading(self):
@@ -1270,13 +1277,15 @@ class TestLogFeed(unittest.TestCase):
         cfg.secrets = ("sk-live-abcdefghijklmnop",)
         return panel.LogFeed(cfg, ttl, fetch=fetch)
 
-    def test_disabled_says_exactly_which_variable_is_missing(self):
-        """「日志不可用」这种话没用。"""
+    def test_disabled_says_how_many_settings_are_missing(self):
+        """「日志不可用」这种话没用：说清没接上、差几样、找谁。这句进页面的悬停提示，悬停提示也是页面字，
+        不写设置名（12-13 夜）；差的是哪几个，启动日志「Railway 日志：未接入（差 …）」那一行写着。"""
         feed = self._feed(lambda *a, **k: [], enabled=False,
-                          missing=["RAILWAY_API_TOKEN"])
+                          missing=["RAILWAY_API_TOKEN", "RAILWAY_ENVIRONMENT_ID"])
         lines, message = feed.get()
         self.assertEqual(lines, [])
-        self.assertIn("RAILWAY_API_TOKEN", message)
+        self.assertEqual(message, "运行记录还没接上（面板还差 2 样设置），截图发 owner。")
+        self.assertNotIn("RAILWAY", message)
 
     def test_secrets_are_handed_to_the_fetcher(self):
         seen = {}
@@ -1465,7 +1474,8 @@ class TestRunHistoryRendering(unittest.TestCase):
 
     def test_no_runs_explains_what_is_needed(self):
         page = self._page([])
-        self.assertIn("找技术配", page)
+        self.assertIn("截图发 owner", page)
+        self.assertNotIn("找技术配", page)
         self.assertNotIn("RUN_LOG_JSON", page)
 
     def test_a_normal_run_reads_as_normal(self):
@@ -1478,7 +1488,7 @@ class TestRunHistoryRendering(unittest.TestCase):
         page = self._page([self._run(ended_at=None, exit_code=None)])
         self.assertIn("没跑完", page)
         self.assertIn("服务中途重启", page)
-        self.assertIn("连着两轮这样截图给技术", page)
+        self.assertIn("连着两轮这样截图发 owner", page)
         self.assertNotIn("OOM", page)
 
     def test_a_tripped_breaker_is_shown(self):
@@ -1609,8 +1619,12 @@ class TestProjectRoutes(unittest.TestCase):
         cfg.app_id = "cli_x"
         projects = panel.Projects(cfg, Settings())
         self.assertFalse(projects.enabled)
-        self.assertIn("找技术配", projects.why_disabled())
+        self.assertIn("截图发 owner", projects.why_disabled())
+        self.assertNotIn("技术", projects.why_disabled())
         self.assertNotIn("FEISHU_REGISTRY", projects.why_disabled())
+        cfg.app_id = ""
+        self.assertEqual(panel.Projects(cfg, Settings()).why_disabled(), "面板还没接上飞书，截图发 owner。")
+        self.assertEqual(panel.NOT_LINKED, "面板还没接上飞书，截图发 owner。")
 
     def test_missing_app_id_is_reported_distinctly(self):
         projects = panel.Projects(config(), Settings())
@@ -2464,6 +2478,9 @@ class TestQueueRefusesTablesNotUnderWatch(unittest.TestCase):
             self.assertIn("页面已过期", by_name[name])
             self.assertIn("刷新页面", by_name[name])
         self.assertNotIn("刷新", by_name["坏的"])
+        # 指向那一节用它在页面上的标题（M-3：「项目」改叫「加表 / 改配置」）。
+        self.assertIn("先在下面「加表 / 改配置」那一节里点「启用」再勾", by_name["停了"])
+        self.assertNotIn("「项目」", joined)
 
     def test_a_disabled_duplicate_row_does_not_shadow_the_live_one(self):
         """注册表允许同一张表「一行在用 + 一行停用的历史」（查重只看在用的行）。
@@ -2500,7 +2517,9 @@ class TestQueueRefusesTablesNotUnderWatch(unittest.TestCase):
         body = '{"rows":[{"app_token":"bascnA","table_id":"tblON","record_id":"r1"}]}'
         status, text = self._call(body.encode(), self._auth())
         self.assertEqual(status, 400)
-        self.assertIn("注册表", json.loads(text)["error"])
+        # 页面上全站叫「登记表」（2026-12-13 第二轮），不另起一个「注册表」。
+        self.assertIn("读不到登记表", json.loads(text)["error"])
+        self.assertNotIn("注册表", json.loads(text)["error"])
         self.queueing.queue.assert_not_called()
 
 
@@ -2960,14 +2979,30 @@ class TestChannelOutageOnThePage(unittest.TestCase):
         """顶上四个数是大多数人唯一会看的地方。主通道下线时这一格还显示
         绿油油的「还够跑 41 天」，等于把最该被看见的事藏起来。"""
         boxes = panel_view._runway_box(self._Runway(), config(), [self._Outage()])
-        self.assertIn("warn", boxes[0])
+        self.assertIn("box danger", boxes[0], "有一家发不出请求：危险色，不是要留意的那一档")
         self.assertIn("TikHub", boxes[0])
         self.assertIn("发不出请求", boxes[0])
 
     def test_runway_kpi_unchanged_when_everything_is_fine(self):
         boxes = panel_view._runway_box(self._Runway(), config(), [])
         self.assertNotIn("warn", boxes[0])
+        self.assertNotIn("danger", boxes[0])
         self.assertIn("实际花速", boxes[0])
+
+    def test_runway_kpi_has_two_levels(self):
+        """余额天数两档（2026-12-13）：≤14 天要留意（警告色），≤5 天现在就要管（危险色）。
+        原来只有一档，5 天和 14 天一个颜色。"""
+        def box(days):
+            runway = type("R", (self._Runway,), {"days": days})()
+            return panel_view._runway_box(runway, config(), [])[0]
+        self.assertIn("class='box warn'", box(10))
+        self.assertIn("class='box warn'", box(14))
+        self.assertIn("class='box danger'", box(5))
+        self.assertIn("class='box danger'", box(2))
+        self.assertIn("class='box'", box(15))
+        css = panel_view._STYLE
+        self.assertIn(".kpi .box.warn .n{color:var(--warning-deep)}", css)
+        self.assertIn(".kpi .box.danger .n{color:var(--danger-deep)}", css)
 
     def test_balance_card_turns_red_for_the_dead_channel(self):
         """余额是正数但不够发一次时，一张普通白卡上的 "$0.00" 看着完全正常
@@ -3213,7 +3248,9 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         page = self._page([summary.ProjectSnapshot(label="TUGE", app_token="t", table_id="a")],
                           resolvable=True, resolved=[gone])
         self.assertIn("没有需要处理的行", page)
-        self.assertIn("1 行标了「已解决」", page)
+        # 按钮叫「已处理」，收起来的那一栏也叫「已处理」（2026-12-13 统一叫法）。
+        self.assertIn("1 行标了「已处理」", page)
+        self.assertNotIn("已解决", page)
         self.assertIn("class='link unresolve'", page)
         self.assertNotIn("<details class=resolved open", page)
 
@@ -3763,7 +3800,7 @@ class TestResolveRoute(unittest.TestCase):
         _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
         todos = page[page.index("id=s-todo"):page.index("id=s-proj")]
         self.assertIn("没有需要处理的行", todos)
-        self.assertIn("1 行标了「已解决」", todos)
+        self.assertIn("1 行标了「已处理」", todos)
         _, api = self._req("/api/overview", headers={"Cookie": auth["Cookie"]})
         self.assertEqual(json.loads(api)["todos"], [])
         self.assertEqual(json.loads(api)["resolved"][0]["record_id"], "rec1")
@@ -3772,7 +3809,7 @@ class TestResolveRoute(unittest.TestCase):
         status, _ = self._resolve({"table_id": "tblA", "record_id": "rec1", "undo": True}, auth)
         self.assertEqual(status, 200)
         _, page = self._req("/monitor", headers={"Cookie": auth["Cookie"]})
-        self.assertNotIn("标了「已解决」", page)
+        self.assertNotIn("标了「已处理」", page)
         self.assertIn("那条笔记", page)
 
     def test_a_store_failure_is_reported_not_swallowed(self):
@@ -3816,6 +3853,7 @@ class TestResolveWithoutRegistry(unittest.TestCase):
             json.dumps({"table_id": "tblA", "record_id": "rec1", "reasons": ["有负面"]}).encode(),
             auth)
         self.assertEqual(status, 400)
-        self.assertIn("找技术配", out)
+        self.assertIn("截图发 owner", out)
+        self.assertNotIn("找技术", out)
         _, page = TestResolveRoute._req(holder, "/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("class='resolve'", page)

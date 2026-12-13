@@ -1481,7 +1481,9 @@ class TestWiring(unittest.TestCase):
 
     def test_the_page_has_the_section_in_the_asked_order(self):
         html = panel_view._trial_section()
-        self.assertIn("<h2 id=s-trial>搜索可见试跑</h2>", html)
+        # 负责人用的一节（2026-12-13）：标题写明，说明第一句先让监控投流别点。
+        self.assertIn("<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>", html)
+        self.assertIn("<p class=intro>监控投流平时不用点这一节。", html)
         order = [html.index(marker) for marker in
                  ("id=trialStatus", "id=trialActs", "id=trialJob", "id=trialReport")]
         self.assertEqual(order, sorted(order))
@@ -1501,7 +1503,8 @@ class TestWiring(unittest.TestCase):
         acts = acts[:acts.index("id=trialConfirm")]
         self.assertIn("!j.key_ok) html.push(", acts)
         self.assertIn("按钮现在是灰的", acts)
-        self.assertIn("找技术配", acts)
+        self.assertIn("截图发 owner", acts)
+        self.assertNotIn("找技术", acts)
 
     def test_the_handbook_tells_the_owner_to_get_the_key_configured_first(self):
         import pathlib

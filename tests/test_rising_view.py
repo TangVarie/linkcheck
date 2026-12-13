@@ -4,7 +4,7 @@
 北京时间 12-08 14:00（tests/test_strategy.py 的 NOW，路由里用 FrozenDatetime），不用真时钟。
 
 钉的几件事：
-* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）；
+* 整块的顺序：标题（带「每轮巡查后更新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）；
   明细（清单②，#s-new）是紧跟在这一块下面的折叠（PR-5a），这一块里不再放跳过去的链接；
 * 放在所有块的最前面：清单②那个折叠、块②（s-period）之前；`rising_html` 空着时整页和以前一字不差；
 * 表里来的字（项目名、方向、素人编号）一律转义；链接只放行 http(s)；没有按钮、表单、脚本；
@@ -31,7 +31,7 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import F, NOW, FrozenDatetime, SpyTable, build, ms, rec, snap, xhs
 from tests.test_strategy_directions import DIRECTION, TOPIC_A, TOPIC_B
 
-HEAD = "<h2 id=s-rising>近 3 天有没有冒头的帖？ <span class=n>随面板刷新</span></h2>"
+HEAD = "<h2 id=s-rising>近 3 天有没有冒头的帖？ <span class=n>每轮巡查后更新</span></h2>"
 
 
 def e(text: str) -> str:
@@ -59,7 +59,7 @@ class TestBlock(unittest.TestCase):
         self.assertTrue(html.startswith(HEAD + "<p class=sub>在冒头 = "), html[:200])
         self.assertTrue(html.endswith("</div></div></div>"), html[-200:])
         marks = [HEAD, "<div class=pc><p class=pc-h><b>DEMO_phase2</b></p>",
-                 "<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+                 "<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                  "这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。<span class=muted>（1 篇新帖还没有评论数）</span></p>",
                  f"<p class=pc-do>{e(rising.SUGGESTION)}</p>",
                  "<div class=pc-cards><div class=pc-card><p class=pc-ct>在冒头的帖（近 3 天 3 篇新帖里 1 篇）</p>",
@@ -113,8 +113,8 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(rv.rising, "cards", side_effect=KeyError("secret 3,420")):
             html = rv.section(result_of(golden()))
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
-        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
-        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
 
     def test_the_window_follows_new_post_hours(self):
         with mock.patch.object(strategy, "NEW_POST_HOURS", 48):
@@ -166,7 +166,7 @@ class TestBoostCard(unittest.TestCase):
 
     def test_the_card_on_the_page(self):
         html = rv.section(result_of(rt.one(rt.surging(), the_line=rt.boosted())))
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。"
                       "本项目最近一次投流记录：12-05。</p>", html)
         self.assertIn("<div class=pc-card><p class=pc-ct>投流记录</p><ul>"
                       "<li><span class=pc-m>近 30 天 6 次 · 最近一次 12-05 · 其中「没投上」2 次</span></li>"
@@ -174,8 +174,10 @@ class TestBoostCard(unittest.TestCase):
                       f"<a href='{e(rt.TABLE_URL)}&amp;record=recB07' target=_blank rel='noopener noreferrer'>"
                       "表里这一行</a></span></li>", html)
         self.assertIn("<li><span class=pc-s>另 2 格写了字但认不出日子</span></li>"
-                      "<li><span class=pc-s>表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。</span></li>"
                       "</ul></div></div>", html)
+        # 「不等于实际投没投」只在这一块的说明里写一次，卡里不再每个项目各写一遍。
+        self.assertNotIn("不等于实际投没投", html[html.index("<div class=pc>"):])
+        self.assertEqual(html.count(rising.BOOST_NOTE), 1)
 
     def test_only_http_row_links(self):
         bad = rt.one(rt.surging(record_url="", post_url=""),
@@ -329,7 +331,7 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(spy.call_count, 1, "块④只算一次，块①用同一份")
         block = self.block(html)
         self.assertIn("<p class=pc-h><b>DEMO</b></p>", block)
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                       "这个方向本期已出 1 篇爆（共 2 篇）。另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("<p class=pc-ct>这个方向本期</p>", block)
         self.assertIn("<p class=pc-ct>投流记录</p><ul><li><span class=pc-m>近 30 天 1 次 · 最近一次 11-29 · "
@@ -381,7 +383,7 @@ class TestRoute(unittest.TestCase):
             html = self._get("/strategy")
             payload = json.loads(self._get("/api/strategy"))
         block = self.block(html)
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                       "另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("各方向本期的数这一趟没算出来", block)
         self.assertIsNone(payload["by_direction"])

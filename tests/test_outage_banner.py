@@ -226,7 +226,10 @@ class TestBanner(unittest.TestCase):
         self.assertIn("对方写明这些失败不扣费", html)
         self.assertIn("这条提示自己消失", html)
         self.assertIn("对方原话：请求失败，请重试", html)
-        self.assertIn("data-standby=on", html)
+        # owner 12-12 定了不开备用通道：带子里不再有开关按钮，只说一句找 owner（2026-12-13 第二轮）。
+        self.assertNotIn("data-standby", html)
+        self.assertIn(panel_view.STANDBY_ASK, html)
+        self.assertNotIn("先打开它", html)
 
     def test_it_does_not_promise_a_backfill_that_will_not_happen(self):
         """刷新失败照样推进「最近检查时间」、清掉「排队刷新」，之后按分层间隔才再刷（rows.Row.is_due）：
@@ -242,11 +245,12 @@ class TestBanner(unittest.TestCase):
         self.assertIn("至少从", html)
         self.assertIn("真正开始的时刻可能更早", html)
 
-    def test_two_platforms_offer_the_switch_once(self):
+    def test_two_platforms_ask_for_the_owner_once(self):
         douyin = self.streak(platform="douyin", groups=(dict(_detail(4, platform="douyin",
                                                                      call="douyin/comments")),))
         html = panel_view._streak_note([self.streak(), douyin], _view())
-        self.assertEqual(html.count("data-standby=on"), 1)
+        self.assertEqual(html.count(panel_view.STANDBY_ASK), 1)
+        self.assertNotIn("data-standby", html)
         self.assertIn("抖音现在刷不了：TikHub 的抖音评论接口", html)
 
     def test_alerts_html_is_the_three_notes(self):

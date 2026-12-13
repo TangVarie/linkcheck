@@ -352,7 +352,7 @@ class TestPage(unittest.TestCase):
     def test_posts_view(self):
         html = self.page()
         text = visible_text(html)
-        self.assertIn("共 6 篇，2 个品牌，3 个素人", text)
+        self.assertIn("共 6 篇，2 个项目，3 个素人", text)
         self.assertIn("另有 1 篇素人编号空着", text)
         self.assertIn("S-1001品牌A 261201", text)
         self.assertIn("href='/people.csv?view=posts'", html)
@@ -380,7 +380,9 @@ class TestPage(unittest.TestCase):
             text = visible_text(html)
             self.assertIn("粉丝团 YR", text)
             self.assertNotIn("小鱼干3", text.split("名单上")[-1])
-            self.assertIn("不在运营给的名单上（也算粉丝团）：XY（1 人）", text)
+            # 「运营」在团队里另有所指（运营面板那个岗位），这份名单是给定的（12-13 夜）。
+            self.assertIn("这些粉丝团前缀不在给定的名单上（也算粉丝团）：XY（1 人）", text)
+            self.assertNotIn("运营给的", text)
             self.assertIn(f"href='/people.csv?view={view}&amp;kind=fan&amp;g=YR'", html)
         # 没有认不出的人就不摆那一项
         self.assertNotIn("value='other'", self.page(view="people"))
@@ -410,8 +412,16 @@ class TestPage(unittest.TestCase):
         self.assertIn("没有「素人编号」这一列", text)
         self.assertIn("读表失败，不在结果里：品牌B", text)
         query, _ = people.parse_query({})
-        self.assertIn("第一次读表", panel_view.people_page(query=query, problems=[], found=None,
-                                                        error="", fetched_at=0))
+        loading = panel_view.people_page(query=query, problems=[], found=None, error="", fetched_at=0)
+        self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", loading)
+        self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", loading)
+        self.assertNotIn("几秒钟后刷新这一页", loading)
+        # 第一次就没读成：不重开、不说「下面还是之前读到的数」，换一句。
+        failed = panel_view.people_page(query=query, problems=[], found=None,
+                                        error="读登记表失败：TimeoutError", fetched_at=0)
+        self.assertNotIn("setTimeout(function(){location.reload()}", failed)
+        self.assertNotIn(panel_view.READ_FAILED, failed)
+        self.assertIn(panel_view.FIRST_READ_FAILED, failed)
 
 
 class TestReadOnlyModule(unittest.TestCase):
@@ -525,9 +535,10 @@ class TestRoutes(unittest.TestCase):
             self.assertIn("href='/people'", self._call(path, headers=auth)[1], path)
         # 监控和策略分开：策略面板只链看板和数据大库（流量的数），不链素人发帖（派评论任务是执行的活）
         strategy = self._call("/strategy", headers=auth)[1]
-        self.assertNotIn("href='/people'", strategy)
-        self.assertIn("href='/board'", strategy)
-        self.assertIn("href='/data'", strategy)
+        self.assertNotIn("href='/people", strategy)
+        # 带 via=strategy（owner 12-13）：点进看板、大库，顶栏是「回策略面板」那一套。
+        self.assertIn("href='/board?via=strategy'", strategy)
+        self.assertIn("href='/data?via=strategy'", strategy)
 
     def test_no_business_table_write_and_no_extra_read(self):
         before = list(self.table.method_calls)

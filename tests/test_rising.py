@@ -8,7 +8,8 @@
 钉的几件事：
 * 第一条满足的生效：没读全 → 1 近 3 天 0 篇 → 2 有在冒头的 → 3 表里没有「起量时间」→ 4 只有快到线的 → 5 其余 → 6；
 * 在冒头 / 快到线和清单②、页首「今天要你定的」同一个判法，同一个 board 上数一样；
-* 在冒头句：挑评论最多的一篇（并列取起量时间近的、再按 record_id）；方向一个 / 几个 / 空着 / 没这一列；
+* 在冒头句：挑评论最多的一篇（并列取起量时间近的、再按 record_id），带它的素人编号（空着写「没填素人编号」）；
+  方向一个 / 几个 / 空着 / 没这一列；
   第几天两头不一样写范围；评论数还没有；比上次可以是 0、负数（真减号）；块④的数（有 / 没算出来 / 数不全）；
 * 判不全说出来（还没有评论数、数是旧的），缺「起量时间」那一种不重复；建议只在有在冒头、快到线的时候出；
 * 句子里只有固定的判断词，没有因果词；句子里的每个数卡片上都有；「近 3 天」跟着 NEW_POST_HOURS 走；
@@ -170,7 +171,7 @@ class TestModes(unittest.TestCase):
     def test_3_rising(self):
         project = one(surging(previous=55), row(comments=10))
         self.assertEqual(project.mode, rising.MODE_RISING)
-        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。")
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。")
         self.assertEqual(project.suggestion, SUGGESTION)
 
     def test_4_no_surge_column(self):
@@ -214,7 +215,7 @@ class TestModes(unittest.TestCase):
 class TestRisingSentence(unittest.TestCase):
     def test_one_direction_with_hot_posts_this_period(self):
         project = one(surging(previous=55), by_direction=block4((A, 9, 2)))
-        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                                            "这个方向第二期已出 2 篇爆（共 9 篇）。")
 
     def test_one_direction_without_hot_posts_this_period(self):
@@ -230,7 +231,7 @@ class TestRisingSentence(unittest.TestCase):
     def test_several_rising_the_most_comments_is_named(self):
         project = one(surging(comments=60, dirs=(C,)), surging(comments=85, previous=90), near(),
                       by_direction=block4((A, 9, 2), (C, 4, 0)))
-        self.assertEqual(project.sentence, f"近 3 天 2 篇在冒头，评论最多的是「流量-话题甲」那篇：第 1 天 85 条评论"
+        self.assertEqual(project.sentence, f"近 3 天 2 篇在冒头，评论最多的是 S-1001（「流量-话题甲」那篇）：第 1 天 85 条评论"
                                            f"（比上次 {MINUS}5）。这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。")
         self.assertEqual([r.comment_count for r in project.rising], [85, 60])
 
@@ -248,50 +249,71 @@ class TestRisingSentence(unittest.TestCase):
     def test_several_directions(self):
         project = one(surging(dirs=(A, B, A)), surging(comments=20, dirs=(C,)),
                       by_direction=block4((A, 9, 2), (B, 2, 0)))
-        self.assertEqual(project.sentence, "近 3 天 2 篇在冒头，评论最多的是「流量-话题甲」「产品-话题乙」那篇："
+        self.assertEqual(project.sentence, "近 3 天 2 篇在冒头，评论最多的是 S-1001（「流量-话题甲」「产品-话题乙」那篇）："
                                            "第 1 天 85 条评论。它填了 2 个方向，各方向第二期的数见下面。")
         single = one(surging(dirs=(A, B)), by_direction=block4((A, 9, 2)))
-        self.assertEqual(single.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」「产品-话题乙」，第 1 天 85 条评论。"
+        self.assertEqual(single.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」「产品-话题乙」），第 1 天 85 条评论。"
                                           "它填了 2 个方向，各方向第二期的数见下面。")
 
     def test_blank_direction(self):
         self.assertEqual(one(surging(dirs=()), by_direction=block4((A, 9, 2))).sentence,
-                         "近 3 天 1 篇在冒头：方向空着，第 1 天 85 条评论。")
+                         "近 3 天 1 篇在冒头：S-1001（方向空着），第 1 天 85 条评论。")
         self.assertEqual(one(surging(dirs=()), surging(comments=9), by_direction=block4((A, 9, 2))).sentence,
-                         "近 3 天 2 篇在冒头，评论最多的是方向空着那篇：第 1 天 85 条评论。")
+                         "近 3 天 2 篇在冒头，评论最多的是 S-1001（方向空着那篇）：第 1 天 85 条评论。")
 
     def test_no_direction_column(self):
         gone = frozenset({DIRECTION})
         self.assertEqual(one(surging(dirs=(), missing=gone), by_direction=block4((A, 9, 2))).sentence,
-                         "近 3 天 1 篇在冒头：第 1 天 85 条评论。")
+                         "近 3 天 1 篇在冒头：S-1001，第 1 天 85 条评论。")
         self.assertEqual(one(surging(dirs=(), missing=gone), surging(comments=9, dirs=(), missing=gone)).sentence,
-                         "近 3 天 2 篇在冒头，评论最多的那篇：第 1 天 85 条评论。")
+                         "近 3 天 2 篇在冒头，评论最多的是 S-1001：第 1 天 85 条评论。")
+
+    def test_the_persona_is_named_so_the_copied_summary_says_which_post(self):
+        """12-13 交接前：句子里带那一篇的素人编号（「复制小结」发到群里，执行看编号才知道是哪篇）；
+        编号空着写「没填素人编号」，不留空括号、不套两层括号。
+        12-13 夜：空着时不当名字塞进「是 ___」（「评论最多的是 没填素人编号」读不通），和方向一起放进括号。"""
+        self.assertEqual(one(surging(persona="S-2001")).sentence,
+                         "近 3 天 1 篇在冒头：S-2001（「流量-话题甲」），第 1 天 85 条评论。")
+        blank = one(surging(persona=""))
+        self.assertEqual(blank.sentence, "近 3 天 1 篇在冒头（没填素人编号，「流量-话题甲」），第 1 天 85 条评论。")
+        self.assertNotIn("（）", blank.sentence)
+        self.assertNotIn("（（", blank.sentence)
+        self.assertEqual(rising.WHO_BLANK, "没填素人编号")
+        several = one(surging(persona="", comments=90), surging(persona="S-2002")).sentence
+        self.assertEqual(several, "近 3 天 2 篇在冒头，评论最多的那篇（没填素人编号，「流量-话题甲」）：第 1 天 90 条评论。")
+        self.assertNotIn("评论最多的是 没填素人编号", several)
+        gone = frozenset({DIRECTION})
+        self.assertEqual(one(surging(persona="", dirs=(), missing=gone)).sentence,
+                         "近 3 天 1 篇在冒头（没填素人编号），第 1 天 85 条评论。")
+        self.assertEqual(one(surging(persona="", comments=90, dirs=(), missing=gone),
+                             surging(persona="S-2002", dirs=(), missing=gone)).sentence,
+                         "近 3 天 2 篇在冒头，评论最多的那篇（没填素人编号）：第 1 天 90 条评论。")
 
     def test_no_comment_count_yet(self):
-        self.assertEqual(one(surging(comments=None)).sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天，评论数还没有。")
+        self.assertEqual(one(surging(comments=None)).sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天，评论数还没有。")
 
     def test_the_change_since_last_time(self):
         cases = ((55, "（比上次 +30）"), (85, "（比上次 +0）"), (88, f"（比上次 {MINUS}3）"), (None, ""))
         for previous, want in cases:
             with self.subTest(previous=previous):
                 text = one(surging(previous=previous)).sentence
-                self.assertEqual(text, f"近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论{want}。")
-                self.assertNotIn("-", text.replace("流量-话题甲", ""), "负数用真减号")
+                self.assertEqual(text, f"近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论{want}。")
+                self.assertNotIn("-", text.replace("流量-话题甲", "").replace("S-1001", ""), "负数用真减号")
         self.assertNotIn("小时 +", one(surging(previous=55)).sentence, "不写「8 小时 +30」")
 
     def test_a_day_range_when_the_publish_time_is_inferred(self):
         text = one(surging(inferred=True, age_hours=60, line_age_hours=20)).sentence
-        self.assertEqual(text, "近 3 天 1 篇在冒头：「流量-话题甲」，第 0～2 天 85 条评论。")
+        self.assertEqual(text, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 0～2 天 85 条评论。")
 
     def test_no_day_when_it_cannot_be_worked_out(self):
         future = surging(age_hours=-5)
         self.assertIsNone(future.age_span(NOW_MS))
-        self.assertEqual(one(future).sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，85 条评论。")
-        self.assertEqual(one(surging(age_hours=-5, comments=None)).sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，评论数还没有。")
+        self.assertEqual(one(future).sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），85 条评论。")
+        self.assertEqual(one(surging(age_hours=-5, comments=None)).sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），评论数还没有。")
 
     def test_block_four_not_worked_out(self):
         project = one(surging(), by_direction=None)
-        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。")
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。")
         self.assertTrue(project.directions_failed)
         self.assertEqual(titles(project)[1], "这个方向第二期")
         self.assertIn("各方向第二期的数这一趟没算出来", card_text(project))
@@ -304,17 +326,17 @@ class TestRisingSentence(unittest.TestCase):
         for mode in (d.MODE_NO_TAGS, d.MODE_UNREAD, d.MODE_NO_COLUMN):
             with self.subTest(mode=mode):
                 project = one(surging(), by_direction=block4((A, 9, 2), mode=mode))
-                self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。")
+                self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。")
                 self.assertEqual(len(titles(project)), 1)
 
     def test_block_four_without_this_direction_or_project_says_nothing(self):
         self.assertEqual(one(surging(), by_direction=block4((C, 9, 2))).sentence,
-                         "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。")
+                         "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。")
         self.assertEqual(one(surging(dirs=(A, B)), by_direction=block4((C, 9, 2))).sentence,
-                         "近 3 天 1 篇在冒头：「流量-话题甲」「产品-话题乙」，第 1 天 85 条评论。")
+                         "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」「产品-话题乙」），第 1 天 85 条评论。")
         other = block4((A, 9, 2), label="ZETA", table="tblZ")
         project = one(surging(), by_direction=other)
-        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。")
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。")
         self.assertFalse(project.directions_failed)
 
 
@@ -459,7 +481,7 @@ def boost_card(project):
 class TestBoostHalfSentence(unittest.TestCase):
     def test_with_records_says_the_last_day(self):
         project = one(surging(previous=55), the_line=boosted())
-        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertEqual(project.sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                                            "本项目最近一次投流记录：12-05。")
 
     def test_with_the_columns_but_no_record(self):
@@ -506,8 +528,9 @@ class TestBoostCard(unittest.TestCase):
             ("12-01 · 开投时间 · App 薯条 · 没投上", ""),
             ("11-28 · 维护时间", ""),
             ("11-25 · 开投时间 · 聚光 · 没投上", ""),
-            ("", "另 2 格写了字但认不出日子"),
-            ("", "表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。")])
+            ("", "另 2 格写了字但认不出日子")])
+        # 「不等于实际投没投」那句不再每张卡各说一遍（12-13 交接前），在块①标题下面说一次（rising_view.SUB）。
+        self.assertNotIn(rising.BOOST_NOTE, card_text(project))
 
     def test_each_record_links_to_its_row_like_the_new_posts_list(self):
         card = boost_card(one(surging(), the_line=boosted()))
@@ -520,23 +543,23 @@ class TestBoostCard(unittest.TestCase):
     def test_no_record_in_the_table(self):
         card = boost_card(one(surging(), the_line=boosted(EMPTY)))
         self.assertEqual([(cl.main, cl.small) for cl in card.lines],
-                         [("近 30 天 0 次 · 表里没有投流记录", ""), ("", rising.BOOST_NOTE)])
+                         [("近 30 天 0 次 · 表里没有投流记录", "")])
 
     def test_only_old_records(self):
         card = boost_card(one(surging(), the_line=boosted(OLD_ONLY)))
         self.assertEqual([cl.main for cl in card.lines],
-                         ["近 30 天 0 次 · 最近一次 10-01 · 其中「没投上」0 次", "10-01 · 维护情况", ""])
+                         ["近 30 天 0 次 · 最近一次 10-01 · 其中「没投上」0 次", "10-01 · 维护情况"])
 
     def test_no_boost_column(self):
         card = boost_card(one(surging(), the_line=boosted(NO_COLUMNS)))
         self.assertEqual([(cl.main, cl.small) for cl in card.lines],
-                         [("表里没有投流列", ""), ("", rising.BOOST_NOTE)])
+                         [("表里没有投流列", "")])
 
     def test_unreadable_cells_alone_still_show(self):
         log = boosts.BoostLog(today=TODAY, unreadable=1)
         card = boost_card(one(surging(), the_line=boosted(log)))
         self.assertEqual([(cl.main, cl.small) for cl in card.lines],
-                         [("近 30 天 0 次 · 表里没有投流记录", ""), ("", "另 1 格写了字但认不出日子"), ("", rising.BOOST_NOTE)])
+                         [("近 30 天 0 次 · 表里没有投流记录", ""), ("", "另 1 格写了字但认不出日子")])
 
     def test_the_card_only_comes_with_rising_or_near_posts(self):
         self.assertEqual(titles(one(near(), the_line=boosted())), ["快到线的帖（近 3 天 1 篇新帖里 1 篇，离爆贴线不到 20 条）",

@@ -1,8 +1,8 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
-* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一句
-  「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（`paste_note`，飞轮更新第 9 步）：策略页块③那一份里
-  起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
+* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一两行
+  「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」「早该补：…（已过期 N 天）」「之后要补：…」（`paste_note`，飞轮更新第 9 步）：
+  策略页块③那一份里起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
 * 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
   共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
   「以后在运营面板上填」（`NOTES_OPS`，只写字、不带链接：三个面板不互相跳），别的照旧。按钮「建「项目要事」表」走
@@ -45,7 +45,7 @@ HEAD = f"<h2 id=s-index>{TITLE}</h2>"
 SUB = ("监控投流每周一中午 12 点以后，把聚光「批量分析」里上周一到周日的数贴进飞书「搜索指数」表，约 10 分钟。"
        "「-」「<100」照原样贴，不要改成 0，也不要空着。贴完过 1 分钟刷新这一页；"
        "看到「正在重读」就过几秒再刷新一次。")
-NO_REGISTRY = "没开：面板还没接上飞书里的登记表（表建在哪要记在那里），找技术配。"
+NO_REGISTRY = "没开：面板还没接上飞书里的登记表（表建在哪要记在那里），截图发 owner。"
 NOT_CREATED = "表还没建：监控投流每周贴的数没地方放。点下面的按钮建一张。"
 BUTTON_CREATE = "建「搜索指数」表"
 DELETED = "表找不到了（在飞书里被删了？），点下面的按钮再建一张。"
@@ -89,7 +89,7 @@ OVERDUE = "该贴到 {expected}，现在填到 {filled}"
 NOT_YET = "表里还没有这几个项目的数：{codes}（只有要看搜索指数的项目才贴；一天都没贴过的不算晚）"
 MONDAY = "今天周一，"
 ROW_WARN = ("表里 {n} 行，快到飞书单表上限（套餐默认 2,000 行）：请飞书管理员调高上限，"
-            "或者告诉工程。")
+            "或者截图发 owner。")
 PROBLEMS = "有 {n} 处要改"
 FAILED = "这一块出错了，先不显示（{name}）"
 COLUMNS = ("项目代号", "指标", "填到", "缺的日子", "截图读数")
@@ -338,23 +338,39 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
 
 # ---------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）----------
 
-PASTE = "监控投流：{items}"
+# 今天该补的和早过了的用提示样式（.note），以后才该补的一行普通灰字（2026-12-13 拆成两行：
+# 原来挤在一句里、同一个颜色，分不出哪个今天就要补）。早过了的单独一行「早该补」、每件后面写过了几天
+# （第二轮：原来也写「今天该补」，一件 12-06 的到 12-14 还说今天）。
+PASTE_LATE = "早该补：{items}"
+PASTE_TODAY = "今天该补：{items}"
+PASTE_LATER = "之后要补：{items}"
 PASTE_ITEM = "{code} {due} 中午后补贴 {start}～{end} 的指数"
+PASTE_OVERDUE = "（已过期 {days} 天）"
 
 
 def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
-    """「搜索指数（每周一贴）」标题下面那一句：「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」。
+    """「搜索指数（每周一贴）」标题下面那一两行：该补的那天是今天或已经过了的，用现有的提示样式（`.note`）
+    该补的那天就是今天：「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」；早过了的另起一个提示框
+    「早该补：DEMO 12-06 中午后补贴 12-03～12-05 的指数（已过期 8 天）」，排在今天的前面；以后才该补的另起一行
+    普通灰字（`.mn-line`）「之后要补：…」。没有的那种就不出。
     `result` 是策略页块③那一份（after_burst.build），要补的是 after_burst.paste_due 挑出来的（起量组 a～a+2 里
-    还有没贴的日子；补上了就不在里面）。用现有的提示样式（`.note`），字都转义。没有要补的、`result` 是 None、
-    出任何错都是空串（这一块照旧）。"""
+    还有没贴的日子；补上了就不在里面）。字都转义。没有要补的、`result` 是 None、出任何错都是空串（这一块照旧）。"""
     try:
         due = after_burst.paste_due(result, today)
         if not due:
             return ""
         mmdd = period_check.mmdd
-        items = "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
-                         for code, start, end, when in due)
-        return _note(_e(PASTE.format(items=items)))
+
+        def items(rows):
+            return "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
+                            + (PASTE_OVERDUE.format(days=(today - when).days) if when < today else "")
+                            for code, start, end, when in rows)
+        late = [row for row in due if row[3] < today]
+        now = [row for row in due if row[3] == today]
+        later = [row for row in due if row[3] > today]
+        return ((_note(_e(PASTE_LATE.format(items=items(late)))) if late else "")
+                + (_note(_e(PASTE_TODAY.format(items=items(now)))) if now else "")
+                + (_line(_e(PASTE_LATER.format(items=items(later)))) if later else ""))
     except Exception:                                           # noqa: BLE001
         return ""
 
@@ -541,19 +557,23 @@ HOW = (
     f"{float(period_check.UP):g}～{float(period_check.STRONG):g} 略有起色，"
     f"{float(period_check.STRONG):g} 及以上拉起来了；高多少往下取整，低多少四舍五入。"
     f"两段都要满 {period_check.MIN_DAYS} 天有数。",
-    "本期 = 流量看板这张表的执行期；同一个项目代号前一张表的执行期自动再比一段，网址里还能加，加了不存。"
+    # 12-13 夜：删了「网址里还能加，加了不存」（不教人改网址，见 MORE_HINT）。
+    "本期 = 流量看板这张表的执行期；同一个项目代号前一张表的执行期自动再比一段。"
     f"规则版本 {period_check.RULES}。",
 )
 MORE_TITLE = "再比一段"
-MORE_WHY = "只比数、不下判词。加的段只在这个网址里，不存，流量看板那一格不改。"
+MORE_WHY = "只比数、不下判词。点了只是临时比一下，不存，流量看板那一格不改。"
+# 手改网址的写法：12-13 交接前起不上页面（团队第一次用，不教人改网址；以后另做日期小表单），常量留给技术查。
 MORE_HINT = ("别的段：把网址改成 /strategy?vs={table_id}:2026-09-01:2026-10-31:第一期"
              "（日期写成这样，名字最多 {chars} 个字、可以不写，最多 {most} 段；不存）")
-MORE_FULL = "网址里已经加了 {n} 段，最多 {most} 段。"
+MORE_FULL = "已经加了 {n} 段，最多 {most} 段。"
 MORE_CLEAR = "不比了："
 MORE_CLEAR_LINK = "回到没加对照段的样子"
 DAYS_TITLE = "逐日明细（{n} 天）"
 DAYS_COLUMNS = ("日期", "原值", "来源", "算在")
 DAYS_SHOT = "截图读数"
+# 「截图读数」是什么（悬停提示；页底那一行小字是同一句，panel_view.SHOT_WORD，12-13 夜 S-8）。
+SHOT_TITLE = "从截图上估出来的搜索指数，不是导出的准数"
 DAYS_PLAIN = "后台原数"
 # 页头「数到哪天」那一小段（接在「…评论数里有我们自己铺的评论」后面）。
 HEAD_FILLED = " · 搜索指数填到 {days}"
@@ -584,8 +604,9 @@ LABEL_GAP = 40
 # 图上的记号（第 4 步 4c）：投流记录一天一条竖虚线（几条也只画一条），块③每组起量的第一天在图顶上画一个小三角。
 # 竖线、小三角各带一个 <title>（鼠标停上去看得到）；画了至少一个记号，图下面才有一行灰字图例。
 BOOST_TITLE = "{day} 投流记录 {k} 次"
-SURGE_TITLE = "{label} 组爆帖起量（{n} 篇）"
-MARKS_LEGEND = "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组"
+SURGE_TITLE = "{label} 组爆贴起量（{n} 篇）"
+# 「不等于实际投没投」只在块①标题下面说一次（rising.BOOST_NOTE）；页面上不露「块③」这类编号，用标题原名（12-13）。
+MARKS_LEGEND = "竖虚线 = 表里的投流记录；顶上的小三角 = 「爆贴之后搜索动没动」里的爆贴起量组"
 SURGE_TOP = PLOT_TOP + 2          # 小三角的尖：图顶往里一点，不碰顶上两行段名
 SURGE_H, SURGE_HALF = 6, 4
 # 搜索指数异动（飞轮更新第 7 步，index_marks）：高点那天在线上的点外面一个圈（半径 RING_R，用逐日那条线的样式
@@ -635,7 +656,7 @@ def _cards(line: "period_check.Line") -> str:
 
 
 def _links(result: "period_check.Result", line: "period_check.Line") -> str:
-    """「再比一段」：普通 GET 链接（不存、不是表单），网址里原来加的段照带；外加一句怎么自己改网址。"""
+    """「再比一段」：普通 GET 链接（不存、不是表单），网址里原来加的段照带。怎么自己改网址（MORE_HINT）不上页面。"""
     if line.stretch is None:
         return ""
     items = []
@@ -648,8 +669,6 @@ def _links(result: "period_check.Result", line: "period_check.Line") -> str:
         parts.append(f"<ul class=pc-links>{''.join(items)}</ul>")
     elif len(result.vs) >= period_check.MAX_VS:
         parts.append(f"<p class=foot-note>{_e(MORE_FULL.format(n=len(result.vs), most=period_check.MAX_VS))}</p>")
-    parts.append("<p class=foot-note>" + _e(MORE_HINT.format(
-        table_id=line.table_id, chars=period_check.VS_NAME_CHARS, most=period_check.MAX_VS)) + "</p>")
     if result.vs:
         parts.append(f"<p class=foot-note>{_e(MORE_CLEAR)}<a href='/strategy{ANCHOR}'>"
                      f"{_e(MORE_CLEAR_LINK)}</a></p>")
@@ -664,7 +683,8 @@ def _details(line: "period_check.Line") -> str:
     head = "".join(f"<th>{name}</th>" for name in DAYS_COLUMNS)
     body = "".join(
         f"<tr><td class=num>{_e(d.day.isoformat())}</td><td>{_e(d.raw)}</td>"
-        f"<td>{_e(DAYS_SHOT if d.screenshot else DAYS_PLAIN)}</td><td>{_e(d.where_name or '—')}</td></tr>"
+        + (f"<td title='{_e(SHOT_TITLE)}'>{_e(DAYS_SHOT)}</td>" if d.screenshot else f"<td>{_e(DAYS_PLAIN)}</td>")
+        + f"<td>{_e(d.where_name or '—')}</td></tr>"
         for d in reversed(rows))
     table = (f"<div class=tablewrap><table class=pc-days><thead><tr>{head}</tr></thead>"
              f"<tbody>{body}</tbody></table></div>")
@@ -701,8 +721,10 @@ def _project(result: "period_check.Result", line: "period_check.Line", surges: O
         parts.append(f"<p class=pc-do>{_e(line.suggestion)}</p>")
     boosts = period_check.boost_days(line) or []
     marks = (surges or {}).get(line.table_id, [])
-    parts += [_cards(line), chart_svg(line, boosts, marks), _legend(line, boosts, marks), _links(result, line),
-              _details(line)]
+    # 图包一层 .pc-chart（12-13 夜）：手机上按原宽画、框里横着滑（样式见 panel_view 的 .pc-chart）。
+    chart = chart_svg(line, boosts, marks)
+    parts += [_cards(line), f"<div class=pc-chart>{chart}</div>" if chart else "", _legend(line, boosts, marks),
+              _links(result, line), _details(line)]
     return f"<div class=pc>{''.join(parts)}</div>"
 
 
@@ -786,7 +808,9 @@ def _head_bit(result: Optional["period_check.Result"]) -> str:
     def one(head: "period_check.Head") -> str:
         day = _e(period_check.mmdd(head.filled_to))
         text = f"<span class=bad>{day}</span>" if head.late else day
-        return text + (_e(HEAD_SHOTS.format(n=head.screenshot)) if head.screenshot else "")
+        shots = (f"<span title='{_e(SHOT_TITLE)}'>{_e(HEAD_SHOTS.format(n=head.screenshot))}</span>"
+                 if head.screenshot else "")
+        return text + shots
 
     if len(result.heads) == 1:
         return HEAD_FILLED.format(days=one(result.heads[0])) + problems

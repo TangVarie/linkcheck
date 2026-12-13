@@ -165,7 +165,8 @@ class TestGuards(KeepServerTest):
         finally:
             self.config.registry_target = saved
         self.assertEqual(code, 400)
-        self.assertIn("找技术配", body["error"])
+        self.assertIn("截图发 owner", body["error"])
+        self.assertNotIn("技术", body["error"])
 
     def test_not_ready_yet(self):
         with mock.patch.object(self.cache, "view", return_value=(None, "", 0.0)):
@@ -707,7 +708,7 @@ class TestView(unittest.TestCase):
         self.assertIn("id=keepLink", unknown)
         self.assertEqual(panel_view._keep_count(broken), "?/20")
         off = panel_view._keep_section(empty, 8.0, False)
-        self.assertIn("名单还没地方存：要先有一张存面板设置的飞书表。找技术配。", off)
+        self.assertIn("名单还没地方存：要先有一张存面板设置的飞书表。截图发 owner。", off)
         self.assertNotIn("FEISHU_REGISTRY", off)
         self.assertNotIn("keepLink", off)
 

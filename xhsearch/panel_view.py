@@ -24,7 +24,7 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 from . import board as board_mod, channels as channels_mod, keep as keep_mod, panel_fonts, \
-    people as people_mod, providers, strategy as strategy_mod, summary
+    people as people_mod, strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -199,6 +199,8 @@ h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;l
   color:var(--t1);text-wrap:balance}
 .lede{margin:8px 0 0;max-width:44em;font-size:var(--lede);line-height:1.75;color:var(--t2)}
 .lede b{font-weight:700;color:var(--t1)}
+/* 监控面板导语下那一句「哪些操作会花钱」（2026-12-13，M-2）：比导语小一号、灰一档，常驻。 */
+.lede-cost{margin:8px 0 0;max-width:52em;font-size:var(--sm);line-height:1.75;color:var(--t3)}
 /* 章节标题：d3 显示字，后面跟一个等宽计数。面板里的块标题（工作台、卡片）用 16/700，见各自规则。 */
 h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);font-weight:700;
   line-height:1.4;color:var(--t1)}
@@ -209,6 +211,13 @@ h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);fon
 h2[id]{scroll-margin-top:72px}
 h2 .n{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t3);
   font-variant-numeric:tabular-nums}
+/* 标题后面的「（负责人用）」：正文字体、小一档、灰，不走显示字体（那几个字不在子集里） */
+h2 .h2-who{font-family:var(--f-sans);font-size:var(--sm);font-weight:600;color:var(--t3)}
+/* 手机上标题后半句排不下就整句换到下一行（2026-12-13）：h2 是 flex，不换行的话长的后半句
+ * 占一栏、把标题挤断（390px 上「加表 / 改配置」会断成「加表 / 改配」+ 单独一个「置」）。 */
+@media (max-width:700px){
+  .content>h2{flex-wrap:wrap;row-gap:4px}
+}
 .enter{font-size:var(--sm);font-weight:600}
 .sub{margin:-8px 0 16px;max-width:60em;font-size:var(--sm);color:var(--t3)}
 .sub b{color:var(--t1)}
@@ -230,8 +239,10 @@ h2 .n{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t
 .kpi .lead{--focus:#FFFFFF;background:var(--deep);color:var(--on-deep-2)}
 .kpi .lead .k,.kpi .lead .n{color:var(--on-deep)}
 .kpi .lead .s{color:var(--on-deep-2)}
-/* 要现在做决定的那一格：数字转危险色加深档 */
-.kpi .box.warn .n{color:var(--danger-deep)}
+/* 两档：要留意 = 警告色加深档（余额还够跑 ≤14 天）；现在就要管 = 危险色加深档
+ * （余额 ≤5 天、有一家发不出请求、卡住了）。 */
+.kpi .box.warn .n{color:var(--warning-deep)}
+.kpi .box.danger .n{color:var(--danger-deep)}
 
 /* ---------- 表格：三线制（2px 深青顶线 · 表头强线 · 行间发丝线），数字列右对齐等宽 ---------- */
 /* 表格自己横向滚动，不把整页撑宽。七列在手机上放不下是必然的，
@@ -305,6 +316,11 @@ tr.fresh .todo-title::after{content:"新";margin-left:8px;font-size:var(--mi);fo
   font-variant-numeric:tabular-nums}
 .project-refresh{margin-top:8px;font-size:var(--mi);line-height:1.6;color:var(--t3)}
 .project-refresh>span:first-child{margin:0 4px;color:var(--t2)}
+/* 项目卡上不影响巡查的体检：一行灰字，点开是清单（要紧的那几种还是 .problem 红框） */
+.card-check{margin-top:8px;font-size:var(--sm);color:var(--t3)}
+.card-check>summary{padding:4px 0}
+.card-check ul{margin:4px 0 0;padding-left:20px;line-height:1.6}
+.card-check li{margin:4px 0}
 
 /* ---------- 留在出事的地方：语义浅底 + 加深档字 ----------
  * 里面是一句连着读的话（金额、天数夹在句子里），所以按正文排，不用弹性布局——
@@ -349,6 +365,9 @@ button.link:hover:not(:disabled),button.link:active:not(:disabled){background:no
 /* 深浅模式开关：有顶栏的页面放在顶栏工具区（幽灵图标按钮）；登录页没有顶栏，右下角悬浮 */
 .theme-btn{width:36px;height:36px;padding:0;background:transparent;color:var(--t2)}
 .theme-btn .icon{margin:0}
+/* 浅色露月亮、深色露太阳（_THEME_BTN 两个都画）：借标志那对 token，手动切换和跟随系统都跟着翻 */
+.theme-btn .i-moon{display:var(--logo-l)}
+.theme-btn .i-sun{display:var(--logo-d)}
 .theme-btn:hover:not(:disabled),.theme-btn:active:not(:disabled){background:var(--fill);color:var(--t1)}
 body>.theme-btn{position:fixed;right:20px;bottom:20px;z-index:50;background:var(--surface);
   border:1px solid var(--hl)}
@@ -396,8 +415,12 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .login .field .brand{color:inherit}
 .login .field .say{margin:32px 0 0;font-family:var(--f-dsp);font-size:var(--d3);font-weight:900;
   line-height:1.3;color:inherit;text-wrap:balance}
+/* 那一句按逗号分两行（LOGIN_SAY_LINES）：一整句时窄屏会折在「各管各／的」中间 */
+.login .field .say span{display:block}
 .login .body{padding:24px 32px 32px}
 .login h1{margin:0;font-family:var(--f-sans);font-size:var(--body);font-weight:700;line-height:1.4}
+/* 口令框上面看得见的那个「口令」（以前只给读屏用） */
+.login .login-lbl{display:block;margin:0 0 6px;font-size:var(--sm);font-weight:600;color:var(--t2)}
 .login p{margin:4px 0 20px}
 .login p:empty{margin:0 0 12px}
 .login button{width:100%;height:48px;font-size:var(--body);font-weight:700}
@@ -449,7 +472,7 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .searchbox{position:relative;display:flex;align-items:center}
 .searchbox>.icon{position:absolute;left:12px;top:10px;z-index:1;color:var(--t3);pointer-events:none}
 .searchbox input{height:36px;padding-left:36px}
-/* 找帖子：放在待办工作台里、项目选择旁边。处理完回来点「已处理」时，
+/* 找帖子：放在「待办」那一块里、项目选择旁边。处理完回来点「已处理」时，
  * 待办一多就靠它定位，不能藏在顶栏角落里。 */
 .work-find{flex:1 1 320px;min-width:0}
 .work-find input{width:100%;min-width:0}
@@ -557,10 +580,45 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .proj .acts button{height:36px;padding:0 12px}
 .proj .acts button[data-act=remove]{color:var(--danger-deep)}
 .proj.off .who{opacity:.6}
+/* 「负责人用的设置」（M-3，2026-12-13）：默认关着。外面 #projects 只有名字、状态和「启用」；
+ * 里面 #projectsOwner 是带全部按钮的那份清单，再下面是加表那一块。 */
+.owner-set{margin-top:16px}
+.owner-set>summary{font-weight:600}
+.owner-set>.sub{margin:4px 0 0}
+#projectsOwner{margin-top:12px;padding:8px 24px;background:var(--surface)}
+#projectsOwner:empty{display:none}
 .addbox{margin-top:16px;padding:24px;background:var(--surface)}
 .addbox .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .addbox input[type=text]{flex:1;min-width:200px}
 .addbox-t{margin:0 0 12px;font-size:var(--body);font-weight:700;color:var(--t1)}
+/* 运营面板的表单（ops_view，12-13 夜）：日期框前一个看得见的字（「哪天」「截止日」）；「方向 / 知识」一项一行；
+ * 「选文件」是个普通灰按钮（真的文件框 hidden，脚本点它），旁边写选了哪个；指标名称框下那句提示单独一行。 */
+.addbox label.lbl{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:var(--sm);color:var(--t3)}
+.ops-kind label{display:block;margin:4px 0}
+.addbox .row>[data-file-name]{align-self:center;font-size:var(--sm)}
+.addbox .row>.name-hint{flex:1 0 100%;margin:0}
+.name-hint button{margin-left:8px}
+/* 运营面板的几张记录表（节点、指标、文件、发现）在手机上不横滑：一行拆成两三行，第一行日期 / 名称和操作，
+ * 下面是全文（12-13 夜）。文件表按钮多，单占最后一行；「改」点开时操作那一格占满一行，表单不挤在窄列里。 */
+@media (max-width:700px){
+  .addbox .tablewrap table.ops-rows{min-width:0}
+  .addbox table.ops-rows thead{display:none}
+  .addbox table.ops-rows tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;
+    padding:12px 0;border-top:1px solid var(--hl)}
+  .addbox table.ops-rows tbody tr:first-child{border-top:0}
+  .addbox table.ops-rows td{grid-row:1;padding:0;border:0;min-width:0}
+  .addbox table.ops-rows td:last-child{grid-column:3}
+  .addbox table.ops-rows td:last-child:has(details[open]){grid-row:auto;grid-column:1/-1}
+  .addbox table.ops-nodes td:nth-child(2),.addbox table.ops-finds td:nth-child(2){grid-row:2;grid-column:1/-1}
+  .addbox table.ops-metrics td:nth-child(1){grid-column:1/3}
+  .addbox table.ops-metrics td:nth-child(2){grid-row:2;grid-column:1}
+  .addbox table.ops-metrics td:nth-child(3){grid-row:2;grid-column:2}
+  .addbox table.ops-metrics td:nth-child(2)::before{content:"目标 ";color:var(--t3)}
+  .addbox table.ops-metrics td:nth-child(3)::before{content:"截止日 ";color:var(--t3)}
+  .addbox table.ops-files td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .addbox table.ops-files td:nth-child(4){grid-row:3;grid-column:1/-1}
+  .addbox table.ops-files td:nth-child(5){grid-row:4;grid-column:1/-1}
+}
 .out{margin-top:12px;font-size:var(--sm);white-space:pre-wrap;color:var(--t2)}
 .out:empty{margin-top:0}
 /* 运营面板「AI 找节点和指标」的草稿（ops_view.draft_templates）：格子下面一行小字是文件原话、一行是没存上的原因；
@@ -650,6 +708,9 @@ details[open]>:not(summary){animation:detail-in var(--t-sm) var(--ease-out) both
   color:var(--t1);background:var(--tint-warning)}
 .fold[open]>summary{margin-bottom:12px}
 .fold>summary .icon{color:var(--warning-deep)}
+/* 运营面板「策略记的发现」（12-13 夜）：不是要处理的问题，不用警示黄底，白底发丝线。监控归档那几个不动。 */
+.fold.plain>summary{background:var(--surface);border:1px solid var(--hl)}
+.fold.plain>summary .icon{color:var(--t3)}
 .fold>summary .chip{margin:0}
 .fold-t b,.fold>summary b{font-family:var(--f-num);font-weight:700;color:var(--warning-deep)}
 .fold-hint{margin-left:auto;font-size:var(--mi);font-weight:600;color:var(--t1);white-space:nowrap}
@@ -670,8 +731,26 @@ tr.resolvedNote button.link{margin-left:8px}
 .monitor-help{margin:-8px 0 16px;font-size:var(--sm);color:var(--t3)}
 .monitor-help p{margin:4px 0 0;padding:16px 20px;max-width:none;background:var(--tint-primary);
   line-height:1.75;color:var(--t2)}
+/* 说明里那张「标签 → 谁 → 做什么 → 做完」的表（默认展开，2026-12-13） */
+.monitor-help .tablewrap{margin-top:8px}
+.tablewrap table.reason-help{min-width:640px}
+.reason-help td{line-height:1.6}
+/* 这张表在手机上不横滑（2026-12-13）：和「老帖继续查」那张一样一行拆开——第一行标签和谁，
+ * 下面「做什么」「做完」各占一整行；表头藏起来，每格前面一行小字写它是什么（td 上的 data-k）。 */
+@media (max-width:700px){
+  .tablewrap table.reason-help{min-width:0;background:transparent}
+  table.reason-help thead{display:none}
+  table.reason-help tr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;
+    padding:12px 16px;border-top:1px solid var(--hl);background:var(--surface)}
+  table.reason-help tbody tr:first-child{border-top:0}
+  table.reason-help td{padding:0;border:0;min-width:0;white-space:normal;text-align:left}
+  table.reason-help td:nth-child(2){align-self:center}
+  table.reason-help td:nth-child(3),table.reason-help td:nth-child(4){grid-column:1/-1}
+  table.reason-help td[data-k]::before{content:attr(data-k);display:block;font-size:var(--mi);color:var(--t3)}
+  table.reason-help td:nth-child(2)[data-k]::before{display:inline;margin-right:8px}
+}
 
-/* ---------- 待办工作台：项目、问题层级和处理状态常显；统计与日报按需展开 ---------- */
+/* ---------- 待办：项目、问题层级和处理状态常显；统计与日报按需展开 ---------- */
 .workbench{margin:16px 0 0;background:var(--surface)}
 .work-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:20px 24px 16px}
 .work-head h2{margin-right:4px}
@@ -746,6 +825,15 @@ tr.resolvedNote button.link{margin-left:8px}
 .seg button b{margin-left:6px;font-family:var(--f-num);font-weight:700;font-variant-numeric:tabular-nums}
 .work-summary{padding:0 24px 16px;font-size:var(--mi);color:var(--t3)}
 .daily{border-top:1px solid var(--hl)}
+/* 「每日汇报」直达那一行（2026-12-13，M-6）：在两层折叠外面，「复制汇报」不用展开就点得到；
+ * 侧栏「每日汇报（16:00）」跳到这里并把两层折叠都展开。 */
+.daily-quick{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 24px;
+  border-top:1px solid var(--hl);font-size:var(--sm)}
+.daily-quick-t{font-weight:600;color:var(--t1)}
+.daily-quick .link{margin-left:auto}
+/* 「复制汇报」不展开也能点，但内容特征、竞品、注意点在折叠里填：按钮下面一行小字说一声。 */
+.daily-quick-hint{flex-basis:100%;font-size:var(--mi)}
+#s-daily,#dailyPanel{scroll-margin-top:72px}
 .daily>summary{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 24px;
   font-size:var(--sm);font-weight:600;color:var(--t1)}
 .daily>summary::after{content:"展开";margin-left:auto;font-size:var(--mi);font-weight:600;color:var(--t2)}
@@ -783,7 +871,7 @@ tr.resolvedNote button.link{margin-left:8px}
 .todos tbody tr.in-drawer td{background:var(--tint-primary)}
 /* ---------- 行详情抽屉 ----------
  * 这一行的全部信息：原因、处理状态、直达链接、完整诊断、负面评论快照，最下面才是标题正文。
- * 不遮罩、不锁页面：开着它也能点别的行（内容跟着换）。上、中、下各一个「关闭」，都钉在抽屉上
+ * 不遮罩、不锁页面：开着它也能点别的行（内容跟着换）。只有顶栏一个「关闭」，钉在抽屉上
  * 不跟着内容滚。抽屉是全系统唯一带阴影的东西；从右侧滑入，共享元素曲线。 */
 .drawer{position:fixed;top:0;right:0;bottom:0;z-index:100;width:min(480px,100vw);display:flex;
   flex-direction:column;background:var(--surface);border-left:1px solid var(--hl);
@@ -795,13 +883,6 @@ tr.resolvedNote button.link{margin-left:8px}
 .drawer-meta{flex:1;min-width:0;font-size:var(--body);font-weight:700;line-height:1.5;color:var(--t1);
   overflow-wrap:anywhere}
 .drawer-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px 24px 24px}
-.drawer-foot{flex:none;padding:12px 24px;border-top:1px solid var(--hl)}
-.drawer-foot button{width:100%}
-.drawer-handle{position:absolute;left:-29px;top:50%;width:28px;height:72px;margin-top:-36px;padding:0;
-  flex-direction:column;gap:4px;border:1px solid var(--hl);border-right:0;border-radius:0;
-  background:var(--surface);font-size:var(--mi);color:var(--t2);white-space:normal}
-.drawer-handle:hover:not(:disabled),.drawer-handle:active:not(:disabled){background:var(--fill);
-  color:var(--t1);transform:none}
 .drawer-facts{display:flex;gap:32px;margin:16px 0 0;font-size:var(--sm)}
 .drawer-facts dt{font-size:var(--mi);font-weight:600;color:var(--t3)}
 .drawer-facts dd{margin:4px 0 0;font-family:var(--f-num);font-size:var(--body);font-weight:700;
@@ -823,12 +904,9 @@ tr.resolvedNote button.link{margin-left:8px}
   color:var(--t3)}
 .handoff-note{margin:8px 0;font-size:var(--mi);line-height:1.7;color:var(--t3)}
 .drawer-handoff .daily-text{margin-bottom:8px}
-/* 抽屉占满整屏宽时左边沿外面没有地方了：把手收进来，内容让出位置。 */
+/* 抽屉占满整屏宽时不圆角。 */
 @media (max-width:480px){
   .drawer{border-radius:0}
-  .drawer-handle{left:0;border-left:0;border-right:1px solid var(--hl);
-    border-radius:0 var(--radius-control) var(--radius-control) 0}
-  .drawer-scroll,.drawer-head,.drawer-foot{padding-left:40px}
 }
 /* 行里的「处理」一格：三段分段「待处理 | 正在处理 | 已处理」，当前状态那一段是选中块；
  * 下面一行「去飞书这一行」。 */
@@ -846,7 +924,7 @@ tr.resolvedNote button.link{margin-left:8px}
  *   · 抽屉贴着视口右边：只圆靠内容的左侧两个角；占满整屏宽时不圆。
  * 内层紧贴外层边缘、没有内边距的（工作台里的各段、登录卡顶上的青面），不另写圆角，
  * 由外层 overflow:clip 裁出来。 */
-.kpi>*,.workbench,.todo-panel,.card,.addbox,#projects,.empty,.intro,.monitor-help p,
+.kpi>*,.workbench,.todo-panel,.card,.addbox,#projects,#projectsOwner,.empty,.intro,.monitor-help p,
 .problem,.note,.login,.top-status{border-radius:var(--radius-container)}
 .workbench,.login,.top-status{overflow:clip}
 .card .problem,.card .note,.err,.draft-bar,.fold>summary,.todo-panel #todoEmpty,.share .pick,
@@ -861,12 +939,12 @@ tr.resolvedNote button.link{margin-left:8px}
 .chip,.tabs .cnt,.metric-delta,.work-source,code,.sk{border-radius:calc(var(--radius-control) - 4px)}
 .sk.tall{border-radius:var(--radius-container)}
 .drawer{border-radius:var(--radius-container) 0 0 var(--radius-container)}
-.drawer-handle{border-radius:var(--radius-control) 0 0 var(--radius-control)}
 @media (max-width:900px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .content{padding:24px 16px 72px}
-  /* 顶栏在窄屏会溢出：按钮 + 时间戳 + 退出，375px 排不下。
-   * 时间戳藏起来（那个宽度下它不是决策信息），按钮各自缩到图标或短字。 */
+  /* 顶栏左边是「在哪」（「监控面板」「策略面板」……，2026-12-13 起不再是时间戳）。窄屏上右边的按钮
+   * 排不下（320px 宽时策略面板那一排会压到左边的字上），这里先让给按钮——这几页 h1 就是面板名；
+   * 流量看板、数据大库、素人发帖照样露着（运营面板不露，同上），那几页右边的链接排不下会横滑，见 .bd-page .top .when.where。 */
   .top{padding:0 16px;gap:8px}
   .tools{flex:1;min-width:0}
   .work-find{flex:1 1 100%}
@@ -879,7 +957,7 @@ tr.resolvedNote button.link{margin-left:8px}
   .work-live{width:100%;margin-left:0}
   .top-status{right:16px;max-width:calc(100vw - 32px)}
   .work-context{padding:12px 16px 0}
-  .work-details>summary,.daily>summary{padding:12px 16px}
+  .work-details>summary,.daily>summary,.daily-quick{padding:12px 16px}
   .work-metrics{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 0 16px;row-gap:16px}
   .work-metric{padding:0 16px}
   .work-metric:nth-child(2n+1){border-left:0}
@@ -893,7 +971,7 @@ tr.resolvedNote button.link{margin-left:8px}
   .todo-panel{padding:16px}
   .content>h2{margin-top:40px}
   .card,.addbox,#trial{padding:20px 16px}
-  #projects{padding:4px 16px}
+  #projects,#projectsOwner{padding:4px 16px}
 }
 /* 手机上的待办不是一张必须横滑才能处理的表，而是一组处置卡。
  * 所有字段与按钮都保留；桌面表格的 DOM、勾选逻辑和 API 完全不变。 */
@@ -936,6 +1014,26 @@ tr.resolvedNote button.link{margin-left:8px}
   .fold .todos tbody tr{border-top:1px solid var(--hl)}
   /* 归档折叠区的行和主列表一样有勾选框那一格（2026-11-18 起），用同一套两栏卡片。 */
 }
+/* 「老帖继续查」那张表在手机上也不横滑（2026-12-13）：照运营面板 ops-rows 的写法，一行拆三行——
+ * 第一行哪一篇和「停止」，第二行状态、哪天点的、30 天多花，第三行上次 / 下次检查和负面。
+ * 表头藏起来，每格前面一行小字写它是什么（td 上的 data-k）。 */
+@media (max-width:700px){
+  .tablewrap table.keep-rows{min-width:0;background:transparent}
+  table.keep-rows thead{display:none}
+  table.keep-rows tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 12px;
+    padding:12px 16px;border-top:1px solid var(--hl);background:var(--surface)}
+  table.keep-rows tbody tr:first-child{border-top:0}
+  table.keep-rows td{padding:0;border:0;min-width:0;white-space:normal;text-align:left}
+  table.keep-rows td:nth-child(1){grid-row:1;grid-column:1/3}
+  table.keep-rows td:nth-child(8){grid-row:1;grid-column:3;text-align:right}
+  table.keep-rows td:nth-child(3){grid-row:2;grid-column:1}
+  table.keep-rows td:nth-child(2){grid-row:2;grid-column:2}
+  table.keep-rows td:nth-child(7){grid-row:2;grid-column:3}
+  table.keep-rows td:nth-child(4){grid-row:3;grid-column:1}
+  table.keep-rows td:nth-child(5){grid-row:3;grid-column:2}
+  table.keep-rows td:nth-child(6){grid-row:3;grid-column:3}
+  table.keep-rows td[data-k]::before{content:attr(data-k);display:block;font-size:var(--mi);color:var(--t3)}
+}
 /* ---------- 策略面板（/strategy）----------
  * 这一页的标题字（策略、爆、置顶、归档……）不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT）；
  * 照用显示字体的话，一个标题里一半是 BW Display、一半退回系统字。重出子集要 fonttools 和源字体
@@ -943,6 +1041,11 @@ tr.resolvedNote button.link{margin-left:8px}
 .strat-page h1,.strat-page .content>h2{font-family:var(--f-sans)}
 .strat-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .strat-page .eb{color:var(--t2)}
+/* 策略页的折叠条不用警告黄（12-13 交接前，方案 30）：白底细线、图标灰，条上的数照旧加粗、不用警告色。
+ * 监控面板归档那几个 .fold 不动。 */
+.strat-page .fold>summary{background:var(--surface);border:1px solid var(--hl)}
+.strat-page .fold>summary .icon{color:var(--t3)}
+.strat-page .fold-t b,.strat-page .fold>summary b{color:var(--t1)}
 .strat td.which b{display:block;font-weight:600;color:var(--t1)}
 .strat .todo-meta{margin-top:4px}
 .strat-flag{display:block;margin-top:4px;font-size:var(--mi);font-weight:600;line-height:1.5;
@@ -964,6 +1067,9 @@ ul.foot-note li{margin:4px 0}
 .strat-decide .muted{font-weight:400}
 .strat-answer{margin:8px 0 0;max-width:44em;font-size:var(--sm);font-weight:400;line-height:1.6;
   color:var(--t2)}
+/* 页头那张小清单（milestones_view.head，12-13 夜）：一项一行、日期打头，带圆点，只缩进一点。 */
+ul.strat-due{margin:2px 0 0;padding-left:20px}
+ul.strat-due li{margin:2px 0}
 .strat-hand{margin-top:32px}
 .strat-hand>summary{font-size:var(--body)}
 .strat-hand>.lede{margin:0 0 16px}
@@ -987,18 +1093,17 @@ ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);li
   color:var(--t2)}
 ul.strat-others li{margin:4px 0}
 ul.strat-others b{color:var(--t1)}
-/* 「自己查（数据大库）」：一个项目一行，四个链接；没设执行期的灰字跟在后面。 */
-ul.strat-self{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);line-height:1.8;
-  color:var(--t2)}
-ul.strat-self li{margin:4px 0}
-ul.strat-self b{color:var(--t1)}
-ul.strat-self a{white-space:nowrap}
-/* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行，「下一步」（每行一样，表头上面
- * 加粗写着）折成两行。笔记本上框比表窄时，要横滑才看全的只剩「下一步」。 */
+/* 「自己查（数据大库）」：下拉框选项目，后面一排四个链接跟着换；没设执行期的灰字跟在后面（12-13 改，
+ * 原来一个项目一行）。 */
+.strat-self{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0;max-width:60em;
+  font-size:var(--sm);line-height:1.8;color:var(--t2)}
+.strat-self label{font-weight:600;color:var(--t1)}
+.strat-self a{white-space:nowrap}
+/* 清单②列多：表头可以折行，项目那一格不占 190px，素人编号、撰稿人不拆行。
+ * 「下一步」那一列每行都一样，12-13 删了，只在表上面那句说一次。 */
 .strat-new th{white-space:normal}
 .strat-new td.which{min-width:0}
 .strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}
-.strat-new td.c-next{min-width:8.5em}
 /* 素人编号不拆成「S-」「100777」两截（和清单②一样）。 */
 .strat-cmt td.c-persona,.strat-drop td.c-persona{white-space:nowrap}
 /* 清单④一个项目分两张表（先显示的几行 + 收起来的其余几行）：固定列宽，两张表的列对得齐；项目之间空一截。 */
@@ -1024,9 +1129,16 @@ p.strat-group{margin-top:24px}
   overflow-wrap:anywhere}
 .pc-do{margin:8px 0 0;max-width:60em;font-size:var(--sm);line-height:1.6;color:var(--t2);
   overflow-wrap:anywhere}
+/* 各项目那一句都一样（directions_view.same_block）：「N 个项目一样：…」说一次，逐项目那几段收进这个折叠。 */
+.pc-same{margin:8px 0 32px}
+.pc-same>summary{cursor:pointer;font-size:var(--sm);line-height:1.6;color:var(--t2)}
+.pc-same>summary+.pc{margin-top:16px}
 .pc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;
   max-width:880px;margin:16px 0 0}
-.pc-card{min-width:0;padding:16px 20px;background:var(--fill);border-radius:var(--radius-container)}
+/* 卡片白底（12-13 交接前改，原来是灰底 --fill）：页面底是灰的，白卡才分得开、不像禁用。
+ * 12-13 夜再加一圈发丝线：浅色模式下白卡和浅灰底还是贴得太近（.pc-card 只在策略页用）。 */
+.pc-card{min-width:0;padding:16px 20px;background:var(--surface);border:1px solid var(--hl);
+  border-radius:var(--radius-container)}
 .pc-card ul{margin:0;padding:0;list-style:none}
 .pc-card li{margin:8px 0 0}
 .pc-ct{margin:0;font-size:var(--mi);font-weight:600;color:var(--t3)}
@@ -1034,6 +1146,12 @@ p.strat-group{margin-top:24px}
   overflow-wrap:anywhere}
 .pc-s{display:block;font-size:var(--mi);line-height:1.5;color:var(--t3);overflow-wrap:anywhere}
 .pc-svg{display:block;width:100%;max-width:560px;height:auto;margin:16px 0 0}
+/* 图外面一层框（period_view._project 包的 .pc-chart）：宽屏上什么都不做；手机上图缩到字只有 7～8 像素，
+ * 改成按原宽 560 画、框里横着滑，框边一圈发丝线提示能滑（12-13 夜）。 */
+@media (max-width:700px){
+  .pc-chart{margin:16px 0 0;overflow-x:auto;border:1px solid var(--hl);border-radius:var(--radius-container)}
+  .pc-chart .pc-svg{min-width:560px;margin:0}
+}
 .pc-ctl{fill:var(--fill)}
 .pc-per{fill:var(--tint-primary)}
 .pc-line{fill:none;stroke:var(--primary);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
@@ -1095,8 +1213,7 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-pin td.c-next{order:80}
   .strat-pin td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单②：「项目 · 素人编号 · 撰稿人 …… 打开」/「第 N 天 · 评论 87（09:40）上次 60 · 增量 +27 · 起量 … ·
-   * 档位 评估中 · 离爆贴线 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「为什么在这 起量、离线不到 20 条 →
-   * 策略定：…」。 */
+   * 档位 评估中 · 离爆贴线 差 12 条 · 评论显示 … · 负面 … · 曝光 …」/「为什么在这 起量、离线不到 20 条」。 */
   .strat-new tbody tr::before,.strat-new tbody tr::after{content:"";flex-basis:100%;height:0}
   .strat-new tbody tr::before{order:35}
   .strat-new tbody tr::after{order:65}
@@ -1121,8 +1238,6 @@ ul.pc-links{margin:0 0 8px;padding-left:20px;font-size:var(--sm);line-height:1.7
   .strat-new td.c-why::before{content:"为什么在这 ";color:var(--t3)}
   .strat-new td.c-dir{order:60}
   .strat-new td.c-dir::before{content:"· 方向 ";color:var(--t3)}
-  .strat-new td.c-next{order:80}
-  .strat-new td.c-next::before{content:"→ ";color:var(--t3)}
   /* 清单③：「项目 · 素人编号 …… 打开」/「第 N 天 · 评论 87（09:40）· 评论显示 … · 负面 …」/「→ 转交评论区」。
    * 清单④：「项目 · 素人编号 …… 打开」/「已失效 上次结算后新出现」/「第 N 天 · 评论 87（09:40）」。 */
   .strat-cmt tbody tr::before,.strat-cmt tbody tr::after,
@@ -1159,6 +1274,9 @@ a.card h3{display:flex;align-items:baseline;gap:8px}
 a.card h3 .go{color:var(--primary);font-weight:700}
 a.card p{margin:8px 0 0;font-size:var(--sm);line-height:1.6;color:var(--t2)}
 a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
+/* 卡下面一行「常用页」：三个子页的普通文字链（owner 12-13），比卡退一档 */
+.portal-more{margin:24px 0 0;font-size:var(--sm);color:var(--t2)}
+.portal-more .muted{margin-left:4px;font-size:var(--sm)}
 @media (max-width:900px){
   .portal-cards{grid-template-columns:minmax(0,1fr)}
 }
@@ -1169,6 +1287,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .bd-page h1,.bd-page .content>h2{font-family:var(--f-sans)}
 .bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
+/* 顶栏左边的「在哪」（「监控面板 › 流量看板」「策略面板 › 数据大库」）手机上也要看得到：上面窄屏那条把
+ * .top .when 藏了，这几页压回来；不折行、不被挤扁，右边的链接排不下就横滑（max-width:700px 那一段）。
+ * 只认 .where（_bd_top 只给这几个子页挂）：运营面板也借 .bd-page 和 _bd_top，可它那里只写「运营面板」，
+ * 和 h1 同字，窄屏照全局那条藏着。 */
+@media (max-width:900px){.bd-page .top .when.where{display:inline;flex:none}}
 .bd-page .eb{color:var(--t2)}
 .bd-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
 .bd-tools a.act{font-size:var(--sm);font-weight:600}
@@ -1230,6 +1353,10 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .dl-form .pair>span{flex:none;white-space:nowrap}
 .dl-form .pair input{flex:1 1 0;min-width:0}
 .dl-form select{width:100%}
+/* 筛选收在「改条件」折叠里（数据大库、素人发帖，2026-12-13）：结果、复制按钮在前，条件在后 */
+.dl-cond{margin:0 0 16px}
+.dl-cond>summary{cursor:pointer;font-size:var(--sm);font-weight:600;color:var(--t1)}
+.dl-cond[open]>summary{margin-bottom:12px}
 .dl-picks{display:flex;flex-wrap:wrap;gap:4px 16px}
 /* 长项目名、长标签：允许折行，不把手机页面撑宽（12-14 前界面小改；原来 nowrap，390 宽撑到 479px） */
 .dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
@@ -1239,6 +1366,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .dl-quick a{margin-right:12px;white-space:nowrap}
 .dl-sum{margin:24px 0 12px;font-size:var(--sm);color:var(--t2)}
 .dl-sum b{font-family:var(--f-num);color:var(--t1)}
+/* 数据大库、素人发帖：「共 N …」那一行后面跟着（复制按钮和一句灰字、）「导出 CSV」，排不下就折行 */
+.dl-sumrow{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:24px 0 12px}
+.dl-sumrow .dl-sum{margin:0}
+.dl-sumrow .muted{font-size:var(--sm)}
+.dl-sumrow a.act{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .dl td.c-label{min-width:12em;max-width:22em;color:var(--t1)}
 .dl td.c-tags .chip{margin:0 4px 0 0}
 .dl td.c-dir{min-width:6em;max-width:16em;color:var(--t1)}
@@ -1315,30 +1447,62 @@ _SCRIPT = r"""
   //
   // 注意：判据**不能**只看 isIntersecting。区块标题就 24px 高，一旦滚过顶部
   // 那条带子它就不再相交，于是「待办表格」那种长区块的绝大部分时间侧栏
-  // 是没有高亮的。所以回调里按几何位置重算：取最后一个已经越过顶线的标题。
-  // 区块只有五个，走一遍是 O(5)，比每帧跑一次便宜得多。
+  // 是没有高亮的。所以回调里按几何位置重算：越过顶线的标题里取**页面上最靠下**的那个。
+  // 不能按侧栏顺序取「最后一个越过的」：侧栏按多久用一次分组，顺序和页面上各节不一样
+  // （余额、运行历史在侧栏「每天」里，在页面下半截）。区块不到十个，走一遍很便宜。
+  //
+  // 两处补丁（2026-12-13，原来「点运行历史亮的是余额」）：
+  // ① 点了侧栏哪一项就立刻亮哪一项，一直亮到你自己再滚（滚轮、触屏、键盘）——
+  //    点「运行历史」时页面到底了，它的标题顶不到判线，按位置算会亮上一节。
+  // ② 滚到页底就亮页面上最后一节：最后一节的标题同样顶不到判线。到没到底靠一个
+  //    被动 scroll 监听，只在「到底 / 没到底」变了的那一下重画。
   var links = Array.prototype.slice.call(
     document.querySelectorAll(".side nav a[data-sec]"));
   if (links.length && window.IntersectionObserver) {
     var TOP = 72;                       // 顶栏 56 + 呼吸 16，和 scroll-margin 对齐
+    var pinned = "";                    // 刚点过的那一项；你自己一滚就作废
+    function light(sec){
+      links.forEach(function(a){ a.classList.toggle("on", a.dataset.sec === sec); });
+    }
+    function atBottom(){
+      return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    }
     function paint(){
-      var active = "";
+      if (pinned) { light(pinned); return; }
+      var active = "", activeTop = -Infinity, last = "", lastTop = -Infinity;
       links.forEach(function(a){
         var el = document.getElementById(a.dataset.sec);
-        if (el && el.getBoundingClientRect().top <= TOP) active = a.dataset.sec;
+        if (!el) return;
+        var top = el.getBoundingClientRect().top;
+        if (top <= TOP && top > activeTop) { active = a.dataset.sec; activeTop = top; }
+        if (top > lastTop) { last = a.dataset.sec; lastTop = top; }
       });
+      if (last && atBottom()) active = last;
       // 一个都没越过顶线 = 还在页面最上面，highlight 第一个，别留空。
       if (!active) active = links[0].dataset.sec;
-      links.forEach(function(a){
-        a.classList.toggle("on", a.dataset.sec === active);
-      });
+      light(active);
     }
+    links.forEach(function(a){
+      a.addEventListener("click", function(){ pinned = a.dataset.sec; light(pinned); });
+    });
+    ["wheel", "touchstart", "keydown"].forEach(function(name){
+      window.addEventListener(name, function(e){
+        // 在侧栏链接上按回车 = 点它，不算自己滚
+        if (name === "keydown" && e.target && e.target.closest && e.target.closest(".side nav")) return;
+        pinned = "";
+      }, {passive: true});
+    });
     var spy = new IntersectionObserver(paint, {
       rootMargin: "-" + TOP + "px 0px 0px 0px", threshold: [0, 1]});
     links.forEach(function(a){
       var el = document.getElementById(a.dataset.sec);
       if (el) spy.observe(el);
     });
+    var wasBottom = atBottom();
+    window.addEventListener("scroll", function(){
+      var now = atBottom();
+      if (now !== wasBottom) { wasBottom = now; paint(); }
+    }, {passive: true});
     paint();
   }
   var btn = document.getElementById("refresh");
@@ -1372,7 +1536,7 @@ _SCRIPT = r"""
     for (var i = 0; i < tabs.length; i++) if (tabs[i].classList.contains("on")) return tabs[i];
     return null;
   }
-  // 「还在」= 没被筛掉、也没点「已解决」收起来。
+  // 「还在」= 没被筛掉、也没点「已处理」收起来。
   function shown(tr){ return tr.style.display !== "none" && !tr.hidden; }
   function countShown(rows){
     var n = 0;
@@ -1850,15 +2014,23 @@ _SCRIPT = r"""
   var reportAttention = document.getElementById("reportAttention");
   var reportCache = {}, currentReports = [], reportEpoch = 0, reportLoaded = false;
   function dayInShanghai(){ return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
+  // 北京时间「12-13 16:00」：和服务端 _stamp 一个写法（2026-12-13 第二轮：原来脚本写「12/13」，
+  // 首屏服务端画的「12-13」15 秒后被换成「12/13」，同一屏两种写法）。
   function chinaTime(ms, withDate){
     if (ms == null || !isFinite(Number(ms))) return "—";
     var s = new Date(Number(ms) + 8 * 3600000).toISOString();
-    return (withDate ? s.slice(5, 10).replace("-", "/") + " " : "") + s.slice(11, 16);
+    return (withDate ? s.slice(5, 10) + " " : "") + s.slice(11, 16);
   }
   function attr(t){ return esc(t).split(String.fromCharCode(34)).join("&quot;").split(String.fromCharCode(39)).join("&#39;"); }
   function reasonClass(r){ return ["风控中", "已失效", "刷新失败"].indexOf(r) >= 0 ? "r" :
     (["有负面", "疑似限流", "疑似受限", "卡住了"].indexOf(r) >= 0 ? "a" : ""); }
-  function reasonChip(r){ return '<span class="chip ' + reasonClass(r) + '">' + esc(r) + '</span>'; }
+  // 标签 chip 的 title：和「查看与处理说明」那张表同一句（服务端 reason_title 拼好，放在 .todo-panel 上）。
+  var reasonHelp = {};
+  try { var helpHost = document.querySelector(".todo-panel");
+    reasonHelp = JSON.parse((helpHost && helpHost.dataset.reasonHelp) || "{}"); } catch (e) {}
+  function reasonChip(r){
+    return '<span class="chip ' + reasonClass(r) + '"' + (reasonHelp[r] ? ' title="' + attr(reasonHelp[r]) + '"' : '') +
+      '>' + esc(r) + '</span>'; }
   // 数据通道正在出事的平台（/api/overview 的 outages，见 channels.failing_streaks）：
   // 那段时间这个平台的「刷新失败」是通道的事，不是这条帖子的事——标成「通道故障」、不算紧急，
   // 免得监控员一行行去处理、去改链接。since_ms = 0：说不准从几点起，这个平台的都算。
@@ -2272,8 +2444,8 @@ _SCRIPT = r"""
       '<td class="reasons">' + reasonChips(t) +
       (t.adhoc ? '<span class="chip">未巡查</span>' : (t.archived ? '<span class="chip">老帖·不自动查</span>' : (t.kept ? KEPT_CHIP : ''))) +
       (handed ? HANDOFF_CHIP : '') + (executed ? EXEC_CHIP : '') + '</td>' +
-      '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary">' +
-      esc(diagnostic.slice(0, 48) || '诊断与评论摘要') + '</span>' +
+      '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary' + (diagnostic ? '' : ' muted') + '">' +
+      (diagnostic ? esc(diagnostic.slice(0, 48)) : '—') + '</span>' +
       '<button type="button" class="link detail" title="在右侧打开这一行的完整信息">详情</button>' +
       '<div class="diagnostic-body" hidden>' + esc(diagnostic + (digest ? '\n' + digest : '')) + '</div>' +
       '<div class="negative-snapshot" hidden>' + esc(t.negative_digest || '') + '</div></div></td>' +
@@ -2390,7 +2562,8 @@ _SCRIPT = r"""
     if (cells[offset + 3]) cells[offset + 3].textContent = t.comment_count == null ? "—" : t.comment_count;
     var d = tr.querySelector(".diagnostic-body"), detail = t.diagnosis || "", digest = t.digest || "";
     if (d) { var nextDetail = detail + (digest ? "\n" + digest : ""); if (d.textContent !== nextDetail) d.textContent = nextDetail;
-      tr.querySelector(".diagnostic-summary").textContent = detail.slice(0, 48) || "诊断与评论摘要";
+      var summary = tr.querySelector(".diagnostic-summary");
+      summary.textContent = detail ? detail.slice(0, 48) : "—"; summary.classList.toggle("muted", !detail);
       var snap = tr.querySelector(".negative-snapshot");
       if (snap && snap.textContent !== (t.negative_digest || "")) snap.textContent = t.negative_digest || ""; }
     // 抽屉正开着这一行：上面 updateRowState 重画时各格还是旧的，等全部写完再照新内容画一遍，
@@ -2414,15 +2587,20 @@ _SCRIPT = r"""
       '<button type="button" class="link unresolve">撤销</button></td>';
     var main = findTodo(t.table_id, t.record_id, false); if (main && !main.dataset.busy) updateRowState(main, "resolved");
   }
-  function updateKpi(label, value, sub, warn){
+  // level：""（不着色）、"warn"（要留意）、"danger"（现在就要管），和服务端 _kpi_box 同一套类名。
+  function updateKpi(label, value, sub, level){
     document.querySelectorAll(".kpi .box").forEach(function(card){
       var key = card.querySelector(".k"); if (!key || key.textContent !== label) return;
       var n = card.querySelector(".n"), s = card.querySelector(".s");
       if (n) n.textContent = value; if (s) s.textContent = sub;
-      card.classList.toggle("warn", !!warn);
+      card.classList.toggle("warn", level === "warn");
+      card.classList.toggle("danger", level === "danger");
     });
   }
   function updateOverviewSummary(j){
+    // 页头小标「飞书 12-11 22:47 读的」：和服务端 _stamp 同一个写法（月-日 时:分）。
+    if (typeof j.fetched_at === "number" && j.fetched_at > 0)
+      setText("ebWhen", chinaTime(j.fetched_at * 1000, true));
     var projects = j.projects || [], total = 0, queued = 0, due = 0, dueRows = 0, stale = 0, blocked = 0;
     projects.forEach(function(p){
       total += Number(p.total_rows || 0); queued += Number(p.queued_rows || 0);
@@ -2430,11 +2608,10 @@ _SCRIPT = r"""
       stale += Number(p.stale_rows || 0); if (p.estimate_blocked) blocked++;
     });
     setText("totalRows", total); setText("projectCount", projects.length); setText("queuedRows", queued);
-    updateKpi("下一轮预计花费", "¥" + due.toFixed(2) + (blocked ? "+" : ""),
-      blocked ? blocked + " 张表算不出，这是下界" : dueRows + " 行到期待刷", false);
-    updateKpi("卡住了", String(stale), stale ? "早该刷到却一直没轮到" : "没有积压", stale > 0);
-    if (typeof j.fetched_at === "number" && j.fetched_at > 0)
-      setText("dataWhen", "数据于 " + chinaTime(j.fetched_at * 1000, true) + " 取得");
+    // 「余额」那一节里那一行（服务端 _due_line）。
+    setText("dueCost", "¥" + due.toFixed(2) + (blocked ? "+" : ""));
+    setText("dueSub", blocked ? blocked + " 张表算不出，这是下界" : dueRows + " 行到期");
+    updateKpi("卡住了", String(stale), stale ? "早该刷到却一直没轮到" : "没有积压", stale > 0 ? "danger" : "");
   }
   function applyOverview(j){
     applyAlerts(j);
@@ -2450,13 +2627,19 @@ _SCRIPT = r"""
       if (p.negatives_accumulate) accumulating[p.table_id] = true; else delete accumulating[p.table_id]; });
     if (j.work_stats) workStats = j.work_stats;
     if (typeof j.todos_hidden === "number") {
-      var todoCount = String((j.todos || []).length) + (j.todos_hidden ? "+" : "");
+      var listed = j.todos || [];
+      var todoCount = String(listed.length) + (j.todos_hidden ? "+" : "");
       var lead = document.querySelector(".kpi .lead .n"); if (lead) lead.textContent = todoCount;
-      var titleCount = document.querySelector("#s-todo .n"); if (titleCount) titleCount.textContent = todoCount;
       var navCount = document.querySelector(".side a[data-sec='s-todo'] .cnt"); if (navCount) navCount.textContent = todoCount;
-      var ledeCount = document.getElementById("todoLede");
-      if (ledeCount) ledeCount.innerHTML = '<b>' + (j.todos || []).length + '</b> 行现在需要人看一眼' +
-        (j.todos_hidden ? '（另有 <b>' + j.todos_hidden + '</b> 行因条数上限没列出来）' : '');
+      // 「最急」：带红档原因的行（和服务端 _worst_count 同一个口径），通道整片报错时的「刷新失败」不算。
+      // 「+」照服务端算好的 worst_more（没列出来的行里可能还有红档，见 panel_view.worst_more）：
+      // 只看「列出来的是不是全红」会在每张表各自截断时少报。
+      var worst = listed.filter(function(t){
+        var o = outageFor(t);
+        return (t.reasons || []).some(function(r){ return reasonClass(r) === "r" && !(r === "刷新失败" && o); });
+      }).length;
+      updateKpi("最急", String(worst) + (j.worst_more === true ? "+" : ""),
+        "风控 / 失效 / 刷新失败", "");
     }
     var live = {}, done = {};
     ensureFlowOptions([].concat(j.todos || [], j.archived_todos || [], j.resolved || []));
@@ -2547,7 +2730,7 @@ _SCRIPT = r"""
       setDraftState("选择单个项目后由 AI 自动归纳。", ""); return;
     }
     if (!known) { setDraftState("展开每日汇报后自动归纳，也可以手动生成。", ""); return; }
-    if (known.status === "loading") { setDraftState("DeepSeek 正在归纳本期内容特征…", ""); return; }
+    if (known.status === "loading") { setDraftState("AI 正在归纳本期内容特征…", ""); return; }
     if (known.status === "stored") {
       setDraftState("这一期已用过 AI 草稿（改动保存在此浏览器）；要重新归纳点「重新生成」。", ""); return;
     }
@@ -2612,7 +2795,7 @@ _SCRIPT = r"""
     if (!force && known) return;
     draftState[key] = {status: "loading"};
     var seq = draftSeq[key] = (draftSeq[key] || 0) + 1;
-    setDraftState("DeepSeek 正在归纳本期内容特征…", "");
+    setDraftState("AI 正在归纳本期内容特征…", "");
     syncDraftButton();
     fetch("/api/report-ai", {method: "POST",
       headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
@@ -2749,7 +2932,7 @@ _SCRIPT = r"""
         "—" + chinaTime(r.peak.end_ms, false) + "（" + r.peak.count + " 条）");
       if (r.keywords && r.keywords.length) evidence.push(r.label + " · 命中词：" + r.keywords.map(function(k){
         return k.word + "（" + k.count + "）"; }).join("、"));
-      if (r.operations) evidence.push(r.label + " · 本期运营操作（含存量）：已处理 " + (r.operations.resolved || 0) +
+      if (r.operations) evidence.push(r.label + " · 本期做了什么（含存量）：已处理 " + (r.operations.resolved || 0) +
         " " + (r.operations_unit || "行") + "；标为正在处理 " + (r.operations.processing || 0) + " " +
         (r.operations_unit || "行") + "；退回待处理 " + (r.operations.pending || 0) + " " + (r.operations_unit || "行"));
       if (r.handoff && (r.handoff.sent || r.handoff.accepted_earlier)) evidence.push(r.label +
@@ -2909,14 +3092,26 @@ _SCRIPT = r"""
                             "要保留现在这些字就先取消，自己复制一份。")) return;
       requestDraft(true);
     });
+    // 「每日汇报」直达（侧栏那一项、折叠外那一行的「展开看」）：两层折叠都打开，滚到汇报那一块。
+    function openDaily(scroll){
+      var outer = document.getElementById("workDetails"), daily = document.getElementById("dailyPanel");
+      if (outer) outer.open = true; if (daily) daily.open = true;
+      if (scroll && daily && daily.scrollIntoView) daily.scrollIntoView({block: "start"});
+    }
+    document.querySelectorAll("a[href='#s-daily'],#openReport").forEach(function(el){
+      el.addEventListener("click", function(ev){ ev.preventDefault(); openDaily(true); });
+    });
+    if (location.hash === "#s-daily") openDaily(true);
+    // 「复制汇报」在折叠外面：复制不用展开。浏览器不让写剪贴板时才展开、选中正文让人自己复制。
+    function selectReport(){ openDaily(true); reportText.focus(); reportText.select();
+      reportMessage.textContent = "请复制已选中的汇报正文。"; }
     document.getElementById("copyReport").addEventListener("click", function(){
       var copy = this;
       if (!reportText.value) return;
-      if (!navigator.clipboard || !navigator.clipboard.writeText) { reportText.focus(); reportText.select();
-        reportMessage.textContent = "请复制已选中的汇报正文。"; return; }
+      if (!navigator.clipboard || !navigator.clipboard.writeText) { selectReport(); return; }
       navigator.clipboard.writeText(reportText.value).then(function(){ copy.textContent = "已复制";
         setTimeout(function(){ copy.textContent = "复制汇报"; }, 1800);
-      }).catch(function(){ reportText.focus(); reportText.select(); reportMessage.textContent = "请复制已选中的汇报正文。"; });
+      }).catch(selectReport);
     });
     loadNotes(); refreshWork(); loadReports();
     // 定时拉的带 X-Panel-Poll：服务端不把它算成「有人在看」（见 Cache）。
@@ -2925,8 +3120,12 @@ _SCRIPT = r"""
     document.addEventListener("visibilitychange", function(){ if (!document.hidden) { refreshWork(); loadReports(); } });
   }
 
-  // ---- 项目管理 ----
+  // ---- 项目管理（「加表 / 改配置」那一节）----
+  // 两份清单（2026-12-13 第二轮 M-3）：list 在外面，成员看的，只有名字、状态和停用的那张旁边的「启用」；
+  // ownerList 在「负责人用的设置」折叠里，带补齐缺的列 / 停用 / 参数 / 移除和参数表单。
+  // 两份都挂同一套点击处理（wireProjects），按钮的 data-act 和接口都没变。
   var list = document.getElementById("projects");
+  var ownerList = document.getElementById("projectsOwner");
   var out = document.getElementById("addOut");
   function esc(t){ var d = document.createElement("div"); d.textContent = t == null ? "" : t; return d.innerHTML; }
   function say(html, cls){ if (out) out.innerHTML = "<div class='" + (cls||"") + "'>" + html + "</div>"; }
@@ -3034,7 +3233,7 @@ _SCRIPT = r"""
     return "<div class=thr data-rec='" + attr(e.record_id) + "' hidden style='flex-basis:100%;margin-top:8px'>" +
       "<div class=muted style='margin-bottom:8px'>只改这个项目。空着 = 用全局默认（格子里灰字那个数）。" +
       "保存前先点「先算给我看」：会算出改前改后未来 30 天大概花多少钱。" +
-      "「取不到的太多就提前停」的比例、两击定罪、冷却、单轮预算<b>不能逐表改</b>：" +
+      "「取不到的太多就提前停」的比例、连着两轮取不到才算失效、取不到以后歇多久、一轮最多花多少，这几样<b>不能逐表改</b>：" +
       "它们管的是一整轮里的所有表，一张表一个数，就说不清这一轮该不该停。</div>" +
       body +
       "<div><button type=button data-thr=preview>先算给我看</button> " +
@@ -3066,7 +3265,7 @@ _SCRIPT = r"""
       "<div class=muted style='font-size:12px;max-width:560px;margin-bottom:8px'>" +
       "竞品名等不往「蓝词字段」里记的词，扫到也不记、不叫截图。逗号或顿号分隔，每个至少 2 个字。" +
       "中文按包含算（「竞品K」也排掉「竞品K某型号」），英文按整个单词、不分大小写" +
-      "（「rival」排掉「rival黑胶」，不排「arrival」）。已经记进「蓝词字段」的词不会自动删，要清理找技术。" +
+      "（「rival」排掉「rival黑胶」，不排「arrival」）。已经记进「蓝词字段」的词不会自动删，要清理就截图发 owner。" +
       "</div><textarea data-excl rows=2 style='max-width:560px' placeholder='比如：竞品K、rivala'>" +
       esc(words) + "</textarea>" +
       "<div style='margin-top:8px'><button type=button data-excl-save>保存排除词</button></div>" +
@@ -3081,43 +3280,60 @@ _SCRIPT = r"""
   }
 
   var entriesCache = [];
+  function projChip(e){
+    if (e.problem) return "<span class='chip r'>" + esc(e.problem) + "</span>";
+    if (!e.enabled) return "<span class=chip>已停用</span>";
+    return "<span class='chip g'>巡查中</span>";
+  }
+  // 外面这份（成员看的）：只有名字、状态，停用的那张旁边一个「启用」。飞书表的链接
+  // （带表的编号）不放这里，放在折叠里负责人那份（2026-12-13 复核：成员这边只说人话）。
+  function memberRow(e){
+    return "<div class='proj" + (e.enabled ? "" : " off") + "'>" +
+      "<div class=who><b>" + esc(e.label) + "</b> " + projChip(e) + "</div>" +
+      (e.enabled ? "" : "<div class=acts><button type=button data-act=enable data-rec='" + attr(e.record_id) + "' data-on='1'>启用</button></div>") +
+      "<div class='out rowOut' style='flex-basis:100%'></div></div>";
+  }
+  // 折叠里这份：负责人用的全部按钮和表的链接。「启用」在外面那份里，这里只给开着的表出「停用」。
+  function ownerRow(e){
+    return "<div class='proj" + (e.enabled ? "" : " off") + "'>" +
+      "<div class=who><b>" + esc(e.label) + "</b> " + projChip(e) +
+      "<div class=muted>" + esc(e.target) + "</div></div>" +
+      "<div class=acts>" +
+      "<button type=button data-act=build data-app='" + attr(e.app_token) + "' data-tbl='" + attr(e.table_id) + "'>补齐缺的列</button>" +
+      (e.enabled ? "<button type=button data-act=enable data-rec='" + attr(e.record_id) + "' data-on='0'>停用</button>" : "") +
+      "<button type=button data-act=thresholds data-rec='" + attr(e.record_id) + "'>参数</button>" +
+      "<button type=button data-act=remove data-rec='" + attr(e.record_id) + "' data-label='" + attr(e.label) + "'>移除</button>" +
+      "</div><div class='out rowOut' style='flex-basis:100%'></div>" +
+      thresholdForm(e) + "</div>";
+  }
   function load(){
     if (!list) return;
+    function clearOwner(){ if (ownerList) ownerList.innerHTML = ""; }
     fetch("/api/projects").then(function(r){ return r.json(); }).then(function(j){
-      if (!j.enabled) { list.className = "note"; list.innerHTML = esc(j.hint); return; }
-      if (j.error) { list.className = "problem"; list.innerHTML = esc(j.error); return; }
+      if (!j.enabled) { list.className = "note"; list.innerHTML = esc(j.hint); clearOwner(); return; }
+      if (j.error) { list.className = "problem"; list.innerHTML = esc(j.error); clearOwner(); return; }
       // 「给已建的表补权限」那个下拉要用表清单；清单变了重画一遍协作者那一栏。
       entriesCache = j.entries; renderShare();
-      if (!j.entries.length) { list.className = "empty"; list.textContent = "注册表还是空的，从下面加第一张。"; return; }
+      if (!j.entries.length) {
+        list.className = "empty";
+        list.textContent = "登记表还是空的。负责人在下面「负责人用的设置」里加第一张。";
+        clearOwner(); return;
+      }
       list.className = "";
-      list.innerHTML = j.entries.map(function(e){
-        var bits = [];
-        if (e.problem) bits.push("<span class='chip r'>" + esc(e.problem) + "</span>");
-        else if (!e.enabled) bits.push("<span class=chip>已停用</span>");
-        else bits.push("<span class='chip g'>巡查中</span>");
-        return "<div class='proj" + (e.enabled ? "" : " off") + "'>" +
-          "<div class=who><b>" + esc(e.label) + "</b> " + bits.join("") +
-          "<div class=muted>" + esc(e.target) + "</div></div>" +
-          "<div class=acts>" +
-          "<button type=button data-act=build data-app='" + attr(e.app_token) + "' data-tbl='" + attr(e.table_id) + "'>补齐缺的列</button>" +
-          "<button type=button data-act=enable data-rec='" + attr(e.record_id) + "' data-on='" + (e.enabled ? "0" : "1") + "'>" + (e.enabled ? "停用" : "启用") + "</button>" +
-          "<button type=button data-act=thresholds data-rec='" + attr(e.record_id) + "'>参数</button>" +
-          "<button type=button data-act=remove data-rec='" + attr(e.record_id) + "' data-label='" + attr(e.label) + "'>移除</button>" +
-          "</div><div class='out rowOut' style='flex-basis:100%'></div>" +
-          thresholdForm(e) + "</div>";
-      }).join("");
-    }).catch(function(err){ list.className = "problem"; list.textContent = errText(err); });
+      list.innerHTML = j.entries.map(memberRow).join("");
+      if (!ownerList) return;
+      ownerList.innerHTML = j.entries.map(ownerRow).join("");
+    }).catch(function(err){ list.className = "problem"; list.textContent = errText(err); clearOwner(); });
   }
-  if (list) {
-    load();
-    list.addEventListener("input", function(ev){
+  function wireProjects(host){
+    host.addEventListener("input", function(ev){
       if (!ev.target.matches || !ev.target.matches(".thr input[data-col]")) return;
       var panelBox = ev.target.closest(".thr"), saveBtn = panelBox.querySelector("[data-thr=save]");
       var out2 = panelBox.querySelector(".thrOut");
       saveBtn.disabled = true;
       if (out2) out2.textContent = "值已变化，请重新点「先算给我看」再保存。";
     });
-    list.addEventListener("click", function(ev){
+    host.addEventListener("click", function(ev){
       var b = ev.target.closest ? ev.target.closest("button[data-act],button[data-thr],button[data-excl-save],button[data-search-save]") : null;
       if (!b) return;
       var act = b.dataset.act;
@@ -3150,14 +3366,14 @@ _SCRIPT = r"""
               ? "保存了 " + j.words.length + " 个排除词。5 分钟内生效。"
               : "已清空，这张表不再排除任何词。") + "</span>"];
             if (j.created_columns && j.created_columns.length)
-              lines.push("注册表里新建了这几列：" + j.created_columns.map(esc).join("、"));
+              lines.push("登记表里新建了这几列：" + j.created_columns.map(esc).join("、"));
             exclOut.innerHTML = lines.join("\n"); b.disabled = false;
           })
           .catch(function(err){ exclOut.textContent = errText(err); b.disabled = false; });
         return;
       }
       if (act === "thresholds") {
-        var box = list.querySelector(".thr[data-rec='" + b.dataset.rec + "']");
+        var box = host.querySelector(".thr[data-rec='" + b.dataset.rec + "']");
         if (box) box.hidden = !box.hidden;
         return;
       }
@@ -3185,7 +3401,7 @@ _SCRIPT = r"""
             .then(function(j){
               var lines = ["<span class=ok>保存了。5 分钟内生效。</span>"];
               if (j && j.created_columns && j.created_columns.length)
-                lines.push("注册表里新建了这几列：" + j.created_columns.map(esc).join("、"));
+                lines.push("登记表里新建了这几列：" + j.created_columns.map(esc).join("、"));
               if (j && j.formula) lines.push(esc(j.formula));
               out2.innerHTML = lines.join("\n");
             })
@@ -3253,6 +3469,11 @@ _SCRIPT = r"""
       }).catch(function(err){ tell(esc(errText(err)), ""); b.disabled = false; });
     });
   }
+  if (list) {
+    load();
+    wireProjects(list);
+    if (ownerList) wireProjects(ownerList);
+  }
   var btnCheck = document.getElementById("btnCheck");
   if (btnCheck) btnCheck.addEventListener("click", function(){
     var label = document.getElementById("addLabel").value.trim();
@@ -3264,12 +3485,12 @@ _SCRIPT = r"""
       if (c.duplicate) { say(esc(c.duplicate), ""); return; }
       if (!c.reachable) { say(esc(c.error), ""); return; }
       lines.push("读到了这张表" + (c.sample_rows === 0 ? "，但一行记录都没读到——多半也是没加协作者" : ""));
-      if (c.buildable.length) lines.push("缺 " + c.buildable.length + " 列，面板能建（入册后点「补齐缺的列」就按这个先后建）：\n· " + c.buildable.map(esc).join("\n· "));
+      if (c.buildable.length) lines.push("缺 " + c.buildable.length + " 列，面板能建（加进清单后点「补齐缺的列」就按这个先后建）：\n· " + c.buildable.map(esc).join("\n· "));
       if (c.buildable.length && c.order_notes && c.order_notes.length) lines.push(c.order_notes.map(esc).join("\n"));
-      if (c.similar && c.similar.length) lines.push("这几列表里有叫法相近的，入册后点「补齐缺的列」时会先问你改名还是另建：\n· " +
+      if (c.similar && c.similar.length) lines.push("这几列表里有叫法相近的，加进清单后点「补齐缺的列」时会先问你改名还是另建：\n· " +
         c.similar.map(function(x){ return esc(x.describe); }).join("\n· "));
       if (c.manual.length) lines.push("这几条要人去飞书改（改类型会丢数据、补选项会整体覆盖，都不代劳）：\n· " + c.manual.map(esc).join("\n· "));
-      if (c.ready) lines.push("配置齐了，可以直接入册。");
+      if (c.ready) lines.push("配置齐了，可以直接加进清单。");
       lines.push("<button type=button id=btnAdd>加进清单</button> <span class=muted>加进来默认<b>不启用</b>，体检绿了再点启用</span>");
       say(lines.join("\n\n"), "");
       var add = document.getElementById("btnAdd");
@@ -3294,15 +3515,15 @@ _SCRIPT = r"""
       return j; }); });
   }
   function chatChip(c){
-    var tail = c.source === "env" ? " <span class=muted>技术配的</span>" : "";
+    var tail = c.source === "env" ? " <span class=muted>后台配的</span>" : "";
     return "<span class=chip>" + esc(c.name || c.chat_id) + tail + "</span>";
   }
   function renderShare(){
     if (!shareBox || !shareState) return;
     var s = shareState;
     var people = s.managers_count
-      ? "<span class=chip>技术已配 " + s.managers_count + " 人</span> <span class=muted>是谁面板上不显示、也改不了；要换人找技术。</span>"
-      : "<span class='chip r'>没配</span> <span class=muted>还没配谁能管理新建的表：建出来只有群里的人能编辑、没人能改权限。找技术配。</span>";
+      ? "<span class=chip>后台已配 " + s.managers_count + " 人</span> <span class=muted>是谁面板上不显示、也改不了；要换人，截图发 owner。</span>"
+      : "<span class='chip r'>没配</span> <span class=muted>还没配谁能管理新建的表：建出来只有群里的人能编辑、没人能改权限。截图发 owner。</span>";
     var groups = s.editor_chats.map(chatChip).join(" ") || "<span class=muted>还没选群</span>";
     var opts = entriesCache.filter(function(e){ return e.app_token; }).map(function(e){
       return "<option value='" + attr(e.app_token) + "'>" + esc(e.label) + "</option>"; }).join("");
@@ -3310,11 +3531,11 @@ _SCRIPT = r"""
       "<div><b>新建的表给谁开权限</b> <span class=muted>每张「直接新建」的表建完自动加上。</span></div>" +
       "<div class=srow><span class=lbl>可管理</span>" + people + "</div>" +
       "<div class=srow><span class=lbl>群可编辑</span>" + groups +
-        " <button type=button class=sm data-share=pick-chats>选群</button> <span class=muted>在这里改，不用重新部署</span></div>" +
+        " <button type=button class=sm data-share=pick-chats>选群</button> <span class=muted>在这里改就行</span></div>" +
       "<div id=chatPick class=pick hidden></div>" +
       (opts ? "<div class=srow><span class=lbl>给已建的表补权限</span><select id=shareApply>" + opts + "</select> " +
         "<button type=button class=sm data-share=apply>按上面的设置补</button> <span class=muted>应用得是那张表的所有者或可管理</span></div>" : "") +
-      (s.owner_configured ? "<div class=muted style='margin-top:8px'>建完会把表的所有者转给技术配好的那个人，面板仍能管理这张表。</div>" : "") +
+      (s.owner_configured ? "<div class=muted style='margin-top:8px'>建完会把表的所有者转给后台配好的那个人，面板仍能管理这张表。</div>" : "") +
       "<div id=shareOut class=out></div>";
   }
   function shareSay(html, cls){
@@ -3394,7 +3615,7 @@ _SCRIPT = r"""
       var c = j.created;
       document.getElementById("addTarget").value = c.target;
       var lines = ["建好了：<a href='" + attr(safeUrl(c.url)) + "' target=_blank rel='noopener noreferrer'>打开它</a>（" + c.columns + " 列）",
-                   "链接已经填进上面的输入框，点「体检一下」再入册。"];
+                   "链接已经填进上面的输入框，点「体检一下」再加进清单。"];
       if (c.shared && c.shared.length) lines.push("协作者：" + c.shared.map(esc).join("；"));
       // 按什么顺序建的、存的顺序读到了什么、最后那 5 列（见 provision.create_monitored_table）。
       (c.order_notes || []).forEach(function(n){ lines.push(esc(n)); });
@@ -3908,7 +4129,7 @@ _SCRIPT = r"""
     var L = j.limits || {}, html = [];
     html.push("<div><b>第 1 步 · 看现在的情况</b> <span class=muted>不花钱</span> " +
       "<button type=button class=sm data-trial=reload>重新读一遍</button></div>");
-    if (!j.key_ok) html.push("<div class=note>面板还没配 TikHub 的钥匙：看情况、空跑都行，真跑不了（下面「跑」的按钮是灰的）。这个你在页面上配不了，找技术配。</div>");
+    if (!j.key_ok) html.push("<div class=note>面板还没配 TikHub 的钥匙：看情况、空跑都行，真跑不了（下面「跑」的按钮是灰的）。这个你在页面上配不了，截图发 owner。</div>");
     if (j.tables && j.tables.length) {
       html.push("<div style='margin-top:8px'>开了「搜索检查」的表（" + j.tables.length + " 张）：</div>" +
         j.tables.map(function(t){ return trialTableLine(t, j.column); }).join(""));
@@ -3950,7 +4171,7 @@ _SCRIPT = r"""
         (r.ran_at ? "；上次跑是 " + chinaTime(r.ran_at * 1000, true) : "") + "</span></div>";
     });
     html.push(buttons.join(""));
-    if (!j.key_ok) html.push("<div class=problem>「跑」的按钮现在是灰的、点不动：面板还没配 TikHub 的钥匙。这个你在页面上配不了，找技术配；他说配好了，刷新这一页按钮就能点了。</div>");
+    if (!j.key_ok) html.push("<div class=problem>「跑」的按钮现在是灰的、点不动：面板还没配 TikHub 的钥匙。这个你在页面上配不了，截图发 owner；配好了刷新这一页，按钮就能点了。</div>");
     var laterShown = (j.rounds || []).some(function(r){ return r.name !== "first" && r.visible; });
     if (first && !laterShown) html.push("<div class=muted style='margin-top:8px'>后面几轮（最新排序、隔一小时 / 隔一天再查、翻到第 10 页）是拿来和第一轮比的：要第一轮至少拿到过一页之后才会出现在这里。" +
       (first.ran ? "第一轮点过了，但一页都还没拿到——先按上面进度里说的原因处理，再点一次第一轮。" : "") + "</div>");
@@ -3995,8 +4216,8 @@ _SCRIPT = r"""
   // 「# 」「## 」开头的行画成加粗的标题，成对的 ** 画成加粗；「（给技术看）」开头的几行收进下面一栏，
   // 默认关着。老报告也照这样画，不用重出。「复制报告」复制的是去掉符号的同一份字，技术那几行接在最后。
   var TRIAL_TECH_MARK = "（给技术看）";
-  var TRIAL_TECH_TITLE = "排查用的细节（平时不用看；报告看着不对劲时，整段发给技术）";
-  var TRIAL_NEXT = "点上面的「复制报告」，把整段发给技术；后面几轮要不要跑、这张表要不要每天查，等技术看了回话。";
+  var TRIAL_TECH_TITLE = "排查用的细节（平时不用看；报告看着不对劲时，整段截图发 owner）";
+  var TRIAL_NEXT = "点上面的「复制报告」，把整段发给 owner；后面几轮要不要跑、这张表要不要每天查，等 owner 看了回话。";
   function trialReportParts(text){
     var main = [], tech = [], section = "";
     String(text || "").replace(/\s+$/, "").split("\n").forEach(function(line){
@@ -4079,7 +4300,7 @@ _SCRIPT = r"""
       var notesTitled = notes.some(function(n){ return n.title; });
       var tip = "";
       if (notes.length && !notesTitled) tip += "<div class=muted>这一份没拿到标题：对方的字段名和代码猜的不一样。笔记里的键名是 " +
-        esc((l.keys || []).join("、") || "（没有）") + "，把这一句发给技术。</div>";
+        esc((l.keys || []).join("、") || "（没有）") + "，把这一句截图发 owner。</div>";
       if (notes.some(function(n){ return !n.has_token; })) tip += "<div class=muted>有的链接没带 xsec_token，在浏览器里可能打不开；打不开就把标题复制到 App 里搜。</div>";
       return "<details style='margin-top:8px'><summary>" + head + "</summary>" + tip + body + "</details>";
     }).join("");
@@ -4122,7 +4343,7 @@ _SCRIPT = r"""
         b.disabled = true; trialSay("在建缺的列…", "muted");
         post("build", {app_token: b.dataset.app, table_id: b.dataset.tbl}).then(function(j){
           var held = (j.pending || []).length;
-          trialSay(esc(j.summary) + (held ? "\n表里有叫法相近的列，到上面「项目」里点这张表的「补齐缺的列」选怎么处理。" : ""),
+          trialSay(esc(j.summary) + (held ? "\n表里有叫法相近的列，到上面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」选怎么处理。" : ""),
                    j.ok && !held ? "ok" : ""); loadTrial();
         }).catch(function(err){ trialSay(esc(errText(err)), ""); b.disabled = false; });
         return;
@@ -4228,13 +4449,13 @@ _SCRIPT = r"""
   })();
 
   // ---- SocialDataX 备用通道开关（见 xhsearch/standby.py）----
-  // 按钮可能在三处：余额区的开关卡、顶部「全部刷新失败」那条带子、「发不出请求了」那条带子。
-  // 写的只是「面板设置」里一格，不发付费请求；改完重载，三处和卡片上的状态一起换。
+  // 按钮只在余额区的开关卡上（2026-12-13 起告警带里不放：开不开由 owner 定）。
+  // 写的只是「面板设置」里一格，不发付费请求；改完重载，卡片上的状态跟着换。
   document.addEventListener("click", function(e){
     var b = e.target.closest ? e.target.closest("button[data-standby]") : null;
     if (!b) return;
     var on = b.dataset.standby === "on";
-    // 报错要说在点的地方：顶上那条带子里点的，卡片里的状态行在页面底下，看不见。
+    // 报错说在卡片的状态行里；万一按钮不在卡片里，退回弹窗。
     var status = b.closest("#standbyBox") ? document.getElementById("standbyStatus") : null;
     function sayStandby(msg){ if (status) status.textContent = msg; else if (msg) alert(msg); }
     if (on && !confirm("打开 SocialDataX 备用通道？\n\n打开后 5 分钟内生效：TikHub 失败的请求改走 SocialDataX，每次扣它一次积分；小红书走它的那几轮不判置顶、不扫蓝词。\n\nTikHub 恢复了记得回来关掉。")) return;
@@ -4258,6 +4479,59 @@ _REASON_CLASS = {
     "有负面": "a", "疑似限流": "a", "疑似受限": "a",
     "卡住了": "a", "置顶掉了": "", "需重新整理": "",
 }
+
+# 「要人管的行」每种标签：谁管、做什么、做完怎么收（2026-12-13，M-1；「谁」是工程按建议先填的，
+# owner 不同意时改这里）。「查看与处理说明」里那张表、每个标签 chip 的 title、docs/运营手册.md §3.2
+# 那张表是同一份字（tests/test_monitor_round2 钉着手册和这里一字不差）。顺序同手册。
+_EXEC = "执行（监控投流转过去）"
+REASON_HELP = (
+    ("风控中", _EXEC,
+     "平台打了审核 / 受限标记。监控投流勾上点「转交执行」；执行去平台看帖子还在不在、搜不搜得到：补发的在原行换新链接和发布时间，不补发的在飞书勾掉「是否巡查」",
+     "点「已处理」"),
+    ("已失效", _EXEC,
+     "链接两次取不到内容，或已经确认没了。监控投流勾上点「转交执行」；执行去平台确认：补发的在原行换新链接和发布时间，不补发的在飞书勾掉「是否巡查」",
+     "点「已处理」"),
+    ("刷新失败", "监控投流",
+     "网络或接口出错，表里的数没动。一两行不用管，到期会再刷，急着看就勾「排队刷新」；一整批同时失败，截图发 owner",
+     "刷成了自己收起，不用点"),
+    ("有负面", "监控投流（策略定怎么回）",
+     "第一页评论里有负面词或竞品词。去飞书看「负面评论快照」，截图发群里，策略定怎么回",
+     "点「已处理」"),
+    ("疑似限流", "监控投流",
+     "评论数比上次跌了一半以上。去平台看是删评、折叠还是限流",
+     "点「已处理」"),
+    ("疑似受限", "不用人管",
+     "第一次取不到内容，下一轮自动复核；两次都取不到才算已失效",
+     "自己会变，不用点"),
+    ("置顶掉了", _EXEC,
+     "以前置顶过，现在第一页没有置顶了。去帖子下面把置顶补上",
+     "点「已处理」"),
+    ("需重新整理", "监控投流",
+     "评论数比上次「数据整理」时涨了一大截。重新截后台数据图，丢进飞书「相关截图」",
+     "AI 读完，下一轮自己改回「已整理」，不用点"),
+    ("卡住了", "监控投流",
+     "早该刷到却一直没轮到。截图发 owner",
+     "机器恢复后自己收起，不用点"),
+)
+
+
+def reason_title(reason: str) -> str:
+    """标签 chip 的 title：和说明表里那一行同一句（谁：做什么。做完：…）。不认得的标签是空串。"""
+    for tag, who, what, done in REASON_HELP:
+        if tag == reason:
+            return f"{who}：{what}。做完：{done}"
+    return ""
+
+
+def _reason_help_table() -> str:
+    """「查看与处理说明」里那张表（默认展开）。"""
+    # data-k：手机上表头藏起来，每格前面那行小字（见样式表 table.reason-help）。
+    rows = "".join(f"<tr><td class=nowrap><span class='chip {_REASON_CLASS.get(tag, '')}'>{_e(tag)}</span></td>"
+                   f"<td data-k='谁'>{_e(who)}</td><td data-k='做什么'>{_e(what)}</td>"
+                   f"<td data-k='做完'>{_e(done)}</td></tr>"
+                   for tag, who, what, done in REASON_HELP)
+    return ("<div class=tablewrap><table class=reason-help><thead><tr><th>标签</th><th>谁</th>"
+            f"<th>做什么</th><th>做完</th></tr></thead><tbody>{rows}</tbody></table></div>")
 
 
 def _e(value: Any) -> str:
@@ -4292,8 +4566,15 @@ _ICON_PATHS = {
     "search": ('<circle cx="11" cy="11" r="8"/>'
                '<path d="m21 21-4.3-4.3"/>'),
     "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    "sun": ('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/>'
+            '<path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/>'
+            '<path d="M2 12h2"/><path d="M20 12h2"/>'
+            '<path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>'),
     "list-todo": ('<rect x="3" y="5" width="6" height="6"/><path d="m3 17 2 2 4-4"/>'
                   '<path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>'),
+    "file-text": ('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
+                  '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/>'
+                  '<path d="M16 17H8"/>'),
     "pin": ('<path d="M12 17v5"/>'
             '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1'
             'a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>'),
@@ -4315,7 +4596,26 @@ def _icon(name: str, cls: str = "icon") -> str:
 # 读飞书没读成时各页顶上那一句（监控、策略、流量看板、数据大库、素人发帖共用；12-14 前界面小改）：
 # 不露错误原话（放进悬停提示给技术看），只说下面的数是哪一份、你要做什么。
 READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，看清上面那个时刻。"
-               "过几分钟刷新这一页还这样，截图给技术。")
+               "过几分钟刷新这一页还这样，截图发 owner。")
+
+# 面板刚起来、第一次读飞书还没读完时，策略面板、流量看板、数据大库、素人发帖空状态里那一句（2026-12-13 改：以前叫人
+# 「几秒钟后刷新这一页」，现在页面自己隔 FIRST_READ_RELOAD_MS 毫秒重开一次，读完了就出数）。重开只是再拿一次面板缓存里
+# 那一份（panel.Cache 是后台一个线程按点读），不会多读飞书。
+FIRST_READ = "正在读飞书，第一次要几秒，好了自动出来。"
+FIRST_READ_RELOAD_MS = 4000
+# 第一次就没读成（手里一份数都没有）时那一句：不重开（重开拿到的还是同一个错，页面只会每几秒闪一下、一直闪下去），
+# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示给技术看。
+FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图发 owner。"
+
+
+def _first_read_empty(error: str = "") -> str:
+    """手里还没有一份数时的空状态。error 空 = 第一次还没读完：一句话 + 一小段到点重开这一页的脚本；
+    error 非空 = 第一次就没读成：换一句，不带重开的脚本。"""
+    if error:
+        return (f"<div class=empty title='{_e(error)}'>{_icon('alert-triangle')}{FIRST_READ_FAILED}"
+                "<div class=two>读表不花钱。</div></div>")
+    return (f"<div class=empty>{_icon('inbox')}{FIRST_READ}<div class=two>读表不花钱。</div></div>"
+            f"<script>setTimeout(function(){{location.reload()}},{FIRST_READ_RELOAD_MS})</script>")
 
 
 def _read_failed_note(error: str) -> str:
@@ -4527,12 +4827,11 @@ _LOGO_INK = (f'<svg viewBox="{_LOGO_INK_VIEWBOX}" width="163" height="20" role="
 
 
 # 行详情抽屉的骨架：内容由脚本在点「详情」/ 点行时从那一行搬进来（fillDrawer）。
+# 只有顶上一个「关闭」（2026-12-13：原来上、中、下三个，一个东西只留一个关闭）；Esc 照旧能关。
 _DRAWER = (
     "<aside class=drawer id=rowDrawer hidden aria-label=帖子详情>"
     "<div class=drawer-head><div class=drawer-meta id=drawerMeta></div>"
     "<button type=button class='link drawer-close' id=drawerClose>关闭</button></div>"
-    "<button type=button class='drawer-close drawer-handle' aria-label=关闭>"
-    "<span>关</span><span>闭</span></button>"
     "<div class=drawer-scroll>"
     "<div class=drawer-chips id=drawerReasons></div>"
     "<dl class=drawer-facts><div><dt>评论数</dt><dd id=drawerComments></dd></div>"
@@ -4560,7 +4859,6 @@ _DRAWER = (
     "<div class=drawer-snapshot id=drawerSnapshot></div></div>"
     "<h4>标题与正文</h4><div class=drawer-title id=drawerTitle></div>"
     "</div>"
-    "<div class=drawer-foot><button type=button class=drawer-close>关闭</button></div>"
     "</aside>")
 
 
@@ -4585,9 +4883,11 @@ _FONT_FACES = panel_fonts.font_face_css()
 
 # 深浅模式开关。登录页、骨架页、概览页都有，不能只有取到数的那一屏：有顶栏的页面放进顶栏
 # 工具区（黄金样张 templates/dashboard.html 的位置），登录页没有顶栏，由 _shell 挂在 body 直下、
-# 右下角悬浮。图标固定月亮，两种模式下都是它（样张如此）。
+# 右下角悬浮。图标看现在是哪种（2026-12-13：以前固定月亮，看不出现在是深是浅）：浅色时是月亮（点了变深），
+# 深色时是太阳（点了变浅）。两个都画进去，CSS 借标志那对开关 token（--logo-l / --logo-d）只露一个，深色只翻 token。
 _THEME_BTN = ("<button class=theme-btn id=themeBtn type=button "
-              f"aria-label='切换深浅模式' title=切换深浅模式>{_icon('moon')}</button>")
+              f"aria-label='切换深浅模式' title=切换深浅模式>{_icon('moon', 'icon i-moon')}"
+              f"{_icon('sun', 'icon i-sun')}</button>")
 
 
 def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True,
@@ -4615,18 +4915,31 @@ PORTAL_TITLE_MAX = 30
 PORTAL_EYEBROW = "内部，勿外发"
 # 每张卡：路径、面板名、给谁、来做什么（12-14 前界面小改：写「给谁 + 来做什么」，不写功能清单，
 # 也不写「交给后台 AI」——整理文件的是写作台）。
+# 监控卡「给谁」带上执行（12-13 夜，按建议、owner 还没点头）：执行看监控面板「要人管的行」里标着「已转交执行」
+# 的行（监控投流点「转交执行」转过来的），做完点「已处理」；不另加第四张卡。策略卡写「在冒头」（和策略面板块①一个说法）。
 PORTAL_CARDS = (
-    ("/monitor", "监控面板", "给监控投流",
+    ("/monitor", "监控面板", "给监控投流、执行",
      "看哪些帖子出了问题要人管、排队刷新；每周一贴搜索指数；看余额还够跑几天。"),
     ("/ops", "运营面板", "给运营",
      "记甲方给的节点和指标；传会上定的方向、甲方给的资料，写作台把它们整理成写手用的背景卡。"),
     ("/strategy", "策略面板", "给策略",
-     "看这一期做出来没有、哪个方向在起量、爆贴之后搜索动没动。只看，不改。"),
+     "看这一期做出来没有、哪个方向在冒头、爆贴之后搜索动没动。只看，不改。"),
 )
-# 三个面板各自顶栏上那一个「工作台」链接。除了它，三个面板之间不放互相指的链接。
+# 首页三张卡下面一行「常用页」（owner 12-13 批的放宽）：监控面板的三个子页，谁都能直接点进去看数。
+# 后面那句小字不能说「不改东西」：流量看板最下面能填执行期（只写面板设置，不改飞书表）。
+PORTAL_MORE = (("/board", "流量看板"), ("/data", "数据大库"), ("/people", "素人发帖"))
+PORTAL_MORE_NOTE = "只看数；流量看板最下面能填执行期"
+# 三个面板各自顶栏上那一个「工作台」链接。除了它，三个面板之间不放互相指的链接——owner 批过的放宽只有三处
+# （12-13）：首页下面一行「常用页」（PORTAL_MORE）；从策略面板进流量看板 / 数据大库时带 via=strategy，那两页顶栏
+# 有「回策略面板」（_BD_LINKS_STRATEGY）；策略面板「没设执行期」那句后面一个「去流量看板填执行期」。
 HOME_LINK = "<a href='/'>工作台</a>"
-# 登录页青面上那一句（≤14 字，tests/test_design 钉着）和大标题下面那行小字。
-LOGIN_SAY = "三个面板各管各的，从这里进。"
+# 策略面板上去流量看板、数据大库的链接（顶栏用；正文里别的链接也照这个带 via，见 board.VIA_STRATEGY）。
+STRATEGY_BOARD = "/board?" + urlencode([(board_mod.VIA, board_mod.VIA_STRATEGY)])
+STRATEGY_DATA = "/data?" + urlencode([(board_mod.VIA, board_mod.VIA_STRATEGY)])
+# 登录页青面上那一句（≤14 字，tests/test_design 钉着）和大标题下面那行小字。页面上按 LOGIN_SAY_LINES 分两行排
+# （2026-12-13：一整句时窄屏折在「各管各／的」中间）；字不变，BW Display 子集不用重出。
+LOGIN_SAY_LINES = ("三个面板各管各的，", "从这里进。")
+LOGIN_SAY = "".join(LOGIN_SAY_LINES)
 LOGIN_SUB = "监控 · 运营 · 策略"
 
 
@@ -4638,13 +4951,17 @@ def portal_title(raw: Optional[str] = None) -> str:
 
 
 def portal_page(*, title: str = "") -> str:
-    """工作台首页（/）：眉题、标题、三张卡（整张卡是链接；卡名后面一个「→」，下面「给谁」一行、「来做什么」一句）；
-    右上主题切换 + 退出。不读任何数据，也不嵌 CSRF 令牌（这一页没有要它的请求，「退出」是普通表单）。
+    """工作台首页（/）：眉题、标题、三张卡（整张卡是链接；卡名后面一个「→」，下面「给谁」一行、「来做什么」一句），
+    卡下面一行「常用页：流量看板 · 数据大库 · 素人发帖」（PORTAL_MORE，owner 12-13）；右上主题切换 + 退出。
+    不读任何数据，也不嵌 CSRF 令牌（这一页没有要它的请求，「退出」是普通表单）。
     宽屏三张卡等分一整行，手机上竖排（.portal-cards 窄屏一列）。"""
     name = portal_title(title)
     cards = "".join(f"<a class=card href='{path}'><h3>{_e(label)}<span class=go aria-hidden=true>→</span></h3>"
                     f"<p class=who>{_e(who)}</p><p>{_e(text)}</p></a>"
                     for path, label, who, text in PORTAL_CARDS)
+    more = ("<p class=portal-more>常用页："
+            + " · ".join(f"<a href='{path}'>{_e(label)}</a>" for path, label in PORTAL_MORE)
+            + f"<span class=muted>（{_e(PORTAL_MORE_NOTE)}）</span></p>")
     top = (f"<div class=top><span class=when>{_e(LOGIN_SUB)}</span><span class=tools>{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
@@ -4652,7 +4969,7 @@ def portal_page(*, title: str = "") -> str:
     # 把顶栏的东西靠左排（给一排子页链接横滑用），这一页顶栏只有主题和退出，照默认靠右。
     inner = (f"<div class='main portal'>{top}<div class=content>"
              f"<header class=ph><p class=eb>{_e(PORTAL_EYEBROW)}</p><h1>{_e(name)}</h1></header>"
-             f"<div class='grid portal-cards'>{cards}</div></div></div>")
+             f"<div class='grid portal-cards'>{cards}</div>{more}</div></div>")
     return _shell(name, inner, theme_in_body=False, script=_BOARD_SCRIPT)
 
 
@@ -4666,19 +4983,20 @@ def login_page(message: str = "", next_path: str = "", title: str = "") -> str:
     # 登录页是品牌时刻：标志青面三件套——青底 · 墨字 · 墨版标志（青山形在青面上会消失）。
     # 那一句是整个工作台的判断，登录前先看到它，用这一页最大的字写（DESIGN.md §一「一屏一句判断」）。
     # 一个口令进三个面板（不分口令）；登录后回到要去的那一页，没说去哪就回工作台首页。
+    say = "".join(f"<span>{_e(line)}</span>" for line in LOGIN_SAY_LINES)
     return _shell(name, f"""
 <div class=login>
   <div class=field>
     <div class=brand>{_LOGO_INK}</div>
-    <p class=say>{_e(LOGIN_SAY)}</p>
+    <p class=say>{say}</p>
   </div>
   <div class=body>
     <h1>{_e(name)}</h1>
     <p class=muted>{_e(LOGIN_SUB)}</p>
     {error}
     <form method=post action=/login>{back}
-      <label class=sr-only for=loginPassword>面板口令</label>
-      <input id=loginPassword type=password name=password placeholder=口令 autofocus
+      <label class=login-lbl for=loginPassword>口令</label>
+      <input id=loginPassword type=password name=password autofocus
              autocomplete=current-password>
       <p></p>
       <button type=submit class=primary>进去</button>
@@ -4725,14 +5043,18 @@ def _build_line(config) -> str:
     commit = getattr(config, "commit", "") or ""
     if not commit:
         return ""
-    return f"<br><span class=muted>版本 {_e(commit)}</span>"
+    # 侧栏底下只留这一行（2026-12-13 删了上面三行说明），前面不再垫 <br>。
+    return f"<span class=muted>版本 {_e(commit)}</span>"
 
 
 def _chips(values, mapping=None) -> str:
     out = []
     for value in values:
         cls = (mapping or {}).get(value, "")
-        out.append(f"<span class='chip {cls}'>{_e(value)}</span>")
+        # 待办标签带上说明表里那一句（reason_title）；别的 chip 没有就不加 title。
+        title = reason_title(value)
+        tip = f" title='{_e(title)}'" if title else ""
+        out.append(f"<span class='chip {cls}'{tip}>{_e(value)}</span>")
     return "".join(out) or "<span class=muted>—</span>"
 
 
@@ -4742,7 +5064,9 @@ def _counts_chips(counts: dict) -> str:
     out = []
     for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
         cls = _REASON_CLASS.get(name, "")
-        out.append(f"<span class='chip {cls}'>{_e(name)} {count}</span>")
+        title = reason_title(name)
+        tip = f" title='{_e(title)}'" if title else ""
+        out.append(f"<span class='chip {cls}'{tip}>{_e(name)} {count}</span>")
     return "".join(out)
 
 
@@ -4860,8 +5184,11 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
     # 这一格的骨架**总是**画出来，此刻什么都没有也画（和脚本里 rowHtml 新建的行一样）：
     # 后台同步是往 .diagnostic-body / .negative-snapshot 里填字的，页面打开时没有骨架，
     # 之后才有的诊断和负面评论快照就填不进去，要整页刷新才看得到。
-    diagnosis = ("<div class=diagnostic><span class=diagnostic-summary>"
-                 f"{_e(_clip(todo.diagnosis or '诊断与评论摘要', 48))}</span>"
+    # 没有诊断时那一格只写灰字「—」（2026-12-13：原来写「诊断与评论摘要」，看着像链接，
+    # 点开却说没有）。「详情」照旧在。和脚本里 rowHtml / upsertTodo 一样。
+    summary_cls = "diagnostic-summary" if todo.diagnosis else "diagnostic-summary muted"
+    diagnosis = (f"<div class=diagnostic><span class='{summary_cls}'>"
+                 f"{_e(_clip(todo.diagnosis, 48)) if todo.diagnosis else '—'}</span>"
                  "<button type=button class='link detail' "
                  "title='在右侧打开这一行的完整信息'>详情</button>"
                  f"<div class=diagnostic-body hidden>{_e(todo.diagnosis)}{extra}</div>"
@@ -4910,7 +5237,8 @@ _FLOW_PICKS = (
     (Tags.observing, (Tags.observing,)),
     (Tags.evaluating, (Tags.evaluating,)),
     (Tags.flop, (Tags.flop,)),
-    ("爆帖预备", ("爆帖预备", "爆贴预备")),
+    # 页面上叫「爆贴预备」（全站一个写法，2026-12-13）；表里两种写法的选项都认。
+    ("爆贴预备", ("爆帖预备", "爆贴预备")),
     ("建议投流", ("建议投流",)),
 )
 # 「问题」筛选框里可以单选的具体原因（_REASON_CLASS 的顺序：红的在前）。
@@ -5023,7 +5351,7 @@ def _find_text(todo) -> str:
 
 
 def _resolved_list(rows, offset_hours: float) -> str:
-    """标了「已解决」、暂时收起来的行。收着放在待办底下，点了「撤销」就回来。"""
+    """标了「已处理」、暂时收起来的行。收着放在待办底下，点了「撤销」就回来。"""
     body = "".join(
         f"<tr data-tbl='{_e(t.table_id)}' data-rec='{_e(t.record_id)}' "
         f"data-project='{_e(t.project)}' data-work-state='resolved' "
@@ -5041,7 +5369,7 @@ def _resolved_list(rows, offset_hours: float) -> str:
         for t in rows)
     return (
         f"<details class=resolved id=resolvedList{'' if rows else ' hidden'}>"
-        f"<summary><span id=resolvedCount>{str(len(rows)) + ' 行标了「已解决」' if rows else '已处理记录'}</span></summary>"
+        f"<summary><span id=resolvedCount>{str(len(rows)) + ' 行标了「已处理」' if rows else '已处理记录'}</span></summary>"
         "<div class=tablewrap><table><thead><tr><th>所属项目</th><th>哪一条</th>"
         "<th>当时的问题</th><th>标记于</th><th></th></tr></thead>"
         f"<tbody>{body}</tbody></table></div></details>")
@@ -5142,6 +5470,29 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
             f"{''.join(panels)}</div>{_resolved_list(resolved, offset_hours)}")
 
 
+# 项目卡上「不影响巡查」的体检（缺投流 / 封面文案、业务列、截图读数那几列……）：一行灰字，点开看。
+CHECK_SUMMARY = "体检：{n} 处要补（不影响巡查）"
+# 「各项目」标题下面那一行，有这种卡才出。那一节的标题和侧栏一样叫「加表 / 改配置」（2026-12-13
+# 第二轮统一，以前 h2 叫「项目」），这里和体检原文（schema.py）、停用那句一个叫法。
+# 「补齐缺的列」收在那一节的「负责人用的设置」折叠里，句子里要说出来，不然展开前找不到。
+# 字段类型不对的那几种这样补不了，原文里写着怎么办，所以说「多数」。
+CHECK_NOTE = ("{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
+              "多数在下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能补上。")
+
+
+def _patrol_unaffected(problem: str) -> bool:
+    """这条体检自己说了「巡查不受影响」（schema.schema_problems 里人工列、截图读数、
+    搜索检查那几种都这么写）。这种不用红框。"""
+    return "巡查不受影响" in problem
+
+
+def _check_note(projects) -> str:
+    """「各项目」标题下面那一行灰字：几个项目有不影响巡查的体检要补。一个都没有就不出。"""
+    n = sum(1 for p in projects
+            if not p.error and any(_patrol_unaffected(x) for x in p.health))
+    return f"<p class=sub>{_e(CHECK_NOTE.format(n=n))}</p>" if n else ""
+
+
 def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
     if p.error:
         return (f"<div class='card bad'><h3>{_e(p.label)}</h3>"
@@ -5150,15 +5501,24 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
                 f"<div class=rows><div><a href='{_e(p.table_url)}' target=_blank "
                 "rel='noopener noreferrer' class=enter>打开这张表</a></div></div></div>")
 
-    health = ""
     problems = list(p.health)
     if p.estimate_blocked:
         problems.insert(0, p.estimate_blocked)
-    if problems:
-        items = "".join(f"<li>{_e(problem)}</li>" for problem in problems)
+    # 体检分两种（2026-12-13）：原来每张卡一个红框「体检发现 N 个问题」，六张卡说的多半是同一件
+    # 不要紧的事（投流 / 封面文案那几列没建）。自己写明「巡查不受影响」的那几种收成一行灰字、
+    # 点开看；其余（缺必备列、类型不对、对外视图露了列、读到 0 行……）照旧红框。
+    serious = [x for x in problems if not _patrol_unaffected(x)]
+    minor = [x for x in problems if _patrol_unaffected(x)]
+    health = ""
+    if serious:
+        items = "".join(f"<li>{_e(problem)}</li>" for problem in serious)
         health = (f"<div class=problem>{_icon('alert-circle')}<span>"
-                  f"<b>体检发现 {len(problems)} 个问题</b>"
+                  f"<b>体检发现 {len(serious)} 个问题</b>"
                   f"<ul>{items}</ul></span></div>")
+    if minor:
+        items = "".join(f"<li>{_e(problem)}</li>" for problem in minor)
+        health += (f"<details class=card-check><summary>{CHECK_SUMMARY.format(n=len(minor))}</summary>"
+                   f"<ul>{items}</ul></details>")
 
     due_text = (f"<span class=num>{p.due_rows} 行 ≈ ¥{p.due_yuan:.2f}</span>"
                 if not p.estimate_blocked
@@ -5344,14 +5704,15 @@ def _keep_row(post, archive_days: dict, offset_hours: float, enabled: bool) -> s
                 else "<span class=muted>—</span>")
     stop = (f"<button type=button class='sm ghost' data-keep-stop='{_e(post.key)}'>停止</button>"
             if enabled else "")
+    # data-k：手机上表头藏起来，每格前面那一行小字（见样式里的 table.keep-rows）。
     return (f"<tr><td><div title='{_e(post.label)}'>{_e(_clip(title))}</div>"
             f"<div class=muted>{where}</div></td>"
-            f"<td class=nowrap>{_e(_stamp(post.since_ms, offset_hours))}</td>"
-            f"<td>{_e(_keep_state_text(post, archive_days))}</td>"
-            f"<td class=nowrap>{_e(_stamp(checked, offset_hours))}</td>"
-            f"<td class=nowrap>{_e(nxt)}</td>"
-            f"<td>{negative}</td>"
-            f"<td class='right num'>¥{post.extra_yuan_30d:.2f}</td>"
+            f"<td class=nowrap data-k='哪天点的'>{_e(_stamp(post.since_ms, offset_hours))}</td>"
+            f"<td data-k='状态'>{_e(_keep_state_text(post, archive_days))}</td>"
+            f"<td class=nowrap data-k='上次检查'>{_e(_stamp(checked, offset_hours))}</td>"
+            f"<td class=nowrap data-k='下次检查'>{_e(nxt)}</td>"
+            f"<td data-k='负面'>{negative}</td>"
+            f"<td class='right num' data-k='30 天多花'>¥{post.extra_yuan_30d:.2f}</td>"
             f"<td class=nowrap>{stop}</td></tr>")
 
 
@@ -5372,7 +5733,7 @@ def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
                 "这会儿页面按老帖显示；机器读不到时，满归档天数的帖子也一篇都不多查</span></div>")
     if not enabled:
         body = (f"<div class=empty>{_icon('inbox')}名单还没地方存：要先有一张存面板设置的飞书表。"
-                "找技术配。</div>")
+                "截图发 owner。</div>")
         return f"{head}<p class=sub>{_e(rule)}</p>{note}{body}"
     box = ("<div class=addbox><div class=row>"
            "<label class=sr-only for=keepLink>帖子链接</label>"
@@ -5394,7 +5755,7 @@ def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
                   "<th>下次检查</th><th>负面</th><th class=right>30 天多花</th><th></th></tr>")
     rows = "".join(_keep_row(p, archive_days, offset_hours, enabled) for p in posts)
     return (f"{head}<p class=sub>{_e(rule)}</p>{note}{box}"
-            f"<div class=tablewrap><table><thead>{table_head}</thead>"
+            f"<div class=tablewrap><table class=keep-rows><thead>{table_head}</thead>"
             f"<tbody>{rows}</tbody></table></div>{total}")
 
 
@@ -5404,12 +5765,12 @@ def _runs_section(runs, log_error: str, offset_hours: float) -> str:
                 f"{_e(log_error)}</div>")
     # 读不到的原因（钥匙、限流一类）是给技术的，放进悬停提示；页面上只说怎么办。
     note = (f"<div class=note title='{_e(log_error)}'>{_icon('alert-triangle')}"
-            "<span>运行记录这次没读到。过几分钟刷新再看；一直这样，截图给技术。</span></div>"
+            "<span>运行记录这次没读到。过几分钟刷新再看；一直这样，截图发 owner。</span></div>"
             if log_error else "")
     if not runs:
         body = ("<div class=empty>" + _icon("inbox") +
                 "暂时没有读得懂的运行记录。"
-                "<div class=two>运行记录只留 7 天；一直是空的，找技术配。</div></div>")
+                "<div class=two>运行记录只留 7 天；一直是空的，截图发 owner。</div></div>")
         return f"<h2 id=s-runs>运行历史</h2>{note}{body}"
     head = ("<tr><th>开跑</th><th>模式</th><th>表</th><th class=right>行数</th>"
             "<th class=right>花费</th><th class=right>跑完剩</th><th>结果</th></tr>")
@@ -5419,22 +5780,31 @@ def _runs_section(runs, log_error: str, offset_hours: float) -> str:
     if unfinished:
         warn = (f"<div class=note>{_icon('alert-triangle')}<span>"
                 f"有 {unfinished} 轮没跑完（服务中途重启），"
-                "那几轮刷到的结果可能没写进表。偶尔一次不用管，连着两轮这样截图给技术。</span></div>")
+                "那几轮刷到的结果可能没写进表。偶尔一次不用管，连着两轮这样截图发 owner。</span></div>")
     return (f"<h2 id=s-runs>运行历史 <span class=n>{len(runs)}</span></h2>{note}{warn}"
             f"<div class=tablewrap><table><thead>{head}</thead>"
             f"<tbody>{rows}</tbody></table></div>")
 
 
 def _projects_section(config) -> str:
-    """项目管理。**内容由前端异步拉** —— 它要读注册表，
-    而注册表和聚合缓存是两条独立的路：注册表读不到不该让整个面板变空白。
+    """加表 / 改配置。**内容由前端异步拉** —— 它要读登记表（注册表），
+    而登记表和聚合缓存是两条独立的路：登记表读不到不该让整个面板变空白。
+
+    成员只用「启用」（2026-12-13 第二轮 M-3）：外面一张短清单，每张表一行名字和状态，
+    停用的那张旁边一个「启用」。其余操作（补齐缺的列、停用、参数、移除、加表、新建、
+    协作者、默认列顺序）都收进默认关着的「负责人用的设置」——按钮和接口一个没改，只是挪了地方。
+    标题后半句和「搜索可见试跑」一样单独一个 span、不走显示字体（那几个字不在子集里）。
     """
     patch = ("自动补选项：<b>已开</b>" if getattr(config, "allow_option_patch", False)
-             else "自动补选项：<b>关</b>（缺选项只给清单；要打开找技术配）")
-    return f"""<h2 id=s-manage>项目</h2>
-<p class=sub>加表、停用、移除都在这儿。
-「移除」只是不再监控，<b>不动你飞书表里的任何数据</b>。{patch}</p>
+             else "自动补选项：<b>关</b>（缺选项只给清单；要打开，截图发 owner）")
+    return f"""<h2 id=s-manage>加表 / 改配置<span class=h2-who>（负责人用；成员只点「启用」）</span></h2>
+<p class=sub>下面是登记了的表。停用的那张旁边有「启用」，点了就回到巡查里。
+其余操作（参数、补齐缺的列、停用、移除、加表）都在最下面「负责人用的设置」里。</p>
 <div id=projects><div class=sk style='margin:16px 0;width:70%'></div><div class=sk style='margin:16px 0;width:55%'></div><div class=sk style='margin:16px 0;width:62%'></div></div>
+<details class=owner-set id=ownerSet>
+<summary>负责人用的设置</summary>
+<p class=sub>「移除」只是不再监控，<b>不动你飞书表里的任何数据</b>。{patch}</p>
+<div id=projectsOwner></div>
 <div class=addbox>
   <div class=addbox-t>加一张表</div>
   <div class=row>
@@ -5447,11 +5817,12 @@ def _projects_section(config) -> str:
   <div class=muted>体检不花钱。也可以 <button type=button id=btnCreate>直接新建一张</button>
     —— 连类型带选项一次建齐，一次飞书都不用点。按标准业务表建：素人编号、文案、
     配图、截图、蓝词、笔记状态……按默认列顺序（没存过就是标准顺序），六十多列。表要统一，
-    接管来的老表缺哪列，入册后点「补齐缺的列」补齐。</div>
+    接管来的老表缺哪列，加进清单后点「补齐缺的列」补齐。</div>
   <div id=addOut class=out></div>
   <div id=share class=share><div class=muted>协作者设置加载中…</div></div>
   <div id=colOrder class=share><div class=muted>默认列顺序加载中…</div></div>
-</div>"""
+</div>
+</details>"""
 
 
 def _trial_section(daily_html: str = "") -> str:
@@ -5462,12 +5833,16 @@ def _trial_section(daily_html: str = "") -> str:
 
     顺序是给第一次用的人排的：先看现在的情况（不花钱）→ 空跑（不花钱）→ 真跑
     （会花钱，先看最多花多少再点确认）→ 看报告。上限这些数由服务端给，这里不写死。
+
+    这一节是负责人用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
+    侧栏也放在最后一组「负责人用」。「（负责人用）」单独一个 span、不走显示字体——
+    「负责用」三个字不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
-    return """<h2 id=s-trial>搜索可见试跑</h2>
-<p class=intro>只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
+    return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>
+<p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
 搜索结果的前几页里<b>看不看得见</b>。它<b>不会自己跑</b>：只有你在这里点了才查。
 会花钱的只有「跑…」那几个按钮，点了先告诉你最多花多少，你再点一次确认才开始；
-其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」里点要试的表的
+其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」那一节的「负责人用的设置」里点要试的表的
 「参数」勾上「搜索检查」，再让运营把要查的词填进那张飞书表的「搜索关键词」列（一个标签一个词，
 几张表加起来最多 15 个）。</p>
 """ + daily_html + """
@@ -5494,9 +5869,21 @@ def _standby_button(view, *, enabled: bool, primary: bool) -> str:
             f"{label}</button>")
 
 
+# 备用通道关着时，「打开」按钮上面那一句。owner 12-12 定了不开备用通道：开不开由 owner 定，
+# 顶上告警带也只说「先截图发 owner」（STANDBY_ASK），全页不再有「可以先打开它」的意思（2026-12-13）。
+STANDBY_HINT = "<b>平时不用点</b>：开不开由 owner 定（另外计费）。"
+# 告警带里（连续刷新失败、巡查卡住了、余额没了）备用通道关着时的那一句。不带按钮。
+# 句子放在 channels（cron 日志最后一行也用）；同一条带子前面已经说了「截图发 owner」时用 STANDBY_ALSO。
+STANDBY_ASK = channels_mod.STANDBY_ASK
+STANDBY_ALSO = channels_mod.STANDBY_ALSO
+# 「发不出请求了」那条带子：余额没了、备用通道又关着时，充值和备用通道并成一句，只说一次「截图发 owner」。
+OUTAGE_BOTH_ASK = ("余额用完了，备用通道也关着，所以没有通道顶上："
+                   "充值、开不开备用通道（另外计费）都由 owner 定，截图发 owner")
+
+
 def _standby_box(view, offset_hours: float = 8.0) -> str:
     """余额区里那张「SocialDataX 备用通道」开关卡。管不着（SocialDataX 在哪儿都不是
-    备胎）就不出。语义见 standby.py：默认关，TikHub 出事时运营在这里打开。"""
+    备胎）就不出。语义见 standby.py：默认关；开不开由 owner 定（2026-12-12）。"""
     if view is None or not view.relevant:
         return ""
     state = view.state
@@ -5521,16 +5908,19 @@ def _standby_box(view, offset_hours: float = 8.0) -> str:
     if not view.writable:
         foot = f"<p class=muted>面板上改不了：{_e(view.why_locked)}</p>"
     elif not view.key_seen:
-        foot = ("<p class=muted>打开后 5 分钟内生效。要先让技术确认 SocialDataX 的钥匙配好了，"
-                "不然开了也没用。</p>")
+        foot = ("<p class=muted>打开后 5 分钟内生效。面板这边看不到 SocialDataX 的钥匙："
+                "开之前截图发 owner 确认配好了，不然开了也没用。</p>")
     else:
         foot = ("<p class=muted>改了 5 分钟内生效。已经「刷新失败」的行要等"
                 "各自的下次检查时间；急的话在上面「要人管的行」里勾上它们点「排队刷新」。</p>")
-    button = _standby_button(view, enabled=not state.enabled, primary=not state.enabled)
+    # 应急开关平时不填色（2026-12-13）：它原来是关着时整页唯一一直露着的填色主按钮，
+    # 第一次打开面板的人最容易点的就是它。关着时按钮上面先说一句平时不用点。
+    button = _standby_button(view, enabled=not state.enabled, primary=False)
+    hint = (f"<p class=muted>{STANDBY_HINT}</p>" if button and not state.enabled else "")
     acts = (f"<div class=row>{button}<span class=muted id=standbyStatus role=status "
             f"aria-live=polite></span></div>" if button else "")
     return (f"<div class=addbox id=standbyBox><p class=addbox-t>SocialDataX 备用通道 {chip}</p>"
-            f"<p>{now}</p>{cost}{acts}{foot}</div>")
+            f"<p>{now}</p>{cost}{hint}{acts}{foot}</div>")
 
 
 def alerts_html(*, outages=None, trouble=None, streaks=None, standby=None,
@@ -5609,14 +5999,9 @@ def _one_streak(streak, view, offset_hours: float, *, last: bool = True) -> str:
                 "这期间表里这些行的数还是旧的，别按它下结论。")
     act = ""
     # 备用通道那一句只在最后一条后面说一次（两个平台都挂时不重复两遍）。
+    # 关着时不再带「打开」按钮、不叫人先开它顶上（owner 12-12 定了不开）：只说找 owner。
     if last and view is not None and view.relevant and not view.state.enabled:
-        if view.writable:
-            act = ("<div style='margin-top:8px'>SocialDataX 备用通道现在关着。等不及、确认是 TikHub 的问题，"
-                   "可以先打开它顶上（另外计费，少置顶等字段）：" + _standby_button(view, enabled=True, primary=False)
-                   + "</div>")
-        else:
-            act = (f"<div style='margin-top:8px'>SocialDataX 备用通道现在关着，面板上改不了："
-                   f"{_e(view.why_locked)}</div>")
+        act = f"<div style='margin-top:8px'>{STANDBY_ASK}</div>"
     elif last and view is not None and view.relevant and view.state.enabled:
         act = ("<div style='margin-top:8px'>SocialDataX 备用通道<b>已经开着</b>，还是全部失败："
                "两家都不通，或者问题不在数据通道（看诊断信息）。</div>")
@@ -5652,18 +6037,14 @@ def _trouble_note(trouble, outages=(), standby=None, offset_hours: float = 8.0) 
                 f"{_e(other.advice)}</div>")
     if (trouble.any_standby_helps and standby is not None and standby.relevant):
         if not standby.state.enabled:
-            button = _standby_button(standby, enabled=True, primary=False)
-            act += ("<div style='margin-top:6px'>SocialDataX 备用通道现在关着。"
-                    + ("等不及的话可以先打开它顶上（另外计费，到账后再关）：" + button if button
-                       else f"面板上改不了：{_e(standby.why_locked)}") + "</div>")
+            # 上面的 advice 多半已经叫人截图发 owner 了：那就只说「也由 owner 定」，不说两遍。
+            said = trouble.advice + "".join(o.advice for o in trouble.also)
+            act += f"<div style='margin-top:6px'>{channels_mod.standby_ask(said)}</div>"
         else:
             act += ("<div style='margin-top:6px'>SocialDataX 备用通道<b>已经开着</b>，还是停了："
                     "它也没顶上，看下面余额区它那一家报的是什么。</div>")
-    elif (trouble.covered and standby is not None and standby.relevant
-          and standby.state.enabled):
-        button = _standby_button(standby, enabled=False, primary=False)
-        if button:
-            act += f"<div style='margin-top:6px'>修好以后在这里关：{button}</div>"
+    # 顶班时（covered）原来带一个「关掉备用通道」按钮：告警带里不放开关（2026-12-13），
+    # 开、关都由 owner 定，advice 里已经说了「好了以后备用通道由 owner 关掉」。
     said = "".join(f"<div class=muted style='margin-top:6px'>原话：{_e(t.detail)}</div>"
                    for t in (trouble, *trouble.also) if t.detail)
     box = "note" if trouble.covered and not trouble.also else "problem"
@@ -5703,7 +6084,7 @@ def _outage_note(outages, standby=None) -> str:
             # 是编（它的 Key 可能就是坏的，付费端点照样会拒），说彻底停摆
             # 也是编（它可能好好的）。就说说不准，并指路去查。
             what = (f"<b>{where}现在靠不靠得住，说不准</b>——后面配着的通道"
-                    "余额<b>读不到</b>，可能顶上了，也可能它的 Key 本来就是坏的。"
+                    "余额<b>读不到</b>，可能顶上了，也可能它的钥匙本来就是坏的。"
                     "先看下面余额区那一家报的是什么错。")
         elif o.lost:
             # 这几项的后果其实不一样：置顶是整列不碰、作者标记是排除不生效
@@ -5721,23 +6102,34 @@ def _outage_note(outages, standby=None) -> str:
                     "两家能力相同，判定不受影响——只是换了一家在花钱。")
         blocks.append(
             f"<div><b>{_e(o.label)} 发不出请求了</b>（{money}）。{what}</div>")
+    # 没有备胎是因为备用通道关着（它的钥匙是配着的）：充值和开不开备用通道并成一句（都由 owner 定），
+    # 不在带子里放按钮，「截图发 owner」也只说一次（2026-12-13 复核）。
+    standby_off = (standby is not None and standby.relevant and not standby.state.enabled
+                   and any(o.stopped for o in outages))
+    ask = OUTAGE_BOTH_ASK if standby_off else channels_mod.QUOTA_ASK
     fix = ("<div class=muted style='margin-top:8px'>"
-           "去对应后台充值即可恢复；充值后受影响的行会按各自节奏自动刷回来，"
+           f"{ask}。到账后受影响的行会按各自节奏自动刷回来，"
            "但<b>发布超过 30 天的老帖不再自动查</b>（「老帖继续查」名单上的除外），要手动勾「排队刷新」。"
            "</div>")
-    if (standby is not None and standby.relevant and not standby.state.enabled
-            and any(o.stopped for o in outages)):
-        # 没有备胎是因为备用通道关着（它的 Key 是配着的）：充值之前能先做的一件事。
-        button = _standby_button(standby, enabled=True, primary=False)
-        fix += ("<div style='margin-top:8px'>SocialDataX 备用通道关着，所以没有通道顶上。"
-                + ("充值到账之前可以先打开它：" + button if button
-                   else f"面板上改不了：{_e(standby.why_locked)}") + "</div>")
     return (f"<div class=problem>{_icon('alert-triangle')}"
             f"<span>{''.join(blocks)}{fix}</span></div>")
 
 
+def _due_line(due) -> str:
+    """「余额」那一节里一行：下一轮预计花费 ¥x（n 行到期）。原来是第一屏的一格数字卡
+    （2026-12-13 挪来）。`due` = (预计花费元, 到期行数, 算不出的表数)；None = 不摆。
+    算不出的表不当 0：金额后面带 `+`，括号里说是下界。前端每 15 秒换 #dueCost / #dueSub。"""
+    if due is None:
+        return ""
+    yuan, rows, blocked = due
+    cost = f"¥{yuan:.2f}" + ("+" if blocked else "")
+    sub = f"{blocked} 张表算不出，这是下界" if blocked else f"{rows} 行到期"
+    return (f"<p class='muted lead-in'>下一轮预计花费 <b class=num id=dueCost>{_e(cost)}</b>"
+            f"（<span id=dueSub>{_e(sub)}</span>）</p>")
+
+
 def _balance_section(balances, balance_error: str, runway, config, outages=(),
-                     standby=None, offset_hours: float = 8.0) -> str:
+                     standby=None, offset_hours: float = 8.0, *, due=None) -> str:
     """余额那一块，连同「SocialDataX 备用通道」那张开关卡（它和两家的余额是同一件事：
     此刻靠谁在跑、跑不动了怎么办）。
 
@@ -5746,14 +6138,15 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
     这和「缺列时 estimate 报 ¥0.00」是同一类错误。
     """
     switch = _standby_box(standby, offset_hours)
+    due_html = _due_line(due)
     if not balances and not balance_error:
-        return f"<h2 id=s-balance>余额</h2>{switch}" if switch else ""
+        # 余额接口没接、也没有备用通道卡时，这一节原来整节不出，「下一轮预计花费」跟着没了
+        # （它 12-13 从第一屏挪进来）。现在只要有这一行就出标题和它（2026-12-13 第二轮）。
+        return f"<h2 id=s-balance>余额</h2>{due_html}{switch}" if (switch or due_html) else ""
     if not balances:
-        return (f"<h2 id=s-balance>余额</h2><div class=empty>"
+        return (f"<h2 id=s-balance>余额</h2>{due_html}<div class=empty>"
                 + _icon("wallet") + f"{_e(balance_error)}</div>{switch}")
 
-    warn_days = getattr(config, "runway_warn_days", 14.0)
-    alert_days = getattr(config, "runway_alert_days", 5.0)
     down = {o.channel: o for o in (outages or [])}
     cards = []
     for b in balances:
@@ -5777,8 +6170,7 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
                 f"<div class='card bad'><h3>{_e(b.label)}</h3>"
                 f"<div class=problem>{_icon('alert-circle')}"
                 f"<span>读不到：{_e(b.error)}</span></div>"
-                "<div class=muted>这不等于余额为 0——去对应后台看一眼，"
-                "或检查 Key 是不是过期了</div></div>")
+                "<div class=muted>这不等于余额为 0：可能是钥匙过期了，截图发 owner</div></div>")
             continue
         # 金额一律带千分位：「18240 积分」紧挨着「$21.40」，一个有分隔一个没有，
         # 位数要一位一位数。单位按大数字的单位排（显示字 0.4em，DESIGN.md §三），
@@ -5802,20 +6194,23 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
     note = ""
     if runway is not None and runway.known:
         # 平安无事时是一行灰字，下面紧贴着余额卡——给它和 .sub 一样的 12px 底距。
-        cls = "problem" if runway.days <= alert_days else (
-            "note" if runway.days <= warn_days else "muted lead-in")
+        # 分档和顶上那一格同一个函数、同一个显示出来的整数（_runway_shown / _runway_level）。
+        shown = _runway_shown(runway)
+        level = _runway_level(shown, config)
+        cls = {"danger": "problem", "warn": "note"}.get(level, "muted lead-in")
         partial = ("；<b>只算了读得到的那家</b>，实际比这个多"
                    if runway.partial else "")
+        ask = f"。{RUNWAY_ASK}" if level else ""
         note = (f"<div class='{cls}'>按最近 {runway.runs_used} 轮"
                 f"（{runway.hours_covered:.1f} 小时）的实际花速 "
                 f"<span class=num>¥{runway.yuan_per_day:.2f}/天</span>，余额还够跑 "
-                f"<b class=num>{runway.days:.0f} 天</b>{partial}</div>")
+                f"<b class=num>{shown} 天</b>{partial}{ask}</div>")
     elif runway is not None and runway.reason:
         note = f"<div class=muted>还算不出「够跑多久」：{_e(runway.reason)}</div>"
     err = (f"<div class=note>{_icon('alert-triangle')}<span>"
            f"取余额失败：{_e(balance_error)}，"
            "下面是上一次还能用的读数。</span></div>" if balance_error else "")
-    return (f"<h2 id=s-balance>余额</h2>{err}{note}"
+    return (f"<h2 id=s-balance>余额</h2>{err}{note}{due_html}"
             f"<div class=grid>{''.join(cards)}</div>{switch}"
             "<p class=foot-note>这两个查询端点是两家"
             "<b>官方标明零费用</b>的（TikHub 计价表 <code>endpoint_cost: 0.0</code>；"
@@ -5837,7 +6232,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
     return f"""<section class=workbench id=s-work data-resolvable={'true' if resolvable else 'false'}
   data-reports='{initial}' data-accumulating='{accumulating}'>
   <div class=work-head>
-    <h2>待办工作台</h2>
+    <h2>待办</h2>
     <span class='searchbox work-find'>{_icon('search')}<input id=filter type=search
       placeholder='找帖子：标题、素人编号或链接' aria-label='找帖子'
       title='标题里的几个字、素人编号、帖子链接（含短链或作品 ID）、飞书行号都能搜；多个词用空格隔开；回车跳到第一条'
@@ -5846,7 +6241,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
       <select id=workProject><option value=''>全部项目</option>{options}</select></label>
     <label class=field-label for=reasonFilter>问题
       <select id=reasonFilter>
-        <option value=all>全部问题</option><option value=r>紧急 · 风控 / 失效 / 失败</option>
+        <option value=all>全部问题</option><option value=r>最急 · {WORST_SUB}</option>
         <option value=a>预警 · 负面 / 限流</option><option value=other>其他待办</option>
         <optgroup label='具体问题'>{reason_picks}</optgroup>
       </select></label>
@@ -5864,6 +6259,12 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
     <button type=button data-work-filter=pending aria-pressed=false>待处理<b id=workPending>—</b></button>
     <button type=button data-work-filter=processing aria-pressed=false>正在处理<b id=workProcessing>—</b></button>
     <button type=button data-work-filter=resolved aria-pressed=false>已处理<b id=workResolved>—</b></button></span>
+  </div>
+  <div class=daily-quick id=s-daily>
+    <span class=daily-quick-t>每日汇报</span><span class=muted>每天 16:00 结算 · 跟着上面选的项目</span>
+    <button type=button class='sm link' id=openReport>展开看</button>
+    <button type=button class='sm copy' id=copyReport disabled>复制汇报</button>
+    <span class='muted daily-quick-hint'>{_e(DAILY_COPY_HINT)}</span>
   </div>
   <details class=work-details id=workDetails>
     <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span></summary>
@@ -5896,7 +6297,6 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
         <div class=daily-tools>
           <label for=reportDate>汇报结束日期</label><input type=date id=reportDate>
           <button type=button class=sm id=reportNext>下个周期</button>
-          <button type=button class='sm primary copy' id=copyReport disabled>复制汇报</button>
         </div>
         <label class=sr-only for=reportText>汇报正文</label>
         <textarea id=reportText class=daily-text readonly placeholder='日报载入后显示在这里，可直接复制。'></textarea>
@@ -5924,6 +6324,20 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
     </details>
   </details>
 </section>"""
+
+
+# 监控面板导语下面固定一句：哪些操作会花钱（2026-12-13，M-2）。原来侧栏底下只说「搜索可见试跑」花钱，
+# 是错的。按代码核过：面板上「排队刷新」按钮写的就是飞书那一格；「启用」一张表、改「参数」（刷新频率、
+# 多扫最新评论、搜索检查）改的是之后每一轮花多少；每日汇报「内容特征与疑似竞品」那一栏是 AI 归纳的，
+# 按次计费。其余（已处理、转交、补列、建表、开权限、看余额）只读写飞书，不花钱。不写单价。
+# 「展开每日汇报」那半句（2026-12-13 复核）：侧栏「每日汇报（16:00）」、「展开看」、复制失败时都会把两层折叠打开，
+# 选了单个项目时一打开就自动做一次 AI 归纳（脚本 maybeDraft），所以要说清是「展开」花钱，不能笼统算进「其余按钮」。
+COST_LINE = ("会花钱的：勾「排队刷新」（飞书里勾、这里点「排队刷新」都算）；「老帖继续查」名单上的帖（停之前每轮都扣）；"
+             "「加表 / 改配置」里「启用」一张表、改「参数」（之后每轮按它花）；"
+             "选了单个项目再展开每日汇报，会自动做一次 AI 归纳（点「重新生成」再做一次）；"
+             "备用通道、搜索可见试跑（负责人用）。其余按钮不花钱。")
+# 「复制汇报」旁边那行小字：复制不用展开，但内容特征、竞品、注意点要展开了才看得到、填得上。
+DAILY_COPY_HINT = "要带上内容特征、竞品、注意点，先点「展开看」。"
 
 
 def overview_page(*, overview: Optional[summary.Overview], error: str,
@@ -5954,11 +6368,11 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   <div class=brand>{_LOGO}<span>监控</span></div>
 </aside>
 <div class=main>
-  <div class=top><span class=when>正在第一次取数…</span><span class=tools>{HOME_LINK}{_THEME_BTN}</span></div>
+  <div class=top><span class=when>监控面板</span><span class=tools>{HOME_LINK}{_THEME_BTN}</span></div>
   <div class=content aria-busy=true>
     <header class=ph>
-      <p class=eb>小红书 / 抖音笔记巡检</p>
-      <h1>内容监控面板</h1>
+      <p class=eb>内部，勿外发</p>
+      <h1>监控面板</h1>
       <p class=lede>正在把每张表读一遍，第一次要几秒钟。这一步<b>不花钱</b>——
         飞书读表不计费。</p>
     </header>
@@ -5990,19 +6404,19 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
         # 表都在，只是全停了。说「还没有一张可用的表」会把人引去加表。
         empty_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
                       f"<b>{len(disabled)} 张表全都停用了</b>（{disabled_names}），"
-                      "现在没有一张表在巡查。要恢复，去下面「项目」里点「启用」。"
+                      "现在没有一张表在巡查。要恢复，去下面「加表 / 改配置」那一节点「启用」。"
                       "</span></div>")
     else:
         empty_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
-                      "注册表里还没有一张可用的表——"
-                      "在下面「项目」那一栏加第一张。加完等一轮缓存（或点"
+                      "登记表里还没有一张可用的表——"
+                      "在下面「加表 / 改配置」那一节加第一张。加完等一轮缓存（或点"
                       "「重新取数」）就会出现在这里。</span></div>")
     disabled_note = ("" if not (disabled and overview.projects) else
                      f"<p class=sub>另有 <b>{len(disabled)}</b> 张表已停用：{disabled_names}。"
                      "停用的表不巡查、不统计，行也不在上面的待办里；"
-                     "要恢复，去下面「项目」里点「启用」。</p>")
+                     "要恢复，去下面「加表 / 改配置」那一节点「启用」。</p>")
     projects = overview.projects
-    resolve_hint = ("；处理完了点「已解决」先收起来，下次刷新又查出问题会自动回来"
+    resolve_hint = ("；处理完了点「已处理」先收起来，下次刷新又查出问题会自动回来"
                     if resolvable else "")
     stale_note = ""
     if error:
@@ -6011,7 +6425,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     if config.feishu_base.rstrip("/") == "https://feishu.cn":
         domain_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
                        "「去飞书这一行」的链接用的是飞书的通用地址，不一定跳得准。"
-                       "要换成你们公司自己的飞书地址，找技术配。</span></div>")
+                       "要换成你们公司自己的飞书地址，截图发 owner。</span></div>")
 
     # KPI 行的组成是**设计系统定死的**：1 个深青主块 + 最多 3 张白卡
     # （DESIGN.md 负面清单 #9、scenarios/03）。上一版是 6–7 个同规格方块
@@ -6019,38 +6433,34 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     # 眼睛落不到「今天该干什么」上。
     #
     # 主块给「要人管」：那是这个面板存在的理由。其余按「要不要现在做决定」
-    # 挑三个：待刷多少钱（下一轮的支出）、还够跑多久（要不要充值）、
+    # 挑三个：最急的几行（风控 / 失效 / 刷新失败，先处理哪几行）、还够跑多久（要不要充值）、
     # 卡住了多少（机器是不是没在干活）。在管行数、排队中、项目数这些
     # 属于背景信息，降到主块下面那行 meta 里。
+    # 「下一轮预计花费」原来占第二格（2026-12-13 挪走）：手册自己说这个数大不是问题，
+    # 第一次打开的人却会盯着它。挪进「余额」那一节一行（_due_line），位子给「最急」。
     lead_sub = (f"另有 {todos_hidden} 行未显示" if todos_hidden
                 else ("按严重度排序" if todos else "这一屏是干净的"))
-    cost = f"¥{overview.due_yuan:.2f}"
-    cost_sub = (f"{len(overview.unestimatable)} 张表算不出，这是下界"
-                if overview.unestimatable else f"{overview.due_rows} 行到期待刷")
     kpi = [
         _kpi_lead(f"{len(todos)}" + ("+" if todos_hidden else ""),
                   "要人管", lead_sub),
-        _kpi_box(cost + ("+" if overview.unestimatable else ""),
-                 "下一轮预计花费", cost_sub),
+        _kpi_box(_worst_count(todos, worst_more(overview, todos), channels_mod.outage_marks(streak)),
+                 "最急", WORST_SUB),
         *_runway_box(runway, config, outages or []),
         _kpi_box(overview.stale_rows, "卡住了",
                  "早该刷到却一直没轮到" if overview.stale_rows
-                 else "没有积压", warn=bool(overview.stale_rows)),
+                 else "没有积压", danger=bool(overview.stale_rows)),
     ]
+    due = (overview.due_yuan, overview.due_rows, len(overview.unestimatable))
     bar = "".join(kpi[:4])
 
     # 编辑式导语：一行，15px 基色 50%，重点词 90% + semibold。
     # 后台轨把它收敛成一行放在页面标题下方（scenarios/03「文字」）。
     # 它替代了上一版顶栏那一排读不出主次的数字。
-    # 截断的时候导语也不能按精确值说。它和侧栏计数是页面上最显眼的两处，
-    # 大面积事故时在这两处少报，正是最不该少报的时候。
-    # 导语是句子，有地方把话讲清楚——不像 KPI 只能挂一个 `+`。
-    todo_text = (f"<b>{len(todos)}</b> 行现在需要人看一眼"
-                 f"（另有 <b>{todos_hidden}</b> 行因条数上限没列出来）"
-                 if todos_hidden else
-                 f"<b>{len(todos)}</b> 行现在需要人看一眼")
+    # 「要人管 N」只在深青主块上说一次、侧栏角标留着（2026-12-13）：原来导语、
+    # 「要人管的行」标题旁、主块、侧栏一屏说好几遍。截断时主块和侧栏都带 `+`，
+    # 主块下面那行写「另有 N 行未显示」，不会少报。
     lede = (f"在管 <b id=totalRows>{overview.total_rows}</b> 行，分在 "
-            f"<b id=projectCount>{len(projects)}</b> 个项目里；其中 <span id=todoLede>{todo_text}</span>，"
+            f"<b id=projectCount>{len(projects)}</b> 个项目里，"
             f"<b id=queuedRows>{overview.queued_rows}</b> 行已排队等下一轮刷新。")
 
     nav = _sidebar_nav(
@@ -6062,21 +6472,23 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
         # 错误区块——侧栏这边也得有入口，否则「余额出事了」这个信息恰好在
         # 它最该出现的时候从导航里消失。
         balances=(bool(balances) or bool(balance_error)
-                  or bool(standby is not None and standby.relevant)),
+                  or bool(standby is not None and standby.relevant)
+                  or due is not None),
         manual=manual_count if manual_html else None)
     when = _stamp(int(fetched_at * 1000) if fetched_at else None, offset_hours)
+    # 侧栏底下只留版本号；读不到版本号就整块不出（不留一条空的分隔线）。
+    build = _build_line(config)
+    side_foot = f"<div class=foot>{build}</div>" if build else ""
 
     inner = f"""<div class=app>
 <aside class=side>
   <div class=brand>{_LOGO}<span>监控</span></div>
   {nav}
-  <div class=foot>面板只读飞书表，<b>不发巡查的付费请求</b>。<br>
-    要刷新某一行，勾「排队刷新」，机器五分钟内接手。<br>
-    会花钱的只有「搜索可见试跑」里你点了确认的按钮。{_build_line(config)}</div>
+  {side_foot}
 </aside>
 <div class=main>
   <div class=top>
-    <span class=when id=dataWhen>数据于 {_e(when)} 取得</span>
+    <span class=when>监控面板</span>
     <span class=tools>
       {HOME_LINK}
       <button id=refresh type=button class=sm>重新取数</button>
@@ -6087,9 +6499,10 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   </div>
   <div class=content>
     <header class=ph>
-      <p class=eb>小红书 / 抖音笔记巡检</p>
-      <h1>内容监控面板</h1>
+      <p class=eb>内部，勿外发 · 飞书 <span id=ebWhen>{_e(when)}</span> 读的</p>
+      <h1>监控面板</h1>
       <p class=lede>{lede}</p>
+      <p class=lede-cost>{_e(COST_LINE)}</p>
     </header>
     <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
@@ -6097,14 +6510,14 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_workbench(projects, resolvable=resolvable, reports=reports,
                 todos=[*todos, *overview.archived_todos(), *overview.resolved])}
 
-    <h2 id=s-todo>要人管的行 <span class=n>{len(todos)}{'+' if todos_hidden else ''}</span></h2>
-    <details class=monitor-help><summary>查看与处理说明</summary><p>按项目分开看：每个项目一行，左边的数字是这个项目还没处理完的行数
+    <h2 id=s-todo>要人管的行</h2>
+    <details class=monitor-help open><summary>查看与处理说明</summary>{_reason_help_table()}<p>按项目分开看：每个项目一行，左边的数字是这个项目还没处理完的行数
       （= 右边的待处理 + 正在处理，连不再自动查的老帖一起算；红 = 有风控 / 失效 / 刷新失败），
       每一页里按严重度排序。点了「已处理」的收进最下面的「已处理记录」，可撤销。
       点「去飞书这一行」直接落到飞书表里那一行——面板负责发现，具体处理在飞书里做{resolve_hint}。
       发布超过设定天数（默认 30 天）、机器不再自动查的老帖，收在各自项目那一页的底下——
       不再自动查不等于处理完了，上面的问题还要人管。{hidden_note}</p></details>
-    <div class=todo-panel>{_todo_table(todos, offset_hours, config.show_digest,
+    <div class=todo-panel data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
                  resolvable=resolvable, keep=keep_on if keep_enabled else None,
@@ -6113,18 +6526,18 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_keep_section(overview, offset_hours, keep_enabled)}
 
     <h2 id=s-proj>各项目 <span class=n>{len(projects)}</span></h2>
-    {empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
+    {_check_note(projects)}{empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
 
     {_projects_section(config)}
 
     {manual_html}
 
-    {_trial_section(search_daily_html)}
-
     {_balance_section(balances or [], balance_error, runway, config, outages or [],
-                      standby, offset_hours)}
+                      standby, offset_hours, due=due)}
 
     {_runs_section(runs or [], log_error, offset_hours)}
+
+    {_trial_section(search_daily_html)}
   </div>
 </div>
 </div>{_drawer(keep_on)}"""
@@ -6137,21 +6550,27 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 
     带上每一项的条数：侧栏在这个面板里不只是跳转，它是**第二处**告诉你
     「哪儿有事」的地方——收着的时候也能一眼看出待办有多少。
+
+    按多久用一次分五组（2026-12-13，原来是「日常 / 系统与配置」两组，每周贴的搜索指数
+    藏在配置里）：每天 / 每周 / 设置 / 查数 / 负责人用。侧栏顺序和页面上各节的顺序
+    不一样（余额、运行历史在页面下半截），所以高亮按各节标题在页面上的位置算（_SCRIPT 里 paint）。
     """
-    operational = [
-        ("s-work", "list-todo", "待办工作台", ""),
+    daily = [
+        ("s-work", "list-todo", "待办", ""),
+        # 每日汇报在「待办」里两层折叠里面，每天都要用：直达那一行（s-daily，在折叠外面），
+        # 点了脚本把两层折叠都展开（_SCRIPT 里 openDaily，2026-12-13 M-6）。
+        ("s-daily", "file-text", "每日汇报（16:00）", ""),
         ("s-todo", "alert-circle", "要人管的行", str(todos)),   # 可能带 `+`
         ("s-keep", "history", "老帖继续查", keep),              # `N/20`
-        ("s-proj", "layout-grid", "各项目", str(projects)),
     ]
-    system = [("s-manage", "folder", "加表 / 改配置", "")]
-    if manual is not None:
-        # 「搜索指数（每周一贴）」那一块；数字是要改的处数（没有就不写）。
-        system.append(("s-index", "table", "搜索指数", manual))
-    system.append(("s-trial", "search", "搜索可见试跑", ""))
     if balances:
-        system.append(("s-balance", "wallet", "余额", ""))
-    system.append(("s-runs", "history", "运行历史", str(runs) if runs else ""))
+        daily.append(("s-balance", "wallet", "余额", ""))
+    daily.append(("s-runs", "history", "运行历史", str(runs) if runs else ""))
+    # 「搜索指数（每周一贴）」那一块；数字是要改的处数（没有就不写）。没有这一块就没有「每周」这一组。
+    weekly = [("s-index", "table", "搜索指数·周一", manual)] if manual is not None else []
+    setup = [("s-proj", "layout-grid", "各项目", str(projects)),
+             ("s-manage", "folder", "加表 / 改配置", "")]
+    owner_only = [("s-trial", "search", "搜索可见试跑", "")]
 
     def links_for(items):
         return "".join(
@@ -6164,12 +6583,71 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略面板（/strategy）、运营面板（/ops）
     # 都不挂在监控侧栏，回工作台的链接在顶栏。
     # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是监控这边的子页，不是这一页里的锚点：
-    # 不带 data-sec，侧栏高亮不管它们。分组名叫「日常」（原来叫「运营」，和运营面板撞名，12-11 改）。
-    strategy = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
-                 f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
-                 f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
-    return (f"<nav><div class=grp>日常</div>{links_for(operational)}{strategy}"
-            f"<div class=grp>系统与配置</div>{links_for(system)}</nav>")
+    # 不带 data-sec，侧栏高亮不管它们。分组不叫「运营」（和运营面板撞名，12-11 改）。
+    lookup = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
+              f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
+              f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
+    week = f"<div class=grp>每周</div>{links_for(weekly)}" if weekly else ""
+    return (f"<nav><div class=grp>每天</div>{links_for(daily)}{week}"
+            f"<div class=grp>设置</div>{links_for(setup)}"
+            f"<div class=grp>查数</div>{lookup}"
+            f"<div class=grp>负责人用</div>{links_for(owner_only)}</nav>")
+
+
+# 「最急」那一格：带红档原因的行（_REASON_CLASS 里值为 r 的那几样）。
+WORST_SUB = "风控 / 失效 / 刷新失败"
+
+
+def _is_worst(todo) -> bool:
+    return any(_REASON_CLASS.get(r) == "r" for r in todo.reasons)
+
+
+def _is_worst_now(todo, marks) -> bool:
+    """红档，且不只是赶上通道整片报错的那个「刷新失败」（和脚本 applyOverview 一样）。"""
+    if not marks:
+        return _is_worst(todo)
+    outage = None
+    for r in todo.reasons:
+        if _REASON_CLASS.get(r) != "r":
+            continue
+        if r != "刷新失败":
+            return True
+        if outage is None:
+            outage = channels_mod.outage_hit(marks, post_key=todo.post_key,
+                                             checked_at_ms=todo.checked_at_ms,
+                                             diagnosis=todo.diagnosis)
+        if not outage:
+            return True
+    return False
+
+
+def _worst_count(todos, more: bool = False, marks=None) -> str:
+    """「最急」那一格的数：待办里带红档原因（风控中 / 已失效 / 刷新失败）的行数。
+
+    `more` = 没列出来的行里可能还有红档（worst_more 算），这时带 `+`，和主块一个口径：
+    大面积出事时最不能少报。`marks` = 通道整片报错的平台（channels.outage_marks）：
+    那段时间的「刷新失败」不算急——前端每 15 秒按同一个口径重算（applyOverview，`+` 照
+    /api/overview 的 worst_more 加），首屏和 15 秒后的数不再跳（2026-12-13）。"""
+    worst = sum(1 for t in todos if _is_worst_now(t, marks))
+    return f"{worst}" + ("+" if more else "")
+
+
+def worst_more(overview, todos=None) -> bool:
+    """没列出来的待办里还可能有红档吗（「最急」带不带 `+`）。
+
+    截断有两层，都是先按严重度排好再截（summary._todo_sort_key，红档的三样排在最前）：
+    ① 每张表自己截到 MAX_TODOS（summary.for_display，todos_dropped / adhoc_dropped）；
+    ② 跨表拉平之后再截一次（Overview.todos，todos_dropped_by）。哪一层截掉了东西、
+    而它留下的最后一行还是红档，截掉的里就可能还有红档。只看「列出来的是不是全红」不够：
+    一张表 201 行已失效截掉 1 行、另一张表 1 行有负面，列出来的不全红，没列出来的那行却是已失效。
+    `todos` = 页面上列出来的那份（overview.todos()），不给就现算。"""
+    for p in overview.projects:
+        for kept, dropped in ((p.todos, p.todos_dropped), (p.adhoc_todos, p.adhoc_dropped)):
+            if dropped and (not kept or _is_worst(kept[-1])):
+                return True
+    if todos is None:
+        todos = overview.todos()
+    return bool(overview.todos_dropped_by()) and (not todos or _is_worst(todos[-1]))
 
 
 def _kpi_lead(value, key: str, sub: str = "") -> str:
@@ -6183,9 +6661,12 @@ def _kpi_lead(value, key: str, sub: str = "") -> str:
             f"<div class=s>{_e(sub)}</div></div>")
 
 
-def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False,
+def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False, danger: bool = False,
              unit: str = "", sub_money: bool = False) -> str:
     """白 surface KPI 卡。**最多三张**，且必须配一个主块。
+
+    两档颜色（2026-12-13）：`warn` = 要留意（数字转警告色），`danger` = 现在就要管
+    （数字转危险色）。两个都给按 danger。
 
     `unit` 单独一个参数而不是让调用方把 `<small>` 拼进 value —— value 要
     转义，混进去的标签会被转义成字面量。
@@ -6196,7 +6677,8 @@ def _kpi_box(value, key: str, sub: str = "", *, warn: bool = False,
     # 不分它在主位还是说明位）。sub 是要转义的纯文本，所以靠这个开关
     # 给容器加类，而不是让调用方往里拼标签。
     sub_cls = "s num" if sub_money else "s"
-    return (f"<div class='box{' warn' if warn else ''}'>"
+    level = " danger" if danger else (" warn" if warn else "")
+    return (f"<div class='box{level}'>"
             f"<div class=k>{_e(key)}</div>"
             f"<div class='n num'>{_e(value)}{tail}</div>"
             f"<div class='{sub_cls}'>{_e(sub)}</div></div>")
@@ -6213,13 +6695,12 @@ def _runway_box(runway, config, outages=()) -> list:
     """
     if runway is None or not runway.known:
         return []
-    alert_days = getattr(config, "runway_alert_days", 5.0)
-    warn_days = getattr(config, "runway_warn_days", 14.0)
+    shown = _runway_shown(runway)
     if outages:
         names = "、".join(o.label for o in outages)
-        return [_kpi_box(f"{runway.days:.0f}", "余额还够跑",
+        return [_kpi_box(shown, "余额还够跑",
                          f"但 {names} 已经发不出请求，见上面的告警",
-                         unit="天", warn=True)]
+                         unit="天", danger=True)]
     sub = f"按 ¥{runway.yuan_per_day:.2f}/天 的实际花速"
     if runway.partial:
         sub += "，有一家读不到，这是下界"
@@ -6229,17 +6710,45 @@ def _runway_box(runway, config, outages=()) -> list:
         # 只在 TikHub 余额算进来了、两家都读到时说：没配 TikHub 就无从谈起；
         # 有一家读不到时前半句说的是「下界」，再说「实际更少」两句就打架了。
         sub += "（TikHub 余额另与外部抓取共用，实际能跑的天数约少两成）"
-    return [_kpi_box(f"{runway.days:.0f}", "余额还够跑", sub, unit="天",
+    # 两档（2026-12-13）：≤ warn_days（默认 14 天）警告色，≤ alert_days（默认 5 天）危险色。
+    # 拿**显示出来的那个整数**比，不拿原值：原值 5.4 显示「5 天」却是黄的、4.6 也显示「5 天」
+    # 却是红的，同一个「5 天」两种颜色，和手册「≤5 天变红」对不上。
+    # 和下面「余额」那一节那一行（problem / note）同一个分档（_runway_level）。
+    level = _runway_level(shown, config)
+    if level:
+        # 变黄 / 变红时说要做什么（2026-12-13 第二轮 M-1）：和「余额」那一节那一行同一个半句。
+        sub = f"{RUNWAY_ASK}。{sub}"
+    return [_kpi_box(shown, "余额还够跑", sub, unit="天",
                      sub_money=True,
-                     warn=runway.days <= max(alert_days, warn_days))]
+                     warn=level == "warn",
+                     danger=level == "danger")]
+
+
+# 「余额还够跑」变黄（≤ 14 天）或变红时那半句：第一屏那一格和「余额」那一节那一行都用它。
+RUNWAY_ASK = "截图发 owner 充值"
+
+
+def _runway_shown(runway) -> int:
+    """「余额还够跑 N 天」显示出来的那个整数。分档（_runway_level）也按它算，
+    数字和颜色永远对得上。和原来的 `f"{days:.0f}"` 同一个舍入（逢五取偶）。"""
+    return int(round(runway.days))
+
+
+def _runway_level(shown: int, config) -> str:
+    """按显示出来的天数分档：≤ runway_alert_days 是 danger，≤ runway_warn_days 是 warn，其余空串。"""
+    if shown <= getattr(config, "runway_alert_days", 5.0):
+        return "danger"
+    if shown <= getattr(config, "runway_warn_days", 14.0):
+        return "warn"
+    return ""
 
 
 # ---------- 策略面板（/strategy，见 strategy.py）----------
 #
 # 只读的一页：项目条 + 清单①「爆了没置顶、置顶掉了」+ 清单②「近 72 小时的新帖」+ 清单③「评论区要动的」+
 # 清单④「掉了的帖」。数据是监控面板那份缓存（panel._strategy_board），
-# 页面上没有任何会写表、排队或花钱的按钮。想马上刷新哪一篇，页面指到飞书那一行（「表里这一行」）
-# 去勾「排队刷新」：监控面板只给「要人管的行」勾选框，「无置顶」不在里面（见 _strat_notes）。
+# 页面上没有任何会写表、排队或花钱的按钮。想马上刷新哪一篇，页面只说找监控投流，不教去飞书勾「排队刷新」、
+# 不报单价（12-13 交接前，方案 30；见 _strat_notes）。
 # 该查没查的行不一定在名单里，页头那块「数是旧的」逐行给它们的「表里这一行」（_stale_banner）。
 
 # 这一页自己的脚本，不带监控面板那一大段：只有深浅模式（和监控面板同一个写法、同一个 localStorage 键）
@@ -6275,7 +6784,24 @@ _STRATEGY_SCRIPT = r"""
     var target = reveal(location.hash.slice(1));
     if (target) target.scrollIntoView();
   }
-  // 「复制这几条」：把页面上已经拼好的那段字（素人编号 + 链接）放进剪贴板。不发请求、不写表。
+  // 「自己查（数据大库）」：选一个项目，四个链接换成那个项目的（服务端放在 <option> 的 data-href0～3 上），
+  // 后面那句灰字换成它的 data-note。打开页面时也跑一次：浏览器「后退」回来会记着上次选的项目。
+  var selfPick = document.getElementById("selfPick");
+  function pickSelf(){
+    var opt = selfPick.options[selfPick.selectedIndex];
+    if (!opt) return;
+    Array.prototype.forEach.call(document.querySelectorAll("a[data-self]"), function(a){
+      var href = opt.getAttribute("data-href" + a.getAttribute("data-self"));
+      if (href) a.setAttribute("href", href);
+    });
+    var note = document.getElementById("selfNote");
+    if (note) note.textContent = opt.getAttribute("data-note") || "";
+  }
+  if (selfPick) { selfPick.addEventListener("change", pickSelf); pickSelf(); }
+  // 「这一期做出来没有」的图：手机上框比图窄、能横滑（.pc-chart），打开时停在最右边——本期那一段在右边，
+  // 往左滑看更早的。宽屏上框不溢出，这一行不起作用（12-13 夜复核）。
+  Array.prototype.forEach.call(document.querySelectorAll(".pc-chart"), function(c){ c.scrollLeft = c.scrollWidth; });
+  // 复制按钮（data-copy）：把页面上已经拼好的那段字放进剪贴板。不发请求、不写表。
   // 浏览器不让自动复制时，把那段字摊开、选中，自己复制。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
     var label = b.textContent;
@@ -6401,11 +6927,13 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
 
 
 def _strat_lines(lines, now_ms: int, offset_hours: float, settling: bool = False,
-                 extra: Optional[dict] = None) -> str:
+                 extra: Optional[dict] = None, archive_days: int = 30) -> str:
     """项目条。`extra`：{table_id: 紧跟在这个项目那一行后面的一行 <tr>}（「项目要事」的进度那一行，
-    milestones_view.progress_rows 拼好的）；不给就和加它以前一字不差。"""
+    milestones_view.progress_rows 拼好的）；不给就和加它以前一字不差。
+    「归档线内爆了」那一格表头带悬停提示（archive_word，12-13 夜 S-8）。"""
     head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
-            "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
+            f"<th class=right title='{_e(archive_word(archive_days))}'>归档线内爆了（小红书）</th>"
+            "<th>置顶上了 / 爆了</th>"
             "<th class=right>其中置顶掉了</th><th>失效 · 风控（全表，同日报）</th>"
             "<th>比上次结算新出现</th><th>最近查到</th></tr>")
     extra = extra or {}
@@ -6514,16 +7042,28 @@ def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
             f"<td class='nowrap c-next'><b>{_e(step)}</b></td></tr>")
 
 
+# 复制按钮上的字（说明里点名按钮就用这两个常量，按钮叫什么、说明里就叫什么）。
+COPY_ROWS = "复制这几条"
+COPY_HANDOFF = "复制要转交的"
+_COPY_WHAT = "只复制素人编号和链接，一行一条；不写表、不发请求"
+
+
+def _copy_tools(rows, copy_id: str, label: str = COPY_ROWS, what: str = _COPY_WHAT) -> str:
+    """复制按钮 + 它复制的那段字（藏着的 textarea，素人编号 + 链接，一行一条）。
+    清单①是「复制这几条」（整张表）；清单③是「复制要转交的」，`rows` 只给要转交评论区的那几行
+    （strategy.handoff_rows；12-13 夜，S-3 按建议，复核后改成只复制要转交的）。"""
+    return (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>{label}</button>"
+            f"<span class=muted>{what}</span></div>"
+            f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
+            f"<textarea id={copy_id} class=daily-text readonly hidden>"
+            f"{_e(strategy_mod.copy_text(rows))}</textarea>")
+
+
 def _pin_table(rows, copy_id: str, now_ms: int, offset_hours: float) -> str:
     head = ("<tr><th>项目</th><th>素人编号</th><th>帖子</th><th>发布第几天</th>"
             "<th>爆贴/大爆</th><th>评论数（几点查的）</th><th>置顶状态</th><th>下一步</th></tr>")
     body = "".join(_pin_row(r, now_ms, offset_hours) for r in rows)
-    tools = (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>复制这几条</button>"
-             "<span class=muted>只复制素人编号和链接，一行一条；不写表、不发请求</span></div>"
-             f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
-             f"<textarea id={copy_id} class=daily-text readonly hidden>"
-             f"{_e(strategy_mod.copy_text(rows))}</textarea>")
-    return (f"{tools}<div class='tablewrap strat-wrap'><table class='strat strat-pin'>"
+    return (f"{_copy_tools(rows, copy_id)}<div class='tablewrap strat-wrap'><table class='strat strat-pin'>"
             f"<thead>{head}</thead><tbody>{body}</tbody></table></div>")
 
 
@@ -6545,46 +7085,22 @@ def _refresh_rule(settings: Settings) -> str:
     return "默认发布 " + "，".join(parts)
 
 
-def _row_yuan() -> str:
-    """「每行约 ¥… 起」那个价：刷一行小红书至少发一次 TikHub 请求，钱数从 providers 读（供应商调价只改那一处，
-    页面跟着变；12-14 前界面小改起不再写死）。"""
-    return f"¥{providers.get_provider(providers.TIKHUB).yuan_per_call('xhs', providers.REPLIES):.2f}"
-
-
 def _strat_notes(settings: Settings) -> str:
-    kept = settings.refresh.kept_interval_hours()
-    if kept is None:
-        keep_terms = (f"全部项目加起来最多 {keep_mod.MAX_POSTS} 篇；眼下的默认参数不自动查，"
-                      "放进去也不会查")
-    else:
-        kept_text = (f"每 {kept // 24} 天查一次" if kept % 24 == 0
-                     else f"每 {kept:g} 小时查一次")
-        keep_terms = (f"全部项目加起来最多 {keep_mod.MAX_POSTS} 篇，{kept_text}，每次每篇约 "
-                      f"<span class=num>{_row_yuan()}</span> 起，一直花到有人在那一栏点「停止」")
     grace = strategy_mod.OVERDUE_GRACE_HOURS
-    # 「想马上确认」指到飞书那一行（每行都有「表里这一行」），不指监控面板：监控面板的勾选框只长在
-    # 「要人管的行」上（summary._todo_reasons），「置顶掉了」在里面，「无置顶」不在。飞书里手勾的
-    # 这一列，cron 的 queue 那一步照收（runner.load_rows only_queued：不看是否巡查、不看归档线），
-    # 查完把勾清掉（runner 写回时 queued=False）。页面读的是 60 秒一趟的缓存，所以勾消失后再过一分钟。
-    # 监控面板那个按钮的字是写死的「排队刷新（N）」，不跟着列名改。
-    queued = _e(settings.fields.queued)
-    lost = _e(settings.pin_status.pinned_lost)
-    never = _e(settings.pin_status.never_pinned)
+    # 「想马上确认某一篇」「已归档的想再看」只说找监控投流（12-13 交接前，方案 30「不教策略去花钱」）：
+    # 以前这里教去飞书那一行勾「排队刷新」、手机上去监控面板勾、报每行单价和「老帖继续查」每次多少钱，
+    # 都删了——刷新要花钱，是监控面板的活（监控投流知道「无置顶」的行在监控面板上没有勾选框、要去飞书勾）。
+    # 只写人和页面的名字，不放链接（三个面板不互相跳）。
+    # 12-13 夜（S-3 按建议，owner 还没点头）：排队刷新、补置顶都归监控投流，统一写成「复制这几条发给监控投流」。
     notes = [
         "「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
-        "还是第一次检查之前就掉了。这张名单是去问执行的起点，不是结论。",
+        "还是第一次检查之前就掉了。这张名单是去核对的起点，不是结论。",
         f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
         "（改过参数的项目，项目名下面写着它自己的）。",
-        "想马上确认某一篇：用电脑点它那一行的「表里这一行」（手机卡片里没有这个链接），"
-        f"在飞书里勾上「{queued}」。机器一般 5～10 分钟内查完，勾会自己消失，再过一分钟刷新这一页"
-        f"就是新状态；每行约 <span class=num>{_row_yuan()}</span> 起。已归档的也能这样查一次，之后照旧不自动查。"
+        # 12-13 夜复核：按钮复制的是整张表，刷新、「老帖继续查」都按条花钱——写明只留下要的那几篇再发。
+        f"过了归档线的不会自己更新。想马上看某几篇的新数，或者想让过了归档线的接着查：点「{COPY_ROWS}」，"
+        "只留下那几篇，发给监控投流，请他刷新或加进监控面板「老帖继续查」。两样都按条花钱，别整张发；"
         "这一页本身不排队、不花钱。",
-        f"手机上也能刷「{lost}」的行：去监控面板「要人管的行」，切到那个项目，"
-        "勾上这一行，再点上面的「排队刷新（N）」按钮（已归档的在列表里带「老帖·不自动查」，或在那个项目"
-        "最下面「还有 N 行老帖也有异常」里；有人点过「已处理」的、超过条数上限的不在）。"
-        f"「{never}」的行一般不在那张清单里，没有勾选框，只能在飞书表里勾。",
-        f"过了归档线的不会自己更新。只想看一次，就照上面在飞书里勾「{queued}」；想让机器接着查，"
-        f"去监控面板「老帖继续查」那一栏把链接贴进去（{keep_terms}）。",
         "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
         "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
         "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
@@ -6721,8 +7237,7 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
             f"<td class='nowrap c-surge'>{surge}</td><td class=c-tier>{tier}</td>"
             f"<td class='nowrap c-line'>{line}</td><td class='nowrap c-shown'>{shown}</td>"
             f"<td class='nowrap c-neg'>{negative}</td><td class='nowrap c-exp'>"
-            f"{_new_exposure(r, settings)}</td>"
-            f"<td class=c-next><b>{_e(strategy_mod.NEXT_NEW)}</b></td></tr>")
+            f"{_new_exposure(r, settings)}</td></tr>")
 
 
 def _new_notes(settings: Settings) -> str:
@@ -6748,8 +7263,8 @@ def _new_notes(settings: Settings) -> str:
         "两列）。这一行没填关键词，或机器还没看到过它的评论页，就不判，写「没判」；手填的值照原样写。"
         "「为什么在这」里的"
         f"「{strategy_mod.REASON_HIDDEN}」只认机器写的「{_e(settings.comment_status.not_displayed)}」。",
-        "曝光是运营传截图、AI 读出来的，和表里「曝光量」那一列同一个拆法；截图是哪一刻截的没记，"
-        "当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
+        "曝光是从这一行「相关截图」里的后台截图 AI 读出来的，和表里「曝光量」那一列同一个拆法；"
+        "截图是哪一刻截的没记，当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
         f"撰稿人只有经写作台导出的行才有，手贴进表的写「没记」；这几行的表都没有「"
         f"{_e(summary.WRITER_COLUMN)}」这一列时整列不显示。",
         f"方向是执行发帖时在表里填的「{_e(summary.DIRECTION_COLUMN)}」，原样照列（一格几个值用「、」连，"
@@ -6773,7 +7288,7 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
         tally += (f"；{lacking} 篇的表缺「{_e(f.surge_time)}」或「{_e(f.comment_status)}」那一列，"
                   "判不全（一样都没判出来的写「待核实」）")
     head = (f"<h2 id=s-new>近 {hours} 小时的新帖（投流、加评论用） <span class=n>{len(rows)}</span></h2>"
-            f"<p class=sub><b>下一步由策略定：投流 / 加评论 / 不动。</b>勾了「{_e(f.monitoring)}」、"
+            f"<p class=sub>下一步由策略定：投流 / 加评论 / 不动。勾了「{_e(f.monitoring)}」、"
             f"发布不满 {hours} 小时的帖子，小红书和抖音都在（抖音的标着「抖音」），按评论数从高到低排，"
             f"不设行数上限。「为什么在这」：{tally}；写「—」的三样都没见到，只是新帖。</p>")
     failed = [p.label for p in (*board.projects, *board.others) if p.error]
@@ -6788,15 +7303,12 @@ def _new_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     direction = "<th>方向</th>" if board.direction_column else ""
     table_head = (f"<tr><th>项目</th><th>素人编号</th>{writer}<th>帖子</th><th>为什么在这</th>"
                   f"{direction}<th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
-                  "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th>"
-                  "<th>下一步</th></tr>")
+                  "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th><th>曝光</th></tr>")
     body = "".join(_new_row(r, now_ms, offset_hours, settings, board.writer_column,
                             board.direction_column) for r in rows)
     flag = f"<p class=strat-flag>{gaps}。</p>" if gaps else ""
-    fixed = ("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
-             "<p class=strat-fixed>要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上"
-             f"「{_e(settings.fields.queued)}」，一般 5～10 分钟内查完，每行约 "
-             f"<span class=num>{_row_yuan()}</span> 起。</p>")
+    # 「要更新的数：…勾排队刷新、每行约 ¥… 起」那句删了（12-13 交接前）：数是旧的在页头浅红块说一次，不再补。
+    fixed = "<p class=strat-fixed>评论数里有我们铺的，进这张表不等于会爆。</p>"
     return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-new'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
             f"{fixed}{_strat_how(_new_notes(settings))}")
@@ -6855,24 +7367,24 @@ def _comment_row(r: "strategy_mod.CommentRow", now_ms: int, offset_hours: float,
 
 def _comment_notes(settings: Settings, archived: int) -> str:
     f = settings.fields
-    queued = _e(f.queued)
     notes = [
         f"「{_e(settings.negative_status.found)}」是机器按「{_e(f.negative_keywords)}」在第一页评论里找到的"
         f"（「{_e(f.negative_status)}」那一列，和日报「仍有负面的帖子」同一个判法）；"
         f"「{_e(settings.comment_status.not_displayed)}」是这一行配了「{_e(f.seed_keywords)}」、第一页评论"
         f"一条都没命中（「{_e(f.comment_status)}」那一列，只认机器写的这个值，手填的「改评发布」之类不算）。"
         "两样都是第一页评论，两个平台机器都判。空着写「没判」：没填词，或机器还没看到过它的评论页。",
-        f"「{strategy_mod.NEXT_HANDOFF}」就是监控面板上那个转交：去监控面板"
-        "「要人管的行」点开这一行，详情里有「转交评论区」，拼好转交单复制发出去。"
+        f"「{strategy_mod.NEXT_HANDOFF}」由监控投流在监控面板上转交。"
         f"「{strategy_mod.NEXT_RECOMMENT}」：我们铺的那条没显示出来，补一条，或改原来那条。"
-        "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着，转交前先看监控面板那一行有没有「已转交」。",
+        "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着。",
         f"挂着「{_e(strategy_mod.drop_names(settings)['link_dead'])}」的帖子取不到评论页，评论数、评论状态、"
         f"负面都停在失效之前那次检查，下一步只写「{strategy_mod.NEXT_DEAD}」，排在最后；"
-        f"挂着「{_e(settings.tags.risk)}」的照样列、标出来，它本身怎么处理归执行（见清单④）。"
+        f"挂着「{_e(settings.tags.risk)}」的照样列、标出来，它本身怎么处理归执行（见「掉了的帖」）。"
         f"评论数后面的时刻是那个数量到的时刻；「{_e(f.count_observed_at)}」空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」。",
-        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话用电脑点那一行的「表里这一行」，"
-        f"在飞书里勾上「{queued}」，每行约 <span class=num>{_row_yuan()}</span> 起。",
+        # 不教去飞书勾「排队刷新」、不报单价（12-13 交接前，方案 30）：刷新是监控投流的活。
+        # 12-13 夜复核：这里的按钮只复制要转交的行，所以这句不点名按钮，只说把要看的那几篇发过去。
+        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话只把要看的那几篇发给监控投流，"
+        "请他刷新（按条花钱）。",
         (f"已归档的另有 {archived} 篇有负面或评论没显示，机器不再自动查，状态停在最后一次检查，不列在这里。"
          if archived else "已归档的（机器不再自动查）不列在这里。"),
         "写「待核实」的是这张表里没有那一列，不是 0。只算勾了「是否巡查」的行，按表行数数。",
@@ -6904,15 +7416,19 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
     tally = (f"{_comment_tally(board, f.negative_status, '有负面', sum(r.negative for r in rows))}、"
              f"{_comment_tally(board, f.comment_status, '评论没显示', sum(r.hidden for r in rows))}"
              f"{f'，其中 {dead} 篇已失效' if dead else ''}")
+    # 12-13 夜（S-3 按建议）：转交评论区归监控投流，策略把要转交的行复制给他。按钮只复制要转交的那几行
+    # （有负面、没失效；只补评的、已失效的不进），一行都没有就不放按钮、不说这句。
+    handoff = strategy_mod.handoff_rows(rows)
+    send = f"要转交的行：点「{COPY_HANDOFF}」发给监控投流。" if handoff else ""
     head = (f"<h2 id=s-cmt>评论区要动的 <span class=n>{len(rows)}</span></h2>"
-            f"<p class=sub><b>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
-            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。</b>"
+            f"<p class=sub>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
+            f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。"
             f"勾了「{_e(f.monitoring)}」、"
             f"归档线以内的帖子里，「{_e(f.negative_status)}」是「{_e(settings.negative_status.found)}」或"
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
             f"（{tally}，一篇可以两样都有）。小红书和抖音都在"
             "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；已失效的排最后。"
-            f"不设行数上限。</p>{directions}")
+            f"不设行数上限。{send}</p>{directions}")
     gaps = "；".join(x for x in (_failed_note(board, "帖子"), _gaps_note(board.comment_gaps)) if x)
     if not rows:
         body = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到有负面或评论没显示的帖子，"
@@ -6923,7 +7439,11 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
                   "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th></tr>")
     body = "".join(_comment_row(r, now_ms, offset_hours, settings) for r in rows)
     flag = f"<p class=strat-flag>名单可能不全，{gaps}。</p>" if gaps else ""
-    return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-cmt'>"
+    tools = (_copy_tools(handoff, "copyComments", COPY_HANDOFF,
+                         f"只复制要转交评论区的 {len(handoff)} 条（有负面、没失效）：素人编号和链接，一行一条；"
+                         "不写表、不发请求") if handoff else "")
+    return (f"{head}{flag}{tools}"
+            f"<div class='tablewrap strat-wrap'><table class='strat strat-cmt'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
             f"{_comment_notes(settings, board.comment_archived)}")
 
@@ -7004,8 +7524,8 @@ def _drop_notes(settings: Settings) -> str:
         f"之前）；「{_e(settings.fields.count_observed_at)}」空着或表里没有这一列的，写最近一次检查的时刻加"
         "「或更早」。红字「上次结算后新出现」是此刻挂着、上一次结算那一刻没挂着的（只比失效、风控；一行两样"
         "都是新挂上的也只标一次）。",
-        "转交给执行在监控面板「要人管的行」里做：勾上这几行，点「转交执行」"
-        "（只收已失效、风控中两样）。这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
+        "转交执行由监控投流在监控面板「要人管的行」里做（只收已失效、风控中两样）。"
+        "这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
         "写「待核实」的是这张表里没有那一列，不是 0。",
     ]
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
@@ -7018,7 +7538,7 @@ def _drop_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
     rows = board.dropped
     preview = strategy_mod.DROP_PREVIEW
     head = (f"<h2 id=s-drop>掉了的帖 <span class=n>{len(rows)}</span></h2>"
-            "<p class=sub><b>只看不处理，处理归执行。</b>挂着已失效、风控中或疑似限流的帖子，"
+            "<p class=sub>只看不处理，处理归执行。挂着已失效、风控中或疑似限流的帖子，"
             "小红书和抖音都在，按项目排，每个项目里上次结算后新出现的在前、再新发的在前；"
             f"每个项目先显示 {preview} 行，点开看全部。过了归档线的收在最下面。</p>"
             f"<p class=strat-dy>{_drop_since(board, offset_hours)}</p>")
@@ -7093,9 +7613,10 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
     （period_check.ended_recently，2026-12 第二步加）：句首先说「… 执行期 12-09 结束了 → 定下一期拿什么接搜索」，
     跳到「这一期做出来没有」那一块；后面照旧说新帖。空着时这一句和加它以前一字不差。
 
-    现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
-    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在起量里，
+    现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在冒头（起量）、离爆贴线不到 NEAR_LINE 条的
+    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在冒头里，
     所以第二个数写「另 N 篇」（清单②的小计两样都算，数会比这里大）。
+    页面字叫「在冒头」，和块①、首页同一个叫法（12-13 夜，原来叫「在起量」）。
     判不全的不说「没有」，写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；
     已经算在起量里的不管）、项目没读全、数是旧的。「评论状态」只管「评论没显示」，这一句不用它。"""
     hours = strategy_mod.NEW_POST_HOURS
@@ -7115,7 +7636,7 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
     lead = f"今天要你定的：{_ended_text(ended)}；" if ended else "今天要你定的："
     if surge or near:
-        what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
+        what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在冒头" if surge else "",
                                      f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
                                      f"{strategy_mod.REASON_NEAR}" if near else "")
                          if x)
@@ -7123,17 +7644,26 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里 {what}，"
                 f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
     if caveats:
-        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在起量或"
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在冒头或"
                 f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
     if ended:
         return (f"<p class=strat-decide>今天要你定的：{_ended_text(ended)}。近 {hours} 小时 {len(rows)} 篇新帖，"
-                f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
+                f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
     return (f"<p class=strat-decide>今天要你定的：没有。近 {hours} 小时 {len(rows)} 篇新帖，"
-            f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
+            f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
 
 
 # 原来在页头小标里的两句，12-14 前界面小改挪到页底。
 STRAT_FOOT = "每个数旁边写的是那一行几点查的；评论数里有我们自己铺的评论。"
+# 页底再一行：两个以前只在手册里解释过的词（12-13 夜 S-8）。页面上这两个词旁边的悬停提示也是这两句。
+SHOT_WORD = "截图读数＝从截图上估出来的搜索指数，不是导出的准数"
+
+
+def archive_word(days: int) -> str:
+    """「归档线＝…」那一句（页底小字、项目条表头的悬停提示）。days = 全局默认的归档天数
+    （config.RefreshTiers.archive_after_days）；改过的表项目名下面写着它自己的（_strat_meta）。"""
+    return (f"归档线＝发布满 {days} 天后不再自动查（改过天数的表，项目名下面写着它自己的）；"
+            "在「老帖继续查」名单上的仍算线内")
 
 # 「复制小结」（收尾第 2 步 PR-5b）：页头一个按钮，复制页面上已经有的那几句，纯文本。
 # 块①～④每个项目那一句是各块自己的 summary_lines 给的（和页面上 pc-say 同一句，panel 拼好传进来）。
@@ -7167,7 +7697,11 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     只看 `board.projects`（项目条上的，照项目条的顺序），其他项目、什么都没挂着的不管；最多点
     `UNSET_PERIOD_MAX` 个名，多的写「等 N 个」（N 是总数）。读到流量看板以前（board 是 None）、执行期还没读到
     （periods 是 None，「自己查」那一块已经说了一句）、一个都没有：空串，整页和加它以前一字不差。
-    用页头现成的灰字小样式（和「14 天内要到的」同一个），不带链接、按钮；不进「复制小结」，不进 /api/strategy。"""
+    用页头现成的灰字小样式（和「14 天内要到的」同一个）；不进「复制小结」，不进 /api/strategy。
+    句末一个「去流量看板填执行期」链接（owner 批过的三处放宽之一，12-13 交接前加）：到 /board?via=strategy#bdPeriods
+    （STRATEGY_BOARD，和顶栏的看板链接一样带来源，点过去顶栏是「回策略面板」那一套），
+    流量看板那边见到这个井号就把最下面「设置各项目执行期」展开、滚过去（_BOARD_SCRIPT）。
+    执行期由监控投流填（12-13 夜按建议，owner 还没点头）：句子说「告诉监控投流去流量看板填」，链接留着。"""
     if board is None or periods is None:
         return ""
     names = [line.label for line in board.projects if _period_unset(periods, line.table_id)]
@@ -7177,7 +7711,8 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     more = f" 等 {len(names)} 个" if len(names) > UNSET_PERIOD_MAX else ""
     return (f"<p class=strat-answer>没设执行期的项目：{shown}{more}。"
             f"这一页按最近 {board_mod.DEFAULT_DAYS} 天数；流量看板把没设执行期的算作已结束、数全部帖子，"
-            "所以两边的数不一样。还在跑的项目，去流量看板最下面「设置各项目执行期」填上。</p>")
+            "所以两边的数不一样。还在跑的项目没设执行期：告诉监控投流去流量看板填。"
+            f" <a class=sm href='{_e(STRATEGY_BOARD)}#bdPeriods'>去流量看板填执行期</a></p>")
 
 
 def _plain(text_html: str) -> str:
@@ -7204,7 +7739,8 @@ def _strat_summary(read_at: str, period_head: str, decide: str, blocks, notes=()
             lines += [question, SUMMARY_FAILED]
         elif said:
             lines.append(question)
-            lines += [f"{label}：{say}" for label, say in said]
+            # 项目名空着 = 各项目那一句都一样、收成了一行「N 个项目一样：…」（块③④的 same_summary），不加「：」。
+            lines += [f"{label}：{say}" if label else say for label, say in said]
     return "\n".join(lines)
 
 
@@ -7251,7 +7787,7 @@ def _stale_banner(board: "strategy_mod.Board", offset_hours: float,
     return (f"<div class=problem>{_icon('alert-triangle')}<span>这些项目的数是旧的，"
             f"比它们自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查："
             f"<ul>{''.join(items)}</ul>"
-            "机器会自己补查；半天后这里还在，就告诉工程（多半是机器没按时跑）。</span></div>")
+            "机器会自己补查；半天后这里还在，截图发 owner（多半是机器没按时跑）。</span></div>")
 
 
 def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
@@ -7269,32 +7805,40 @@ def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
 
 
 def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings: Settings) -> str:
-    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：项目条上每个项目一行，四个链接跳到数据大库、
-    条件带好（strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
+    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：四个链接跳到数据大库、条件带好
+    （strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
     「这一期做出来没有」同一份）；None = 还没读到，「本期」都按最近 30 天，说一句。只是普通链接：不发请求、
-    不读飞书。默认展开（就几行字）。项目条空着 = 整块不放（项目条那里已经说了）。"""
+    不读飞书。默认展开。项目条空着 = 整块不放（项目条那里已经说了）。
+
+    12-13 交接前改成一个下拉框选项目 + 一排四个链接（原来一个项目一行四个链接，项目多就是一大片）：每个项目的
+    四条链接、「没设执行期」那句灰字由服务端放在 <option> 的 data-href0～3、data-note 上，_STRATEGY_SCRIPT 按选中的
+    换；不开脚本时链接是项目条第一个项目的。"""
     if not board.projects:
         return ""
     days = board_mod.DEFAULT_DAYS
     tags = settings.tags
     sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾两列是方向、起量时间）。"
-           f"「本期」是流量看板上这张表的执行期；爆帖 = {_e(tags.hot)}、{_e(tags.super_hot)}；"
+           f"「本期」是流量看板上这张表的执行期；爆贴 = 流量状态是「{_e(tags.hot)}」或「{_e(tags.super_hot)}」；"
            f"差一点到线 = 评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条；"
            "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
     if periods is None:
         sub += f"执行期这一趟还没读到（没接登记表，或者还在读），「本期」先都按最近 {days} 天。"
-    items = []
-    for line in board.projects:
+    options, first = [], None
+    for i, line in enumerate(board.projects):
         period = (periods or {}).get(line.table_id)
-        links = " · ".join(
-            f"<a href='{_e('/data?' + _urlencode(params))}'>{_e(name)}</a>"
-            for name, params in strategy_mod.self_queries(line.table_id, period, settings))
-        note = ""
-        if _period_unset(periods, line.table_id):
-            note = f" <span class=muted>没设执行期，按最近 {days} 天</span>"
-        items.append(f"<li><b>{_e(line.label)}</b>：{links}{note}</li>")
+        queries = [(name, "/data?" + _urlencode(params))
+                   for name, params in strategy_mod.self_queries(line.table_id, period, settings)]
+        note = f"没设执行期，按最近 {days} 天" if _period_unset(periods, line.table_id) else ""
+        hrefs = "".join(f" data-href{k}='{_e(href)}'" for k, (_name, href) in enumerate(queries))
+        options.append(f"<option value={i}{hrefs} data-note='{_e(note)}'>{_e(line.label)}</option>")
+        if first is None:
+            first = (queries, note)
+    queries, note = first
+    links = " · ".join(f"<a data-self={k} href='{_e(href)}'>{_e(name)}</a>"
+                       for k, (name, href) in enumerate(queries))
     return (f"<h2 id=s-self>自己查（数据大库）</h2>{sub}</p>"
-            f"<ul class=strat-self>{''.join(items)}</ul>")
+            f"<p class=strat-self><label for=selfPick>项目</label><select id=selfPick>{''.join(options)}</select>"
+            f"<span class=strat-self-links>{links}</span><span class=muted id=selfNote>{_e(note)}</span></p>")
 
 
 def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_at: float,
@@ -7344,8 +7888,10 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 爆贴预备、建议投流、评论数，策略要看。素人发帖是派评论任务的执行活，只在监控面板侧栏里。
     # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：这里只挂「工作台」，不挂监控面板、运营面板，
     # 那两边也不挂策略面板。正文里说到监控面板上的按钮只写字、不带链接——那是监控那边的人做的事。
-    top = (f"<div class=top><span class=when>策略面板 · 只看不改</span><span class=tools>"
-           f"{HOME_LINK}<a href='/board'>流量看板</a><a href='/data'>数据大库</a>"
+    # 看板、大库两个链接带 via=strategy（owner 12-13 放宽）：点进去顶栏是「回策略面板」那一套，点不进监控面板。
+    # 顶栏左边只写在哪个面板（2026-12-13 各页统一）。
+    top = (f"<div class=top><span class=when>策略面板</span><span class=tools>"
+           f"{HOME_LINK}<a href='{_e(STRATEGY_BOARD)}'>流量看板</a><a href='{_e(STRATEGY_DATA)}'>数据大库</a>"
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
@@ -7361,17 +7907,16 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                 f"<textarea id={SUMMARY_ID} class=daily-text readonly hidden>"
                 f"{_e(_strat_summary(read_at, period_head, decide, summary_blocks, notes_summary))}</textarea>")
     # 「交给执行的」那一块开头的话（12-10 改版前在第一屏）：名单空着时不指着不存在的行和链接说话。
-    # 「表里这一行」在手机卡片上不放，所以这里就说「用电脑」，手机上的办法在名单下面的小字里。
     if board is None:
         lede = "这一页只看不改、不花钱。"
     else:
-        lede = (("下面名单里的帖子交给执行去补置顶；" if board.live else "名单空着；")
-                + "这一页只看不改、不花钱。")
-        if board.live or board.archived:
-            whose = "名单那一行" if board.live else "已归档那一块里它那一行"
-            lede += (f"想马上看某一篇的新状态：用电脑点{whose}的「表里这一行」，在飞书里勾上"
-                     f"「{_e(settings.fields.queued)}」，每行约 <span class=num>{_row_yuan()}</span> 起"
-                     "（手机上没有这个链接，办法见名单下面的小字）。")
+        # 不教策略去飞书勾「排队刷新」、不报每行单价（12-13 交接前，方案 30：那是监控面板的事）。
+        # 12-13 夜（S-3 按建议）：补置顶、转交评论区、刷新都归监控投流，策略只把行复制给他。
+        # 12-13 夜复核：怎么复制、发给谁只在各块小标里说一次，这里不再重复；「名单空着」只在四张名单
+        # （含已归档的）和「其他项目」全空时说。
+        empty = not (board.live or board.archived or board.comments or board.dropped
+                     or board.dropped_archived or board.others)
+        lede = ("名单空着；" if empty else "") + "这一页只看不改。"
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
     # 标题 → 「今天要你定的」→「14 天内要到的」→「搜索指数填到 …」→「指数异动：…」（12-14 前界面小改）。
     filled = (period_head[3:] if period_head.startswith(" · ") else period_head) if board is not None else ""
@@ -7385,12 +7930,13 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if error:
         problem = _read_failed_note(error)
     if board is None:
-        body = (f"{problem}<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
-                f"<div class=two>读表不花钱。</div></div>{search_daily_html}")
+        # 一份数都没有：不摆 READ_FAILED（它说「下面还是之前读到的数」），没读成的话由空状态自己说。
+        body = f"{_first_read_empty(error)}{search_daily_html}"
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
-    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling, notes_rows)
+    archive_days = settings.refresh.archive_after_days
+    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling, notes_rows, archive_days)
              if board.projects
              else f"<div class=empty>{_icon('inbox')}近 30 天没有哪个项目发过帖。</div>")
     douyin = "".join(
@@ -7430,8 +7976,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 清单①③④和「其他项目」都是交给执行、评论、监控的活（12-10 改版）：整块收进最下面一个折叠，
     # 一字不删，「复制这几条」照常能用；页头那句的跳转链接会先把它打开（_STRATEGY_SCRIPT）。
     hand = (f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
-            f"<p class=sub><b>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。</b>"
-            "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
+            f"<p class=sub>下一步：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。"
+            + (f"要补的行：点「{COPY_ROWS}」发给监控投流，由他转给执行。" if board.live or board.archived else "")
+            + "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
             f"{douyin}{live}{archived}{_strat_notes(settings)}"
             f"{_comment_section(board, settings, now_ms, offset_hours, notes_comment)}"
             f"{_drop_section(board, settings, now_ms, offset_hours)}"
@@ -7440,8 +7987,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if board.quiet:
         quiet = (f"<p class=foot-note>近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行："
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
-    # 原来在小标里的两句（12-14 前界面小改挪到页底）。
-    quiet += f"<p class=foot-note>{STRAT_FOOT}</p>"
+    # 原来在小标里的两句（12-14 前界面小改挪到页底）；再一行说「截图读数」「归档线」是什么（12-13 夜 S-8）。
+    quiet += (f"<p class=foot-note>{STRAT_FOOT}</p>"
+              f"<p class=foot-note>{_e(SHOT_WORD)}。{_e(archive_word(archive_days))}。</p>")
     # 清单②是块①的明细（PR-5a）：整块原样收进块①下面一个默认收起的折叠，条上写几篇；块①没放时也在这个位置。
     # 页头那两句的「↓」链接指着里面的标题，_STRATEGY_SCRIPT 的 reveal() 先把它打开再跳。
     # 有项目这一趟没读全时，收起来的条上也说一句（展开后里面那句「这不是结论」照旧），免得只看条上的「0 篇」当成没有。
@@ -7507,6 +8055,13 @@ _BOARD_SCRIPT = r"""
       }).catch(manual);
     });
   });
+  // 从策略面板「去流量看板填执行期」点过来（网址带 #bdPeriods）：把最下面「设置各项目执行期」展开、滚过去。
+  // 能填、填不了（没接登记表、读挂了）三种都是这一个 details.bd-periods，填不了的也展开，看得到为什么。
+  // 只动展开、滚动，看板的显示、取数、分组都不碰（owner 12-13「流量看板不动」）。
+  if (location.hash === "#bdPeriods") {
+    var periodsBox = document.querySelector("details.bd-periods");
+    if (periodsBox) { periodsBox.open = true; periodsBox.scrollIntoView(); }
+  }
   // 「设置各项目执行期」：只把改了的那几行发过去（两头都清空 = 删掉那个项目的）。
   // 带上读到的那一份是哪一刻写的（base）：别人刚改过就拦下，让人刷新再改。只写「面板设置」，不花钱。
   var periodForm = document.getElementById("bdPeriods");
@@ -7548,18 +8103,54 @@ _BOARD_SCRIPT = r"""
 # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：不链策略面板、运营面板。
 _BD_LINKS = (("/", "工作台"), ("/monitor", "监控面板"), ("/board", "流量看板"), ("/data", "数据大库"),
              ("/people", "素人发帖"))
+# 从策略面板点进流量看板 / 数据大库（链接带 via=strategy，board.VIA_STRATEGY；owner 12-13 批的放宽）：顶栏换成这一套，
+# 有「回策略面板」，不挂监控面板、素人发帖——不然从策略一路点得进监控面板。看板、大库两个链接也带着 via。
+_BD_LINKS_STRATEGY = (("/", "工作台"), ("/strategy", "回策略面板"), ("/board", "流量看板"), ("/data", "数据大库"))
+# 顶栏左边写「在哪个面板 › 哪一页」（2026-12-13 各页顶栏统一：左边只写在哪，不写「只读表，不花钱」这类说明）。
+_BD_WHERE = "监控面板 › {page}"
+_BD_WHERE_STRATEGY = "策略面板 › {page}"
 
 
-def _bd_top(here: str, when: str, links=_BD_LINKS) -> str:
-    """`links`：顶栏的那几个链接（路径, 字）；运营面板只给「工作台」一个（ops_view）。"""
+def _bd_where(page: str, via: str = "") -> str:
+    """流量看板、数据大库、素人发帖顶栏左边那几个字。via = board.parse_via 的结果。"""
+    return (_BD_WHERE_STRATEGY if via == board_mod.VIA_STRATEGY else _BD_WHERE).format(page=page)
+
+
+# 页头小标后半句还没读到飞书时那几个字（2026-12-13 夜：以前拼成「面板 还没 读的飞书」，读不通）。
+BD_NOT_READ = "飞书还没读到"
+
+
+def _bd_eyebrow(fetched_ms: Optional[int], now_ms: int, offset_hours: float) -> str:
+    """流量看板、数据大库、素人发帖页头那行小标：读到过写「面板 HH:MM 读的飞书」，还没读到写 BD_NOT_READ。"""
+    read = (f"面板 {_clock(fetched_ms, now_ms, offset_hours)} 读的飞书" if fetched_ms else BD_NOT_READ)
+    return f"<p class=eb>内部，勿外发 · {_e(read)}</p>"
+
+
+def _via_href(path: str, via: str) -> str:
+    """看板、大库里的站内链接接上来源（via=strategy）；没带来源原样。path 自己可以已经带着查询串。"""
+    extra = board_mod.via_params(via)
+    if not extra:
+        return path
+    return path + ("&" if "?" in path else "?") + _urlencode(extra)
+
+
+def _bd_top(here: str, when: str, links=_BD_LINKS, *, via: str = "") -> str:
+    """`links`：顶栏的那几个链接（路径, 字）；运营面板只给「工作台」一个（ops_view）。
+    `via` = board.VIA_STRATEGY 时（从策略面板点进看板 / 大库）换成 _BD_LINKS_STRATEGY，看板、大库两个链接带着它。
+    流量看板、数据大库、素人发帖（links 是这两套之一）的「在哪」多挂一个 where 类：手机上只露这几页的
+    （见样式 .bd-page .top .when.where）；运营面板那里只写「运营面板」，和 h1 同字，窄屏照旧藏着。"""
+    if via == board_mod.VIA_STRATEGY:
+        links = _BD_LINKS_STRATEGY
     nav = "".join(f"<a class=on aria-current=page>{_e(label)}</a>" if path == here
-                  else f"<a href='{path}'>{_e(label)}</a>" for path, label in links)
-    return (f"<div class=top><span class=when>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
+                  else f"<a href='{_e(_via_href(path, via) if path in ('/board', '/data') else path)}'>"
+                       f"{_e(label)}</a>" for path, label in links)
+    cls = "'when where'" if links in (_BD_LINKS, _BD_LINKS_STRATEGY) else "when"
+    return (f"<div class=top><span class={cls}>{_e(when)}</span><span class=tools>{nav}{_THEME_BTN}"
             "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
             "</span></div>")
 
 
-def _bd_cell(col: "board_mod.BoardColumn", cat: str, query: "board_mod.BoardQuery") -> str:
+def _bd_cell(col: "board_mod.BoardColumn", cat: str, query: "board_mod.BoardQuery", via: str = "") -> str:
     if col.error:
         return "<td class=na>读表失败</td>"
     cell = col.cells.get(cat)
@@ -7569,7 +8160,7 @@ def _bd_cell(col: "board_mod.BoardColumn", cat: str, query: "board_mod.BoardQuer
         return "<td class=zero>0</td>"
     frozen = (f"<span class=fz title='只剩没勾「是否巡查」的行，状态停在最后一次检查'>"
               f"含 {cell.frozen} 篇没勾巡查</span>" if cell.frozen else "")
-    link = board_mod.data_link(col.table_id, query, cat, col.time_params)
+    link = board_mod.data_link(col.table_id, query, cat, col.time_params, via=via)
     return (f"<td><a href='{_e(link)}' title='看是哪几篇'>{cell.count}</a>{frozen}</td>")
 
 
@@ -7589,7 +8180,7 @@ def _bd_td(html: str, first_ended: bool) -> str:
     return "<td class=ended-first" + html[len("<td"):]
 
 
-def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float) -> str:
+def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float, via: str = "") -> str:
     first = _bd_first_ended(board)
     titles = []
     for col in board.columns:
@@ -7610,7 +8201,7 @@ def _bd_table(board: "board_mod.Board", settings: Settings, offset_hours: float)
         group = f"<tr class=bd-group><th class=corner></th>{''.join(spans)}</tr>"
     body = []
     for cat, label, sub in board_mod.board_rows(settings):
-        cells = "".join(_bd_td(_bd_cell(col, cat, board.query), col.table_id == first)
+        cells = "".join(_bd_td(_bd_cell(col, cat, board.query, via), col.table_id == first)
                         for col in board.columns)
         body.append(f"<tr{' class=sub' if sub else ''}><th scope=row>{_e(label)}</th>{cells}</tr>")
     when = "".join(_bd_td(f"<td>{_e(_clock(col.latest_checked_ms, board.as_of_ms, offset_hours))}</td>",
@@ -7658,8 +8249,14 @@ def _bd_notes(board: "board_mod.Board", settings: Settings) -> str:
     return "<ul class=bd-notes>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
 
 
-def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
-    """看板的筛选：发布时间（默认按各项目执行期）和项目。普通 GET 表单，链接能收藏、能发给同事。"""
+def _via_input(via: str) -> str:
+    """筛选表单里把来源（via=strategy）带下去的隐藏框；没带来源 = 空串。"""
+    return "".join(f"<input type=hidden name={k} value='{_e(v)}'>" for k, v in board_mod.via_params(via))
+
+
+def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board", via: str = "") -> str:
+    """看板的筛选：发布时间（默认按各项目执行期）和项目。普通 GET 表单，链接能收藏、能发给同事。
+    via = 从策略面板点进来的（board.VIA_STRATEGY）：表单、「按各项目执行期」「清空」都带着它，顶栏不变回监控那一套。"""
     dated = bool(query.start or query.end)
     days = [("", "按右边的日期" if dated else "各项目执行期（默认）")]
     days += [(str(d), f"最近 {d} 天") for d in board_mod.BOARD_DAYS]
@@ -7675,9 +8272,9 @@ def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
     back = ""
     if not query.per_project:
         own = "/board" + ("?" + _urlencode([("t", t) for t in query.tables]) if query.tables else "")
-        back = f"<a class=act href='{_e(own)}'>按各项目执行期</a>"
+        back = f"<a class=act href='{_e(_via_href(own, via))}'>按各项目执行期</a>"
     return (
-        "<form class=dl-form method=get action=/board>"
+        f"<form class=dl-form method=get action=/board>{_via_input(via)}"
         f"<div><span class=lbl>发布时间</span>{_dl_select('days', days, chosen, '发布时间')}</div>"
         "<div class=two-col><span class=lbl>或者按日期（填了就不看左边，所有项目按这一段）</span><div class=pair>"
         f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
@@ -7685,7 +8282,7 @@ def _bd_form(query: "board_mod.BoardQuery", board: "board_mod.Board") -> str:
         f"<div class=wide><span class=lbl>项目（都不勾 = 这段时间有帖子的项目）</span>"
         f"{_dl_picks('t', [t for t, _ in board.tables], query.tables, dict(board.tables))}</div>"
         f"<div class='wide dl-go'><button type=submit class=primary>筛选</button>{back}"
-        "<a href='/board'>清空（回到各项目执行期）</a>"
+        f"<a href='{_e(_via_href('/board', via))}'>清空（回到各项目执行期）</a>"
         f"<a class=act href='{_e(export)}'>导出明细 CSV</a></div></form>")
 
 
@@ -7727,34 +8324,33 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
                board: Optional["board_mod.Board"], error: str, fetched_at: float,
                settings: Optional[Settings] = None, offset_hours: float = 8.0,
                periods_base: Optional[int] = None, periods_error: str = "",
-               editable: bool = False, csrf: str = "") -> str:
+               editable: bool = False, csrf: str = "", via: str = "") -> str:
     """/board 整页。来自飞书的字一律 _e；数字链接是服务端拼的 /data 查询串。只读表；唯一能写的是
-    最下面的执行期（只写「面板设置」），接上了才带 CSRF 令牌。"""
+    最下面的执行期（只写「面板设置」），接上了才带 CSRF 令牌。`via`：board.parse_via 的结果，从策略面板
+    点进来的（board.VIA_STRATEGY）顶栏是「回策略面板」那一套，数字链接、筛选都带着它；取数、分组一样不动。"""
     settings = settings or Settings()
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     now_ms = board.as_of_ms if board is not None else int(
         datetime.now(timezone.utc).timestamp() * 1000)
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
-    top = _bd_top("/board", "流量看板 · 只读表，不花钱")
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+    top = _bd_top("/board", _bd_where("流量看板", via), via=via)
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
               "<h1>流量看板</h1><p class=lede>一列一个项目，默认按<b>各项目自己的执行期</b>数这段时间"
               "（按发布时间）发的帖子，<b>同一篇只算一篇</b>。填了执行期的是进行中，在左边；"
               "没填的算已结束，数全部帖子，在最右边。"
               "直接截下面那块白底的表，或者点「复制数字」粘进自己的表格；点格子里的数字，看是哪几篇。</p></header>")
     problem = ""
-    if error:
+    if error and board is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         problem += _read_failed_note(error)
     for text in problems:
         problem += f"<div class=note>{_icon('alert-triangle')}<span>{_e(text)}</span></div>"
     if board is None:
-        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
-                "<div class=two>读表不花钱。</div></div>")
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{problem}{body}</div></div>"
         return _shell("流量看板", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     if periods_error:
         problem += (f"<div class=note>{_icon('alert-triangle')}<span>{_e(periods_error)}。"
                     "先按「都没填」摆：全部算已结束、不限时间。</span></div>")
-    form = _bd_form(query, board)
+    form = _bd_form(query, board, via)
     if board.columns:
         tsv = board_mod.board_tsv(board, settings)
         tools = ("<div class=bd-tools><button type=button class=sm data-copy=bdTsv>复制数字</button>"
@@ -7763,7 +8359,7 @@ def board_page(*, query: "board_mod.BoardQuery", problems: list,
                  f"<textarea id=bdTsv class=daily-text readonly hidden>{_e(tsv)}</textarea>")
         shot = (f"<div class=bd-shot><p class=bd-cap>截至 <b>{_e(_stamp(board.as_of_ms, offset_hours))}</b>"
                 f" · 发布时间 <b>{_e(board.range_text)}</b> · 同一篇只算一次</p>"
-                f"{_bd_table(board, settings, offset_hours)}</div>")
+                f"{_bd_table(board, settings, offset_hours, via)}</div>")
         main = f"{tools}{shot}{_bd_notes(board, settings)}"
     else:
         main = (f"<div class=empty>{_icon('inbox')}这段时间一篇帖子都没有。把时间放宽，或者勾上要看的项目。</div>"
@@ -7788,13 +8384,41 @@ def _dl_picks(name: str, values: list, chosen: tuple, labels: Optional[dict] = N
         f"{' checked' if v in chosen else ''}>{_e(labels.get(v, v))}</label>" for v in items) + "</div>"
 
 
+# 查询串里算作同一个条件的几个键（表单上是同一栏的两格）：日期的「从 / 到」、评论数的「大于 / 小于」；
+# 素人发帖「最近一次发帖在这一天之前」和「或者：至少几天没发」也只算一个（填了天数就不看日期那一格）。
+_COND_PAIRS = {"to": "from", "cmax": "cmin", "idle": "before"}
+# 查询串里不算条件的键（12-13 夜复核）：排序（一篇都不筛掉，也谈不上放宽）；素人发帖的 who（点人进来的
+# 「只看这个人」，「改条件」里没有这一格、改不了，页面上「某某 发的：」已经写着）。
+_NOT_CONDS = ("sort", "who")
+
+
+def _cond_count(params: list, skip=()) -> int:
+    """查询串里带了几个条件：按表单上的栏数，同一栏勾了几个、填了两格都只算一个；排序、who 不算（_NOT_CONDS），
+    skip 里的键也不算（素人发帖的 view 是「看法」，不是条件）。"""
+    return len({_COND_PAIRS.get(k, k) for k, _ in params if k not in skip and k not in _NOT_CONDS})
+
+
+# 结果是空的、又真筛过（_cond_count > 0）时，空状态后面接的那一句。
+DL_LOOSEN = "点「改条件」放宽。"
+
+
+def _dl_cond(form: str, count: int, bare: bool) -> str:
+    """数据大库、素人发帖的筛选收进一个「改条件」折叠（2026-12-13：以前第一屏全是筛选，结果在下面）。
+    bare = 查询串里什么都没带（看法除外）：展开，好直接挑；带了什么（点链接过来、筛过了、只改了排序）就收起，
+    先看结果。count = _cond_count：收着时折叠上写「已带 N 个条件」（12-13 夜：收起来以后页面上看不出筛过）；
+    只带了排序这类不算条件的，光写「改条件」。"""
+    label = f"改条件（已带 {count} 个条件）" if count else "改条件"
+    return f"<details class=dl-cond{' open' if bare else ''}><summary>{label}</summary>{form}</details>"
+
+
 def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
     return (f"<select name={name} aria-label='{_e(label)}'>" + "".join(
         f"<option value='{_e(v)}'{' selected' if v == chosen else ''}>{_e(t)}</option>"
         for v, t in options) + "</select>")
 
 
-def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Settings) -> str:
+def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Settings, via: str = "") -> str:
+    """数据大库的筛选（普通 GET 表单）。via = 从策略面板点进来的（board.VIA_STRATEGY）：表单、「清空」带着它。"""
     tags = settings.tags
     projects = dict(found.projects)
     days = [("", "不限")] + [(str(d), f"最近 {d} 天") for d in _DL_DAYS]
@@ -7807,11 +8431,8 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
             (board_mod.CAT_HOT, f"{tags.hot}（不含{tags.super_hot}）"),
             (board_mod.CAT_SUPER, tags.super_hot),
             (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
-    count = len(found.posts)
-    export = "/data.csv" + (("?" + _urlencode(board_mod.query_params(query)))
-                            if board_mod.query_params(query) else "")
     return (
-        "<form class=dl-form method=get action=/data>"
+        f"<form class=dl-form method=get action=/data>{_via_input(via)}"
         f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>"
         f"{_dl_picks('t', [t for t, _ in found.projects], query.tables, projects)}</div>"
         "<div><span class=lbl>发布时间</span>"
@@ -7844,8 +8465,7 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         f"<div><span class=lbl>排序</span>"
         f"{_dl_select('sort', list(board_mod.SORTS.items()), query.sort, '排序')}</div>"
         "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
-        "<a href='/data'>清空</a>"
-        f"<a class=act href='{_e(export)}'>导出 CSV（{count} 篇）</a></div></form>")
+        f"<a href='{_e(_via_href('/data', via))}'>清空</a></div></form>")
 
 
 def _urlencode(params: list) -> str:
@@ -7885,25 +8505,25 @@ def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
 
 def data_page(*, query: "board_mod.Query", problems: list, found: Optional["board_mod.Found"],
               error: str, fetched_at: float, settings: Optional[Settings] = None,
-              offset_hours: float = 8.0) -> str:
-    """/data 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。"""
+              offset_hours: float = 8.0, via: str = "") -> str:
+    """/data 整页。筛选是普通的 GET 表单（链接能收藏、能发给别人）；来自飞书的字一律 _e。
+    `via`：board.parse_via 的结果，从策略面板点进来的顶栏是「回策略面板」那一套，链接、筛选都带着它。
+    版面（2026-12-13）：常用 → 共 N 篇 + 导出 CSV → 「改条件」（筛选收在折叠里，没带条件时展开）→ 结果表。"""
     settings = settings or Settings()
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
-    top = _bd_top("/data", "数据大库 · 只读表，不花钱")
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
+    top = _bd_top("/data", _bd_where("数据大库", via), via=via)
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
               "<h1>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
               "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
               "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
     notes = ""
-    if error:
+    if error and found is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         notes += _read_failed_note(error)
     for problem in problems:
         notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
     if found is None:
-        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
-                "<div class=two>读表不花钱。</div></div>")
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
         return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     if found.failed:
@@ -7913,15 +8533,19 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
         notes += (f"<div class=note>{_icon('alert-triangle')}<span>链接里指名的 {found.unknown_tables} "
                   "个项目面板上没有了（停用了、或者从面板删了）。</span></div>")
     tags = settings.tags
+
+    def q(params: list) -> str:
+        return _e(_via_href("/data?" + _urlencode(params), via))
+
     quick = ("<p class=dl-quick>常用："
-             "<a href='/data?days=7&amp;sort=publish'>所有项目最近 7 天发的</a>"
-             f"<a href='/data?{_e(_urlencode([('tag', tags.hot), ('tag', tags.super_hot)]))}'>"
+             f"<a href='{q([('days', '7'), ('sort', 'publish')])}'>所有项目最近 7 天发的</a>"
+             f"<a href='{q([('tag', tags.hot), ('tag', tags.super_hot)])}'>"
              f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}</a>"
-             "<a href='/data?cmin=30'>评论数大于 30</a>"
-             "<a href='/data?cat=dead'>疑似受限 / 已失效 / 刷新失败</a>"
-             f"<a href='/data?{_e(_urlencode([('cmin', str(board_mod.NEAR_CMIN)), ('cmax', str(board_mod.NEAR_CMAX))]))}'>"
+             f"<a href='{q([('cmin', '30')])}'>评论数大于 30</a>"
+             f"<a href='{q([('cat', 'dead')])}'>疑似受限 / 已失效 / 刷新失败</a>"
+             f"<a href='{q([('cmin', str(board_mod.NEAR_CMIN)), ('cmax', str(board_mod.NEAR_CMAX))])}'>"
              f"差一点到线的（评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条）</a>"
-             f"<a href='/data?{_e(_urlencode([('tag', tags.hot), ('tag', tags.super_hot), ('sort', board_mod.SORT_DIRECTION)]))}'>"
+             f"<a href='{q([('tag', tags.hot), ('tag', tags.super_hot), ('sort', board_mod.SORT_DIRECTION)])}'>"
              f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}，按方向排</a></p>")
     posts = found.posts
     per: dict = {}
@@ -7934,7 +8558,14 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                        if found.no_time else "")
                     + (f"页面上只摆前 {board_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
+    # 「导出 CSV」跟在「共 N 篇」后面（2026-12-13；以前在筛选表单最下面，筛选收进「改条件」以后带了条件就看不见）。
+    # 一篇都没有就不摆。
+    params = board_mod.query_params(query)
+    conds = _cond_count(params)
     if posts:
+        export = "/data.csv" + ("?" + _urlencode(params) if params else "")
+        summary_line = (f"<div class=dl-sumrow>{summary_line}"
+                        f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
         head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
                 "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
                 "<th>最近检查</th></tr>")
@@ -7942,8 +8573,10 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
                  f"<tbody>{rows}</tbody></table></div>")
     else:
-        table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
-    content = f"{header}{notes}{_dl_form(query, found, settings)}{quick}{summary_line}{table}"
+        table = (f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。"
+                 + (DL_LOOSEN if conds else "") + "</div>")
+    cond = _dl_cond(_dl_form(query, found, settings, via), conds, bare=not params)
+    content = f"{header}{notes}{quick}{summary_line}{cond}{table}"
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("数据大库", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 
@@ -7969,11 +8602,9 @@ def _pp_views(query: "people_mod.Query") -> str:
     return f"<nav class='seg pp-views' aria-label=看法>{''.join(items)}</nav>"
 
 
-def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -> str:
+def _pp_form(query: "people_mod.Query", found: "people_mod.Found") -> str:
     collected = found.collected
     brands = dict(collected.projects)
-    params = people_mod.query_params(query)
-    export = "/people.csv?" + _urlencode(params)
     hidden = f"<input type=hidden name=view value='{_e(query.view)}'>"
     if query.who:
         hidden += f"<input type=hidden name=who value='{_e(query.who)}'>"
@@ -7995,17 +8626,16 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
               f"maxlength={people_mod.MAX_TEXT} value='{_e(query.text)}' aria-label=素人编号里有></div>")
     if query.view == people_mod.VIEW_POSTS:
         fields = (
-            f"<div class=wide><span class=lbl>品牌（都不勾 = 所有品牌）</span>{picks}</div>"
+            f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>{picks}</div>"
             f"{kind_fields}"
             "<div class=two-col><span class=lbl>发帖日期</span><div class=pair>"
             f"<input type=date name=from value='{_e(query.start)}' aria-label=从>"
             f"<span>到</span><input type=date name=to value='{_e(query.end)}' aria-label=到></div></div>"
             f"{search}")
-        unit = "篇"
     else:
         fields = (
-            f"<div class=wide><span class=lbl>在这些品牌发过帖的人（都不勾 = 所有人；"
-            f"最近一次发帖仍按所有品牌算）</span>{picks}</div>"
+            f"<div class=wide><span class=lbl>在这些项目发过帖的人（都不勾 = 所有人；"
+            f"最近一次发帖仍按所有项目算）</span>{picks}</div>"
             f"{kind_fields}"
             "<div><span class=lbl>最近一次发帖在这一天之前（不含这一天）</span>"
             f"<input type=date name=before value='{_e(query.before)}' aria-label=最近一次发帖早于></div>"
@@ -8013,19 +8643,17 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found", count: int) -
             f"<input type=number name=idle min=1 max={people_mod.MAX_DAYS} "
             f"value='{'' if query.idle is None else query.idle}' aria-label=至少几天没发>"
             "<span>天</span></div></div>"
-            "<div><span class=lbl>至少发过几个品牌</span><div class=pair>"
+            "<div><span class=lbl>至少发过几个项目</span><div class=pair>"
             f"<input type=number name=min_brands min=1 max=999 "
-            f"value='{'' if query.min_brands is None else query.min_brands}' aria-label=至少发过几个品牌>"
+            f"value='{'' if query.min_brands is None else query.min_brands}' aria-label=至少发过几个项目>"
             "<span>个</span></div></div>"
             f"{search}"
             f"<div><span class=lbl>排序</span>"
             f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
-        unit = "人"
     return (
         f"<form class=dl-form method=get action=/people>{hidden}{fields}"
         "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
-        f"<a href='/people?view={_e(query.view)}'>清空</a>"
-        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div></form>")
+        f"<a href='/people?view={_e(query.view)}'>清空</a></div></form>")
 
 
 def _pp_entry_row(entry: "people_mod.Entry") -> str:
@@ -8075,21 +8703,20 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
     if now_ms is None:
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
-    read_at = _clock(fetched_ms, now_ms, offset_hours) if fetched_ms else "还没"
-    top = _bd_top("/people", "素人发帖 · 只读表，不花钱")
-    header = (f"<header class=ph><p class=eb>内部，勿外发 · 面板 {_e(read_at)} 读的飞书</p>"
-              "<h1>素人发帖明细</h1><p class=lede>所有品牌的执行单汇成一张，不用一张张开表复制。"
-              "「发帖明细」一篇一行（编号、品牌、素人编号、发帖日期）；「按素人」一人一行，"
+    top = _bd_top("/people", _bd_where("素人发帖"))
+    # 「品牌」那一列其实是面板上的项目名（登记表里的名字），页面上一律叫「项目」（2026-12-13，全站一个叫法）。
+    header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
+              "<h1>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
+              "「发帖明细」一篇一行（编号、项目、素人编号、发帖日期）；「按素人」一人一行，"
               "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
               "素人编号纯数字的是<b>纯素人</b>，带前缀的是<b>粉丝团</b>，两边可以分开筛。</p></header>")
     notes = ""
-    if error:
+    if error and found is not None:      # 一份数都没有时不摆这句（「下面还是之前读到的数」），空状态自己说
         notes += _read_failed_note(error)
     for problem in problems:
         notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(problem)}</span></div>"
     if found is None:
-        body = (f"<div class=empty>{_icon('inbox')}面板还在第一次读表，几秒钟后刷新这一页。"
-                "<div class=two>读表不花钱。</div></div>")
+        body = _first_read_empty(error)
         inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
         return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
     collected = found.collected
@@ -8101,12 +8728,15 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                   f"不知道是谁发的，不在结果里：{_e('、'.join(collected.no_column))}。</span></div>")
     today = board_mod.today(now_ms)
     copy_id = "ppTsv"
+    asked = [(k, v) for k, v in people_mod.query_params(query) if k != "view"]    # 看法不算带了什么
+    conds = _cond_count(asked)
+    loosen = DL_LOOSEN if conds else ""
     if found.view == people_mod.VIEW_POSTS:
         rows_found = found.entries
         brands = {e.brand for e in rows_found}
         people_n = len({e.persona for e in rows_found})
         who = (f"<b>{_e(query.who)}</b> 发的：" if query.who else "")
-        summary_line = (f"<p class=dl-sum>{who}共 <b>{len(rows_found)}</b> 篇，{len(brands)} 个品牌，"
+        summary_line = (f"<p class=dl-sum>{who}共 <b>{len(rows_found)}</b> 篇，{len(brands)} 个项目，"
                         f"{people_n} 个素人。"
                         + (f"按发帖日期筛时，另有 {found.undated_entries} 篇算不出发帖日期，没算进来。"
                            if found.undated_entries else "")
@@ -8114,19 +8744,19 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                            if collected.blank_persona else "")
                         + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
                            if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
-        copy_label, copy_hint = "复制四列", "编号、品牌、素人编号、发帖日期，不带表头，粘进飞书表格一格一个值"
+        copy_label, copy_hint = "复制四列", "编号、项目、素人编号、发帖日期，不带表头，粘进飞书表格一格一个值"
         quick = ("<p class=dl-quick>常用："
                  f"<a href='/people?view=posts&amp;from={(today - _days(6)).isoformat()}'>最近 7 天发的</a>"
                  f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
                  "</p>")
         if rows_found:
-            head = ("<tr><th>编号</th><th>品牌</th><th>素人编号</th><th>类型</th><th>发帖日期</th><th>平台</th>"
+            head = ("<tr><th>编号</th><th>项目</th><th>素人编号</th><th>类型</th><th>发帖日期</th><th>平台</th>"
                     "<th>帖子</th><th>飞书</th></tr>")
             body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。</div>"
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。{loosen}</div>"
         count = len(rows_found)
     else:
         rows_found = found.people
@@ -8142,35 +8772,42 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                            if collected.blank_persona else "")
                         + (f"页面上只摆前 {people_mod.DISPLAY_LIMIT} 人，全部在导出的 CSV 里。"
                            if len(rows_found) > people_mod.DISPLAY_LIMIT else "") + "</p>")
-        copy_label, copy_hint = "复制名单", "素人编号、最近发帖日期、多少天没发、发帖次数、品牌数、品牌，不带表头"
+        copy_label, copy_hint = "复制名单", "素人编号、最近发帖日期、多少天没发、发帖次数、项目数、项目，不带表头"
         quick = ("<p class=dl-quick>常用："
                  + "".join(f"<a href='/people?view=people&amp;idle={n}'>{n} 天以上没发</a>" for n in _PP_IDLE)
-                 + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的品牌多的在前</a>"
+                 + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的项目多的在前</a>"
                  + "</p>")
         if rows_found:
             head = ("<tr><th>素人编号</th><th>类型</th><th>最近发帖</th><th class=right>多少天没发</th>"
-                    "<th class=right>发帖次数</th><th class=right>品牌数</th><th>发过的品牌（篇数）</th>"
+                    "<th class=right>发帖次数</th><th class=right>项目数</th><th>发过的项目（篇数）</th>"
                     "<th>最早发帖</th></tr>")
             body = "".join(_pp_person_row(p, query, today)
                            for p in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。</div>"
+            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。{loosen}</div>"
         count = len(rows_found)
-    tools = ""
+    # 「复制名单」「复制四列」是这一页最常用的一下（交给客服、粘进素人总表）：填色，跟在「共 N …」那一行后面
+    # （2026-12-13；以前是普通小按钮，排在筛选下面）。「导出 CSV」排在它后面（以前在筛选表单最下面，
+    # 筛选收进「改条件」以后带了条件就看不见）。一篇 / 一人都没有就都不摆。
     if count:
-        tools = (f"<div class=bd-tools><button type=button class=sm data-copy={copy_id}>{copy_label}</button>"
-                 f"<span class=muted>{_e(copy_hint)}</span></div>"
-                 f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
-                 f"<textarea id={copy_id} class=daily-text readonly hidden>"
-                 f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
+        export = "/people.csv?" + _urlencode(people_mod.query_params(query))
+        unit = "篇" if found.view == people_mod.VIEW_POSTS else "人"
+        summary_line = (f"<div class=dl-sumrow>{summary_line}"
+                        f"<button type=button class='sm primary' data-copy={copy_id}>{copy_label}</button>"
+                        f"<span class=muted>{_e(copy_hint)}</span>"
+                        f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div>"
+                        f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
+                        f"<textarea id={copy_id} class=daily-text readonly hidden>"
+                        f"{_e(people_mod.found_tsv(found, now_ms))}</textarea>")
     if found.kinds and found.kinds.off_list:
-        quick += ("<p class=dl-quick>这些粉丝团前缀不在运营给的名单上（也算粉丝团）："
+        quick += ("<p class=dl-quick>这些粉丝团前缀不在给定的名单上（也算粉丝团）："
                   + "、".join(f"{_e(g)}（{n} 人）" for g, n in found.kinds.off_list)
                   + "。是新的粉丝团就不用管；是编号填错了，去执行单里改。</p>")
-    content = (f"{header}{notes}{_pp_views(query)}{_pp_form(query, found, count)}{quick}"
-               f"{summary_line}{tools}{table}")
+    # 版面（2026-12-13）：看法 → 常用 → 共 N … + 复制 + 导出 CSV → 「改条件」（没带条件时展开）→ 结果表。
+    content = (f"{header}{notes}{_pp_views(query)}{quick}{summary_line}"
+               f"{_dl_cond(_pp_form(query, found), conds, bare=not asked)}{table}")
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
     return _shell("素人发帖", inner, theme_in_body=False, script=_BOARD_SCRIPT)
 

@@ -322,6 +322,12 @@ def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]
     return [step for step, on in ((NEXT_HANDOFF, negative), (NEXT_RECOMMENT, hidden)) if on]
 
 
+def handoff_rows(rows: list) -> list:
+    """清单③里要转交评论区的那几行：下一步里有 NEXT_HANDOFF 的（有负面、没失效）。页面上「复制要转交的」只复制
+    它们（2026-12-13 夜复核：只补评或改评的、已失效的不进，免得监控投流把它们也当成要转交的）。"""
+    return [row for row in rows if NEXT_HANDOFF in row.next_steps]
+
+
 @dataclass
 class DropRow:
     """清单④的一行：挂着已失效、风控中、疑似限流里的一样或几样（states 是 DROP_KEYS 里的键，
@@ -757,7 +763,7 @@ def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, lev
 
 
 # 「自己查（数据大库）」：每个项目四个链接（名字照这里，页面原样写）。
-SELF_HOT = "本期爆帖按方向"
+SELF_HOT = "本期爆贴按方向"
 SELF_NEAR = "差一点到线的"
 SELF_RECENT_DAYS = 7
 SELF_RECENT = f"近 {SELF_RECENT_DAYS} 天按方向"
@@ -771,7 +777,8 @@ def self_queries(table_id: str, period: Optional[board_mod.Period],
     period = 流量看板存着的这张表的执行期（board.stored_periods 里那一段；None 或两头空 = 没设）。设了的，
     「本期」那三个带 from / to（哪头空着哪头不带）；没设的带 days=30（board.DEFAULT_DAYS）。爆帖 = 流量状态里
     「爆贴」「大爆」两个精确的名字（settings 里的，任一）；差一点到线 = 评论数大于 29、小于 50；掉了 = cat=drop。
-    查询串照 board.query_params 拼（和数据大库自己的筛选、导出同一个写法，parse_query 读回来一样）。"""
+    查询串照 board.query_params 拼（和数据大库自己的筛选、导出同一个写法，parse_query 读回来一样），
+    末尾再带 via=strategy（board.via_params，2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。"""
     if period is not None and period.is_set:
         span: dict = {"start": period.start, "end": period.end}
     else:
@@ -786,7 +793,8 @@ def self_queries(table_id: str, period: Optional[board_mod.Period],
                                       sort=board_mod.SORT_DIRECTION)),
         (SELF_DROP, board_mod.Query(tables=tables, cat=board_mod.CAT_DROP, **span)),
     )
-    return [(name, board_mod.query_params(query)) for name, query in queries]
+    via = board_mod.via_params(board_mod.VIA_STRATEGY)
+    return [(name, board_mod.query_params(query) + via) for name, query in queries]
 
 
 # 贴进表格时，开头是这几个字的格子会被当成公式（公式注入）。

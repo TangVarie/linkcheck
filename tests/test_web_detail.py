@@ -157,7 +157,7 @@ class TestOrder(WebDetailTest):
         self.assertTrue(outcome.suspect)
         self.assertIn("笔记不存在", self.reason(outcome))
 
-    def test_both_fail_says_so_and_suggests_the_backup(self):
+    def test_both_fail_says_so_and_asks_owner(self):
         report = self.run_three(comments=tikhub_one_author_comment,
                                 detail=lambda: tikhub_err(400, "请求失败，请重试"),
                                 web=lambda: tikhub_err(400, "请求失败，请重试"))
@@ -168,6 +168,10 @@ class TestOrder(WebDetailTest):
         self.assertIn("想用详情接口确认这篇对外还看不看得到，没查成（transport/", reason)
         self.assertIn("网页详情接口也没查成（transport/", reason)
         self.assertIn(runner.BACKUP_HINT, reason)
+        # 进「诊断信息」的这句不叫人自己开备用通道、不写第三方名字：一直这样就截图发 owner。
+        self.assertIn("一直这样的话，截图发 owner", reason)
+        for gone in ("备用通道", "SocialDataX", "打开"):
+            self.assertNotIn(gone, reason)
         self.assertAlmostEqual(report.cost_yuan, TIKHUB_XHS)   # 两个 400 都不扣费
 
     def test_web_no_token_is_not_gone(self):

@@ -4,7 +4,7 @@
 tests/test_strategy_directions.py 的写法（NOW = 北京时间 12-08 14:00）。
 
 钉的几件事：
-* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（哪张表、数的哪一段 → 一句 → 建议 → 卡片 →
+* 整块的顺序：标题（带「每轮巡查后更新」）→ 一句说明 → 每个项目（哪张表、数的哪一段 → 一句 → 建议 → 卡片 →
   折起来的明细）→「怎么算的」三条（带规则版本）；
 * 放在「这一期做出来没有」后面、「自己查（数据大库）」前面；
 * 表里来的字（项目名、方向名）一律转义；链接只有去数据大库的 `/data?`，读回来就是这张表、本期、这个方向；
@@ -34,7 +34,7 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import NOW, FrozenDatetime, SpyTable, build, rec, snap, xhs
 from tests.test_strategy_directions import DIRECTION, KIND, TOPIC_A, TOPIC_B
 
-HEAD = "<h2 id=s-direction>各方向这一期怎么样？ <span class=n>随面板刷新</span></h2>"
+HEAD = "<h2 id=s-direction>各方向这一期怎么样？ <span class=n>每轮巡查后更新</span></h2>"
 
 
 def e(text: str) -> str:
@@ -74,7 +74,7 @@ class TestBlock(unittest.TestCase):
 
     def test_a_card_line(self):
         html = dv.section(result_of(compared()))
-        href = e("/data?t=tblP2&from=2026-12-01&to=2026-12-20&dir=" + quote(dt.A))
+        href = e("/data?t=tblP2&from=2026-12-01&to=2026-12-20&dir=" + quote(dt.A) + "&via=strategy")
         self.assertIn(f"<li><span class=pc-m><a href='{href}'>「流量-话题甲」</a>本期 3 篇、爆 1、风控·失效 0</span>"
                       "<span class=pc-s>上期 2 篇、爆 1</span></li>", html)
         self.assertIn("<li><span class=pc-m>流量 4 篇 · 爆 1</span>", html)
@@ -153,8 +153,46 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(dv.directions, "cards", side_effect=KeyError("secret 3,420")):
             html = dv.section(result_of(compared()))
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
-        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
-        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+
+
+class TestSameSentence(unittest.TestCase):
+    """各项目那一句都一样（12-13 交接前）：页面上只说一次「N 个项目一样：…」，逐项目那几段一字不差收进「展开看各项目」；
+    「复制小结」那几行也收成一行。有一句不同、只有一个项目，照旧一个项目一段。"""
+
+    def same(self):
+        return dt.one(dt.many(1, "流量贴")), dt.one(dt.many(2, "流量贴"))
+
+    def test_the_same_sentence_is_said_once_and_the_projects_fold(self):
+        a, b = self.same()
+        self.assertEqual(a.sentence, b.sentence)
+        html = dv.section(result_of(a, b))
+        inner = dv._project(a, True) + dv._project(b, True)
+        self.assertIn(f"<p class=pc-say>{e('2 个项目一样：' + a.sentence)}</p>"
+                      f"<details class=pc-same><summary>展开看各项目</summary>{inner}</details>", html)
+        self.assertEqual(dv.summary_lines(result_of(a, b)), [("", "2 个项目一样：" + a.sentence)])
+
+    def test_sentences_that_start_with_this_table_still_read(self):
+        # 12-13 复核：原来硬拼「N 个项目都」+ 那一句，碰上「这张表…」开头的就成了「2 个项目都这张表没有…」。
+        for flags in ({"columns": frozenset({"链接"})}, {"error": "读表失败"}):
+            with self.subTest(**{k: str(v) for k, v in flags.items()}):
+                a, b = dt.one(dt.many(2, "流量-话题甲"), **flags), dt.one(dt.many(1, "流量-话题甲"), **flags)
+                self.assertTrue(a.sentence.startswith("这张表"), a.sentence)
+                html = dv.section(result_of(a, b))
+                self.assertIn(f"<p class=pc-say>{e('2 个项目一样：' + a.sentence)}</p>", html)
+                self.assertNotIn("个项目都这张表", html)
+                self.assertEqual(dv.summary_lines(result_of(a, b)), [("", "2 个项目一样：" + a.sentence)])
+
+    def test_different_sentences_or_one_project_stay_one_paragraph_each(self):
+        a, _ = self.same()
+        for result in (result_of(a, compared()), result_of(a)):
+            with self.subTest(n=len(result.projects)):
+                html = dv.section(result)
+                self.assertNotIn("pc-same", html)
+                self.assertNotIn("个项目一样：", html)
+                self.assertEqual(dv.summary_lines(result),
+                                 [(project.label, project.sentence) for project in result.projects])
 
 
 class TestEscaping(unittest.TestCase):
@@ -298,7 +336,7 @@ class TestRoute(unittest.TestCase):
         self.assertIn("<p class=pc-h><b>DEMO</b> · 执行期 12-01～12-20</p>", block)
         self.assertIn("<p class=pc-say>本期流量 2 篇出 1 爆，全在「流量-话题甲」（2 篇）。"
                       "产品 1 篇是承接帖，不按爆算。</p>", block, "40 天前那篇不在本期")
-        self.assertIn(e("/data?t=tblDEMO&from=2026-12-01&to=2026-12-20&dir=" + quote(TOPIC_A)), block)
+        self.assertIn(e("/data?t=tblDEMO&from=2026-12-01&to=2026-12-20&dir=" + quote(TOPIC_A) + "&via=strategy"), block)
         self.assertLess(html.index("<h2 id=s-direction>"), html.index("<h2 id=s-self>"))
         payload = json.loads(self._get("/api/strategy"))
         (item,) = payload["by_direction"]
@@ -315,7 +353,7 @@ class TestRoute(unittest.TestCase):
         block = self.block(self._get("/strategy"))
         self.assertIn("执行期这一趟还没读到", block)
         self.assertIn("<p class=pc-h><b>DEMO</b> · 看最近 30 天（11-09～12-08）</p>", block)
-        self.assertIn(e("/data?t=tblDEMO&days=30&dir=" + quote(TOPIC_A)), block)
+        self.assertIn(e("/data?t=tblDEMO&days=30&dir=" + quote(TOPIC_A) + "&via=strategy"), block)
         (item,) = json.loads(self._get("/api/strategy"))["by_direction"]
         self.assertEqual(item["period"], {"from": "2026-11-09", "to": "2026-12-08", "own": False})
 

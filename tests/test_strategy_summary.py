@@ -126,21 +126,23 @@ class TestSummaryText(unittest.TestCase):
             "策略面板小结（内部，勿外发）· 面板 14:00 读的飞书 · 搜索指数填到 12-13",
             "今天要你定的：近 72 小时的新帖里 1 篇离线不到 20 条，投流 / 加评论 / 不动",
             "近 3 天有没有冒头的帖？",
-            "DEMO_phase2：近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+            "DEMO_phase2：近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
             "这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。（1 篇新帖还没有评论数）",
             "DEMO：近 3 天 1 篇新帖，没有冒头的。（1 篇新帖还没有评论数；数是旧的）",
             "这一期做出来没有",
             "DEMO_phase2：没拉起来：第二期日均 111，比开始前 7 天（127）低 13%，比第一期（151）低 27%。",
-            "爆帖之后搜索动没动？",
-            "DEMO_phase2：第二期 6 篇爆帖按起量日分 3 组，起量后 3 天比前 7 天：12-03/04 组 +28，12-07 组 −22，"
+            "爆贴之后搜索动没动？",
+            "DEMO_phase2：第二期 6 篇爆贴按起量日分 3 组，起量后 3 天比前 7 天：12-03/04 组 +28，12-07 组 −22，"
             "12-11/12 组 +76。3 组前后表里都没有投流记录。另 1 篇表里没有起量时间，没分组。数在这，拉没拉动，策略判。",
             "各方向这一期怎么样？",
             "DEMO_phase2：第二期流量 4 篇出 1 爆，全在「流量-话题甲」（3 篇）；另 1 个流量方向 1 篇 0 爆。"
             "产品 1 篇是承接帖，不按爆算。",
         ])
         text = "\n".join(copied(html))
-        # 页面上有、但不是答案的都不进来：名单（素人编号、链接、表里这一行）、卡片、搜索可见、「↓」链接。
-        for bad in ("<", "http", "xiaohongshu", "S-1001", "S-1002", "rec", "tbl", "↓", "表里这一行", "打开",
+        # 页面上有、但不是答案的都不进来：名单（链接、表里这一行）、卡片、搜索可见、「↓」链接。
+        # 在冒头那一篇的素人编号在块①那一句里（12-13 交接前加：发到群里执行才知道是哪篇），别的编号不进来。
+        self.assertEqual(text.count("S-1001"), 1)
+        for bad in ("<", "http", "xiaohongshu", "S-1002", "rec", "tbl", "↓", "表里这一行", "打开",
                     "搜索可见", "要交给执行的", "在冒头的帖（", "每组搜索指数", "&lt;", "&amp;"):
             self.assertNotIn(bad, text)
         # 每一行都是页面上的字：小标那一行、第一句、各块的问题和那几句。
@@ -162,7 +164,7 @@ class TestSummaryText(unittest.TestCase):
         quiet = build(snap([rec("a", xhs(1), days=1, comments=5)], label="DEMO_phase2", table_id="tblP2"))
         self.assertEqual(copied(page(board_=quiet, ended=ended))[1],
                          "今天要你定的：DEMO_phase1 执行期 12-07 结束了 → 定下一期拿什么接搜索。"
-                         "近 72 小时 1 篇新帖，没有在起量或离线不到 20 条的。")
+                         "近 72 小时 1 篇新帖，没有在冒头或离线不到 20 条的。")
 
     def test_without_the_search_index_only_the_time(self):
         self.assertEqual(copied(page())[0], "策略面板小结（内部，勿外发）· 面板 14:00 读的飞书")
@@ -196,10 +198,16 @@ class TestMissingAndFailed(unittest.TestCase):
         blocks = [(rv.title(), []), (pv.BLOCK_TITLE, None), (av.BLOCK_TITLE, av.summary_lines(after)),
                   (dv.BLOCK_TITLE, [])]
         lines = copied(page(blocks))
-        self.assertEqual(lines[2:], ["这一期做出来没有", "（这一块这次没算出来）", "爆帖之后搜索动没动？",
+        self.assertEqual(lines[2:], ["这一期做出来没有", "（这一块这次没算出来）", "爆贴之后搜索动没动？",
                                      "DEMO_phase2：" + at.GOLDEN_SENTENCE])
         self.assertNotIn(rv.title(), lines)
         self.assertNotIn(dv.BLOCK_TITLE, lines)
+
+    def test_the_same_sentence_in_every_project_is_one_line(self):
+        # 块③④各项目那一句都一样时，summary_lines 给 [("", 「N 个项目一样：…」)]：小结里那一行不带项目名、不带「：」。
+        quiet, _ = at.one([])
+        lines = copied(page([(av.BLOCK_TITLE, av.summary_lines(ab.Result(projects=[quiet, quiet])))]))
+        self.assertEqual(lines[2:], ["爆贴之后搜索动没动？", "2 个项目一样：" + quiet.sentence])
 
     def test_no_blocks_still_gives_the_two_lines(self):
         self.assertEqual(len(copied(page())), 2)
@@ -344,7 +352,7 @@ class TestRoute(unittest.TestCase):
         lines = copied(html)
         self.assertEqual(lines, self.expected(html))
         self.assertEqual([x for x in lines if not x.startswith("DEMO：")][2:],
-                         ["近 3 天有没有冒头的帖？", "这一期做出来没有", "爆帖之后搜索动没动？", "各方向这一期怎么样？"])
+                         ["近 3 天有没有冒头的帖？", "这一期做出来没有", "爆贴之后搜索动没动？", "各方向这一期怎么样？"])
         self.assertTrue(lines[0].endswith("读的飞书 · 搜索指数填到 12-07"), lines[0])
         self.assertEqual(sum(x.startswith("DEMO：") for x in lines), 4, lines)
         self.assertEqual(self.table.method_calls, before, "不另读、不写业务表")
@@ -361,7 +369,7 @@ class TestRoute(unittest.TestCase):
         self.assertIn(av.failed("KeyError"), html)
         lines = copied(html)
         self.assertEqual(lines, self.expected(html))
-        at_ = lines.index("爆帖之后搜索动没动？")
+        at_ = lines.index("爆贴之后搜索动没动？")
         self.assertEqual(lines[at_ + 1], "（这一块这次没算出来）")
         self.assertNotIn("secret", "\n".join(lines))
         self.assertNotIn("KeyError", "\n".join(lines))
@@ -373,7 +381,7 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(lines, self.expected(html))
         self.assertIn("<h2 id=s-period>", html)
         self.assertNotIn("这一期做出来没有", lines, "页面上只有一句「没开」，没有项目那一句")
-        self.assertNotIn("爆帖之后搜索动没动？", lines)
+        self.assertNotIn("爆贴之后搜索动没动？", lines)
         self.assertIn("近 3 天有没有冒头的帖？", lines)
         self.assertIn("各方向这一期怎么样？", lines)
 

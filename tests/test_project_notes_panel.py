@@ -160,6 +160,97 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertIn("表建好了，还没填", block)
         self.assertNotIn("data-notes-create", block)
 
+    def _post_ops(self, action, headers):
+        return self._call(f"/api/ops/{action}", data=b"{}", headers=headers, method="POST")
+
+    def test_ops_builds_both_tables_with_one_button(self):
+        """运营面板「两张表一起建」（12-13 夜，UI-36）：POST /api/ops/tables_create 先照监控面板建「搜索指数」表、
+        按「新建的表给谁开权限」开一次权限，再在同一个多维表格里建「项目要事」，不再开权限；再点一次什么都不多建。"""
+        self.assertEqual(self._post_ops("tables_create", {})[0], 401)
+        headers = self._login()
+        no_csrf = {k: v for k, v in headers.items() if k != panel.CSRF_HEADER}
+        self.assertEqual(self._post_ops("tables_create", no_csrf)[0], 403)
+        self.assertEqual(self.workspace.events, [])
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertEqual(result["message"], "两张表建好了。")
+        self.assertIs(result["stay"], False)
+        self.assertEqual((result["index"]["state"], result["notes"]["state"]), ("created", "created"))
+        self.assertNotIn("location", result["index"], "app_token 不进浏览器")
+        self.assertNotIn("location", result["notes"])
+        self.assertEqual(len(self.workspace.bases), 1)
+        app = self.workspace.bases[0]
+        self.assertEqual([t["name"] for t in self.workspace.tables[app]], ["数据表", "搜索指数", "项目要事"])
+        self.assertEqual(self.workspace.members, [(app, "openchat", CHAT, "edit")], "只按设置开了一次")
+        status, body = self._post_ops("tables_create", headers)
+        result = json.loads(body)
+        self.assertEqual((status, result["index"]["state"], result["notes"]["state"]), (200, "exists", "exists"))
+        self.assertEqual(len(self.workspace.bases), 1)
+        self.assertEqual(len(self.workspace.tables[app]), 3)
+        self.assertEqual(len(self.workspace.members), 1, "再点不再开权限、不再发通知")
+
+    def test_ops_both_tables_reply_names_permissions_that_did_not_open(self):
+        self.workspace.fail_members = {CHAT}
+        headers = self._login()
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 200, body)
+        message = json.loads(body)["message"]
+        self.assertIs(json.loads(body)["stay"], True, "没开成的那句不淡出")
+        self.assertTrue(message.startswith("两张表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加："),
+                        message)
+        names = [t["name"] for t in self.workspace.tables[self.workspace.bases[0]]]
+        self.assertEqual(names, ["数据表", "搜索指数", "项目要事"], "权限没开成也照样建「项目要事」")
+
+    def test_ops_both_tables_half_built_still_names_permissions(self):
+        """第二步（「项目要事」）没成：回的错误前面接上第一步的结果，没开成的权限照样点名（那个多维表格记上「开过」以后
+        不会再开、不会再说）；再点一次只补建「项目要事」，不再开权限。"""
+        self.workspace.fail_members = {CHAT}
+        real = self.workspace.create_table
+
+        def create_table(app, name, fields, **kwargs):
+            if name == manual_numbers.NOTES_TABLE:
+                raise feishu.FeishuError(1254290, "TooManyRequest")
+            return real(app, name, fields, **kwargs)
+
+        self.workspace.create_table = create_table
+        headers = self._login()
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 400, body)
+        result = json.loads(body)
+        self.assertEqual(result["error"],
+                         "「搜索指数」表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加："
+                         + result["share_failures"][0] + "。「项目要事」表没建成：TooManyRequest。"
+                         "再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。")
+        self.assertIn(CHAT, result["share_failures"][0])
+        self.assertEqual((result["stay"], result["code"]), (True, 1254290))
+        app = self.workspace.bases[0]
+        self.assertEqual([t["name"] for t in self.workspace.tables[app]], ["数据表", "搜索指数"])
+        tries = len([e for e in self.workspace.events if e[0] == "add_member"])
+        self.workspace.create_table = real
+        status, body = self._post_ops("tables_create", headers)
+        result = json.loads(body)
+        self.assertEqual((status, result["index"]["state"], result["notes"]["state"]), (200, "exists", "created"))
+        self.assertEqual(result["message"], "「项目要事」表建好了（「搜索指数」表之前已经有了）。",
+                         "第二次只建了「项目要事」：不说两张都建好了")
+        self.assertEqual(len([e for e in self.workspace.events if e[0] == "add_member"]), tries, "再点不再开权限")
+
+    def test_ops_both_tables_half_built_without_permission_trouble(self):
+        real = self.workspace.create_table
+
+        def create_table(app, name, fields, **kwargs):
+            if name == manual_numbers.NOTES_TABLE:
+                raise RuntimeError("连接断了")
+            return real(app, name, fields, **kwargs)
+
+        self.workspace.create_table = create_table
+        status, body = self._post_ops("tables_create", self._login())
+        result = json.loads(body)
+        self.assertEqual(status, 500, "状态码照第二步原来的翻")
+        self.assertEqual(result["error"], "「搜索指数」表建好了。「项目要事」表没建成：RuntimeError: 连接断了。"
+                                          "再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。")
+        self.assertEqual(result["share_failures"], [])
+
     def test_the_monitor_page_names_rows_to_fix(self):
         headers = self._login()
         self._post("manual_table", headers)
@@ -227,8 +318,9 @@ class TestNotesTableOverHttp(unittest.TestCase):
         (_, before_html), (_, before_body) = self._before_notes(cookie)
         self.assertEqual(status, 200)
         # 「复制小结」：「今天要你定的」后面紧跟两句（这一刻是北京时间 12-08）。
-        summary_text = "\n14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
-        head = "<p class=strat-answer>14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天</p>"
+        summary_text = "\n14 天内要到的：12-20 · DEMO · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
+        head = ("<div class=strat-answer>14 天内要到的：<ul class=strat-due><li>12-20 · DEMO · 示例节点一 · 剩 12 天"
+                "</li></ul></div>")
         # 项目条 DEMO_phase1 那一行下面多一格：进度（假的登记表里没设执行期，只说一句、不写 0），再起一行方向、知识。
         progress = ("<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了"
                     "<br>方向 今天 · <span class=bad>知识 没写过</span></td></tr>")
@@ -279,8 +371,12 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertEqual(out["notes_head"], {"state": "empty", "days": 14, "items": []})
         self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
         self.assertIn("<p class=sub>项目要事表还空着</p><div class='tablewrap strat-wrap'>", html, "项目条正上面")
-        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", ""),
-                         before_html)
+        # 12-13 夜复核：表建好了、一行没填（第一次用）时块④下面多一行灰字说新发现记在哪（没有折叠）。
+        where = ("<p class=foot-note>最近 14 天的发现和知识：还没有。有新发现：发给运营，在运营面板这个项目的"
+                 "「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。</p>")
+        self.assertEqual(html.count(where), 1)
+        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", "")
+                         .replace(where, ""), before_html)
 
     def test_a_read_error_is_one_grey_line(self):
         headers = self._login()

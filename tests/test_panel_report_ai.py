@@ -115,15 +115,17 @@ class TestReportAIRoute(unittest.TestCase):
     def test_missing_daily_reports_is_explained(self):
         status, body = handler(drafts=FakeDrafts(), reports=None)._report_ai_action()
         self.assertEqual(status, 400)
-        # 说清没成什么、找谁；设置名不上页面（12-14 前界面小改）。
-        self.assertEqual(body["error"], "日报的记录还没地方存，找技术配。")
+        # 说清没成什么、找谁；设置名不上页面（12-14 前界面小改）。团队里没有技术，找 owner（12-13 夜）。
+        self.assertEqual(body["error"], "日报的记录还没地方存，截图发 owner。")
         self.assertNotIn("FEISHU_REGISTRY", body["error"])
 
     def test_unconfigured_key_degrades_instead_of_failing(self):
         status, body = handler(drafts=None)._report_ai_action()
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "unavailable")
-        self.assertIn("DEEPSEEK_API_KEY", body["error"])
+        # 这句会原样摆在监控面板「每日汇报」里：不写钥匙名，说能怎么办、找谁（12-13 夜）。
+        self.assertEqual(body["error"], "AI 草稿没开，可人工填写；要开，截图发 owner。")
+        self.assertNotIn("API_KEY", body["error"])
         self.assertEqual(body["features"], "")
 
     def test_model_errors_become_502_without_upstream_detail(self):

@@ -95,7 +95,7 @@ NO_PRODUCT = "本期没有产品方向的帖"
 PRODUCT_NOTE = "承接帖，不按爆算"
 OTHER_NOTE = "不带流量 / 产品开头，不进上面那句"
 # 产品方向那张卡的第二行（第 4 步 4b）：块③「爆帖之后」那几组的窗口里发的产品帖，和块③同一批。
-AFTER_BURST = "发在爆帖起量后 2 天内的 {k} 篇（和块③同一批）"
+AFTER_BURST = "发在爆贴起量后 2 天内的 {k} 篇（和「爆贴之后搜索动没动」同一批）"
 BLANK_NOTE = "表里有「方向」这一列、没填"
 NO_PREVIOUS = "没有上一期可比"
 PREV_ABSENT = "上期没有这个方向"
@@ -502,12 +502,14 @@ class Card:
 
 def data_params(project: Project, value: str) -> list:
     """去数据大库看这个方向本期那几篇的查询串：这张表 + 本期（执行期的 from / to，哪头空着哪头不带；
-    没设执行期 days=30）+ dir=方向名（空着那几篇是「（空）」）。照 board.query_params 拼，数据大库读回来一样。"""
+    没设执行期 days=30）+ dir=方向名（空着那几篇是「（空）」）。照 board.query_params 拼，数据大库读回来一样；
+    末尾再带 via=strategy（这一块只在策略面板上，2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。"""
     if project.own and project.period is not None:
         span: dict = {"start": project.period.start, "end": project.period.end}
     else:
         span = {"days": board.DEFAULT_DAYS}
-    return board.query_params(board.Query(tables=(project.table_id,), dirs=(value,), **span))
+    return (board.query_params(board.Query(tables=(project.table_id,), dirs=(value,), **span))
+            + board.via_params(board.VIA_STRATEGY))
 
 
 def _named(project: Project, t: Tally) -> tuple:

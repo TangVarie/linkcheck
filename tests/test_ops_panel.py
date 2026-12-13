@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from xhsearch import ops, ops_ai, panel, summary, transport
+from xhsearch import ops, ops_ai, ops_view, panel, summary, transport
 from tests.test_ops import DOWNLOAD, ROWS, FakeDesk, FakeFeed, FakeTable, FakeWorkspace, snap
 
 GOOD_PASSWORD = "correct horse battery staple"
@@ -102,6 +102,21 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertIn("示例节点一", html)
         self.assertIn(f'data-csrf="{headers[panel.CSRF_HEADER]}"', html)
 
+    def test_unreadable_row_links_to_the_configured_feishu_base(self):
+        """表里有一行读不懂（ROWS 里 DEMO2 那条指标没写目标）：GET /ops 这一页就列出来，「去飞书这一行」的链接拼在
+        面板配置的飞书地址上（12-13 夜起不叫人去监控面板看）。"""
+        config = self.server.deps.config
+        self.addCleanup(setattr, config, "feishu_base", config.feishu_base)
+        config.feishu_base = "https://demo.feishu.cn"
+        _, _, headers = self._login()
+        status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
+        self.assertEqual(status, 200)
+        self.assertIn(ops_view.PROBLEM_ROWS.format(n=1), html)
+        loc = self.feed.notes_view().location
+        url = summary.record_url("https://demo.feishu.cn", loc["app_token"], loc["table_id"], "recX1")
+        self.assertTrue(url.startswith("https://demo.feishu.cn/base/"), url)
+        self.assertIn(f"<a href='{ops_view._e(url)}' target=_blank rel='noopener noreferrer'>去飞书这一行</a>", html)
+
     def test_writes_need_a_session_and_the_csrf_header(self):
         payload = {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "示例节点"}
         self.assertEqual(self._post("add", payload, {"Content-Type": "application/json"})[0], 401)
@@ -168,7 +183,7 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertNotIn("FEISHU_REGISTRY", html, "页面上不写程序变量名，只说找技术配")
         status, body = self._post("add", {"kind": "节点"}, headers)
         self.assertEqual(status, 400)
-        self.assertIn("找技术配", body["error"])
+        self.assertEqual(body["error"], "运营面板没开：面板还没接上飞书里的登记表，截图发 owner")
         self.assertNotIn("FEISHU_REGISTRY", body["error"], "回给页面的那句也不写程序变量名")
 
     def test_desk_code_route_needs_a_session_and_csrf_and_is_remembered(self):
@@ -188,7 +203,7 @@ class TestOpsOverHttp(unittest.TestCase):
         status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
         self.assertEqual(status, 200)
         demo2 = html[html.index("<h2 id='p-DEMO2'>"):]
-        self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", demo2)
+        self.assertIn("<p class='mn-line'>写作台：DEMO · 背景卡给写作台里的「DEMO_示例项目」整理</p>", demo2)
         self.assertIn(">解除</button>", demo2)
 
     # —— AI 找节点和指标（POST /api/ops/draft、/api/ops/add_many）——
@@ -284,7 +299,7 @@ class TestOpsOverHttp(unittest.TestCase):
         self._with_ai()
         status, html, _ = self._call("/ops", headers=cookie)
         self.assertIn("<template id=opsDraftTpl>", html)
-        self.assertIn("data-ops-draft='recF1' data-i=0>AI 找节点和指标</button>", html)
+        self.assertIn(f"data-ops-draft='recF1' data-i=0 title='{ops_view.DRAFT_WHAT}'>AI 找节点和指标</button>", html)
         status, body = self._post("upload", payload, headers)
         self.assertEqual((status, body["draft"]), (200, {"record": "recNEW", "i": 0}))
         self.assertEqual(self.ai.requests, [], "传完不自动读：人点了才调")

@@ -6,13 +6,14 @@
 钉的几件事：
 * 清单②「方向」一格：原值照列，几个值用「、」连；空着写「—」；表里没有这一列的也写「—」、title 说明，
   并记在这一行的 missing 里（和「撰稿人」一个做法：这几行的表都没有时整列不显示）；/api/strategy 每行带 directions；
-* 「自己查（数据大库）」：项目条上每个项目一行四个链接（本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 ·
+* 「自己查（数据大库）」：项目条上每个项目一行四个链接（本期爆贴按方向 · 差一点到线的 · 近 7 天按方向 ·
   本期掉了的），「本期」= 流量看板存着的这张表的执行期，没设的按最近 30 天并小字说一句；执行期还没读到也说；
 * 链接点过去，数据大库读回来的条件就是那几样，没有看不懂的；
 * 放在「这一期做出来没有」后面（PR-5a 起在搜索可见下面、项目条上面）、默认展开；只是普通链接：不多读飞书、不多按钮表单。
 """
 
 import json
+import re
 import threading
 import unittest
 import urllib.error
@@ -48,7 +49,8 @@ def new_section(html: str) -> str:
 
 def self_section(html: str) -> str:
     start = html.index("<h2 id=s-self>")
-    return html[start:html.index("</ul>", start) + len("</ul>")]
+    end = html.index("</p>", html.index("<p class=strat-self>", start))
+    return html[start:end + len("</p>")]
 
 
 def demo(**kw):
@@ -125,43 +127,50 @@ class TestSelfQueries(unittest.TestCase):
     def test_with_a_period(self):
         got = strategy.self_queries("tblDEMO", PERIOD, Settings())
         self.assertEqual([name for name, _ in got],
-                         ["本期爆帖按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
+                         ["本期爆贴按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
         span = [("from", "2026-12-01"), ("to", "2026-12-20")]
+        # 末尾都带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
+        via = ("via", "strategy")
         self.assertEqual([params for _, params in got], [
-            [("t", "tblDEMO"), *span, ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction")],
-            [("t", "tblDEMO"), *span, ("cmin", "29"), ("cmax", "50")],
-            [("t", "tblDEMO"), ("days", "7"), ("sort", "direction")],
-            [("t", "tblDEMO"), *span, ("cat", "drop")],
+            [("t", "tblDEMO"), *span, ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"), via],
+            [("t", "tblDEMO"), *span, ("cmin", "29"), ("cmax", "50"), via],
+            [("t", "tblDEMO"), ("days", "7"), ("sort", "direction"), via],
+            [("t", "tblDEMO"), *span, ("cat", "drop"), via],
         ])
 
     def test_without_a_period_is_the_last_30_days(self):
         for period in (None, board.Period()):
             got = dict(strategy.self_queries("tblZETA", period, Settings()))
-            self.assertEqual(got["本期掉了的"], [("t", "tblZETA"), ("days", "30"), ("cat", "drop")])
+            self.assertEqual(got["本期掉了的"], [("t", "tblZETA"), ("days", "30"), ("cat", "drop"),
+                                            ("via", "strategy")])
             self.assertEqual(got["差一点到线的"][1], ("days", "30"))
-            self.assertEqual(got["近 7 天按方向"], [("t", "tblZETA"), ("days", "7"), ("sort", "direction")])
+            self.assertEqual(got["近 7 天按方向"], [("t", "tblZETA"), ("days", "7"), ("sort", "direction"),
+                                              ("via", "strategy")])
 
     def test_one_open_end(self):
         got = dict(strategy.self_queries("tblDEMO", board.Period(start="2026-12-01"), Settings()))
-        self.assertEqual(got["本期掉了的"], [("t", "tblDEMO"), ("from", "2026-12-01"), ("cat", "drop")])
+        self.assertEqual(got["本期掉了的"], [("t", "tblDEMO"), ("from", "2026-12-01"), ("cat", "drop"),
+                                        ("via", "strategy")])
 
     def test_tag_names_follow_settings(self):
         settings = Settings()
         settings.tags.hot, settings.tags.super_hot = "小爆", "特大爆"
         got = dict(strategy.self_queries("tblDEMO", PERIOD, settings))
-        self.assertIn(("tag", "小爆"), got["本期爆帖按方向"])
-        self.assertIn(("tag", "特大爆"), got["本期爆帖按方向"])
+        self.assertIn(("tag", "小爆"), got["本期爆贴按方向"])
+        self.assertIn(("tag", "特大爆"), got["本期爆贴按方向"])
 
     def test_the_data_library_reads_them_back_exactly(self):
         for period in (PERIOD, None):
             for _name, params in strategy.self_queries("tblDEMO", period, Settings()):
                 query, problems = parsed(params)
                 self.assertEqual(problems, [], params)
-                self.assertEqual(board.query_params(query), params)
+                # 筛选条件读回来一字不差；末尾那个来源（via=strategy）数据大库认得，不算看不懂的条件。
+                self.assertEqual(board.query_params(query) + [("via", "strategy")], params)
+                self.assertEqual(board.parse_via(parse_qs(urlencode(params))), board.VIA_STRATEGY)
                 self.assertEqual(query.tables, ("tblDEMO",))
 
     def test_they_find_the_right_posts(self):
-        """点过去筛出来的就是那几篇：本期爆帖、30～49 条、近 7 天、掉了的（失效类或风控中）。"""
+        """点过去筛出来的就是那几篇：本期爆贴、30～49 条、近 7 天、掉了的（失效类或风控中）。"""
         project = snap([
             rec("hot", xhs(1), days=3, comments=80, tags=["爆贴"], **{DIRECTION: TOPIC_A}),
             rec("top", xhs(2), days=4, comments=300, tags=["大爆"], **{DIRECTION: KIND}),
@@ -178,7 +187,7 @@ class TestSelfQueries(unittest.TestCase):
         for name, params in strategy.self_queries("tblDEMO", period, Settings()):
             query, _ = parsed(params)
             found[name] = [p.record_id for p in board.search(ov, Settings(), query, now_ms=NOW_MS).posts]
-        self.assertEqual(found["本期爆帖按方向"], ["hot", "top"])      # 按第一个方向值的字面排
+        self.assertEqual(found["本期爆贴按方向"], ["hot", "top"])      # 按第一个方向值的字面排
         self.assertEqual(sorted(found["差一点到线的"]), ["near", "near2"])
         self.assertNotIn("old", found["近 7 天按方向"])
         self.assertEqual(len(found["近 7 天按方向"]), 7)
@@ -188,26 +197,52 @@ class TestSelfQueries(unittest.TestCase):
 # ---------------------------------------------------------------- 自己查：页面
 
 class TestSelfSection(unittest.TestCase):
-    def test_one_line_per_project_with_and_without_a_period(self):
-        html = self_section(page(build(demo(), zeta()), periods={"tblDEMO": PERIOD}))
+    def test_one_select_and_one_row_of_links(self):
+        """12-13 交接前：一个下拉框选项目 + 一排四个链接（原来一个项目一行，项目多就是一大片）。
+        每个项目的四条链接、「没设执行期」那句灰字在 <option> 的 data- 上；默认是项目条第一个项目的。"""
+        page_html = page(build(demo(), zeta()), periods={"tblDEMO": PERIOD})
+        html = self_section(page_html)
         self.assertIn("<h2 id=s-self>自己查（数据大库）</h2>", html)
-        lines = html.split("<li>")[1:]
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].startswith("<b>DEMO</b>："))
-        self.assertTrue(lines[1].startswith("<b>ZETA</b>："))
-        first = visible_text(lines[0])
-        self.assertIn("本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的", first)
-        self.assertNotIn("没设执行期", first)
-        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop'>"
-                      "本期掉了的</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cmin=29"
-                      "&amp;cmax=50'>差一点到线的</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblDEMO&amp;days=7&amp;sort=direction'>近 7 天按方向</a>", lines[0])
+        self.assertNotIn("<li>", html)
+        options = re.findall(r"<option value=(\d+)([^>]*)>(.*?)</option>", html)
+        self.assertEqual([(v, name) for v, _attrs, name in options], [("0", "DEMO"), ("1", "ZETA")])
+        self.assertIn("<label for=selfPick>项目</label><select id=selfPick>", html)
+        # 四个链接只摆一排，字只出现一次。
+        text = visible_text(html)
+        self.assertEqual(text.count("本期爆贴按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的"), 1)
+        # 12-13 夜：页面字统一写「爆贴」（标签名照设置，不改）。复核后：「爆贴 = 爆贴、大爆」等号两边同一个词，
+        # 改成说流量状态是哪两个值。
+        self.assertIn("爆贴 = 流量状态是「爆贴」或「大爆」；", text)
+        self.assertNotIn("爆贴 = 爆贴", text)
+        self.assertNotIn("爆帖", text)
+        # 默认的链接是第一个项目（DEMO，设了执行期）的。
+        self.assertIn("<a data-self=3 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop&amp;via=strategy'>"
+                      "本期掉了的</a>", html)
+        self.assertIn("<a data-self=1 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cmin=29"
+                      "&amp;cmax=50&amp;via=strategy'>差一点到线的</a>", html)
+        self.assertIn("<a data-self=2 href='/data?t=tblDEMO&amp;days=7&amp;sort=direction&amp;via=strategy'>近 7 天按方向</a>", html)
         hot = urlencode([("t", "tblDEMO"), ("from", "2026-12-01"), ("to", "2026-12-20"),
-                         ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction")]).replace("&", "&amp;")
-        self.assertIn(f"<a href='/data?{hot}'>本期爆帖按方向</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblZETA&amp;days=30&amp;cat=drop'>本期掉了的</a>", lines[1])
-        self.assertIn("<span class=muted>没设执行期，按最近 30 天</span>", lines[1])
+                         ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"),
+                         ("via", "strategy")]).replace("&", "&amp;")
+        self.assertIn(f"<a data-self=0 href='/data?{hot}'>本期爆贴按方向</a>", html)
+        self.assertIn("<span class=muted id=selfNote></span>", html)
+        # 每个项目的四条链接都在它那个 <option> 上（脚本按选中的换）。
+        demo_attrs, zeta_attrs = options[0][1], options[1][1]
+        self.assertIn(f" data-href0='/data?{hot}'", demo_attrs)
+        self.assertIn(" data-note=''", demo_attrs)
+        self.assertIn(" data-href3='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'", zeta_attrs)
+        self.assertIn(" data-href2='/data?t=tblZETA&amp;days=7&amp;sort=direction&amp;via=strategy'", zeta_attrs)
+        self.assertIn(" data-note='没设执行期，按最近 30 天'", zeta_attrs)
+        # 换链接的脚本在这一页上：认 #selfPick、a[data-self]、data-href0～3、data-note。
+        script = panel_view._STRATEGY_SCRIPT
+        for piece in ('getElementById("selfPick")', 'querySelectorAll("a[data-self]")',
+                      '"data-href" + a.getAttribute("data-self")', 'getAttribute("data-note")'):
+            self.assertIn(piece, script)
+
+    def test_the_default_note_follows_the_first_project(self):
+        html = self_section(page(build(zeta(), demo()), periods={"tblDEMO": PERIOD}))
+        self.assertIn("<span class=muted id=selfNote>没设执行期，按最近 30 天</span>", html)
+        self.assertIn("<a data-self=3 href='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'>本期掉了的</a>", html)
 
     def test_periods_not_read_yet(self):
         html = self_section(page(build(demo())))
@@ -239,7 +274,8 @@ class TestSelfSection(unittest.TestCase):
     def test_project_name_escaped(self):
         project = snap([rec("a", xhs(1), days=1)], label="<b>ZETA</b>", table_id="tblZETA")
         html = self_section(page(build(project), periods={}))
-        self.assertIn("<b>&lt;b&gt;ZETA&lt;/b&gt;</b>：", html)
+        self.assertIn(">&lt;b&gt;ZETA&lt;/b&gt;</option>", html)
+        self.assertNotIn("<b>ZETA", html)
 
     def test_units_spaced(self):
         import re

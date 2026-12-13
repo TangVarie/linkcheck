@@ -1992,6 +1992,9 @@ class TestSharedRunBudget(RunnerTest):
         posted.assert_not_called()
         self.assertTrue(report.fatal)
         self.assertIn("没有可用的数据通道", report.aborted_reason)
+        # 这句会进面板「诊断信息」和告警带原话：和通道那一栏一样叫「钥匙」，不写英文 key。
+        self.assertIn("钥匙没配", report.aborted_reason)
+        self.assertNotIn("key", report.aborted_reason.lower())
 
     def test_disabled_set_is_shared_back_to_caller(self):
         """本表发现的死讯要落进调用方传入的集合，下一张表才看得见。"""

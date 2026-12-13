@@ -1,4 +1,4 @@
-"""策略面板块③「爆帖之后搜索动没动？」的纯函数（after_burst，2026-12 策略面板改版第 4 步 4b）。
+"""策略面板块③「爆贴之后搜索动没动？」的纯函数（after_burst，2026-12 策略面板改版第 4 步 4b）。
 
 全是编的数据：项目叫 DEMO / ZETA，表是 tblP2 / tblZ，方向值是「流量-话题甲」「产品-话题乙」「款式B」。时钟 NOW = 北京时间
 2026-12-14（周一）15:00；本期（DEMO_phase2）执行期 12-01～12-20；搜索指数（编的数，不是哪个客户的）从 11-20 贴到 12-13。
@@ -9,10 +9,10 @@
 * 起量后 3 天比前 7 天：三天都要有数，前 7 天至少 4 天有数（中位数，双数个取中间两个的平均）；分数精确、四舍五入显示；
   没填到 a+2 是 wait，填到了缺数是 gap；正负号照块①（真减号）；
 * 排名：本期里到填到那天往前 2 天为止能算的每一天，一样高的并列取靠前的；不到 7 天不排；
-* 投流记录：a−1～a+2 含头含尾，整张表都算；其中这组爆帖自己的按 record_id 对到帖（同一篇几行都算）；不知道的照块②说；
+* 投流记录：a−1～a+2 含头含尾，整张表都算；其中这组爆贴自己的按 record_id 对到帖（同一篇几行都算）；不知道的照块②说；
 * 产品帖：发布日在 a～a+2；块④那一行是几组合起来、一篇只算一次；分不出产品帖的项目说一句；
 * 每一道闸一句、逐字；句子里的每个数卡片上都有；不用因果词和那几个禁用说法；
-* 爆帖数和块④那一句里的爆一样（同一份 directions.hot_posts）；块④产品方向那张卡的那一行只在块③算得出时有。
+* 爆贴数和块④那一句里的爆一样（同一份 directions.hot_posts）；块④产品方向那张卡的那一行只在块③算得出时有。
 """
 
 import ast
@@ -112,7 +112,7 @@ def one(posts=(), **kw):
 
 
 def golden_posts():
-    """6 篇爆帖（流量-话题甲）：起量 12-03、12-04（一组），12-07，12-11、12-12（一组），1 篇没有起量时间；
+    """6 篇爆贴（流量-话题甲）：起量 12-03、12-04（一组），12-07，12-11、12-12（一组），1 篇没有起量时间；
     产品帖 12-03、12-05、12-08、12-12 各一篇；另两篇没爆的流量帖。"""
     return [post(day(12, 2), A, hot=True, surge=day(12, 3), rid="recH1", key="xhs:h1"),
             post(day(12, 3), A, hot=True, surge=day(12, 4), rid="recH2", key="xhs:h2"),
@@ -126,7 +126,7 @@ def golden_posts():
 
 # 12-03～05 涨到 130/128/126，12-07～09 掉到 78，12-11～13 到 176：三组 +28、−22、+76。
 GOLDEN = dict(m12_3=130, m12_4=128, m12_5=126, m12_7=78, m12_8=78, m12_9=78, m12_11=176, m12_12=176, m12_13=176)
-GOLDEN_SENTENCE = ("第二期 6 篇爆帖按起量日分 3 组，起量后 3 天比前 7 天：12-03/04 组 +28，12-07 组 −22，"
+GOLDEN_SENTENCE = ("第二期 6 篇爆贴按起量日分 3 组，起量后 3 天比前 7 天：12-03/04 组 +28，12-07 组 −22，"
                    "12-11/12 组 +76。3 组前后表里都没有投流记录。另 1 篇表里没有起量时间，没分组。数在这，拉没拉动，策略判。")
 
 
@@ -332,7 +332,7 @@ class TestBoosts(unittest.TestCase):
                                                          boost("recN1", day(12, 4))))
         (group,) = project.groups
         self.assertEqual((group.boosts, group.own_boosts), (3, 2))
-        self.assertEqual(lines_of(project, ab.CARD_BOOSTS), [("12-03：3 次，其中这组爆帖自己的 2 次", "")])
+        self.assertEqual(lines_of(project, ab.CARD_BOOSTS), [("12-03：3 次，其中这组爆贴自己的 2 次", "")])
         self.assertIn("12-03 组分不开（前后有 3 次投流记录）", project.sentence)
         self.assertNotIn("前后表里都没有投流记录", project.sentence)
 
@@ -412,7 +412,7 @@ class TestSentence(unittest.TestCase):
         result, _ = scene(table([post(day(12, 2), A, hot=True, surge=day(12, 3))]), daily={})
         self.assertEqual((result.no_index, result.projects), (True, []))
         self.assertEqual(ab.build(None, None, None).no_index, True)
-        self.assertEqual(ab.NO_INDEX, "先在②接上搜索指数才有这一块。")
+        self.assertEqual(ab.NO_INDEX, "上面「这一期做出来没有」那一块有了搜索指数，这里才有数。")
 
     def test_a_project_without_an_index_line_is_left_out(self):
         zeta = table([post(day(12, 2), A, hot=True, surge=day(12, 3))], label="ZETA", table_id="tblZ")
@@ -430,28 +430,28 @@ class TestSentence(unittest.TestCase):
 
     def test_no_bursts(self):
         project, _ = one([post(day(12, 2), A), post(day(12, 3), B, hot=True, surge=day(12, 4))])
-        self.assertEqual((project.mode, project.sentence), (ab.MODE_NO_BURSTS, "第二期还没有爆帖。"),
+        self.assertEqual((project.mode, project.sentence), (ab.MODE_NO_BURSTS, "第二期还没有爆贴。"),
                          "产品帖爆了不算（块④也不按爆算）")
         self.assertEqual(ab.cards(project), [])
 
     def test_all_bursts_lack_a_surge_time(self):
         project, _ = one([post(day(12, 2), A, hot=True), post(day(12, 3), A, hot=True)])
-        self.assertEqual(project.sentence, "第二期 2 篇爆帖，表里都没有起量时间，分不了组。")
+        self.assertEqual(project.sentence, "第二期 2 篇爆贴，表里都没有起量时间，分不了组。")
         self.assertEqual(ab.cards(project), [])
 
     def test_no_surge_column(self):
         project, _ = one([post(day(12, 2), A, hot=True)], columns=frozenset({"链接", "流量状态", "方向"}))
         self.assertEqual((project.mode, project.sentence),
-                         (ab.MODE_NO_SURGE_COLUMN, "第二期 1 篇爆帖，表里没有「起量时间」这一列，分不了组。"))
+                         (ab.MODE_NO_SURGE_COLUMN, "第二期 1 篇爆贴，表里没有「起量时间」这一列，分不了组。"))
 
     def test_every_group_waiting(self):
         project, _ = one([post(day(12, 9), A, hot=True, surge=day(12, 12))])
-        self.assertEqual(project.sentence, "第二期 1 篇爆帖按起量日分 1 组，起量后 3 天比前 7 天：12-12 组等数。"
+        self.assertEqual(project.sentence, "第二期 1 篇爆贴按起量日分 1 组，起量后 3 天比前 7 天：12-12 组等数。"
                                            "1 组前后表里都没有投流记录。等搜索指数填上再看。")
 
     def test_period_name_without_phase(self):
         project, _ = one([post(day(12, 2), A)], label="DEMO", table_id="tblP2")
-        self.assertEqual(project.sentence, "本期还没有爆帖。")
+        self.assertEqual(project.sentence, "本期还没有爆贴。")
 
     def test_no_forbidden_words(self):
         for project in every_project():
@@ -495,10 +495,10 @@ class TestAgreesWithBlockFour(unittest.TestCase):
         project, dproject = golden()
         lines = [cl.main for card in d.cards(dproject, ab.products_by_table(SimpleNamespace(projects=[project]))
                                              .get("tblP2")) if card.title == d.CARD_PRODUCT for cl in card.lines]
-        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆帖起量后 2 天内的 4 篇（和块③同一批）"])
+        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆贴起量后 2 天内的 4 篇（和「爆贴之后搜索动没动」同一批）"])
         without = [cl.main for card in d.cards(dproject) for cl in card.lines]
         self.assertFalse(any("起量后" in text for text in without), "块③算不出来不写，也不写 0")
-        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆帖起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和块③同一批）")
+        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆贴起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和「爆贴之后搜索动没动」同一批）")
 
     def test_no_line_when_block_three_cannot_count(self):
         for posts, kw in (([post(day(12, 2), A, hot=True), post(day(12, 3), B)], {}),

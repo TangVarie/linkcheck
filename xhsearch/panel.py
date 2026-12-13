@@ -121,10 +121,25 @@ LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
+# 登录页上那一句（2026-12-13 改：以前只说「口令不对」，不说还能试几次、错多了会怎样）。次数、分钟数跟着上面两个数。
+LOGIN_WRONG = (f"口令不对，再输一次。连错 {LOGIN_MAX_FAILURES} 次要等 "
+               f"{LOGIN_WINDOW_SECONDS // 60} 分钟。")
+LOGIN_BLOCKED = f"连错太多次了，{LOGIN_WINDOW_SECONDS // 60} 分钟后再试。"
 
 
 class ConfigError(RuntimeError):
     """配置不对，拒绝启动。"""
+
+
+class _HalfBuilt(Exception):
+    """「两张表一起建」第一步（「搜索指数」表、开权限）成了、第二步（「项目要事」表）没成：带着第一步的回执往外抛，
+    出错那句前面接上第一步的结果（建好了、哪几处权限没开成）。不接的话没开成的权限就没人知道了：
+    那个多维表格记上「开过」以后不会再开，也不会再说一遍。`cause` 是第二步原来的异常，状态码和错误照它翻。"""
+
+    def __init__(self, index: dict, cause: Exception):
+        super().__init__(str(cause))
+        self.index = index
+        self.cause = cause
 
 
 @dataclass
@@ -547,12 +562,12 @@ def _collect_one(label, table, settings, api_keys, *,
         # 要消灭的动作。所以要在项目卡上说清楚差什么、怎么补。
         tried = "」「".join(summary.LABEL_CANDIDATES)
         snap.health = list(snap.health) + ([
-            f"技术设的内容列叫「{label_column}」，这张表没有这一列，"
-            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名可能写错了，找技术核对。"
+            f"面板设的内容列叫「{label_column}」，这张表没有这一列，"
+            f"「哪一条」那一栏只能退回用「{f.link}」的残余文字。列名可能写错了，截图发 owner。"
         ] if label_column else [
             f"这张表里没有笔记内容列（试过「{tried}」），「哪一条」那一栏"
             f"只能退回用「{f.link}」抠掉链接之后剩的文字。"
-            f"把内容列改名成其中之一，或者找技术配。"])
+            f"把内容列改名成其中之一，或者截图发 owner。"])
     if f.last_updated not in known:
         snap.estimate_blocked = (
             f"表里没有「{f.last_updated}」列，判不了哪些行到期——"
@@ -824,8 +839,9 @@ class LogFeed(_SlowFeed):
 
     def _missing_hint(self) -> str:
         gaps = self._config.railway.missing()
-        # 还差哪几样只进悬停提示（页面上那一栏见 panel_view._runs_section），技术照 docs/面板.md 配。
-        return ("运行记录还没接上，找技术配（还差 " + "、".join(gaps) + "）")
+        # 只进悬停提示（页面上那一栏见 panel_view._runs_section）。悬停提示也是页面字，不写设置名，只说差几样
+        # （12-13 夜）；差的是哪几个，服务启动时日志里「Railway 日志：未接入（差 …）」那一行写着，对照 docs/面板.md「运行历史」那一节配。
+        return f"运行记录还没接上（面板还差 {len(gaps)} 样设置），截图发 owner。"
 
     def _fetch_now(self) -> list:
         return self._fetch(self._config.railway, secrets=self._config.secrets)
@@ -880,8 +896,8 @@ class BalanceFeed(_SlowFeed):
 
     def why_disabled(self) -> str:
         if not self._config.show_balance:
-            return "技术把余额这一块关掉了"
-        return ("面板还没配取数通道的钥匙，读不到余额。看余额不花钱，找技术配")
+            return "余额这一块在后台关掉了；要看，截图发 owner"
+        return ("面板还没配取数通道的钥匙，读不到余额。看余额不花钱，截图发 owner")
 
     def _fetch_now(self) -> list:
         return self._read(
@@ -1059,8 +1075,8 @@ class Queueing:
         return result
 
 
-# 面板还没接上飞书（技术那边少配了飞书应用）时页面上那一句。
-NOT_LINKED = "面板还没接上飞书，找技术配。"
+# 面板还没接上飞书（少配了飞书应用）时页面上那一句。团队里没有技术，整套系统只有 owner 一个人维护（12-13 夜）。
+NOT_LINKED = "面板还没接上飞书，截图发 owner。"
 
 
 class Projects:
@@ -1085,8 +1101,8 @@ class Projects:
     def why_disabled(self) -> str:
         if not self.config.app_id:
             return NOT_LINKED
-        # 技术照 docs/面板.md「注册表」那一节配（init-registry），页面上不写命令和设置名。
-        return "加表、删表、存面板设置，要先有一张存清单的飞书表，现在还没有。找技术配。"
+        # owner 照 docs/面板.md「注册表」那一节配（init-registry），页面上不写命令和设置名。
+        return "加表、删表、存面板设置，要先有一张存清单的飞书表，现在还没有。截图发 owner。"
 
     def _bitable(self, app_token: str, table_id: str) -> feishu.Bitable:
         return feishu.Bitable(app_id=self.config.app_id,
@@ -1996,7 +2012,7 @@ class Standby:
         if forced is not None:
             return forced
         if not self.projects.enabled:
-            return standby_mod.State(error="开关还没地方存，找技术配")
+            return standby_mod.State(error="开关还没地方存，截图发 owner")
         with self._lock:
             now = self._clock()
             if self._state is not None and self._read_at is not None:
@@ -2013,7 +2029,7 @@ class Standby:
         why = ""
         if state.locked:
             why = (state.error or
-                   f"技术在后台把它定成了「{'开' if state.enabled else '关'}」，面板上改不了；要改找技术。")
+                   f"后台把它定成了「{'开' if state.enabled else '关'}」，面板上改不了；要改截图发 owner。")
         elif not self.projects.enabled:
             why = self.projects.why_disabled()
         return standby_mod.View(state=state, platforms=tuple(self.platforms()), why_locked=why,
@@ -2991,7 +3007,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"reports": [], "error": "日报的记录还没地方存，找技术配。"})
+                return self._send_json(200, {"reports": [], "error": "日报的记录还没地方存，截图发 owner。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -3007,7 +3023,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(401, {"error": "未登录"})
             reports = self.deps.reports
             if reports is None:
-                return self._send_json(200, {"periods": [], "error": "日报的记录还没地方存，找技术配。"})
+                return self._send_json(200, {"periods": [], "error": "日报的记录还没地方存，截图发 owner。"})
             query = parse_qs(urlparse(self.path).query)
             try:
                 overview, _, _ = self._cached_view()
@@ -3129,7 +3145,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         """
         trial = self.deps.trial
         if trial is None:
-            return self._send_json(400, {"error": "试跑没接上：要先有一张存面板设置的飞书表。找技术配。"})
+            return self._send_json(400, {"error": "试跑没接上：要先有一张存面板设置的飞书表。截图发 owner。"})
         body = self._read_body()
         if body is None:
             return None
@@ -3193,6 +3209,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None
         if path.startswith("/api/projects/"):
             return self._project_action(path.rsplit("/", 1)[-1])
+        if path == "/api/ops/tables_create":
+            # 运营面板「两张表一起建」（12-13 夜）：建表走项目页写路径那一套（同样的校验、同样的出错翻译）。
+            return self._project_action("tables_create")
         if path.startswith("/api/ops/"):
             return self._ops_action(path.rsplit("/", 1)[-1])
         if path == "/api/report-ai":
@@ -3347,10 +3366,10 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _report_ai_action(self):
         """按需生成单项目日报草稿。AI 调用是 POST + CSRF，不进入任何轮询。"""
         if self.deps.reports is None:
-            return self._send_json(400, {"error": "日报的记录还没地方存，找技术配。"})
+            return self._send_json(400, {"error": "日报的记录还没地方存，截图发 owner。"})
         if self.deps.report_drafts is None:
             return self._send_json(200, {
-                "status": "unavailable", "error": "未配置 DEEPSEEK_API_KEY",
+                "status": "unavailable", "error": "AI 草稿没开，可人工填写；要开，截图发 owner。",
                 "features": "", "competitors": []})
         body = self._read_body()
         if body is None:
@@ -3386,7 +3405,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         source = self._client_key()
         if self.deps.throttle.blocked(source):
             return self._send_html(
-                429, self._login_html("试得太频繁了，先歇五分钟再来"))
+                429, self._login_html(LOGIN_BLOCKED))
         body = self._read_body()
         if body is None:
             return None
@@ -3398,7 +3417,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not check_password(self.deps.config, password):
             self.deps.throttle.record_failure(source)
             self.log_message("登录失败")
-            return self._send_html(401, self._login_html("口令不对", next_path=target))
+            return self._send_html(401, self._login_html(LOGIN_WRONG, next_path=target))
         self.deps.throttle.clear(source)
         token = issue_session(self.deps.config)
         self.send_response(303)
@@ -3620,7 +3639,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _manual_section(self, overview, paste: str = "") -> dict:
         """「搜索指数（每周一贴）」那一块：只拿 Feed 内存里那一份（不等飞书）。没接登记表也摆出来，
-        说一句没开。概览还没读出来（骨架页）就不摆。`paste`：标题下面那一句「监控投流：… 补贴 … 的指数」
+        说一句没开。概览还没读出来（骨架页）就不摆。`paste`：标题下面那一两行「今天该补：… 补贴 … 的指数」「之后要补：…」
         （`_paste_reminder` 拼好的 HTML，没有是空串）。"""
         if overview is None:
             return {}
@@ -3649,7 +3668,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _paste_reminder(self) -> str:
         """监控面板「搜索指数（每周一贴）」标题下面那一句（飞轮更新第 9 步）：有搜索指数的项目出现起量组、组的
-        起点 a 到 a+2 有哪天还没贴，就说「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」；补上了就不再提。
+        起点 a 到 a+2 有哪天还没贴，就说「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（以后才该补的写「之后要补：…」）；补上了就不再提。
         数照策略页块③那一路算（_strategy_board → _this_period → _by_direction → _after_burst）：同一份面板缓存、
         Feed 内存里同一份搜索指数表和执行期，不另读飞书、不加新的读。没接登记表、概览还没读出来、块②块③算不出来
         都是空串；出错只记类名。策略页不放这一句（三个面板各管各的）。"""
@@ -4021,7 +4040,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             settings=self.deps.settings or Settings(),
             periods_base=board_mod.stored_at(raw), periods_error=periods_error,
             editable=editable,
-            csrf=csrf_token(self.deps.config, self._session_token()) if editable else "")
+            csrf=csrf_token(self.deps.config, self._session_token()) if editable else "",
+            via=self._via())
+
+    def _via(self) -> str:
+        """流量看板、数据大库是不是从策略面板点进来的（via=strategy，board.parse_via）：只换顶栏、带着链接，不碰取数。"""
+        return board_mod.parse_via(parse_qs(urlparse(self.path).query))
 
     def _board_periods_action(self):
         """存流量看板的执行期。**不发任何付费请求**，只写「面板设置」那一格。"""
@@ -4063,7 +4087,8 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _data_page(self) -> str:
         query, problems, found, error, fetched_at = self._data_query()
         return panel_view.data_page(query=query, problems=problems, found=found, error=error,
-                                    fetched_at=fetched_at, settings=self.deps.settings or Settings())
+                                    fetched_at=fetched_at, settings=self.deps.settings or Settings(),
+                                    via=self._via())
 
     def _board_export(self, path: str):
         settings = self.deps.settings or Settings()
@@ -4134,7 +4159,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                              desk_codes=view.codes if view is not None else None,
                              desk_denied=view is not None and view.denied,
                              csrf=csrf_token(self.deps.config, self._session_token()),
-                             ai_on=self.deps.ops is not None and self.deps.ops.ai is not None)
+                             ai_on=self.deps.ops is not None and self.deps.ops.ai is not None,
+                             feishu_base=getattr(self.deps.config, "feishu_base", ""))
 
     def _ops_file(self):
         """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""
@@ -4163,13 +4189,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         return None
 
     def _ops_action(self, action: str):
-        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many）。
+        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many；
+        `tables_create`「两张表一起建」不走这里，do_POST 交给 `_project_action`）。
         登录和 CSRF 在 do_POST 里已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。
         `draft`（AI 找节点和指标）AI 那边没成也是 200 + `{status, message}`，从不 500；`add_many` 有几条不对时 400 的回包
         另带每一条的结果（`results`）。"""
         ops = self.deps.ops
         if ops is None:
-            return self._send_json(400, {"error": "运营面板没开：面板还没接上飞书里的登记表，找技术配"})
+            return self._send_json(400, {"error": "运营面板没开：面板还没接上飞书里的登记表，截图发 owner"})
         body = self._read_body(ops_mod.UPLOAD_BODY_BYTES if action == "upload" else MAX_BODY_BYTES)
         if body is None:
             return None
@@ -4265,10 +4292,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                       streaks=streaks, standby=view)
         # 只有确是数据通道的事才交给页面去改标待办（「刷新失败 · 通道故障」、不再算红）：
         # 链接认不出这类没发出去的失败也会连着几轮全挂，那些行正要人去改链接。
-        live = [{"platform": s.platform or "*",
-                 "since_ms": 0 if (s.open_ended or not s.since) else int(s.since * 1000),
-                 "who": s.who or "数据通道"} for s in streaks if s.channel_fault]
-        return html, live
+        return html, channels_mod.outage_marks(streaks)
 
     def _logs_payload(self) -> dict:
         if self.deps.logs is None:
@@ -4291,7 +4315,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
             why = projects.why_disabled() if projects else NOT_LINKED
-            return self._send_json(400, {"error": f"「已解决」要记在面板设置那张飞书表里，现在记不了：{why}"})
+            return self._send_json(400, {"error": f"「已处理」要记在面板设置那张飞书表里，现在记不了：{why}"})
         body = self._read_body()
         if body is None:
             return None
@@ -4596,7 +4620,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 # 读不到注册表就确认不了这些表还在不在监控中。宁可这次不勾：
                 # 勾错了要悬到下次启用才发现，重试只是再点一下。
                 return self._send_json(400, {
-                    "error": f"读不到注册表，没法确认这些表还在监控中，"
+                    "error": f"读不到登记表，没法确认这些表还在监控中，"
                              f"这次一行都没勾。稍后再试：{exc}"})
             # 移除和停用的表页面上本来就不显示，还能勾到它，说明这页是在那之前
             # 打开的——要把「页面过期了、刷新」说出来，不然运营只看到一句
@@ -4608,8 +4632,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 if entry is None:
                     why, hint = "不在监控清单里", stale.format("移除")
                 elif not entry.enabled:
+                    # 指向那一节用它的标题（2026-12-13 M-3：「项目」改叫「加表 / 改配置」）。
                     why, hint = "已停用", (stale.format("停用")
-                                           + "，真要刷它就先在下面「项目」里启用再勾")
+                                           + "，真要刷它就先在下面「加表 / 改配置」那一节里点「启用」再勾")
                 elif entry.problem:
                     why, hint = f"配置有误（{entry.problem}）", ""
                 else:
@@ -4676,21 +4701,31 @@ class PanelHandler(BaseHTTPRequestHandler):
 
         try:
             return self._send_json(200, self._run_action(action, payload))
-        except tablespec_BadTarget as exc:
-            return self._send_json(400, {"error": str(exc)})
-        except feishu.FeishuError as exc:
-            return self._send_json(
-                400, {"error": exc.msg, "hint": exc.hint, "code": exc.code})
-        except registry.RegistryError as exc:
-            return self._send_json(400, {"error": str(exc)})
-        except ValueError as exc:
+        except _HalfBuilt as half:
+            # 「两张表一起建」只成了一半：状态码、错误照第二步原来的翻，那句话前面接上第一步的结果，不淡出。
+            status, said = self._action_error(half.cause, action)
+            said = dict(said, error=ops_view.tables_half_said(half.index, str(said.get("error") or "")),
+                        stay=True, share_failures=list(half.index.get("share_failures") or []))
+            return self._send_json(status, said)
+        except Exception as exc:                                # noqa: BLE001
+            return self._send_json(*self._action_error(exc, action))
+
+    @staticmethod
+    def _action_error(exc: Exception, action: str) -> tuple:
+        """项目页写路径出错 → (状态码, 回给页面的 JSON)。"""
+        if isinstance(exc, tablespec_BadTarget):
+            return 400, {"error": str(exc)}
+        if isinstance(exc, feishu.FeishuError):
+            return 400, {"error": exc.msg, "hint": exc.hint, "code": exc.code}
+        if isinstance(exc, registry.RegistryError):
+            return 400, {"error": str(exc)}
+        if isinstance(exc, ValueError):
             # _run_action 里对请求内容的校验（空项目名、不认识的模板、阈值不是
             # 整数）都抛 ValueError——那是请求的错，不是服务器的错，给 400。
-            return self._send_json(400, {"error": str(exc)})
-        except NotImplementedError:
-            return self._send_json(404, {"error": f"没有这个动作：{action}"})
-        except Exception as exc:                                # noqa: BLE001
-            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return 400, {"error": str(exc)}
+        if isinstance(exc, NotImplementedError):
+            return 404, {"error": f"没有这个动作：{action}"}
+        return 500, {"error": f"{type(exc).__name__}: {exc}"}
 
     def _run_action(self, action: str, payload: dict) -> dict:
         projects = self.deps.projects
@@ -4795,6 +4830,20 @@ class PanelHandler(BaseHTTPRequestHandler):
             if self.deps.manual is not None:
                 self.deps.manual.notes_created(result)
             return {key: value for key, value in result.items() if key != "location"}
+        if action == "tables_create":
+            # 运营面板「两张表一起建」（POST /api/ops/tables_create，12-13 夜）：先走上面 manual_table 那一套
+            # （建多维表格和「搜索指数」表、按「新建的表给谁开权限」开权限，选了群的群里收到一条飞书通知），
+            # 再走 notes_table 那一套（同一个多维表格里建「项目要事」，不另开权限、不发通知）。已经有的那张不再建；
+            # 第二步没成时第一步建好的留着，页面刷新出来就是「建「项目要事」表」那个按钮；回的错误前面接上第一步的结果
+            # （_HalfBuilt：哪几处权限没开成只在这一次回包里有，丢了以后就没人知道）。
+            index = self._run_action("manual_table", payload)
+            try:
+                notes = self._run_action("notes_table", payload)
+            except Exception as exc:                            # noqa: BLE001
+                raise _HalfBuilt(index, exc) from exc
+            # 有没开成的权限：那句话不淡出（stay），留到下一次点按钮。
+            return {"index": index, "notes": notes, "message": ops_view.tables_said(index),
+                    "stay": bool(index.get("share_failures"))}
         if action == "enable":
             projects.set_enabled(text("record_id"), bool(payload.get("enabled")))
             self.deps.cache.refresh()
@@ -4807,17 +4856,20 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
+        todos = overview.todos() if overview else []
         payload = {
             "error": error,
             "fetched_at": fetched_at,
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
-            "todos": [_todo_json(t) for t in (overview.todos() if overview else [])],
+            "todos": [_todo_json(t) for t in todos],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
             "archived_todos": [_todo_json(t) for t in (overview.archived_todos() if overview else [])],
             "work_stats": self._work_stats(),
             "revision": self.deps.resolutions._version if self.deps.resolutions else 0,
             "todos_hidden": (overview.todos_dropped + overview.todos_dropped_by()
                               if overview else 0),
+            # 「最急」那一格带不带「+」：没列出来的行里还可能有红档（见 panel_view.worst_more）。
+            "worst_more": panel_view.worst_more(overview, todos) if overview else False,
             # 详情抽屉里给不给「继续查这一篇 / 停止继续查」（见 panel_view.keep_usable）。
             "keep_on": panel_view.keep_usable(
                 overview, bool(self.deps.keeping and self.deps.keeping.enabled)),

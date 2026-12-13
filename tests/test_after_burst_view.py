@@ -1,4 +1,4 @@
-"""策略面板块③「爆帖之后搜索动没动？」的 HTML（after_burst_view）和接到 /strategy、/api/strategy 上（2026-12 策略
+"""策略面板块③「爆贴之后搜索动没动？」的 HTML（after_burst_view）和接到 /strategy、/api/strategy 上（2026-12 策略
 面板改版第 4 步 4b）。数全是编的：项目 DEMO，方向「流量-话题甲」「产品-话题乙」；纯渲染那几组借 tests/test_after_burst.py
 的场景（NOW = 北京时间 12-14 15:00），路由那一组借 tests/test_directions_view.py 的写法（NOW = 北京时间 12-08 14:00）。
 
@@ -34,7 +34,7 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import F, NOW, FrozenDatetime, SpyTable, build, ms, rec, snap, xhs
 from tests.test_strategy_directions import DIRECTION, TOPIC_A, TOPIC_B
 
-HEAD = "<h2 id=s-after>爆帖之后搜索动没动？</h2>"
+HEAD = "<h2 id=s-after>爆贴之后搜索动没动？</h2>"
 
 
 def e(text: str) -> str:
@@ -65,19 +65,20 @@ class TestBlock(unittest.TestCase):
         grouped, _ = at.golden()
         html = av.section(result_of(grouped, at.golden()[0]))
         self.assertEqual(html.count("<p class=pc-do>"), 1, "一块一次，不是一个项目一次")
-        self.assertEqual(ab.SUGGESTION, "策略定：这类爆帖下次起量，要不要在 1～2 天里同步发产品帖或投聚光搜索（花钱）。")
+        self.assertEqual(ab.SUGGESTION, "策略定：这类爆贴下次起量，要不要在 1～2 天里同步发产品帖或投聚光搜索（花钱）。")
         quiet, _ = at.one([])
         html = av.section(result_of(quiet))
         self.assertNotIn("pc-do", html)
         self.assertNotIn("pc-cards", html)
-        self.assertIn("<p class=pc-say>第二期还没有爆帖。</p>", html)
+        self.assertIn("<p class=pc-say>第二期还没有爆贴。</p>", html)
 
     def test_no_index(self):
         want = HEAD + f"<p class=sub>{e(av.BLOCK_SUB)}</p>"
         for result in (None, ab.Result(no_index=True)):
             html = av.section(result)
             self.assertTrue(html.startswith(want))
-            self.assertIn("先在②接上搜索指数才有这一块。", html)
+            self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", html)
+            self.assertIsNone(re.search("[①-⑥]", html), "不写「②」这种编号代称（12-13 复核）")
             self.assertNotIn("怎么算的", html)
 
     def test_the_how_to(self):
@@ -97,8 +98,28 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(av.after_burst, "cards", side_effect=KeyError("secret 3,420")):
             html = av.section(result_of(at.golden()[0]))
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
-        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
-        self.assertEqual(av.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+        self.assertEqual(av.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+
+
+class TestSameSentence(unittest.TestCase):
+    """各项目那一句都一样（12-13 交接前，和块④同一套 directions_view.same_block）：只说一次，逐项目那几段收进折叠。"""
+
+    def test_the_same_sentence_is_said_once(self):
+        quiet, _ = at.one([])
+        html = av.section(result_of(quiet, quiet))
+        self.assertIn(f"<p class=pc-say>2 个项目一样：{e(quiet.sentence)}</p>"
+                      f"<details class=pc-same><summary>展开看各项目</summary>{av._project(quiet)}{av._project(quiet)}"
+                      "</details>", html)
+        self.assertEqual(av.summary_lines(result_of(quiet, quiet)), [("", "2 个项目一样：" + quiet.sentence)])
+
+    def test_different_sentences_stay_one_paragraph_each(self):
+        quiet, _ = at.one([])
+        grouped, _ = at.golden()
+        html = av.section(result_of(quiet, grouped))
+        self.assertNotIn("pc-same", html)
+        self.assertEqual(av.summary_lines(result_of(quiet, grouped)),
+                         [(quiet.label, quiet.sentence), (grouped.label, grouped.sentence)])
 
 
 class TestEscaping(unittest.TestCase):
@@ -159,7 +180,7 @@ class TestBlockFourLine(unittest.TestCase):
         project, dproject = at.golden()
         found = d.Result(now_ms=at.NOW, today=at.TODAY, projects=[dproject])
         html = dv.section(found, ab.products_by_table(result_of(project)))
-        self.assertIn("<li><span class=pc-m>发在爆帖起量后 2 天内的 4 篇（和块③同一批）</span></li>", html)
+        self.assertIn("<li><span class=pc-m>发在爆贴起量后 2 天内的 4 篇（和「爆贴之后搜索动没动」同一批）</span></li>", html)
         self.assertNotIn("起量后", dv.section(found))
         self.assertNotIn("起量后", dv.section(found, {}))
 
@@ -253,10 +274,10 @@ class TestRoute(unittest.TestCase):
         html = self._get("/strategy")
         self.assertLess(html.index("<h2 id=s-period>"), html.index(HEAD))
         block = self.block(html)
-        self.assertIn("<p class=pc-say>本期 2 篇爆帖按起量日分 1 组，起量后 3 天比前 7 天：11-30 组 +50。"
+        self.assertIn("<p class=pc-say>本期 2 篇爆贴按起量日分 1 组，起量后 3 天比前 7 天：11-30 组 +50。"
                       "1 组前后表里都没有投流记录。另 1 篇表里没有起量时间，没分组。数在这，拉没拉动，策略判。</p>", block)
         direction = html[html.index("<h2 id=s-direction>"):html.index("<h2 id=s-self>")]
-        self.assertIn("发在爆帖起量后 2 天内的 1 篇（和块③同一批）", direction)
+        self.assertIn("发在爆贴起量后 2 天内的 1 篇（和「爆贴之后搜索动没动」同一批）", direction)
         payload = json.loads(self._get("/api/strategy"))
         (item,) = payload["after_burst"]
         self.assertEqual(set(item), at.TestJson.KEYS)
@@ -280,9 +301,9 @@ class TestRoute(unittest.TestCase):
         block = self.period_block(self._get("/strategy"))
         self.assertIn("<title>12-05 投流记录 1 次</title></line>", block)
         self.assertEqual(block.count("<line class=pc-boost "), 1)
-        self.assertIn("<title>11-30 组爆帖起量（1 篇）</title></polygon>", block)
+        self.assertIn("<title>11-30 组爆贴起量（1 篇）</title></polygon>", block)
         self.assertEqual(block.count("<polygon class=pc-surge "), 1)
-        self.assertIn("</svg><p class=foot-note>竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组</p>",
+        self.assertIn("</svg></div><p class=foot-note>竖虚线 = 表里的投流记录；顶上的小三角 = 「爆贴之后搜索动没动」里的爆贴起量组</p>",
                       block)
         (project,) = json.loads(self._get("/api/strategy"))["this_period"]["projects"]
         self.assertEqual(project["boost_days"], [{"day": "2026-12-05", "k": 1}])
@@ -302,7 +323,7 @@ class TestRoute(unittest.TestCase):
     def test_without_the_feed_one_line(self):
         self.use(None)
         block = self.block(self._get("/strategy"))
-        self.assertIn("先在②接上搜索指数才有这一块。", block)
+        self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", block)
         self.assertEqual(json.loads(self._get("/api/strategy"))["after_burst"], [])
 
     def test_a_crash_only_costs_this_block(self):
@@ -320,7 +341,11 @@ class TestRoute(unittest.TestCase):
 
 # ---------------------------------------------------------------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）
 
-PASTE_TEXT = "监控投流：DEMO 12-15 中午后补贴 12-12～12-14 的指数；ZETA 12-06 中午后补贴 12-03～12-05 的指数"
+# 今天 12-14：ZETA 该补的那天（12-06）已经过了 → 「早该补」那一行（提示样式，写过了几天）；DEMO 12-15 才该补 →
+# 「之后要补」那一行（普通灰字）。原来两件挤在一句「监控投流：…」里、同一个颜色（2026-12-13 拆开）；
+# 早过了的原来也写「今天该补」（第二轮改成「早该补」）。
+PASTE_NOW = "早该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数（已过期 8 天）"
+PASTE_LATER = "之后要补：DEMO 12-15 中午后补贴 12-12～12-14 的指数"
 
 
 def due_result(label="DEMO_phase2", *, unpasted=True):
@@ -336,9 +361,12 @@ def due_result(label="DEMO_phase2", *, unpasted=True):
 class TestPasteNote(unittest.TestCase):
     def test_the_words_in_the_existing_note_style(self):
         html = period_view.paste_note(due_result(), at.TODAY)
-        self.assertEqual(html, f"<div class='note'>{panel_view._icon('alert-triangle')}<span>{e(PASTE_TEXT)}</span></div>")
+        self.assertEqual(html, f"<div class='note'>{panel_view._icon('alert-triangle')}<span>{e(PASTE_NOW)}</span></div>"
+                               f"<p class='mn-line'>{e(PASTE_LATER)}</p>")
+        self.assertNotIn("监控投流：", html)
         css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
         self.assertRegex(css, r"\.note(?![\w-])", "现有的提示样式，不加新样式类")
+        self.assertRegex(css, r"\.mn-line(?![\w-])", "之后要补那一行也用现有的样式")
         text = re.sub(r"<[^>]+>", "", html)
         for word in at.FORBIDDEN:
             self.assertNotIn(word, text, word)
@@ -347,6 +375,27 @@ class TestPasteNote(unittest.TestCase):
         html = period_view.paste_note(due_result(label="D<i>&'x_phase2"), at.TODAY)
         self.assertNotIn("<i>", html)
         self.assertIn("D&lt;I&gt;&amp;&#x27;X 12-15 中午后补贴", html)
+
+    def test_only_one_kind_only_one_line(self):
+        """只有以后才该补的：没有提示框，只有一行灰字；该补的那天就是今天：算「今天该补」。"""
+        later = period_view.paste_note(due_result(), at.day(12, 5))
+        self.assertNotIn("class='note'", later)
+        self.assertNotIn("今天该补", later)
+        self.assertTrue(later.startswith("<p class='mn-line'>之后要补：DEMO 12-15 中午后补贴"), later)
+        self.assertIn("；ZETA 12-06 中午后补贴", later)
+        today = period_view.paste_note(due_result(), at.day(12, 15))
+        self.assertIn("今天该补：DEMO 12-15 中午后补贴 12-12～12-14 的指数</span>", today)
+        self.assertIn("早该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数（已过期 9 天）</span>", today)
+        self.assertLess(today.index("早该补"), today.index("今天该补"), "早过了的排在今天的前面")
+        self.assertEqual(today.count("class='note'"), 2)
+        self.assertNotIn("之后要补", today)
+
+    def test_overdue_never_says_today(self):
+        """早过了的不写「今天该补」：只在该补的那天就是今天时才这么写（2026-12-13 第二轮）。"""
+        html = period_view.paste_note(due_result(), at.TODAY)
+        self.assertNotIn("今天该补", html)
+        self.assertIn("（已过期 8 天）", html)
+        self.assertNotIn("DEMO 12-15 中午后补贴 12-12～12-14 的指数（已过期", html, "还没到的不写过期")
 
     def test_nothing_to_say_is_empty(self):
         for found in (None, ab.Result(no_index=True), due_result(unpasted=False), result_of(at.golden()[0])):
@@ -392,7 +441,7 @@ class TestPasteRoute(unittest.TestCase):
         before = list(self.table.method_calls)
         monitor = self._get("/monitor")
         want = f"<div class='note'>{panel_view._icon('alert-triangle')}<span>" \
-               f"{e('监控投流：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
+               f"{e('早该补：DEMO 12-03 中午后补贴 11-30～12-02 的指数（已过期 5 天）')}</span></div>"
         self.assertIn(want, monitor)
         self.assertEqual(monitor.count("中午后补贴"), 1)
         self.assertLess(monitor.index(period_view.HEAD), monitor.index(want))

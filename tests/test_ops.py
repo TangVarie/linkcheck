@@ -14,7 +14,7 @@ import unicodedata
 import unittest
 from datetime import date, datetime
 
-from xhsearch import feishu, manual_numbers as mn, ops, ops_desk, ops_view, period_check, period_view
+from xhsearch import feishu, manual_numbers as mn, ops, ops_ai, ops_desk, ops_view, panel_view, period_check, period_view
 from xhsearch import project_notes as pn
 
 TODAY = date(2026, 12, 11)
@@ -1018,18 +1018,61 @@ class TestPage(unittest.TestCase):
         self.assertNotIn("base", body)
 
     def test_table_not_created_and_the_search_index_table_is_not_there_yet(self):
-        """搜索指数表还没建：卡里三句（要什么表、为什么还不能建、谁去哪建），按钮灰着，旁边一句什么时候能点。"""
+        """搜索指数表还没建（12-13 夜，UI-36）：卡里说两张一起建，填色按钮「两张表一起建」（这一屏唯一的填色按钮），
+        旁边一句点了会怎样：照监控面板建「搜索指数」表的实际行为（开权限、群里一条通知），「项目要事」不另开、不另发。"""
         body = content(page((), state="missing", base=False))
         self.assertIn(f"<div class=tip><p>{ops_view.NO_TABLE_WHAT}{ops_view.NO_TABLE_NEED}</p>"
-                      "<p class=why><button type=button class=sm disabled>建「项目要事」表</button>"
-                      f"<span>{ops_view.NO_TABLE_NEED_WHY}</span></p></div>", body)
+                      "<p class=why><button type=button class='sm primary' data-notes-create=both "
+                      "data-out=opsTableOut>两张表一起建</button>"
+                      f"<span>{ops_view.NO_TABLE_NEED_WHY}</span></p>"
+                      "<div class=out id='opsTableOut' role=status aria-live=polite></div></div>", body)
         self.assertEqual(ops_view.NO_TABLE_WHAT + ops_view.NO_TABLE_NEED,
                          "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
-                         "它要和「搜索指数」表放在一起，而那张表还没建。"
-                         "请监控投流在监控面板「搜索指数」那一节建好，建好以后回到这里点下面的按钮。")
-        self.assertEqual(primaries(body), [], "点不了的不填色")
-        self.assertNotIn("data-notes-create", body)
+                         "它要和「搜索指数」表放在一起，而那张表还没建：点下面的「两张表一起建」。")
+        self.assertEqual(ops_view.NO_TABLE_NEED_WHY,
+                         "点了先建「搜索指数」表，权限按监控面板上设好的那份名单开（选了群的，群里会收到一条飞书通知），"
+                         "再在它旁边建这张，不另开权限、不另发通知。")
+        self.assertIn(f"「{ops_view.BOTH_BUTTON}」", ops_view.NO_TABLE_NEED, "按钮叫什么，卡上就叫什么")
+        self.assertEqual(len(primaries(body)), 1, "这一屏只有这一个填色按钮")
         self.assertNotIn("base", body)
+
+    def test_both_tables_button_posts_to_its_own_route_and_says_what_happens(self):
+        """「两张表一起建」走 POST /api/ops/tables_create；确认框说清建哪两张、在哪、给谁开权限、群里会不会收到通知
+        （和监控面板「建「搜索指数」表」的确认框同一个说法）。别的建表按钮照旧走 /api/projects/notes_table。"""
+        html = page((), state="missing", base=False)
+        self.assertIn('var url = mode === "both" ? "/api/ops/tables_create" : "/api/projects/notes_table";', html)
+        self.assertIn('"both": ' + json.dumps(ops_view.BOTH_ASK, ensure_ascii=False), html)
+        self.assertNotIn("__BOTH_ASK__", html)
+        self.assertEqual(ops_view.BOTH_ASK,
+                         "建「搜索指数」「项目要事」两张表？\n\n"
+                         "会在飞书里新建一个多维表格「linkcheck · 人工填的数」，两张表都在里面。"
+                         "权限按监控面板上设好的那份名单开（选了群的，群里会收到一条飞书通知），只开这一次；"
+                         "「项目要事」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
+        # 第二轮：「新建的表给谁开权限」「应用自己的空间」运营看不懂，确认框和按钮旁那句都换成说是谁在哪设的名单。
+        for text in (ops_view.BOTH_ASK, ops_view.NO_TABLE_NEED_WHY):
+            with self.subTest(text=text):
+                self.assertIn(ops_view.BOTH_WHO, text)
+                self.assertNotIn("新建的表给谁开权限", text)
+                self.assertNotIn("应用自己的空间", text)
+        # 第二轮复核：「可管理」的人是部署时配的、不是监控投流在面板上设的，不点名岗位。
+        self.assertNotIn("监控投流", ops_view.BOTH_WHO)
+        self.assertIn("群里会收到一条飞书通知", panel_view._SCRIPT, "监控面板建「搜索指数」表的确认框也说群里会收到通知")
+
+    def test_both_tables_reply_names_permissions_that_did_not_open(self):
+        self.assertEqual(ops_view.tables_said({"share_failures": []}), "两张表建好了。")
+        self.assertEqual(ops_view.tables_said({}), "两张表建好了。")
+        self.assertEqual(ops_view.tables_said({"share_failures": ["群 A：应用不在群里", " "]}),
+                         "两张表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加：群 A：应用不在群里")
+
+    def test_both_tables_half_built_says_both_halves(self):
+        tail = "「项目要事」表没建成：飞书限流了。再点一次「两张表一起建」只补建这一张，不再开权限、不再发通知。"
+        self.assertEqual(ops_view.tables_half_said({"state": "created", "share_failures": ["群 A：应用不在群里", " "]},
+                                                   "飞书限流了。"),
+                         "「搜索指数」表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加：群 A：应用不在群里。"
+                         + tail)
+        self.assertEqual(ops_view.tables_half_said({"state": "exists", "share_failures": []}, " 飞书限流了 "),
+                         "「搜索指数」表已经有了。" + tail, "点之前别人刚建好")
+        self.assertIn("没建成：?。", ops_view.tables_half_said({}, ""))
 
     def test_table_not_created_while_the_search_index_table_is_unread_or_broken(self):
         feed = FakeFeed(snap((), state="missing"))
@@ -1080,7 +1123,25 @@ class TestPage(unittest.TestCase):
         self.assertIn("<span class='chip r'>剩 2 天</span>", html)
         self.assertIn("过了 3 天", html)
         self.assertIn("<td>剩 19 天</td>", html)
-        self.assertLess(html.index("示例节点二"), html.index("示例节点一"), "按日期排")
+        self.assertLess(html.index("示例节点一"), html.index("示例节点三"), "按日期排")
+
+    def test_past_nodes_fold_under_the_table(self):
+        """12-13 夜：已经过了的节点不和要盯的混在一张表里，折在表尾「已过的 N 个」。"""
+        part = block(page(), "DEMO")
+        nodes = part[part.index("<p class=addbox-t>节点</p>"):part.index("<p class=addbox-t>指标</p>")]
+        main, past = nodes.split("<details class=ops-past>", 1)
+        self.assertIn("示例节点一", main)
+        self.assertIn("示例节点三", main)
+        self.assertNotIn("示例节点二", main, "过了的不在主表里")
+        self.assertTrue(past.startswith("<summary>已过的 1 个</summary><div class=tablewrap>"), past[:80])
+        self.assertIn("示例节点二", past)
+        self.assertLess(past.index("示例节点二"), past.index("<form class=row data-ops=add>"),
+                        "折叠在「加节点」上面")
+        only_past = block(page([row("recN2", "2026-12-08", "DEMO", "节点", "示例节点二")]), "DEMO")
+        self.assertIn(f"<p class='mn-line'>{ops_view.NODES_NONE_AHEAD}</p><details class=ops-past>", only_past)
+        self.assertNotIn("还没有节点。", only_past)
+        self.assertIn("还没有节点。", block(page(()), "DEMO"))
+        self.assertNotIn("ops-past", block(page(()), "DEMO"))
 
     def test_metrics_files_findings(self):
         html = page()
@@ -1091,11 +1152,42 @@ class TestPage(unittest.TestCase):
         self.assertEqual(html.count("data-ops-resend="), 2, "只有带原文件的两行有「重新交给写作台」")
         self.assertIn(">重新交给写作台</button>", html)
         self.assertIn("没存原文件", html)
-        self.assertIn(ops_view.DELETE_WARNING, html)
         self.assertLess(html.index("主推示例方向甲"), html.index("只有说明没有文件"), "文件新的在前")
-        self.assertIn("发现（策略的） · 1 条", html)
         self.assertIn("href='https://demo.example.cn/post'", html)
-        self.assertIn(ops_view.PROBLEM_ROWS.format(n=1), html)
+
+    def test_delete_warning_only_in_the_confirm_box(self):
+        """12-13 夜：「删了这一行，写手那边…」只在点「删」的确认框里，不再每张文件表下面常驻一行。"""
+        body = content(page())
+        self.assertEqual(body.count(ops_view.DELETE_WARNING), 3, "三行文件的「删」各带一份确认框里的话，别处没有")
+        self.assertIn(f"data-confirm='删掉这一行？\n\n{ops_view.DELETE_WARNING}'", body)
+        self.assertNotIn(f"<p class='mn-line muted'>{ops_view.DELETE_WARNING}</p>", body)
+
+    def test_findings_fold_is_plain_and_renamed(self):
+        """12-13 夜：「发现（策略的）」改叫「策略记的发现（N 条）」，不再用警示黄底（`.fold.plain`）。"""
+        body = content(page())
+        self.assertIn("<details class='fold plain'><summary>", body)
+        self.assertIn("<span class=fold-t>策略记的发现（1 条）</span>", body)
+        self.assertNotIn("发现（策略的）", body)
+        self.assertNotIn("<details class=fold>", body)
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        self.assertIn(".fold.plain>summary{background:var(--surface);border:1px solid var(--hl)}", css)
+        self.assertIn(".fold>summary{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px;"
+                      "font-size:var(--sm);\n  color:var(--t1);background:var(--tint-warning)}", css,
+                      "监控归档那几个折叠照旧黄底")
+
+    def test_unreadable_rows_are_listed_here_not_on_another_panel(self):
+        """12-13 夜：「表里有 N 行读不懂」不再叫人去监控面板看：这一页就列出第几行、哪里不对、去飞书这一行。"""
+        body = content(ops_view.page(notes=FakeFeed(snap(ROWS)).notes_view(), manual=FakeFeed(snap(ROWS)).view(),
+                                     labels=LABELS, closed=[], now_ms=NOW_MS, desk=None,
+                                     feishu_base="https://demo.example.cn"))
+        self.assertEqual(ops_view.PROBLEM_ROWS, "表里有 {n} 行读不懂，这一页不显示：")
+        self.assertIn(f"<span>{ops_view.PROBLEM_ROWS.format(n=1)}</span></div><ul class='mn-list ops-problems'><li>"
+                      "第 9 行 · 12-11 · ", body)
+        self.assertIn(">去飞书这一行</a></li></ul>", body)
+        self.assertIn("recX1", body, "链接指到飞书里那一行")
+        self.assertNotIn("监控面板", body)
+        self.assertNotIn("去飞书这一行", content(page()), "没给飞书地址就不拼链接，行照样列")
+        self.assertIn("<ul class='mn-list ops-problems'><li>第 9 行", content(page()))
 
     def test_upload_form(self):
         html = page()
@@ -1114,7 +1206,8 @@ class TestPage(unittest.TestCase):
         html = page(desk=None)
         self.assertIn(ops_view.DESK_OFF, html)
         self.assertNotIn(ops_view.DESK_UNREAD, html)
-        self.assertNotIn(ops_view.CARD, content(html).replace("背景卡不会跟着退", "").replace("整理成背景卡", ""))
+        self.assertNotIn(ops_view.CARD, content(html).replace(ops_view.CARD_WHAT, "")
+                         .replace("背景卡不会跟着退", "").replace("整理成背景卡", ""))
 
     def test_desk_failed(self):
         html = page(desk={"DEMO": ops_desk.DeskStatus(ok=False), "DEMO2": ops_desk.DeskStatus(ok=False)})
@@ -1130,7 +1223,8 @@ class TestPage(unittest.TestCase):
         self.assertIn("<div class=mn-line>背景卡 · <b>DEMO_示例项目&lt;b&gt;</b>：整理好了（第 3 版，12-12 10:09）"
                       "<details><summary>看全文</summary><div class=out>", html)
         self.assertIn("</div><p class='mn-line muted'>最近几版：第 3 版 整理好了 · 12-12 10:09；"
-                      "第 2 版 换下了 · 12-10 09:00</p></details></div>", html)
+                      "第 2 版 旧版（已换成新一版） · 12-10 09:00</p></details></div>", html)
+        self.assertNotIn("换下了", html, "第二轮 BG-6：旧的一版不说「换下了」")
         self.assertIn("<div class=mn-line>背景卡 · <b>DEMO_二号</b>：正在整理，一般几分钟，过一会儿刷新再看</div>", html)
         self.assertIn(ops_view.IN_BRIEF_OFF, block(html, "DEMO"))
         self.assertNotIn(ops_view.IN_BRIEF_ON, html, "写作台上没有在写的项目：不说写手看不看得到")
@@ -1155,8 +1249,7 @@ class TestPage(unittest.TestCase):
                          "整理好了（第 3 版，12-12 10:09）")
         self.assertEqual(state(ops_desk.Card(status="ready")), "整理好了")
         self.assertEqual(state(ops_desk.Card(status="pending")), ops_view.CARD_BUILDING)
-        self.assertEqual(state(ops_desk.Card(status="failed")),
-                         "没整理成，写作台没说原因，在下面文件那一行点「重新交给写作台」再试一次")
+        self.assertEqual(state(ops_desk.Card(status="failed")), "没整理成，写作台没说原因：先别重交，截图发 owner")
         self.assertEqual(state(ops_desk.Card(status="invalid", gaps=("示例缺口",))), "没整理成",
                          "写作台说了还缺什么：下一行就是原因")
         self.assertEqual(state(ops_desk.Card(status="")), ops_view.CARD_NONE)
@@ -1286,10 +1379,14 @@ class TestDeskLinkPage(unittest.TestCase):
 
     def test_linked_names_the_desk_projects_and_offers_change_and_unlink(self):
         top = top_of(cn_page(mapping={"示例乐园第一期": "SLLY"}), "示例乐园第一期")
-        self.assertIn("<p class='mn-line'>写作台：SLLY · 在写的 2 个：示例乐园-一号、示例乐园-二号"
-                      " · 另有 1 个近 30 天没写稿</p>", top)
-        self.assertIn("<details><summary>换</summary><form class=row data-ops=desk_code data-done='say-示例乐园第一期'>",
+        # 12-13 夜：这一行只说背景卡给谁整理；没写稿的那几个挪进「换」点开以后下拉上面一行小灰字。
+        self.assertIn("<p class='mn-line'>写作台：SLLY · 背景卡给写作台里的「示例乐园-一号、示例乐园-二号」整理</p>",
                       top)
+        self.assertNotIn("在写的 2 个", top)
+        self.assertNotIn("另有 1 个近 30 天没写稿</p>", top)
+        self.assertIn("<details><summary>换</summary>"
+                      "<p class='mn-line muted'>这个代号下另有 1 个写作台项目近 30 天没写稿，传了也不整理，不用管</p>"
+                      "<form class=row data-ops=desk_code data-done='say-示例乐园第一期'>", top)
         self.assertIn("<option value='SLLY' selected>SLLY · 示例乐园-一号、示例乐园-二号</option>", top)
         self.assertIn("<input type=hidden name=desk_code value=''><button type=submit class=sm>解除</button>", top)
         self.assertNotIn(ops_view.NOT_LINKED, top)
@@ -1300,8 +1397,9 @@ class TestDeskLinkPage(unittest.TestCase):
 
     def test_auto_linked_can_be_changed_but_there_is_nothing_to_unlink(self):
         top = top_of(cn_page(), "DEMO")
-        self.assertIn("<p class='mn-line'>写作台：DEMO · 在写的 1 个：DEMO_示例项目</p>", top)
-        self.assertIn("<summary>换</summary>", top)
+        self.assertIn("<p class='mn-line'>写作台：DEMO · 背景卡给写作台里的「DEMO_示例项目」整理</p>", top)
+        self.assertIn("<summary>换</summary><form class=row", top, "没有没写稿的：下拉上面不出那一行")
+        self.assertNotIn("另有", top)
         self.assertNotIn("解除", top)
 
     def test_not_linked_with_a_suggestion_and_the_picker(self):
@@ -1365,7 +1463,7 @@ class TestDeskLinkPage(unittest.TestCase):
     def test_more_than_three_names(self):
         many = [ops_desk.DeskCode("SLLY", ("示例甲", "示例乙", "示例丙", "示例丁"))]
         html = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=many)
-        self.assertIn("写作台：SLLY · 在写的 4 个：示例甲、示例乙、示例丙等 4 个</p>", html)
+        self.assertIn("写作台：SLLY · 背景卡给写作台里的「示例甲、示例乙、示例丙」等 4 个项目整理</p>", html)
         self.assertIn("<option value='SLLY' selected>SLLY · 示例甲、示例乙、示例丙等 4 个</option>", html)
 
     def test_desk_names_are_escaped(self):
@@ -1501,13 +1599,17 @@ class TestZeroInfo1213(OpsCase):
         self.assertTrue(out["stay"])
         self.assertNotIn("DESKCORE", out["message"])
         self.assertNotIn("OPS_DESK", out["message"])
+        self.assertIn("截图发 owner", out["message"])
+        self.assertNotIn("找技术", out["message"])
+        self.assertNotIn("找技术", ops.DESK_DENIED_NO_FILE)
 
     def test_a_5xx_sentence_is_shown_and_points_at_resend(self):
         out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "写作台这会儿读不了库，过几分钟重新上传一次", 503))
         self.assertEqual(out["message"], "文件已存，写作台这次没收：写作台这会儿读不了库，过几分钟在这一行点「重新交给写作台」")
         self.assertTrue(out["stay"])
+        # 写作台原话里叫人「找工程」的（第二轮）：页面上换成「截图发 owner」。
         out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "写作台的背景卡表还没建，找工程", 503))
-        self.assertEqual(out["message"], "文件已存，写作台这次没收：写作台的背景卡表还没建，找工程"
+        self.assertEqual(out["message"], "文件已存，写作台这次没收：写作台的背景卡表还没建，截图发 owner"
                                          "（文件不用重传，好了以后在这一行点「重新交给写作台」）")
         out = self.upload_with(ops_desk.Submitted(ops_desk.FAILED, "", 0))
         self.assertEqual(out["message"], ops.DESK_FAILED, "什么都没说的照旧")
@@ -1555,7 +1657,8 @@ class TestCardWhy1213(unittest.TestCase):
                          ops_view.CARD_BUILDING)
         slow = self.state(ops_desk.Card(status="building", open="building", open_at=self.ago(31)))
         self.assertTrue(slow.startswith("从 12-11 11:29 起还在整理，比平时久"), slow)
-        self.assertIn("找技术，别重传", slow)
+        self.assertIn("截图发 owner，别重传", slow)
+        self.assertNotIn("找技术", slow)
         self.assertEqual(self.state(ops_desk.Card(status="pending", open_at="not a time")), ops_view.CARD_BUILDING)
         self.assertEqual(ops_view._card_state(ops_desk.Card(status="pending", open_at=self.ago(90))),
                          ops_view.CARD_BUILDING, "没给现在的时刻：不判断")
@@ -1570,7 +1673,7 @@ class TestCardWhy1213(unittest.TestCase):
     def test_ready_with_a_newer_failed_version(self):
         card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "budget"))
         html = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card), now_ms=NOW_MS)
-        self.assertIn("<p class=mn-line>最新传的第 4 版没整理成：资料太长", html)
+        self.assertIn("<p class=mn-line>最新传的第 4 版没整理成，资料太长：", html)
         self.assertIn("写手现在用的还是第 3 版。</p>", html)
         card = ops_desk.Card(status="ready", version=3, newer_failed=(4, "superseded"))
         self.assertNotIn("最新传的", ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card)))
@@ -1605,6 +1708,474 @@ class TestCardWhy1213(unittest.TestCase):
         codes = ["DEMO", "NOPE"]
         links = {code: ops.link_of(code, {}) for code in codes}
         self.assertEqual(ops_view.unlinked(codes, links, LISTED, desk_on=True), ["NOPE"])
+
+    def test_slow_sentences_name_the_monthly_cap(self):
+        """12-13 夜：「整理额度」看不懂，改成说次数和上限（每月最多 100 版）。"""
+        slow = self.state(ops_desk.Card(status="building", open="building", open_at=self.ago(31)))
+        self.assertIn("可能这个月能整理的次数用完了（现在每月最多 100 版）", slow)
+        ready = self.state(ops_desk.Card(status="ready", version=3, open="pending", open_at=self.ago(45)))
+        self.assertIn("可能这个月能整理的次数用完了（现在每月最多 100 版）", ready)
+        for text in (ops_view.CARD_SLOW, ops_view.CARD_OPEN_SLOW):
+            self.assertNotIn("额度", text)
+
+
+# ---------------------------------------------------------------- 12-13 夜：运营面板界面修补
+
+
+SHARED_LABELS = ["Demox第一期", "DEMOX第二期_b", "DEMO_phase1"]
+SHARED_CODES = ["DEMOX第一期", "DEMOX第二期", "DEMO"]
+SHARED_LISTED = [ops_desk.DeskCode("DEMOX", ("DEMOX 写作台项目",), 7), ops_desk.DeskCode("DEMO", ("DEMO_示例项目",))]
+
+
+def shared_page(rows=(), *, card=ops_desk.Card(status="failed"), listed=SHARED_LISTED, now_ms=NOW_MS):
+    """一个品牌两期（DEMOX第一期、DEMOX第二期）都对上写作台 DEMOX、背景卡是同一张；DEMO 自己一个。"""
+    feed = FakeFeed(snap(rows))
+    links = {code: ops.link_of(code, {"DEMOX第一期": "DEMOX", "DEMOX第二期": "DEMOX"}) for code in SHARED_CODES}
+    status = ops_desk.DeskStatus(ok=True, projects=(ops_desk.DeskProject(name="DEMOX 写作台项目", card=card),))
+    desk = {code: status for code in SHARED_CODES}
+    return ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=SHARED_LABELS, closed=[], now_ms=now_ms,
+                         desk=desk, csrf="tok", links=links, desk_codes=listed)
+
+
+FILE_IN_SECOND = [row("recS1", "2026-12-10", "DEMOX第二期", "方向", "示例方向", files=[pn.Attachment("示例.md", "boxS1")])]
+
+
+class TestOpsNight1213(unittest.TestCase):
+    def test_two_phases_on_one_desk_code_say_it_is_the_same_card(self):
+        html = shared_page(FILE_IN_SECOND)
+        first, second = top_of(html, "DEMOX第一期"), top_of(html, "DEMOX第二期")
+        self.assertIn("<p class='mn-line'>和「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」对上的是同一个写作台代号，"
+                      "两边看到的是同一张背景卡：在哪一期下面传都一样，不用两边都传。</p>", first)
+        self.assertIn("和「<a href='#p-DEMOX第一期'>DEMOX第一期</a>」对上的是同一个写作台代号", second)
+        self.assertNotIn("同一个写作台代号", top_of(html, "DEMO"), "只自己一个的不说")
+        self.assertLess(first.index("背景卡 · "), first.index("同一张背景卡"), "在背景卡那几句下面")
+
+    def test_failure_sentence_points_at_the_block_that_has_the_files(self):
+        html = shared_page(FILE_IN_SECOND, card=ops_desk.Card(status="invalid"))
+        first, second = top_of(html, "DEMOX第一期"), top_of(html, "DEMOX第二期")
+        self.assertIn("没整理成，整理出来的卡没过检查，在「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块的文件那一行点"
+                      "「重新交给写作台」再试一次", first)
+        self.assertNotIn("在下面文件那一行", first)
+        self.assertIn("在下面文件那一行点「重新交给写作台」", second, "文件就在这一块的照旧")
+        # 要 owner 动手的那几类末尾那半句（第二轮 BG-4）也指过去。
+        cut = top_of(shared_page(FILE_IN_SECOND, card=ops_desk.Card(status="failed", error_class="truncated")),
+                     "DEMOX第一期")
+        self.assertIn("owner 说修好了以后，在「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块的文件那一行点"
+                      "「重新交给写作台」（不用重新上传）", cut)
+        none = top_of(shared_page(FILE_IN_SECOND, card=ops_desk.Card()), "DEMOX第一期")
+        self.assertIn("还没有：「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块传过的文件没交到写作台"
+                      "（可能是对上代号以前传的），在那一块的文件那一行点「重新交给写作台」", none)
+        nowhere = top_of(shared_page((), card=ops_desk.Card(status="invalid")), "DEMOX第一期")
+        self.assertIn("在下面文件那一行点", nowhere, "两块都没文件：照旧")
+        newer = ops_desk.Card(status="ready", version=3, newer_failed=(4, "timeout"))
+        self.assertIn("过一会儿在「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块的文件那一行点",
+                      top_of(shared_page(FILE_IN_SECOND, card=newer), "DEMOX第一期"))
+
+    def test_inactive_count_moves_into_the_change_dropdown(self):
+        top = top_of(shared_page(), "DEMOX第一期")
+        self.assertIn("<p class='mn-line'>写作台：DEMOX · 背景卡给写作台里的「DEMOX 写作台项目」整理</p>", top)
+        self.assertIn("<details><summary>换</summary><p class='mn-line muted'>这个代号下另有 7 个写作台项目"
+                      "近 30 天没写稿，传了也不整理，不用管</p>", top)
+        idle = [ops_desk.DeskCode("DEMOX", (), 7), ops_desk.DeskCode("DEMO", ("DEMO_示例项目",))]
+        self.assertNotIn("另有", top_of(shared_page(listed=idle), "DEMOX第一期"), "一个在写的都没有：不说「另有」")
+
+    def test_sub_line_dropped_when_it_only_differs_in_case(self):
+        html = shared_page()
+        self.assertIn("<h2 id='p-DEMOX第一期'>DEMOX第一期</h2><div class=addbox", html, "Demox第一期 只差大小写")
+        self.assertIn("<h2 id='p-DEMOX第二期'>DEMOX第二期</h2><p class=sub>DEMOX第二期_b</p>", html)
+        self.assertIn("<p class=sub>DEMO_phase1</p>", html)
+        self.assertTrue(ops_view._same_name("Demo X 第一期", "DEMOX第一期"))
+        self.assertFalse(ops_view._same_name("DEMOX第二期", "DEMOX第一期"))
+
+    def test_lede_says_how_things_stand(self):
+        rows = [row("recN1", "2026-12-13", "DEMO", "节点", "示例节点一示例节点一示例节点一示例节点一"),
+                row("recN2", "2026-12-08", "DEMO", "节点", "已经过了的")]
+        html = content(shared_page(rows, listed=[ops_desk.DeskCode("DEMO", ("DEMO_示例项目",))]))
+        lede = html[html.index("<p class=lede>"):html.index("</header>")]
+        card = "传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。"
+        self.assertEqual(lede, "<p class=lede>3 个项目：最近的节点是 DEMO「示例节点一示例节点一示例节点一示…」，2 天后到；"
+                               "2 个还没对上写作台代号；DEMOX第一期、DEMOX第二期、DEMO 的背景卡没整理成。"
+                               f"{card}</p>", "现状句后面照样说背景卡是什么")
+        self.assertEqual(ops_view.CARD_WHAT, card)
+        self.assertNotIn(ops_view.LEDE, html)
+        today = content(shared_page([row("recN1", "2026-12-11", "DEMO", "节点", "今天的")],
+                                    card=ops_desk.Card(status="ready")))
+        self.assertIn(f"<p class=lede>3 个项目：最近的节点是 DEMO「今天的」，今天到。{card}</p>", today)
+        self.assertEqual(today.count("整理成「背景卡」"), 1, "只说一遍")
+
+    def test_lede_falls_back_when_there_is_nothing_to_say(self):
+        quiet = content(shared_page(card=ops_desk.Card(status="ready")))
+        self.assertIn(f"<p class=lede>{ops_view.LEDE}</p>", quiet)
+        self.assertTrue(ops_view.LEDE.endswith("传上去的方向、知识文件，写作台几分钟后整理成「背景卡」，写手写稿时看。"))
+        self.assertIn(f"<p class=lede>{ops_view.LEDE}</p>", content(page((), state="missing")), "表不能用")
+        self.assertIn(f"<p class=lede>{ops_view.LEDE}</p>", content(page((), labels=[])), "没项目")
+        failed = ops_desk.DeskStatus(ok=True, projects=(ops_desk.DeskProject("x", ops_desk.Card(status="invalid")),))
+        self.assertEqual(ops_view._lede_now({f"P{i}": [] for i in range(4)}, [], TODAY, [],
+                                            {f"P{i}": failed for i in range(4)}),
+                         "4 个项目：P0、P1、P2 等 4 个项目的背景卡没整理成。", "最多点 3 个名")
+
+    def test_date_boxes_have_visible_words_and_metric_deadline_starts_empty(self):
+        part = block(page(), "DEMO")
+        self.assertNotIn("aria-label=日期", part)
+        self.assertIn("<label class=lbl>哪天 <input type=date name=day value='2026-12-11' required></label>"
+                      "<input type=text name=text value='' maxlength=200 required placeholder='事项'", part, "加节点")
+        self.assertIn("<label class=lbl>截止日 <input type=date name=day value='' required></label>"
+                      "<input type=text name=text value='' maxlength=200 required placeholder='指标名称'", part,
+                      "加指标：截止日不默认今天，空着交不上")
+        self.assertIn("<label class=lbl>哪天定的 <input type=date name=day value='2026-12-11' required></label>"
+                      "<input type=text name=note", part, "上传")
+        self.assertIn("<label class=lbl>截止日 <input type=date name=day value='2026-12-31' required></label>", part,
+                      "改指标")
+        self.assertIn("<p class=addbox-t>指标</p>", part)
+        self.assertNotIn("日期是截止日", part)
+
+    def test_kinds_are_explained_and_the_note_says_where_it_shows(self):
+        part = block(page(), "DEMO")
+        self.assertIn("<div class=ops-kind><label><input type=radio name=kind value='方向' checked> "
+                      "方向（这一期写什么、怎么写，会上定的）</label><label><input type=radio name=kind value='知识'> "
+                      "知识（产品资料、卖点、禁用词，甲方给的）</label></div>", part)
+        self.assertIn("placeholder='一句话说明（方向必填，100 字以内）'", part)
+        self.assertIn("<p class='mn-line muted'>这句会显示在策略面板上（最多显示 60 字）</p>", part)
+        from xhsearch import direction_notes
+        self.assertEqual(direction_notes.BRIEF_MAX, 60, "说的字数和策略面板截的字数是同一个")
+
+    def test_pick_file_is_a_plain_button(self):
+        part = block(page(), "DEMO")
+        self.assertIn("<div class=row><button type=button class=sm data-pick-file>选文件</button>"
+                      "<input type=file name=file hidden accept='.pdf,.docx,.md,.txt' aria-label=文件>"
+                      "<span class=muted data-file-name>还没选文件</span></div>", part)
+        self.assertEqual(len(primaries(re.sub(r"<template\b.*?</template>", "", part, flags=re.S))), 1,
+                         "还是只有「上传」一个填色按钮")
+
+    def test_metric_name_boxes_carry_the_hint_slot(self):
+        part = block(page(), "DEMO")
+        self.assertEqual(part.count("data-metric-name"), 2, "加指标一个、改那一行一个")
+        self.assertEqual(part.count("<p class='mn-line name-hint' data-name-hint hidden></p></form>"), 2)
+
+    def test_tables_stack_on_phones(self):
+        part = block(page(), "DEMO")
+        for cls in ("ops-nodes", "ops-metrics", "ops-files", "ops-finds"):
+            self.assertIn(f"<table class='dl ops-rows {cls}'>", part)
+        css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
+        self.assertIn(".addbox table.ops-rows thead{display:none}", css)
+        self.assertIn(".addbox table.ops-nodes td:nth-child(2),.addbox table.ops-finds td:nth-child(2)"
+                      "{grid-row:2;grid-column:1/-1}", css)
+        self.assertIn(".addbox table.ops-files td:nth-child(5){grid-row:4;grid-column:1/-1}", css,
+                      "文件表的三个按钮单占一行，不把「类别」挤成一字一行")
+        media = css.index(".addbox table.ops-rows thead{display:none}")
+        self.assertGreater(media, css.rindex("@media (max-width:700px){", 0, media))
+        self.assertLess(css.index(".addbox-t{"), media, "放在 .addbox 那几条旁边")
+
+    def test_new_sentences_have_no_symbols(self):
+        for text in (ops_view.LINKED_ACTIVE, ops_view.LINKED_ACTIVE_MANY, ops_view.LINKED_INACTIVE,
+                     ops_view.LINKED_SHARED, ops_view.LEDE, ops_view.LEDE_NODE, ops_view.LEDE_UNLINKED,
+                     ops_view.LEDE_FAILED, ops_view.NAME_GUESS, ops_view.NAME_USE, ops_view.NAME_NONE,
+                     ops_view.CARD_WHAT, ops_view.BOTH_HALF_INDEX, ops_view.BOTH_HALF_INDEX_THERE,
+                     ops_view.BOTH_HALF_NOTES,
+                     ops_view.NOTE_SHOWN, ops_view.KIND_DIRECTION, ops_view.KIND_KNOWLEDGE, ops_view.FINDINGS,
+                     ops_view.NODES_PAST, ops_view.NODES_NONE_AHEAD, ops_view.PROBLEM_ROWS):
+            with self.subTest(text=text):
+                self.assertFalse([c for c in text if unicodedata.category(c) == "So"])
+
+
+# ---------------------------------------------------------------- 第二轮（12-13 夜）：运营面板
+
+
+# 页面上不能露的：环境变量名、钥匙名（XXX_API_KEY、XXX_TOKEN、XXX_URL 这种）。
+ENV_NAME = re.compile(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|KEY|TOKEN|URL|SECRET)(?![A-Za-z0-9_])")
+HELP_WORDS = ("找技术", "找工程", "告诉工程", "截图给技术", "技术配", "找负责人")
+
+
+def page_texts(*modules):
+    """这几个模块自己写的大写名字的字符串常量（字典的值也算）：页面上的句子都在这里。从 period_view、panel_view
+    借来的不算（那是别的页面的字），脚本不算（变量名本来就是大写）。"""
+    found = []
+    for module in modules:
+        for name in dir(module):
+            if not name.lstrip("_").isupper() or name.endswith("_SCRIPT"):
+                continue
+            value = getattr(module, name)
+            if any(getattr(other, name, None) is value for other in (period_view, panel_view)):
+                continue
+            values = value.values() if isinstance(value, dict) else [value]
+            found += [(f"{module.__name__}.{name}", v) for v in values if isinstance(v, str)]
+    return found
+
+
+THREE_LABELS = ["DEMOX第一期", "DEMOX第二期_b", "DEMOX第三期_c"]
+THREE_CODES = ["DEMOX第一期", "DEMOX第二期", "DEMOX第三期"]
+
+
+def three_page(rows, *, card=ops_desk.Card(status="invalid")):
+    """一个品牌三期都对上写作台 DEMOX（背景卡是同一张）。"""
+    feed = FakeFeed(snap(rows))
+    links = {code: ops.link_of(code, {c: "DEMOX" for c in THREE_CODES}) for code in THREE_CODES}
+    status = ops_desk.DeskStatus(ok=True, projects=(ops_desk.DeskProject(name="DEMOX 写作台项目", card=card),))
+    return ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=THREE_LABELS, closed=[], now_ms=NOW_MS,
+                         desk={code: status for code in THREE_CODES}, csrf="tok", links=links,
+                         desk_codes=[ops_desk.DeskCode("DEMOX", ("DEMOX 写作台项目",))])
+
+
+class TestOpsRound2(unittest.TestCase):
+    AFTER_FIX = "owner 说修好了以后，在下面文件那一行点「重新交给写作台」（不用重新上传）"
+
+    @staticmethod
+    def state(card, **kw):
+        return ops_view._card_state(card, now_ms=NOW_MS, **kw)
+
+    def test_no_help_words_or_variable_names_in_page_sentences(self):
+        """叫人求助一律「截图发 owner」，页面句子里不露变量名、钥匙名（common2）。"""
+        texts = page_texts(ops_view, ops, ops_ai)
+        self.assertGreater(len(texts), 100)
+        for where, text in texts:
+            with self.subTest(where=where):
+                for word in HELP_WORDS:
+                    self.assertNotIn(word, text)
+                self.assertIsNone(ENV_NAME.search(text), text)
+        self.assertIn("截图发 owner", ops_view.NOTES_BROKEN)
+        self.assertEqual(ops_view.NO_TABLE_BROKEN_WHY, "owner 修好以后才能点。")
+        self.assertTrue(ops_view.DELETE_WARNING.endswith("要退就截图发 owner。"))
+
+    def test_every_failure_class_says_screenshot_to_owner(self):
+        """BG-4：逐个失败类别，输出里没有「找技术」；要 owner 动手的三类（资料太长、模型账户、写到一半被截断）末尾统一说
+        修好了以后点「重新交给写作台」、不用重新上传；不认识的类别（internal 这种）和没给类别的走同一句兜底。"""
+        for cls in [*ops_view.FAIL_WHY, "internal", "other", "brand_new", ""]:
+            with self.subTest(cls=cls):
+                said = self.state(ops_desk.Card(status="failed", error_class=cls))
+                self.assertTrue(said.startswith("没整理成，"), said)
+                for word in HELP_WORDS:
+                    self.assertNotIn(word, said)
+        for cls in ("truncated", "budget", "balance", "auth", "not_configured"):
+            with self.subTest(cls=cls):
+                said = self.state(ops_desk.Card(status="failed", error_class=cls))
+                self.assertTrue(said.endswith(self.AFTER_FIX), said)
+                self.assertIn("截图发 owner", said)
+        self.assertIn("「重新交给写作台」", self.state(ops_desk.Card(status="failed", error_class="truncated")))
+        self.assertEqual(ops_view.CARD_FAILED_WHY, "写作台没说原因：先别重交，截图发 owner")
+        for cls in ("internal", "other", ""):
+            with self.subTest(cls=cls):
+                self.assertEqual(self.state(ops_desk.Card(status="failed", error_class=cls)),
+                                 "没整理成，写作台没说原因：先别重交，截图发 owner")
+        for cls in ("timeout", "invalid_card"):
+            self.assertTrue(self.state(ops_desk.Card(status="failed", error_class=cls))
+                            .endswith("连着两次都这样就截图发 owner"), cls)
+        newer = ops_desk.Card(status="ready", version=3, newer_failed=(4, "internal"))
+        newer_line = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=newer))
+        self.assertIn("最新传的第 4 版没整理成，写作台没说原因：先别重交，截图发 owner。写手现在用的还是第 3 版。",
+                      newer_line)
+        # 第二轮复核：和主状态句一样「没整理成，（原因）」，不再「没整理成：写作台没说原因：…」连着两个冒号。
+        self.assertNotIn("没整理成：", newer_line)
+        for cls in ("truncated", "internal", "budget"):
+            with self.subTest(newer=cls):
+                card = ops_desk.Card(status="ready", version=3, newer_failed=(4, cls))
+                said = ops_view._card_line("DEMO", ops_desk.DeskProject(name="x", card=card))
+                said = said[said.index("最新传的"):said.index("写手现在用的")]
+                self.assertLessEqual(said.count("："), 1, said)
+
+    def test_file_table_says_what_the_two_buttons_do(self):
+        """O-5：文件表下面一行灰字说「重新交给写作台」「AI 找节点和指标」点了会怎样，两个按钮上有同样的 title；
+        次数照 ops_ai 的每天上限。"""
+        self.assertEqual(ops_view.RESEND_WHAT, "背景卡上叫你点时才点（写着先截图发 owner 的，等 owner 说修好了再点）；"
+                                               "整理中或已整理好时再点不会重复整理")
+        # 第二轮复核：不叫人一看到「没整理成」就点——好几类没整理成，卡上叫先截图发 owner、别重传（点了会开新一版、照样失败）。
+        self.assertNotIn("没整理成", ops_view.RESEND_WHAT)
+        self.assertNotIn("或卡上叫你点", ops_view.RESEND_WHAT)
+        for cls in ("truncated", "budget", "balance", "auth", "not_configured", "internal", ""):
+            with self.subTest(cls=cls):
+                said = self.state(ops_desk.Card(status="failed", error_class=cls))
+                self.assertIn("截图发 owner", said, "卡上叫先截图发 owner 的这几类，灰字说等 owner 修好了再点")
+        self.assertEqual(ops_view.DRAFT_WHAT, "读这份文件，草拟节点和指标给你改，你不点「把勾上的存进表」就不会写进表"
+                                              f"（全团队每天最多 {ops_ai.DAILY_CAP} 次）")
+        self.assertIn(f"每天最多 {ops_ai.Drafts('k').daily_cap} 次", ops_view.DRAFT_WHAT, "和真的上限是同一个数")
+        line = (f"<p class='mn-line muted'>「重新交给写作台」：{ops_view.RESEND_WHAT}。"
+                f"「AI 找节点和指标」：{ops_view.DRAFT_WHAT}。</p>")
+        part = block(page(desk={"DEMO": READY}, ai_on=True), "DEMO")
+        self.assertIn(line, part)
+        files = part.index("<table class='dl ops-rows ops-files'>")
+        self.assertLess(files, part.index(line))
+        self.assertLess(part.index(line), part.index("data-ops=upload"), "就在文件表下面、上传上面")
+        self.assertIn(f"data-ops-resend='recF1' data-out='out-r-recF1' title='{ops_view.RESEND_WHAT}'>重新交给写作台<",
+                      part)
+        self.assertIn(f"data-ops-draft='recF1' data-i=0 title='{ops_view.DRAFT_WHAT}'>AI 找节点和指标<", part)
+        self.assertIn('"title": ' + json.dumps(ops_view.DRAFT_WHAT, ensure_ascii=False), ops_view._DRAFT_TEXT)
+        self.assertIn("offer.title = DRAFT.title;", ops_view._OPS_SCRIPT, "传完那句话后面那个按钮也有")
+        no_ai = block(page(desk={"DEMO": READY}), "DEMO")
+        self.assertIn(f"<p class='mn-line muted'>「重新交给写作台」：{ops_view.RESEND_WHAT}。</p>", no_ai,
+                      "没配 AI：只说「重新交给写作台」")
+        no_desk = block(page(desk=None, ai_on=True), "DEMO")
+        self.assertIn(f"<p class='mn-line muted'>「AI 找节点和指标」：{ops_view.DRAFT_WHAT}。</p>", no_desk,
+                      "写作台没接上：没有背景卡，不说「重新交给写作台」那半句")
+        self.assertNotIn(ops_view.RESEND_WHAT, no_desk)
+        self.assertNotIn(ops_view.RESEND_WHAT, block(page(desk=None), "DEMO"))
+        self.assertNotIn(ops_view.RESEND_WHAT, block(page(desk={"DEMO2": READY}, ai_on=True), "DEMO2"),
+                         "一个原文件都没有：没有那两个按钮，也不说")
+
+    def test_retired_version_reads_as_an_old_version(self):
+        """BG-6（部分）：最近几版里换下来的那一版说「旧版（已换成新一版）」，页面上没有「换下了」。"""
+        self.assertEqual(ops_view.STATE_TEXT["retired"], "旧版（已换成新一版）")
+        self.assertEqual(self.state(ops_desk.Card(status="retired")), "旧版（已换成新一版）")
+        self.assertNotIn("换下了", page(desk={"DEMO": READY}))
+
+    def test_ai_off_says_what_to_do_without_a_variable_name(self):
+        self.assertEqual(ops_ai.AI_OFF, "AI 这一步现在用不了：截图发 owner。可以先手动加节点和指标")
+        self.assertIsNone(ENV_NAME.search(ops_ai.AI_OFF))
+        self.assertNotIn("KEY", ops_ai.AI_OFF)
+
+    def test_desk_sentences_asking_for_engineering_say_screenshot(self):
+        self.assertEqual(ops.desk_words("写作台的背景卡表还没建，找工程"), "写作台的背景卡表还没建，截图发 owner")
+        self.assertEqual(ops.desk_words("连着几次都这样就找技术"), "连着几次都这样就截图发 owner")
+        # 第二轮复核：换到下一个标点为止，不留半截（「截图发 owner配一下」「截图发 owner师」）。
+        self.assertEqual(ops.desk_words("找技术配一下"), "截图发 owner")
+        self.assertEqual(ops.desk_words("后台卡住了，找工程师看看。过一会儿再试"), "写作台卡住了，截图发 owner。过一会儿再试")
+        self.assertEqual(ops.desk_words("没配好（找技术配置）"), "没配好（截图发 owner）")
+        for text in ("找技术配一下", "找工程师", "找技术配置好以后再交"):
+            with self.subTest(text=text):
+                said = ops.desk_words(text)
+                self.assertNotIn("owner配", said)
+                self.assertNotIn("owner师", said)
+                self.assertTrue(said.endswith("截图发 owner"), said)
+
+    def test_lede_with_more_than_three_failed_cards(self):
+        failed = ops_desk.DeskStatus(ok=True, projects=(ops_desk.DeskProject("x", ops_desk.Card(status="failed")),))
+        said = ops_view._lede_now({f"P{i}": [] for i in range(5)}, [], TODAY, [], {f"P{i}": failed for i in range(5)})
+        self.assertEqual(said, "5 个项目：P0、P1、P2 等 5 个项目的背景卡没整理成。")
+        self.assertNotIn("个 的", said)
+        three = ops_view._lede_now({f"P{i}": [] for i in range(3)}, [], TODAY, [], {f"P{i}": failed for i in range(3)})
+        self.assertEqual(three, "3 个项目：P0、P1、P2 的背景卡没整理成。", "3 个以内照旧全点名")
+
+    def test_three_blocks_on_one_desk_code(self):
+        """三块对上同一个写作台代号：不说「两边」，说「这几期」；叫人去别的块点的，只指第一个传过文件的那一块。"""
+        rows = [row("recS2", "2026-12-10", "DEMOX第二期", "方向", "示例方向", files=[pn.Attachment("示例.md", "boxS2")]),
+                row("recS3", "2026-12-10", "DEMOX第三期", "方向", "示例方向", files=[pn.Attachment("示例.md", "boxS3")])]
+        html = three_page(rows)
+        first = top_of(html, "DEMOX第一期")
+        self.assertIn("<p class='mn-line'>和「<a href='#p-DEMOX第二期'>DEMOX第二期</a>、<a href='#p-DEMOX第三期'>"
+                      "DEMOX第三期</a>」对上的是同一个写作台代号，这几期看到的是同一张背景卡："
+                      "在哪一期下面传都一样，不用每一期都传。</p>", first)
+        self.assertNotIn("两边", first)
+        self.assertIn("在「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块的文件那一行点「重新交给写作台」", first)
+        self.assertNotIn("DEMOX第二期</a>、<a href='#p-DEMOX第三期'>DEMOX第三期</a>」那一块", first,
+                         "不说「在「A、B」那一块」")
+        none = top_of(three_page(rows, card=ops_desk.Card()), "DEMOX第一期")
+        self.assertIn("还没有：「<a href='#p-DEMOX第二期'>DEMOX第二期</a>」那一块传过的文件没交到写作台", none)
+        two = top_of(shared_page(FILE_IN_SECOND), "DEMOX第一期")
+        self.assertIn("两边看到的是同一张背景卡", two, "两块照旧说两边")
+        self.assertNotIn("这几期", two)
+
+    def test_both_tables_reply_when_the_index_table_was_already_there(self):
+        self.assertEqual(ops_view.tables_said({"state": "exists", "share_failures": []}),
+                         "「项目要事」表建好了（「搜索指数」表之前已经有了）。")
+        self.assertEqual(ops_view.tables_said({"state": "created", "share_failures": []}), "两张表建好了。")
+
+
+@unittest.skipUnless(shutil.which("node"), "没装 node")
+class TestOpsNightScript(unittest.TestCase):
+    """真跑一遍 _OPS_SCRIPT 新加的两段：选文件写文件名、指标名称框失焦时的提示。"""
+
+    PROGRAM = r"""
+    function el(props){ var o = {dataset: {}, listeners: {}, textContent: "", hidden: false, children: [],
+        value: "", files: null};
+      for (var k in props) o[k] = props[k];
+      // 和真的 DOM 一样：写 textContent 把里面的元素（按钮）都换掉。
+      var text = o.textContent;
+      Object.defineProperty(o, "textContent", {enumerable: true,
+        get: function(){ return text; }, set: function(v){ text = String(v); o.children = []; }});
+      o.addEventListener = function(t, f){ o.listeners[t] = f; };
+      o.appendChild = function(c){ o.children.push(c); };
+      o.focus = function(){};
+      return o; }
+    var shown = el({}), fileInput = el({}), pick = el({});
+    var clicked = 0;
+    fileInput.click = function(){ clicked += 1; };
+    var upForm = {querySelector: function(sel){ return sel === "input[type=file]" ? fileInput : shown; }};
+    pick.closest = function(){ return upForm; };
+    var hint = el({hidden: true}), nameInput = el({});
+    nameInput.form = {querySelector: function(){ return hint; }};
+    var document = {documentElement: {dataset: {}}, body: {dataset: {csrf: "tok"}},
+      getElementById: function(){ return null; },
+      createElement: function(tag){ return el({tag: tag}); },
+      querySelectorAll: function(sel){
+        if (sel === "button[data-pick-file]") return [pick];
+        if (sel === "input[data-metric-name]") return [nameInput];
+        return [];
+      }};
+    var sessionStorage = {getItem: function(){ return null; }, setItem: function(){}, removeItem: function(){}};
+    var localStorage = {getItem: function(){ return null; }};
+    var location = {reload: function(){}};
+    SCRIPT
+    var out = {};
+    pick.listeners.click();
+    out.clicked = clicked;
+    fileInput.files = [{name: "周会纪要.docx"}];
+    fileInput.listeners.change();
+    out.picked = shown.textContent;
+    fileInput.files = [];
+    fileInput.listeners.change();
+    out.cleared = shown.textContent;
+    out.names = {};
+    NAMES.forEach(function(n){
+      nameInput.value = n; hint.children = []; hint.textContent = ""; hint.hidden = true;
+      nameInput.listeners.blur();
+      out.names[n] = {hidden: hint.hidden, text: hint.textContent,
+                      button: hint.children.length ? hint.children[0].textContent : ""};
+    });
+    nameInput.listeners.input();               // 打字：提示先收起
+    nameInput.value = "笔记发布";
+    nameInput.listeners.blur();
+    hint.children[0].listeners.click();
+    out.used = {value: nameInput.value, hidden: hint.hidden};
+    // 提示出来以后点回名称框、不打字，再去点按钮：按下那一下名称框又失焦一次。
+    nameInput.value = "笔记发布";
+    nameInput.listeners.blur();
+    var first = hint.children[0], prevented = 0;
+    if (first.listeners.mousedown) first.listeners.mousedown({preventDefault: function(){ prevented += 1; }});
+    nameInput.listeners.blur();
+    var still = hint.children.indexOf(first) >= 0;
+    if (still) first.listeners.click();       // 按钮被换掉了的话，这一下点击落不到它上面
+    out.again = {still: still, prevented: prevented, value: nameInput.value, hidden: hint.hidden};
+    // 改了名字再失焦：提示跟着换。
+    nameInput.listeners.input();
+    nameInput.value = "爆款率";
+    nameInput.listeners.blur();
+    out.changed = hint.children.length ? hint.children[0].textContent : "";
+    console.log(JSON.stringify(out));
+    """
+
+    NAMES = ["爆贴", "爆文（≥1000赞）", "笔记数量", "置顶评论数", "  ＢＡＯ  ", "笔记发布", "爆款率", "大爆款文章",
+             "互动量", "评论置顶情况", "", "篇", "发文"]
+
+    def run_script(self):
+        program = (self.PROGRAM.replace("NAMES", json.dumps(self.NAMES, ensure_ascii=False))
+                   .replace("SCRIPT", ops_view._BOARD_SCRIPT + ops_view._OPS_SCRIPT))
+        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_pick_file_clicks_the_hidden_box_and_shows_the_name(self):
+        got = self.run_script()
+        self.assertEqual((got["clicked"], got["picked"], got["cleared"]), (1, "周会纪要.docx", "还没选文件"))
+
+    def test_metric_hint_matches_auto_metric_and_guesses(self):
+        got = self.run_script()["names"]
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                said = got[name]
+                counted = bool(pn.auto_metric(name)) or not name.strip()
+                self.assertEqual(said["hidden"], counted, said)
+        self.assertEqual(got["笔记发布"], {"hidden": False, "text": "系统数不了这个名字。是不是「篇数」？",
+                                       "button": "用「篇数」"})
+        self.assertEqual(got["爆款率"]["button"], "用「爆贴」")
+        self.assertEqual(got["大爆款文章"]["button"], "用「大爆」")
+        self.assertEqual(got["评论置顶情况"]["button"], "用「置顶」")
+        self.assertEqual(got["互动量"], {"hidden": False, "text": ops_view.NAME_NONE, "button": ""})
+
+    def test_use_button_puts_the_name_in(self):
+        self.assertEqual(self.run_script()["used"], {"value": "篇数", "hidden": True})
+
+    def test_use_button_survives_a_second_blur(self):
+        """名称框点回来过、没打字就去点「用「篇数」」：按下那一下不抢焦点，提示也不重摆，这一下点击照样把名字换进去。"""
+        got = self.run_script()
+        self.assertEqual(got["again"], {"still": True, "prevented": 1, "value": "篇数", "hidden": True})
+        self.assertEqual(got["changed"], "用「爆贴」", "名字换了，提示跟着换")
 
 
 if __name__ == "__main__":

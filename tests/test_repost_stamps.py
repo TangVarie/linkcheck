@@ -296,7 +296,7 @@ class TestReadersAfterARepost(unittest.TestCase):
         self.assertEqual(block.sentence, "近 3 天 1 篇新帖，没有冒头的。")
         self.assertEqual(panel_view._strat_decide(board, Settings()),
                          "<p class=strat-decide>今天要你定的：没有。近 72 小时 1 篇新帖，"
-                         "没有在起量或离线不到 20 条的。</p>")
+                         "没有在冒头或离线不到 20 条的。</p>")
         (post,) = board_mod.posts_of(project, Settings())
         self.assertIsNone(post.surge_ms)                                    # 数据大库 CSV 那一格空着
 
@@ -310,7 +310,7 @@ class TestReadersAfterARepost(unittest.TestCase):
         self.assertEqual(block.mode, rising.MODE_RISING)
         self.assertEqual([r.record_id for r in block.rising], ["p1"])
         decide = panel_view._strat_decide(board, Settings())
-        self.assertEqual(re.findall(r"<b class=num>(\d+)</b> 篇在起量", decide), ["1"])
+        self.assertEqual(re.findall(r"<b class=num>(\d+)</b> 篇在冒头", decide), ["1"])
         (post,) = board_mod.posts_of(project, Settings())
         self.assertEqual(post.surge_ms, 1796628600000)
 

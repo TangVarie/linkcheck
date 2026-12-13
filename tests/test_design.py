@@ -219,9 +219,13 @@ class TestBrandField(unittest.TestCase):
         """语法「判断先行」：青面上是一句 ≤14 字、能被复述的判断。登录页是三个面板共用的入口
         （owner 12-11），那一句说的是三个面板各管各的；「面板负责发现」是监控面板自己的话，不放这里。"""
         html = panel_view.login_page("")
-        say = re.search(r"<p class=say>([^<]+)</p>", html)
+        say = re.search(r"<p class=say>(.*?)</p>", html)
         self.assertIsNotNone(say, "青面块里没有那一句")
-        text = say.group(1).rstrip("。")
+        # 按逗号分两行排（2026-12-13，每行一个 <span>，CSS 让它独占一行），字还是那一句。
+        self.assertEqual(say.group(1), "".join(f"<span>{line}</span>" for line in panel_view.LOGIN_SAY_LINES))
+        self.assertEqual(panel_view.LOGIN_SAY_LINES, ("三个面板各管各的，", "从这里进。"))
+        self.assertIn(".login .field .say span{display:block}", css_without_comments())
+        text = re.sub(r"<[^>]+>", "", say.group(1)).rstrip("。")
         self.assertLessEqual(len(text), 14, f"那一句太长了：{text}")
         self.assertIn("各管各的", text)
         self.assertNotIn("面板负责发现", html)
@@ -778,12 +782,18 @@ class TestTruncationAndFailureStates(unittest.TestCase):
             overview=ov, error="", fetched_at=1756209600.0, config=cfg,
             balances=balances, balance_error=balance_error, runs=[])
 
-    def test_the_lede_discloses_the_hidden_count(self):
-        """导语是页面上最显眼的一句话。大面积事故时在这儿少报，
-        正是最不该少报的时候。"""
+    def test_the_lede_does_not_repeat_the_todo_count(self):
+        """「要人管 N」只在深青主块上说一次（2026-12-13）：导语不再报这个数，也就谈不上在导语里少报。
+        截断时主块带 `+`、下面一行写「另有 N 行未显示」——大面积事故时最显眼的那一格不少报。"""
         html = self.page(dropped=50)
         lede = re.search(r"<p class=lede>(.*?)</p>", html, re.S).group(1)
-        self.assertIn("50", lede, "导语没说还有多少行没列出来")
+        self.assertNotIn("需要人看一眼", lede)
+        self.assertNotIn("todoLede", html)
+        self.assertIn("行已排队", lede)
+        lead = re.search(r"<div class=lead>(.*?)</div></div>", html, re.S).group(1)
+        self.assertIn("+", lead)
+        self.assertIn("另有 50 行未显示", lead)
+        self.assertIn("<h2 id=s-todo>要人管的行</h2>", html, "标题旁不再挂同一个数")
 
     def test_the_sidebar_count_carries_the_marker(self):
         html = self.page(dropped=50)
@@ -805,9 +815,17 @@ class TestTruncationAndFailureStates(unittest.TestCase):
         self.assertIn("data-sec='s-balance'", html,
                       "余额区块渲染了，侧栏却没有入口")
 
-    def test_no_balance_and_no_error_means_no_entry(self):
+    def test_no_balance_and_no_error_still_shows_the_due_line(self):
+        """没接余额、也没有备用通道卡：这一节原来整节不出、侧栏也没入口，「下一轮预计花费」
+        跟着没了（它 12-13 从第一屏挪进这一节）。2026-12-13 第二轮起只剩这一行也出标题、侧栏有入口，
+        但不出空的余额卡。"""
         html = self.page(balances=[], balance_error="")
-        self.assertNotIn("data-sec='s-balance'", html)
+        self.assertIn("data-sec='s-balance'", html)
+        section = html[html.index("<h2 id=s-balance>余额</h2>"):]
+        section = section[:section.index("<h2", 4)]
+        self.assertIn("下一轮预计花费 <b class=num id=dueCost>", section)
+        self.assertNotIn("class=card", section)
+        self.assertNotIn("class=empty", section)
 
 
 def _raw_newline_in_js_string(js: str):
@@ -1002,7 +1020,7 @@ class TestEmbeddedFonts(unittest.TestCase):
             if "<div class=login>" not in html:
                 texts += re.findall(r"<h1>([^<]+)</h1>", html)
             texts += [t.strip() for t in re.findall(r"<h2 id=s-[\w-]+>([^<]+)", html)]
-            texts += re.findall(r"<p class=say>([^<]+)</p>", html)
+            texts += [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<p class=say>(.*?)</p>", html)]
             texts += [t.strip() for t in re.findall(
                 r"class='(?:n|big) num'>[^<]*<small>([^<]+)</small>", html)]
         return texts

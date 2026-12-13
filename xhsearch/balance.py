@@ -127,7 +127,7 @@ def _payload(response: transport.Response) -> tuple[Optional[dict], str]:
     if response.status == 0:
         return None, response.body or "请求没发出去"
     if response.status in (401, 403):
-        return None, f"HTTP {response.status}：Key 不对或没权限"
+        return None, f"HTTP {response.status}：钥匙不对或没权限"
     if not response.ok:
         return None, f"HTTP {response.status}"
     try:
@@ -153,7 +153,7 @@ def read_tikhub(api_key: str, *, base: str, usd_to_cny: float,
     """
     out = Balance(channel=TIKHUB, label="TikHub", unit="USD", rate=usd_to_cny)
     if not api_key:
-        out.error = "面板没配 TikHub 的钥匙，找技术配"
+        out.error = "面板没配 TikHub 的钥匙，截图发 owner"
         return out
     fetch = get or _get_with_retry
     response = fetch(_url(base, TIKHUB), _headers(api_key))
@@ -189,7 +189,7 @@ def read_socialdatax(api_key: str, *, base: str, get=None) -> Balance:
     """SocialDataX 积分余额。OpenAPI 明写「余额查询不扣积分」。"""
     out = Balance(channel=SOCIALDATAX, label="SocialDataX", unit="积分")
     if not api_key:
-        out.error = "面板没配 SocialDataX 的钥匙，找技术配"
+        out.error = "面板没配 SocialDataX 的钥匙，截图发 owner"
         return out
     fetch = get or _get_with_retry
     response = fetch(_url(base, SOCIALDATAX), _headers(api_key))

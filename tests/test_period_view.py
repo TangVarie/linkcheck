@@ -85,7 +85,8 @@ class TestStates(unittest.TestCase):
 
     def test_no_registry(self):
         html, count = section(None)
-        self.assertIn(e("没开：面板还没接上飞书里的登记表（表建在哪要记在那里），找技术配。"), html)
+        self.assertIn(e("没开：面板还没接上飞书里的登记表（表建在哪要记在那里），截图发 owner。"), html)
+        self.assertNotIn("找技术", html)
         self.assertNotIn("FEISHU_REGISTRY", html)
         self.assertNotIn(BUTTON, html)
         self.assertEqual(count, "")
@@ -278,7 +279,7 @@ class TestReady(unittest.TestCase):
         self.assertNotIn("快到飞书单表上限", html)
         html, _ = section(snap(rows=week(), row_count=1600), sheet=sheet)
         self.assertIn(e("表里 1600 行，快到飞书单表上限（套餐默认 2,000 行）：请飞书管理员调高上限，"
-                        "或者告诉工程。"), html)
+                        "或者截图发 owner。"), html)
 
 
 class TestCreatedReceipt(unittest.TestCase):
@@ -423,18 +424,22 @@ class TestOnThePage(unittest.TestCase):
         block, count = section(snap(rows=week() + [r("2026-12-02", "很多")]))
         html = self.page(manual_html=block, manual_count=count)
         nav = self.nav(html)
-        self.assertRegex(nav, r"<a href='#s-index' data-sec='s-index'>.*?<span>搜索指数</span>"
+        self.assertRegex(nav, r"<a href='#s-index' data-sec='s-index'>.*?<span>搜索指数·周一</span>"
                               r"<span class=cnt>1</span></a>")
-        self.assertLess(nav.index("s-manage"), nav.index("s-index"))
-        self.assertLess(nav.index("s-index"), nav.index("s-trial"))
+        # 侧栏按多久用一次分组（2026-12-13）：每周一贴的搜索指数单独一组「每周」，不藏在配置里。
+        self.assertRegex(nav, r"<div class=grp>每周</div><a href='#s-index'")
+        self.assertLess(nav.index("s-runs"), nav.index("s-index"))
+        self.assertLess(nav.index("s-index"), nav.index("s-manage"))
+        self.assertLess(nav.index("s-manage"), nav.index("s-trial"))
         self.assertLess(html.index("<h2 id=s-index>"), html.index("id=s-trial"))
         self.assertNotIn("href='/strategy'", html)
 
     def test_no_count_when_nothing_to_fix_and_no_item_without_the_block(self):
         block, count = section(snap(rows=week()))
         nav = self.nav(self.page(manual_html=block, manual_count=count))
-        self.assertRegex(nav, r"<span>搜索指数</span></a>")
+        self.assertRegex(nav, r"<span>搜索指数·周一</span></a>")
         self.assertNotIn("s-index", self.nav(self.page()))
+        self.assertNotIn("<div class=grp>每周</div>", self.nav(self.page()), "没有这一块就没有「每周」这一组")
 
 
 class TestImports(unittest.TestCase):
@@ -511,7 +516,7 @@ class TestBlock(unittest.TestCase):
     def test_no_registry_says_not_on(self):
         html = pv.section(None)
         self.assertTrue(html.startswith(pv.BLOCK_HEAD))
-        self.assertIn(e("没开：面板还没接上飞书里的登记表，找技术配。"), html)
+        self.assertIn(e("没开：面板还没接上飞书里的登记表，截图发 owner。"), html)
         self.assertNotIn("<div class=pc>", html)
         self.assertEqual(pv.head_bit(None), "")
 
@@ -694,7 +699,7 @@ LEGEND = f"<p class=foot-note>{panel_view._e(pv.MARKS_LEGEND)}</p>"
 
 
 class TestMarks(unittest.TestCase):
-    """块②图上的记号（第 4 步 4c）：投流记录的竖虚线、块③爆帖起量组的小三角、图例。"""
+    """块②图上的记号（第 4 步 4c）：投流记录的竖虚线、块③爆贴起量组的小三角、图例。"""
 
     def test_one_dashed_line_per_boost_day_at_that_day(self):
         this, _after = marks_scene(date(2026, 11, 20), date(2026, 11, 28), date(2026, 12, 9), date(2026, 12, 9))
@@ -716,7 +721,7 @@ class TestMarks(unittest.TestCase):
         svg = pv.chart_svg(line, [], surges["tblP2"])
         found = SURGE.findall(svg)
         self.assertEqual([title for *_xs, title in found],
-                         ["12-03/04 组爆帖起量（2 篇）", "12-07 组爆帖起量（1 篇）", "12-11/12 组爆帖起量（2 篇）"])
+                         ["12-03/04 组爆贴起量（2 篇）", "12-07 组爆贴起量（1 篇）", "12-11/12 组爆贴起量（2 篇）"])
         for (tip, left, right, _t), anchor in zip(found, (date(2026, 12, 3), date(2026, 12, 7), date(2026, 12, 11))):
             self.assertEqual(tip, x_at(line, anchor))
             self.assertEqual((float(tip) - float(left), float(right) - float(tip)), (pv.SURGE_HALF, pv.SURGE_HALF))
@@ -742,7 +747,7 @@ class TestMarks(unittest.TestCase):
                            [(date(2026, 11, 23), "11-23", 1), (date(2026, 12, 21), "12-21", 2),
                             (date(2026, 12, 20), "12-20", 1)])
         self.assertEqual([t for _x, t in BOOST_LINE.findall(svg)], ["11-24 投流记录 1 次"])
-        self.assertEqual([found[-1] for found in SURGE.findall(svg)], ["12-20 组爆帖起量（1 篇）"])
+        self.assertEqual([found[-1] for found in SURGE.findall(svg)], ["12-20 组爆贴起量（1 篇）"])
         html = pv.section(this, surges={"tblP2": [(date(2026, 12, 25), "12-25", 1)]})
         self.assertNotIn("pc-surge", html)
         self.assertNotIn(LEGEND, html, "记号都在图外，一个没画，不写图例")
@@ -751,8 +756,8 @@ class TestMarks(unittest.TestCase):
         this, after = marks_scene(date(2026, 12, 5))
         both = pv.section(this, surges=ab.surges_by_table(after))
         self.assertEqual(both.count(LEGEND), 1)
-        self.assertIn("</svg>" + LEGEND, both, "图例紧跟在图下面")
-        self.assertEqual(pv.MARKS_LEGEND, "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组")
+        self.assertIn("</svg></div>" + LEGEND, both, "图例紧跟在图（和包着它的横滑框）下面")
+        self.assertEqual(pv.MARKS_LEGEND, "竖虚线 = 表里的投流记录；顶上的小三角 = 「爆贴之后搜索动没动」里的爆贴起量组")
         quiet, _ = marks_scene()
         self.assertNotIn(LEGEND, pv.section(quiet))
         self.assertNotIn("pc-boost", pv.section(quiet))
@@ -779,7 +784,7 @@ class TestMarks(unittest.TestCase):
         this, _after = marks_scene()
         svg = pv.chart_svg(pcs.only(this), [], [(date(2026, 12, 3), "<b>甲</b>'", 1)])
         self.assertNotIn("<b>", svg)
-        self.assertIn(f"<title>{e('<b>甲</b>' + chr(39) + ' 组爆帖起量（1 篇）')}</title>", svg)
+        self.assertIn(f"<title>{e('<b>甲</b>' + chr(39) + ' 组爆贴起量（1 篇）')}</title>", svg)
 
     def test_design_rules_with_marks(self):
         this, after = marks_scene(date(2026, 11, 28), date(2026, 12, 9), date(2026, 12, 9))
@@ -803,8 +808,19 @@ class TestMoreLinks(unittest.TestCase):
         fold = self.fold(pv.section(pcs.golden()))
         self.assertIn("<a href='/strategy?vs=tblP2%3A2026-10-11%3A2026-11-09%3A%E5%BC%80%E5%A7%8B%E5%89%8D+30"
                       "+%E5%A4%A9#s-period'>加：开始前 30 天</a>", fold)
-        self.assertIn(e("别的段：把网址改成 /strategy?vs=tblP2:2026-09-01:2026-10-31:第一期"), fold)
+        # 「别的段：把网址改成…」那句教手改网址的话不再上页（常量 MORE_HINT 留着），只留「加的段不存」那一句。
+        self.assertNotIn("别的段", fold)
+        self.assertNotIn("/strategy?vs=tblP2:", fold)
+        self.assertIn(f"<p class=fold-why>{e(pv.MORE_WHY)}</p>", fold)
         self.assertNotIn("回到没加对照段的样子", fold)
+
+    def test_the_handbook_does_not_teach_editing_the_address_either(self):
+        # 12-13 复核：页面不教改网址以后，运营手册还写着「或者照它说的改网址（/strategy?vs=…）」，照着找找不到。
+        docs = pathlib.Path(pv.__file__).resolve().parent.parent / "docs"
+        handbook = (docs / "运营手册.md").read_text(encoding="utf-8")
+        self.assertIn("点开那一块的「再比一段」，用现成的链接；只在这个网址里，不存。", handbook)
+        self.assertNotIn("照它说的改网址", handbook)
+        self.assertNotIn("/strategy?vs=", handbook)
 
     def test_an_existing_entry_is_kept_with_amp(self):
         rows = pcs.series_rows(date(2026, 11, 1), [100] * 9) + pcs.series_rows(
@@ -825,7 +841,8 @@ class TestMoreLinks(unittest.TestCase):
         result = pcs.scene(rows, PERIODS, vs={"vs": [f"tblP2:2026-10-0{d}:2026-10-2{d}" for d in (1, 2, 3)]})
         fold = self.fold(pv.section(result))
         self.assertNotIn("<ul class=pc-links>", fold)
-        self.assertIn(e("网址里已经加了 3 段，最多 3 段。"), fold)
+        self.assertIn(e("已经加了 3 段，最多 3 段。"), fold)
+        self.assertNotIn("网址", fold, "12-13 夜：不教人改网址")
 
     def test_only_this_page_is_a_link(self):
         for href in ("javascript:alert(1)", "//evil.example/strategy?vs=x", "https://evil.example/",
@@ -853,6 +870,28 @@ class TestDayTable(unittest.TestCase):
         self.assertIn("<span class=fold-t>逐日明细（102 天）</span>", html)
         self.assertIn("<div class=tablewrap><table class=pc-days>", html)
 
+    def test_screenshot_readings_say_what_they_are_on_hover(self):
+        """12-13 夜（S-8）：「截图读数」那一格悬停说它是什么；和策略页页底那一行是同一句。"""
+        rows = pcs.series_rows(date(2026, 11, 3), [127] * 7, source="截图读数") + pcs.series_rows(
+            date(2026, 11, 10), [111] * 27)
+        html = pv.section(pcs.scene(rows, {"tblP2": ("2026-11-10", "")}))
+        self.assertIn("<td title='从截图上估出来的搜索指数，不是导出的准数'>截图读数</td>", html)
+        self.assertIn("<td>后台原数</td>", html)
+        self.assertEqual(pv.SHOT_TITLE, panel_view.SHOT_WORD.split("＝", 1)[1])
+
+    def test_the_chart_sits_in_a_box_that_scrolls_on_phones(self):
+        """12-13 夜：图外面包一层 .pc-chart（手机上按原宽画、框里横着滑，样式在 panel_view）。"""
+        html = pv.section(pcs.golden())
+        self.assertEqual(html.count("<div class=pc-chart><svg class=pc-svg"), 1)
+        self.assertEqual(html.count("<svg class=pc-svg"), 1)
+
+    def test_no_sentence_teaches_editing_the_address(self):
+        """12-13 夜：说明和「再比一段」里不再暗示改网址（「网址里还能加，加了不存」一类）。"""
+        html = pv.section(pcs.golden())
+        self.assertNotIn("网址", panel_view._plain(html))
+        for line in (*pv.HOW, pv.MORE_WHY, pv.MORE_FULL, pv.BLOCK_SUB):
+            self.assertNotIn("网址", line)
+
 
 class TestHeadBit(unittest.TestCase):
     def test_one_code(self):
@@ -865,7 +904,8 @@ class TestHeadBit(unittest.TestCase):
         result = pcs.scene(rows, {"tblP2": ("2026-11-10", ""), "tblZ": ("2026-12-01", "")},
                            tables=(("DEMO_phase2", "tblP2"), ("ZETA", "tblZ")))
         self.assertEqual(pv.head_bit(result),
-                         " · 搜索指数填到：DEMO <span class=bad>12-06</span>（有 7 天是截图读数）、ZETA 12-13")
+                         " · 搜索指数填到：DEMO <span class=bad>12-06</span>"
+                         "<span title='从截图上估出来的搜索指数，不是导出的准数'>（有 7 天是截图读数）</span>、ZETA 12-13")
 
     def test_problem_rows(self):
         rows = pcs.golden_rows() + [pcs.row("2026-12-02", "很多")]

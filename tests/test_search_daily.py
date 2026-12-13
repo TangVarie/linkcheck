@@ -861,10 +861,12 @@ class TestTikHub400(unittest.TestCase):
         text = "\n".join(day.logs + day.store_logs)
         for secret in ("请求失败", "不会被扣费", RID_400):
             self.assertNotIn(secret, text, "对方的原话、request_id 不进公开日志")
-        html = search_daily_view.section(search_daily.view(
-            day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="", feishu_base=BASE,
-            now=NOON))
-        self.assertIn("其中 <span class=num>1</span> 次 TikHub 写明不扣费，没记钱", html)
+        view = search_daily.view(day.table.value(search_daily.KEY_RESULT), cap=100.0, problem="",
+                                 feishu_base=BASE, now=NOON)
+        # 钱只在监控面板说（12-13 交接前）：策略面板那一块不写不扣费几次，监控面板那一小段写。
+        self.assertNotIn("不扣费", search_daily_view.section(view))
+        self.assertIn("其中 <span class=num>1</span> 次 TikHub 写明不扣费，没记钱",
+                      search_daily_view.monitor_brief(view))
 
     def test_a_400_without_the_no_charge_wording_stays_charged(self):
         day = Day()
@@ -2106,13 +2108,20 @@ class TestPage(unittest.TestCase):
 
     def test_the_page_says_off_until_the_owner_sets_a_cap(self):
         off = search_daily_view.section(self.view(None, cap=None))
-        self.assertIn("没开：要负责人定每月最多花多少钱", off)
-        self.assertIn("找技术配", off)
+        # 空着和设成 0 都是 cap=None（search_daily.monthly_cap），这句两种都说到，不说「还没定」（12-13 夜复核）。
+        self.assertIn("没开：每月上限没设，或者设成了 0（关着）。要开就截图发 owner。", off)
+        self.assertNotIn("还没定", off)
+        for raw in ("", "0"):
+            cap, problem = search_daily.monthly_cap({search_daily.ENV: raw})
+            self.assertEqual((cap, problem), (None, ""))
+            self.assertIn("设成了 0（关着）", search_daily_view.section(self.view(None, cap=cap, problem=problem)))
+        self.assertNotIn("找技术", off)
+        self.assertNotIn("负责人", off)
         self.assertNotIn(search_daily.ENV, off, "设置名不上页面（12-14 前界面小改）")
         bad = search_daily_view.section(self.view(None, cap=None, problem=search_daily.CAP_PROBLEM))
         self.assertIn("每月上限写得看不懂", bad)
         unset = search_daily_view.section(None)
-        self.assertIn("日检的账本和结果还没地方存。找技术配。", unset)
+        self.assertIn("日检的账本和结果还没地方存。截图发 owner。", unset)
         self.assertNotIn("FEISHU_REGISTRY", unset)
         old = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT),
                                                   cap=None))
@@ -2138,7 +2147,17 @@ class TestPage(unittest.TestCase):
         view = self.view(day.table.value(search_daily.KEY_RESULT), cap=round(PRICE * 2.5, 4),
                          now=NOON + 40 * 3600)
         html = search_daily_view.section(view)
-        self.assertIn("<span class=bad>本月上限 12-08 12:00 到了", html)
+        # 策略面板只说不再查、数停在哪天；上限、钱和「把上限调高」在监控面板（12-13 交接前）。
+        self.assertIn("<p class=strat-flag>本月不再查，数停在 12-08。</p>", html)
+        self.assertNotIn("上限", html)
+        brief = search_daily_view.monitor_brief(view)
+        # 监控面板那句红字用全站都上色的 .strat-flag（.bad 只在策略页上色）；同一个状态只说一遍（12-13 复核）。
+        self.assertIn("<p class=strat-flag>本月上限 12-08 12:00 到了：要接着查就把上限调高（下一轮巡查起生效），"
+                      "或者等下个月 1 号。</p>", brief)
+        self.assertNotIn("class=bad", brief)
+        self.assertIn("这个月不再查了，没有今天的参照；试跑照常能点。", brief)
+        for once in ("本月上限", "另记一本账", "不再查"):
+            self.assertEqual(brief.count(once), 1, once)
         self.assertEqual(view["stale_hint"], "", "上限到了不再写新结果，不该说 cron 没在跑")
 
     def test_a_capped_month_says_it_stopped_instead_of_pointing_at_the_cron_log(self):
@@ -2148,7 +2167,10 @@ class TestPage(unittest.TestCase):
         text = day.table.value(search_daily.KEY_RESULT)
         for now in (NOON + 600, bj(10, 14)):              # 上限到的那一天、两天以后
             html = search_daily_view.section(self.view(text, cap=cap, now=now))
-            self.assertIn("本月上限到了，停了（这个月不再查）", html)
+            self.assertIn("本月不再查，数停在 12-08。", html)
+            # 12-13 夜：上面红字已经说了不再查，下面这一句不再说一遍。
+            self.assertIn("写的这一份，没查完。", html)
+            self.assertEqual(html.count("不再查"), 1, "「这个月不再查」只说一次")
             self.assertNotIn("还没查完，下一轮巡查接着查", html)
             self.assertNotIn("还没写出来", html)
             self.assertNotIn("看 cron 日志", html)
@@ -2181,7 +2203,7 @@ class TestPage(unittest.TestCase):
                 html = search_daily_view.section(self.view(json.dumps(value)))
                 self.assertIn("搜索可见（每天一次）", html)
         # 漏网的也只这一块说一句、不带值，不往外抛（外面是整个策略页）。
-        with mock.patch.object(search_daily_view, "_month_line", side_effect=ValueError(WORD_A)):
+        with mock.patch.object(search_daily_view, "_capped_line", side_effect=ValueError(WORD_A)):
             html = search_daily_view.section(self.view(json.dumps(good)))
         self.assertIn("日检结果那一格读不懂", html)
         self.assertNotIn(WORD_A, html)
@@ -2192,6 +2214,8 @@ class TestPage(unittest.TestCase):
         self.assertIn("今天（12-09）的还没开始", early)
         late = search_daily_view.section(self.view(text, now=bj(9, 13)))
         self.assertIn("今天（12-09）的还没写出来", late)
+        self.assertIn("过了中午还这样，截图发 owner。", late)
+        self.assertNotIn("技术", late)
 
     def test_the_section_has_no_button_form_or_fetch(self):
         html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))
@@ -2219,7 +2243,9 @@ class TestPage(unittest.TestCase):
         self.assertNotIn("javascript:", html)
 
     def test_money_carries_the_num_class_and_two_decimals(self):
-        html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))
+        view = self.view(ranked_day().table.value(search_daily.KEY_RESULT))
+        self.assertNotIn("¥", search_daily_view.section(view), "策略面板这一块不写钱（12-13 交接前）")
+        html = search_daily_view.monitor_brief(view)
         import re
         holders = re.findall(r"<([a-z]+)([^>]*)>([^<]*¥[^<]*)</\1>", html)
         self.assertTrue(holders)

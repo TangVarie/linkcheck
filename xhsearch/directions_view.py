@@ -22,12 +22,12 @@ from . import board, direction_notes_view, directions, period_check
 from .panel_view import _e, _strat_fold, _strat_how, _urlencode
 
 BLOCK_TITLE = "各方向这一期怎么样？"
-BLOCK_HEAD = f"<h2 id=s-direction>{BLOCK_TITLE} <span class=n>随面板刷新</span></h2>"
+BLOCK_HEAD = f"<h2 id=s-direction>{BLOCK_TITLE} <span class=n>每轮巡查后更新</span></h2>"
 BLOCK_SUB = ("系统给数、策略判：每个方向这一期发了多少、爆了多少、风控·失效多少，只摆数、不下结论。"
              "方向名点过去是数据大库（这张表、本期、这个方向），在那边还能筛、能导出。")
 NOT_READ = "执行期这一趟还没读到（没接登记表，或者还在读），「本期」先都按最近 {days} 天，也没有上期可比。"
 # 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
-FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。"
 # 「怎么算的」三条（最后一条带规则版本：口径一改 directions.RULES 就加一）。
 HOW = (
     f"本期 = 流量看板这张表的执行期（没设看最近 {board.DEFAULT_DAYS} 天）；篇数、爆（爆贴 + 大爆，按此刻档位）、"
@@ -36,10 +36,33 @@ HOW = (
     f"产品方向是承接帖，不按爆算；一个方向本期不到 {directions.MIN_RATE_POSTS} 篇只给数，不算爆率"
     f"（规则版本 {directions.RULES}）。",
 )
+# 各项目那一句都一样时（至少两个项目）只说一次，逐项目那几段收进一个折叠（12-13 交接前；块③「爆帖之后」也用这一套）。
+# 「复制小结」里同样只一行（summary_lines 给 (「」, 这一句)，panel_view._strat_summary 不加项目名）。
+# 写成「N 个项目一样：那一句」，不硬拼「N 个项目都」+ 那一句：有的句子以「这张表…」「本期…」开头，拼起来读不通（12-13 复核）。
+SAME = "{n} 个项目一样：{say}"
+SAME_OPEN = "展开看各项目"
 DETAIL_TITLE = "明细：按发布周（{n} 行）"
 DETAIL_WHY = ("一行一个方向，按本期篇数从多到少；一列一周（北京时间周一到周日，表头写那周周一），"
               "格子是那一周发的篇数和其中爆几篇，0 篇空着。「（空）」是方向空着的帖。")
 LOCAL_PREFIX = "/data?"
+
+
+def same_say(sentences) -> str:
+    """各项目那一句都一样、而且至少两个项目 = 那一句；有不同的、只有一个项目 = 空串（照旧一个项目一段）。"""
+    said = list(sentences)
+    return said[0] if len(said) > 1 and all(x == said[0] for x in said) else ""
+
+
+def same_block(n: int, say: str, inner: str) -> str:
+    """「N 个项目一样：{那一句}」+ 折叠「展开看各项目」（里面是原来的逐项目段落，一字不差）。只看：普通 <details>，不用脚本。"""
+    return (f"<p class=pc-say>{_e(SAME.format(n=n, say=say))}</p>"
+            f"<details class=pc-same><summary>{SAME_OPEN}</summary>{inner}</details>")
+
+
+def same_summary(labels_says: list) -> list:
+    """「复制小结」那几行：各项目那一句都一样时收成一行 [("", 「N 个项目一样：…」)]，否则原样。"""
+    say = same_say(x for _label, x in labels_says)
+    return [("", SAME.format(n=len(labels_says), say=say))] if say else labels_says
 
 
 def _local_href(href: str) -> str:
@@ -152,7 +175,7 @@ def summary_lines(result: Optional["directions.Result"]) -> list:
     这一块不在页面上（None、项目条空着）= []。"""
     if result is None or not result.projects:
         return []
-    return [(project.label, project.sentence) for project in result.projects]
+    return same_summary([(project.label, project.sentence) for project in result.projects])
 
 
 def _section(result: Optional["directions.Result"], after: dict, notes: dict) -> str:
@@ -162,8 +185,10 @@ def _section(result: Optional["directions.Result"], after: dict, notes: dict) ->
     if not result.periods_read:
         sub += NOT_READ.format(days=board.DEFAULT_DAYS)
     parts = [BLOCK_HEAD, f"<p class=sub>{_e(sub)}</p>"]
-    parts += [_project(project, result.periods_read, after.get(project.table_id),
-                       notes.get(period_check.project_code(project.label)))
-              for project in result.projects]
+    each = "".join(_project(project, result.periods_read, after.get(project.table_id),
+                            notes.get(period_check.project_code(project.label)))
+                   for project in result.projects)
+    say = same_say(project.sentence for project in result.projects)
+    parts.append(same_block(len(result.projects), say, each) if say else each)
     parts.append(_strat_how("<ul class=foot-note>" + "".join(f"<li>{_e(n)}</li>" for n in HOW) + "</ul>"))
     return "".join(parts)

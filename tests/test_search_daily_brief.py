@@ -127,6 +127,8 @@ class TestBrief(unittest.TestCase):
         self.assertNotIn("个词", early, "不拿昨天的数冒充今天的")
         late = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13)))
         self.assertIn("今天（12-09）的还没写出来", late)
+        self.assertIn("过了中午还这样，截图发 owner。", late)
+        self.assertNotIn("技术", late)
         self.assertIn("<div class=note>", late)
         busy = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13), refreshing=True))
         self.assertIn("后台正在重读", busy)
@@ -140,10 +142,52 @@ class TestBrief(unittest.TestCase):
         self.assertIn("还在读", search_daily_view.monitor_brief(view_of(None, loading=True)))
         capped = json.loads(words(("K01", 3, True, "甲")))
         capped["month"].update(capped="本月上限 ¥100 到了", capped_at=NOON)
-        self.assertIn("本月上限到了", search_daily_view.monitor_brief(
-            view_of(json.dumps(capped, ensure_ascii=False))))
+        capped_html = search_daily_view.monitor_brief(view_of(json.dumps(capped, ensure_ascii=False)))
+        self.assertIn("这个月不再查了，没有今天的参照；试跑照常能点。", capped_html)
+        self.assertIn("<p class=strat-flag>本月上限 12-08 12:00 到了：", capped_html)
+        # 上限到了：「本月上限」「另记一本账」各只说一次（12-13 复核：以前开头一句、红字一句、末尾一句说了两遍）。
+        self.assertEqual(capped_html.count("本月上限"), 1)
+        self.assertEqual(capped_html.count("另记一本账"), 1)
         empty = search_daily_view.monitor_brief(view_of(words()))
         self.assertIn("今天没有要查的词", empty)
+
+    def test_the_money_lines_moved_here_from_the_strategy_page(self):
+        # 12-13 交接前：日检那天和本月花了多少、上限多少只在监控面板这一小段末尾说，策略面板那一块不写钱。
+        view = view_of(words(("K01", 3, True, "甲"), free=2))
+        html = search_daily_view.monitor_brief(view)
+        self.assertRegex(html, r"<p class=strat-dy>12-08 日检记了 <span class=num>6</span> 次请求（约 <span class=num>¥\d+\.\d\d</span>"
+                         r"；其中 <span class=num>2</span> 次 TikHub 写明不扣费，没记钱）。</p>")
+        self.assertIn("本月（2026-12）日检发了 <span class=num>3</span> 次请求", html)
+        self.assertRegex(html, r"/ 上限 <span class=num>¥\d+\.\d\d</span>")
+        self.assertTrue(html.endswith("<p class=foot-note>试跑另记一本账、另有自己的上限，"
+                                      "不算在日检这个每月上限里。</p>"), html[-120:])
+        self.assertNotIn("下面的「搜索可见试跑」", html)
+        strategy = search_daily_view.section(view)
+        for money in ("¥", "上限", "不扣费", "另记一本账"):
+            self.assertNotIn(money, strategy)
+        self.assertNotIn("¥", search_daily_view.monitor_brief(view_of(None)), "还没有日检结果：不摆钱")
+
+    def test_the_docs_say_the_cap_warning_is_on_the_monitor_panel(self):
+        # 12-13 复核：「本月上限到了」挪到监控面板以后，两份文档还写着只在策略面板 / 策略面板上红字写。
+        import pathlib
+        docs = pathlib.Path(search_daily_view.__file__).resolve().parent.parent / "docs"
+        trial = (docs / "搜索可见试跑.md").read_text(encoding="utf-8")
+        self.assertNotIn("它的数和「本月上限到了」只在策略面板和 cron 日志里", trial)
+        self.assertIn("「本月上限到了」在监控面板\n「今天的日检拿没拿到页」那一段和 cron 日志里", trial)
+        railway = (docs / "Railway上线手册.md").read_text(encoding="utf-8")
+        self.assertNotIn("策略面板上红字写几号几点到的", railway)
+        self.assertIn("监控面板「今天的日检拿没拿到页」那一段红字写几号几点到的", railway)
+
+    def test_no_money_lines_when_the_daily_check_is_off(self):
+        # 12-13 复核：日检没开（没设每月上限）或上限写得看不懂、手里还有一份关之前的结果时，开头说了「日检没开」，
+        # 后面就不该再摆「日检记了几次请求」「本月……/ 上限 ¥…」，不然像自相矛盾。
+        text = words(("K01", 3, True, "甲"), free=2)
+        for kwargs in ({"cap": None}, {"cap": None, "problem": search_daily.CAP_PROBLEM}):
+            with self.subTest(**kwargs):
+                html = search_daily_view.monitor_brief(view_of(text, **kwargs))
+                self.assertIn("日检没开，这里没有参照；试跑照常能点。", html)
+                for money in ("¥", "上限", "日检记了", "日检发了", "另记一本账"):
+                    self.assertNotIn(money, html)
 
     def test_a_failed_read_is_not_called_no_result_or_current(self):
         # Codex 审 linkcheck#172：读飞书那一格没读成——手里没有就不说「还没有日检结果」，
