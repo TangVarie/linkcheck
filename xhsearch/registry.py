@@ -269,7 +269,7 @@ def add(table: feishu.Bitable, *, label: str, target: str, note: str = "",
     """
     meta = table.fields_meta()
     if not looks_like_registry(meta):
-        raise RegistryError("目标表不像登记表，拒绝写入")
+        raise RegistryError("面板接的那张表不像登记表，没往里写：截图发 owner")
     fields: dict[str, Any] = {COL_LABEL: label, COL_TARGET: target,
                               COL_ENABLED: enabled}
     if note:
