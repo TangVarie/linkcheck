@@ -329,7 +329,7 @@ class TestUnsetPeriodLine(unittest.TestCase):
 
     TAIL = ("。这一页按最近 30 天数；流量看板把没设执行期的算作已结束、数全部帖子，所以两边的数不一样。"
             "还在跑的项目没设执行期：告诉监控投流去流量看板填。"
-            " <a class=sm href='/board#bdPeriods'>去流量看板填执行期</a></p>")
+            " <a class=sm href='/board?via=strategy#bdPeriods'>去流量看板填执行期</a></p>")
 
     def board(self, *names):
         """项目条上的几个项目，照给的顺序，表 ID 是 tbl0、tbl1……"""
@@ -380,7 +380,9 @@ class TestUnsetPeriodLine(unittest.TestCase):
         self.assertLess(header.index("<p class=strat-decide>"), header.index(line))
         # 句末一个「去流量看板填执行期」（owner 批过的三处放宽之一，12-13 交接前加），只有这一个链接、不是按钮。
         self.assertEqual(re.findall(r"<a [^>]*>[^<]*</a>", line),
-                         ["<a class=sm href='/board#bdPeriods'>去流量看板填执行期</a>"])
+                         ["<a class=sm href='/board?via=strategy#bdPeriods'>去流量看板填执行期</a>"])
+        # 带来源（Codex 在 linkcheck#177 提的）：点过去的流量看板顶栏是「回策略面板」那一套，不露监控面板的导航。
+        self.assertIn(panel_view.STRATEGY_BOARD + "#bdPeriods", line)
         self.assertNotIn("<button", line)
         # 不新加样式：用的是页头现成的灰字小样式（「14 天内要到的」那一句同一个）。
         self.assertIn(".strat-answer{margin:8px 0 0;", html)

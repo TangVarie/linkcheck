@@ -7458,7 +7458,8 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     `UNSET_PERIOD_MAX` 个名，多的写「等 N 个」（N 是总数）。读到流量看板以前（board 是 None）、执行期还没读到
     （periods 是 None，「自己查」那一块已经说了一句）、一个都没有：空串，整页和加它以前一字不差。
     用页头现成的灰字小样式（和「14 天内要到的」同一个）；不进「复制小结」，不进 /api/strategy。
-    句末一个「去流量看板填执行期」链接（owner 批过的三处放宽之一，12-13 交接前加）：到 /board#bdPeriods，
+    句末一个「去流量看板填执行期」链接（owner 批过的三处放宽之一，12-13 交接前加）：到 /board?via=strategy#bdPeriods
+    （STRATEGY_BOARD，和顶栏的看板链接一样带来源，点过去顶栏是「回策略面板」那一套），
     流量看板那边见到这个井号就把最下面「设置各项目执行期」展开、滚过去（_BOARD_SCRIPT）。
     执行期由监控投流填（12-13 夜按建议，owner 还没点头）：句子说「告诉监控投流去流量看板填」，链接留着。"""
     if board is None or periods is None:
@@ -7471,7 +7472,7 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     return (f"<p class=strat-answer>没设执行期的项目：{shown}{more}。"
             f"这一页按最近 {board_mod.DEFAULT_DAYS} 天数；流量看板把没设执行期的算作已结束、数全部帖子，"
             "所以两边的数不一样。还在跑的项目没设执行期：告诉监控投流去流量看板填。"
-            " <a class=sm href='/board#bdPeriods'>去流量看板填执行期</a></p>")
+            f" <a class=sm href='{_e(STRATEGY_BOARD)}#bdPeriods'>去流量看板填执行期</a></p>")
 
 
 def _plain(text_html: str) -> str:
