@@ -69,10 +69,19 @@ from typing import Any, Optional
 from . import board as board_mod
 from . import daily_report, summary
 from .config import Settings
-from .rows import STATUS_GONE
+from .rows import STATUS_FAILED, STATUS_GONE, STATUS_SUSPECT
 
 XHS = "xhs"
 DOUYIN = "douyin"
+PLATFORM_LABELS = {XHS: "小红书", DOUYIN: "抖音"}
+
+# 评论数这一项的新鲜度状态（按来源平台、字段、行分层刷新周期与当前时间评估）。
+COUNT_FRESH = "fresh"            # 有效观测在当前分层周期内，且最近一次评论刷新未失败
+COUNT_UNOBSERVED = "unobserved"  # 新贴入表尚未巡查（评论数为空，未发生刷新失败）
+COUNT_UNKNOWN = "unknown"        # 评论刷新失败且无历史有效观测（记未知，绝不显示为 0）
+COUNT_FAILED = "failed"          # 评论刷新失败，当前保留的是历史旧值（带旧观测时间）
+COUNT_STALE = "stale"            # 有效观测时间已超过本行分层周期阈值（未及时更新）
+UNRELIABLE_COUNTS = frozenset({COUNT_UNKNOWN, COUNT_FAILED, COUNT_STALE})
 
 # 比这张表自己的间隔多出这么多小时还没查，项目条上标红（计划 §3）。
 OVERDUE_GRACE_HOURS = 12
@@ -207,9 +216,18 @@ class NewRow:
     missing: frozenset = frozenset()
     reasons: list[str] = field(default_factory=list)
     directions: tuple = ()          # 「方向」那一格的值（飞书里的顺序）；表里没有这一列的看 missing
+    refresh_status: str = ""
+    interval_hours: Optional[float] = None
+    count_status: str = COUNT_FRESH
+    detail_failed: bool = False
 
     def age_span(self, now_ms: int) -> Optional[tuple[int, int]]:
         return _age_span(self.publish_ms, self.line_publish_ms, now_ms)
+
+    @property
+    def count_reliable(self) -> bool:
+        """这一篇的评论观测未失败且未过期，可计入今日策略自动结论。"""
+        return self.count_status not in UNRELIABLE_COUNTS
 
     @property
     def direction_known(self) -> bool:
@@ -431,6 +449,14 @@ class ProjectLine:
     # 这张表的投流记录（boosts.BoostLog），就是读表时挂在项目快照上的那一份（ProjectSnapshot.boosts），原样带过来给
     # 块①（rising）用；None = 不知道（读表失败、直接喂 records 的快照）。
     boosts: Any = None
+    # 表级分页完整性（消费 Task C ProjectSnapshot 的 incomplete / retained_snapshot / snapshot_at）与行级观测时效计数。
+    incomplete: bool = False
+    incomplete_reason: str = ""
+    retained_snapshot: bool = False
+    snapshot_ms: Optional[int] = None
+    stale_observations: int = 0
+    failed_refresh_rows: int = 0
+    detail_failed_rows: int = 0
 
     @property
     def open_items(self) -> int:
@@ -529,6 +555,138 @@ def overdue(row: Any, now_ms: int) -> bool:
     return now_ms - checked > (interval + OVERDUE_GRACE_HOURS) * _HOUR_MS
 
 
+def project_is_incomplete(project: Any) -> bool:
+    """这张表本轮是不是没读全（含读表报错，或分页截断 / Task C 表级不完整标记）。"""
+    return bool(
+        getattr(project, "error", None)
+        or getattr(project, "incomplete", False)
+        or getattr(project, "partial", False)
+        or getattr(project, "complete", True) is False
+    )
+
+
+def _snapshot_ms(project: Any) -> Optional[int]:
+    """这张表上一份完整快照的时间戳（毫秒），供保留旧完整快照只读展示时标注时刻。"""
+    raw = getattr(project, "snapshot_at_ms", None)
+    if isinstance(raw, int):
+        return raw
+    for attr in ("snapshot_at", "last_complete_at"):
+        val = getattr(project, attr, None)
+        if isinstance(val, datetime):
+            return int(val.timestamp() * 1000)
+        if isinstance(val, (int, float)):
+            return int(val)
+    return None
+
+
+def comment_freshness(row: Any, now_ms: int, *, archived: bool = False, dead: bool = False) -> str:
+    """按平台来源、评论字段、本行刷新周期（8h/24h/72h 或表级自定义）及当前时刻判定评论观测时效。
+
+    * 已归档或已确认失效的帖子不再自动刷新评论，不计入活跃评论时效异常；
+    * 最近一次尝试若评论未取到（刷新失败 / 疑似受限 / 空壳首击未读到评论页，含详情成功但评论失败）：
+      无历史有效评论数记 COUNT_UNKNOWN（未知，绝不当 0），有历史评论数记 COUNT_FAILED；
+    * 未显式报错时按有效观测时刻（observed_ms 优先，无该列时退回检查时刻）与本行分层间隔比对：
+      超过 interval + OVERDUE_GRACE_HOURS，或尝试时刻已推进到 observed_ms 之后而有效观测仍满一个
+      分层间隔未推进（例如仅详情刷新成功、评论未刷新），记 COUNT_STALE；
+    * 其余：尚无评论数记 COUNT_UNOBSERVED，已观测记 COUNT_FRESH。"""
+    if archived or dead:
+        return COUNT_FRESH
+    refresh_status = getattr(row, "refresh_status", "") or ""
+    failed = bool(
+        getattr(row, "comment_refresh_failed", False)
+        or refresh_status in (STATUS_FAILED, STATUS_SUSPECT)
+    )
+    count = getattr(row, "comment_count", None)
+    if failed:
+        return COUNT_UNKNOWN if count is None else COUNT_FAILED
+    interval = getattr(row, "interval_hours", None)
+    observed = getattr(row, "observed_ms", None)
+    checked = getattr(row, "last_checked_ms", getattr(row, "checked_ms", None))
+    if interval is not None:
+        eff_observed = observed if observed is not None else checked
+        if eff_observed is not None:
+            if now_ms - eff_observed > (interval + OVERDUE_GRACE_HOURS) * _HOUR_MS:
+                return COUNT_STALE
+            if (observed is not None and checked is not None and checked > observed
+                    and now_ms - observed >= interval * _HOUR_MS):
+                return COUNT_STALE
+    return COUNT_UNOBSERVED if count is None else COUNT_FRESH
+
+
+def is_reliable_new_row(row: NewRow) -> bool:
+    """这一篇新帖的评论观测是否可靠、可进入今日策略自动结论。"""
+    return row.count_status not in UNRELIABLE_COUNTS
+
+
+def partition_new_posts(rows: list[NewRow]) -> tuple[list[NewRow], list[NewRow]]:
+    """把新帖拆成（有效子集, 因评论刷新失败或观测过期被排除的子集）。"""
+    valid = [r for r in rows if is_reliable_new_row(r)]
+    excluded = [r for r in rows if not is_reliable_new_row(r)]
+    return valid, excluded
+
+
+def _platform_count_text(rows: list[NewRow]) -> str:
+    by_plat: dict[str, int] = {}
+    for r in rows:
+        key = r.platform or ""
+        by_plat[key] = by_plat.get(key, 0) + 1
+    if len(by_plat) == 1:
+        plat, n = next(iter(by_plat.items()))
+        return f"{n} 篇{PLATFORM_LABELS.get(plat, '')}"
+    parts = []
+    for plat in (XHS, DOUYIN, ""):
+        n = by_plat.get(plat, 0)
+        if n:
+            parts.append(f"{n} 篇{PLATFORM_LABELS.get(plat, '其他平台')}")
+    for plat, n in by_plat.items():
+        if plat not in (XHS, DOUYIN, "") and n:
+            parts.append(f"{n} 篇{PLATFORM_LABELS.get(plat, plat)}")
+    return "、".join(parts)
+
+
+def _observation_age_text(rows: list[NewRow], now_ms: int, *, full_batch: bool) -> str:
+    unknown_n = sum(1 for r in rows if r.comment_count is None)
+    with_obs = [r for r in rows if r.comment_count is not None
+                and r.observed_ms is not None and now_ms >= r.observed_ms]
+    if unknown_n == len(rows):
+        return "尚无有效评论观测"
+    age_span = ""
+    if with_obs:
+        hours = [max(0, (now_ms - r.observed_ms) // _HOUR_MS) for r in with_obs]
+        lo, hi = min(hours), max(hours)
+        if lo == hi:
+            age_span = f"{lo} 小时前" if lo >= 1 else "不足 1 小时前"
+        else:
+            age_span = f"{lo}～{hi} 小时前"
+    if unknown_n:
+        tail = f"，其余数据停在 {age_span}" if age_span else "，其余为历史旧值"
+        return f"其中 {unknown_n} 篇尚无有效观测{tail}"
+    if age_span:
+        return f"以下为 {age_span}的数据" if full_batch else f"数据停在 {age_span}"
+    return "以下为历史旧值" if full_batch else "数据为历史旧值"
+
+
+def describe_excluded_posts(excluded: list[NewRow], now_ms: int, *, full_batch: bool = False) -> str:
+    """把被排除的新帖按「平台 + 接口字段故障 / 观测过期 + 上次有效观测时长」写成统一说明。
+    首屏决策句、块①冒头小结、复制框与 API 警示全部复用这一份口径。"""
+    if not excluded:
+        return ""
+    failed = [r for r in excluded if r.count_status in (COUNT_FAILED, COUNT_UNKNOWN)]
+    stale = [r for r in excluded if r.count_status == COUNT_STALE]
+    parts = []
+    if failed:
+        who = _platform_count_text(failed)
+        only_failed = full_batch and not stale
+        age = _observation_age_text(failed, now_ms, full_batch=only_failed)
+        parts.append(f"{who}评论刷新失败，{age}" if only_failed else f"{who}评论刷新失败（{age}）")
+    if stale:
+        who = _platform_count_text(stale)
+        only_stale = full_batch and not failed
+        age = _observation_age_text(stale, now_ms, full_batch=only_stale)
+        parts.append(f"{who}评论未更新，{age}" if only_stale else f"{who}评论未更新（{age}）")
+    return "；".join(parts)
+
+
 def _record_url(project: summary.ProjectSnapshot, record_id: str) -> str:
     # 和 summary.record_url 同一个拼法：表链接（已经按 base / wiki 拼好）+ &record=。
     return f"{project.table_url}&record={record_id}" if project.table_url else ""
@@ -536,7 +694,7 @@ def _record_url(project: summary.ProjectSnapshot, record_id: str) -> str:
 
 def _sort_key(row: PinRow, order: dict) -> tuple:
     group = 0 if row.next_step == NEXT_REPIN else 1
-    # 同一组里新发的在前；发布时刻算不出的排在最后。
+    # 同一组里新发的在前；发布时刻算不出的排最后。
     return (group, row.publish_ms is None, -(row.publish_ms or 0),
             order.get(row.table_id, 0), row.record_id)
 
@@ -564,17 +722,29 @@ def build(overview: summary.Overview, settings: Settings,
     order = {p.table_id: i for i, p in enumerate(overview.projects)}
     offset_ms = round(settings.display.utc_offset_hours * _HOUR_MS)
     for project in overview.projects:
+        is_inc = project_is_incomplete(project)
+        retained = bool(getattr(project, "retained_snapshot", False)) and project.report_rows is not None
+        snap_ms = _snapshot_ms(project)
+        inc_reason = (project.error or getattr(project, "incomplete_reason", "")
+                      or ("这张表这一趟没读全，数字待核实" if is_inc else ""))
         line = ProjectLine(
             label=project.label, table_id=project.table_id, table_url=project.table_url,
-            error=project.error, archive_days=project.archive_days,
+            error="" if retained else project.error, archive_days=project.archive_days,
             refresh_text=project.refresh_text, refresh_custom=project.refresh_custom,
             latest_checked_ms=project.latest_checked_ms,
-            boosts=None if project.error else project.boosts)
-        if project.error or project.report_rows is None:
-            line.error = project.error or "这张表这一趟没读全，数字待核实"
+            boosts=None if (is_inc and not retained) else project.boosts,
+            incomplete=is_inc or project.report_rows is None,
+            incomplete_reason=inc_reason,
+            retained_snapshot=retained,
+            snapshot_ms=snap_ms)
+        if (is_inc and not retained) or project.report_rows is None:
+            line.error = inc_reason or "这张表这一趟没读全，数字待核实"
+            line.incomplete_reason = line.error
             board.projects.append(line)
             board.incomplete.append((project.label, "这张表这一趟没读全"))
             continue
+        if retained:
+            board.incomplete.append((project.label, "这张表这一趟没读全，暂按上一份完整快照显示"))
         report = summary.report_flags(project, settings)
         flags = report["counts"]
         line.pin_lost_all, line.link_dead, line.risk = (
@@ -634,14 +804,22 @@ def build(overview: summary.Overview, settings: Settings,
                     record_id=row.record_id, record_url=_record_url(project, row.record_id),
                     persona=row.persona, checked_ms=row.last_checked_ms))
             line.auto_rows += row.interval_hours is not None
+            archived = row.past_line and not row.kept
+            states = [k for k in DROP_KEYS if drop_known[k] and drop_tests[k](row)]
+            dead_row = ("link_dead" in states) or row.refresh_status == STATUS_GONE
+            c_status = comment_freshness(row, now_ms, archived=archived, dead=dead_row)
+            if c_status in UNRELIABLE_COUNTS:
+                line.stale_observations += 1
+                if c_status in (COUNT_FAILED, COUNT_UNKNOWN):
+                    line.failed_refresh_rows += 1
+            if not archived and not dead_row and getattr(row, "detail_failed", False):
+                line.detail_failed_rows += 1
             level = hot_level(row, settings, tests) if tags_known else ""
             if (row.platform in (XHS, DOUYIN) and row.publish_ms is not None
                     and 0 <= now_ms - row.publish_ms
                     and now_ms - _window_ms(row, offset_ms) < NEW_POST_HOURS * _HOUR_MS):
                 board.new_posts.append(_new_row(project, row, settings, level, hot_line,
-                                                missing, now_ms))
-            archived = row.past_line and not row.kept
-            states = [k for k in DROP_KEYS if drop_known[k] and drop_tests[k](row)]
+                                                missing, now_ms, count_status=c_status))
             if states:
                 # 挂着疑似限流 → 那一列读得到（drop_known），line.throttled 是 0 不是 None。
                 if "throttled" in states:
@@ -697,13 +875,13 @@ def build(overview: summary.Overview, settings: Settings,
                 line.unpinned += 1
                 board.live.append(item)
         line.overdue_list.sort(key=lambda r: (r.checked_ms or 0, r.record_id))
-        if line.posted_quiet_window:
+        if line.posted_quiet_window or line.incomplete:
             board.projects.append(line)
-        elif (line.open_items or line.overdue_rows or line.pin_blank
+        elif (line.open_items or line.overdue_rows or line.stale_observations or line.pin_blank
               or not (tags_known and pins_known)):
             # 这几种都不能算「什么都没有」：缺列的项目，它的爆贴和置顶根本没法判；线内爆贴的置顶状态
-            # 还空着（机器还没判过）的，置顶上没上不知道；有行该查没查的项目，它的数是旧的（页头那块
-            # 「数是旧的」只看项目条和这一块，进了 quiet 就丢了）。读不全的表上面已经进了项目条。
+            # 还空着（机器还没判过）的，置顶上没上不知道；有行该查没查或评论观测过期的项目，它的数是旧的
+            # （页头那块「数是旧的」只看项目条和这一块，进了 quiet 就丢了）。读不全的表上面已经进了项目条。
             # 所以 quiet 里只有数全、不旧、什么都没挂着的项目。
             board.others.append(line)
         else:
@@ -739,7 +917,8 @@ def _basics(project: summary.ProjectSnapshot, row: Any, now_ms: int) -> dict:
 
 
 def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, level: str,
-             hot_line: int, missing: frozenset, now_ms: int) -> NewRow:
+             hot_line: int, missing: frozenset, now_ms: int, *,
+             count_status: str = COUNT_FRESH) -> NewRow:
     item = NewRow(
         project=project.label, table_id=project.table_id, record_id=row.record_id,
         record_url=_record_url(project, row.record_id), persona=row.persona, writer=row.writer,
@@ -751,7 +930,11 @@ def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, lev
         comment_status=row.comment_status, negative_status=row.negative_status,
         exposure=row.exposure, screenshot=row.screenshot,
         archived=row.past_line and not row.kept, kept=row.past_line and row.kept,
-        overdue=overdue(row, now_ms), missing=missing, directions=tuple(row.directions))
+        overdue=overdue(row, now_ms), missing=missing, directions=tuple(row.directions),
+        refresh_status=getattr(row, "refresh_status", "") or "",
+        interval_hours=getattr(row, "interval_hours", None),
+        count_status=count_status,
+        detail_failed=bool(getattr(row, "detail_failed", False)))
     item.reasons = new_reasons(item, settings)
     return item
 
@@ -823,7 +1006,14 @@ def _pin_row_json(row: PinRow, now_ms: int) -> dict:
 
 def _line_json(line: ProjectLine) -> dict:
     return {"label": line.label, "table_id": line.table_id, "table_url": line.table_url,
-            "error": line.error, "archive_days": line.archive_days,
+            "error": line.error, "incomplete": line.incomplete,
+            "incomplete_reason": line.incomplete_reason,
+            "retained_snapshot": line.retained_snapshot, "snapshot_ms": line.snapshot_ms,
+            "data_fresh": not (line.incomplete or line.overdue_rows > 0 or line.stale_observations > 0),
+            "stale_observations": line.stale_observations,
+            "failed_refresh_rows": line.failed_refresh_rows,
+            "detail_failed_rows": line.detail_failed_rows,
+            "archive_days": line.archive_days,
             "refresh_text": line.refresh_text, "refresh_custom": line.refresh_custom,
             "rows": line.rows, "posted_7d": line.posted_recent,
             "posted_30d": line.posted_quiet_window, "hot": line.hot, "pinned": line.pinned,
@@ -844,6 +1034,7 @@ def _line_json(line: ProjectLine) -> dict:
 
 def _new_row_json(row: NewRow, now_ms: int) -> dict:
     span = row.age_span(now_ms)
+    reliable = is_reliable_new_row(row)
     return {"project": row.project, "table_id": row.table_id, "record_id": row.record_id,
             "record_url": row.record_url, "persona": row.persona, "writer": row.writer,
             "platform": row.platform, "post_url": row.post_url,
@@ -852,6 +1043,10 @@ def _new_row_json(row: NewRow, now_ms: int) -> dict:
             "age_days": span[0] if span else None, "age_days_max": span[1] if span else None,
             "comment_count": row.comment_count, "previous_count": row.previous_count,
             "delta": row.delta, "observed_ms": row.observed_ms, "checked_ms": row.checked_ms,
+            "refresh_status": row.refresh_status, "count_status": row.count_status,
+            "count_stale": not reliable,
+            "refresh_failed": row.count_status in (COUNT_FAILED, COUNT_UNKNOWN),
+            "detail_status": "failed" if row.detail_failed else "ok",
             "surge_ms": row.surge_ms, "tier": row.tier, "hot_line": row.hot_line,
             "to_line": row.to_line, "comment_status": row.comment_status,
             "negative_status": row.negative_status, "exposure": row.exposure,
@@ -882,6 +1077,103 @@ def _comment_row_json(row: CommentRow, now_ms: int) -> dict:
 def _drop_row_json(row: DropRow, now_ms: int) -> dict:
     return {**_basics_json(row, now_ms), "states": list(row.states), "names": list(row.names),
             "archived": row.archived, "new_since_close": row.new}
+
+
+def freshness_json(board: Optional[Board], settings: Optional[Settings] = None) -> dict:
+    """/api/strategy 顶层 `freshness`：和页面首屏决策句、块①冒头小结、复制框共用同一份新鲜度与完整性判断。"""
+    if board is None:
+        return {"status": "unread", "fresh": False, "can_judge": False,
+                "valid_new_posts": 0, "excluded_new_posts": 0,
+                "stale_rows": 0, "failed_rows": 0, "unknown_rows": 0,
+                "incomplete_projects": 0, "platforms": {},
+                "fields": {"comments": {"fresh": False, "failed_rows": 0, "stale_rows": 0, "unknown_rows": 0},
+                           "detail": {"fresh": True, "failed_rows": 0}},
+                "warnings": ["策略面板尚未完成首次读表，暂不可判断"]}
+    settings = settings or Settings()
+    all_lines = (*board.projects, *board.others, *board.quiet_lines)
+    active_lines = (*board.projects, *board.others)
+    incomplete_projects = sum(1 for p in active_lines if p.error or p.incomplete)
+    overdue_projects = sum(1 for p in active_lines if p.overdue_rows)
+    total_stale_obs = sum(p.stale_observations for p in all_lines)
+    total_failed_obs = sum(p.failed_refresh_rows for p in all_lines)
+    total_detail_failed = sum(p.detail_failed_rows for p in all_lines)
+    valid_new, excluded_new = partition_new_posts(board.new_posts)
+    unknown_new = sum(1 for r in excluded_new if r.count_status == COUNT_UNKNOWN)
+    failed_new = sum(1 for r in excluded_new if r.count_status in (COUNT_FAILED, COUNT_UNKNOWN))
+    stale_new = sum(1 for r in excluded_new if r.count_status == COUNT_STALE)
+    lacking_surge = sum(1 for r in valid_new if settings.fields.surge_time in r.missing)
+    nocount_new = sum(1 for r in valid_new if r.to_line is None and REASON_SURGE not in r.reasons)
+
+    platforms: dict[str, dict] = {}
+    for r in board.new_posts:
+        key = r.platform or "unknown"
+        entry = platforms.setdefault(
+            key, {"total": 0, "valid": 0, "failed": 0, "stale": 0, "unknown": 0})
+        entry["total"] += 1
+        if is_reliable_new_row(r):
+            entry["valid"] += 1
+        elif r.count_status == COUNT_UNKNOWN:
+            entry["failed"] += 1
+            entry["unknown"] += 1
+        elif r.count_status == COUNT_FAILED:
+            entry["failed"] += 1
+        else:
+            entry["stale"] += 1
+
+    stale_rows = max(total_stale_obs, len(excluded_new), sum(p.overdue_rows for p in active_lines))
+    comments_fresh = (len(excluded_new) == 0 and stale_rows == 0 and incomplete_projects == 0)
+    can_judge = comments_fresh and lacking_surge == 0 and nocount_new == 0
+
+    warnings: list[str] = []
+    if excluded_new:
+        warnings.append(describe_excluded_posts(excluded_new, board.as_of_ms, full_batch=not valid_new))
+    if incomplete_projects:
+        warnings.append(f"{incomplete_projects} 个项目这一趟没读全，暂不能按全量判断")
+    if overdue_projects and not excluded_new:
+        warnings.append(f"{overdue_projects} 个项目有行该查没查，数是旧的")
+    if lacking_surge:
+        warnings.append(f"{lacking_surge} 篇新帖的表缺「{settings.fields.surge_time}」，在冒头判不出")
+    if nocount_new:
+        warnings.append(f"{nocount_new} 篇新帖还没有评论数，待核实")
+
+    if incomplete_projects and not board.read_tables:
+        status = "unread"
+    elif failed_new and not valid_new:
+        status = "failed"
+    elif excluded_new and not valid_new:
+        status = "stale"
+    elif not comments_fresh:
+        status = "degraded"
+    elif not can_judge:
+        status = "insufficient"
+    else:
+        status = "fresh"
+
+    return {
+        "status": status,
+        "fresh": comments_fresh,
+        "can_judge": can_judge,
+        "valid_new_posts": len(valid_new),
+        "excluded_new_posts": len(excluded_new),
+        "stale_rows": stale_rows,
+        "failed_rows": max(total_failed_obs, failed_new),
+        "unknown_rows": unknown_new,
+        "incomplete_projects": incomplete_projects,
+        "platforms": platforms,
+        "fields": {
+            "comments": {
+                "fresh": len(excluded_new) == 0 and total_stale_obs == 0,
+                "failed_rows": max(total_failed_obs, failed_new),
+                "stale_rows": max(total_stale_obs - total_failed_obs, stale_new),
+                "unknown_rows": unknown_new,
+            },
+            "detail": {
+                "fresh": total_detail_failed == 0,
+                "failed_rows": total_detail_failed,
+            },
+        },
+        "warnings": warnings,
+    }
 
 
 def board_json(board: Board) -> dict:

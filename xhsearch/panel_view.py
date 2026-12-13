@@ -6361,6 +6361,11 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
     notes = []
     if p.error:
         notes.append(f"<span class=strat-flag>读不到这张表，下面的数待核实：{_e(p.error)}</span>")
+    elif getattr(p, "retained_snapshot", False):
+        snap_when = (_e(_clock(p.snapshot_ms, now_ms, offset_hours))
+                     if getattr(p, "snapshot_ms", None) is not None else "上次")
+        why = f"（{_e(p.incomplete_reason)}）" if getattr(p, "incomplete_reason", "") else ""
+        notes.append(f"<span class=strat-flag>本轮没读全{why}，暂按 {snap_when} 的上一份完整快照显示，先别按最新全量下判断</span>")
     if p.overdue_rows:
         notes.append(f"<span class=strat-flag>{_stale_text(p, offset_hours)}</span>")
     name = f"<td class=which><b>{_e(p.label)}</b>{_strat_meta(p)}{''.join(notes)}</td>"
@@ -6611,16 +6616,26 @@ def _seen_count(r, now_ms: int, offset_hours: float) -> str:
     """评论数 +（那个数是几点量到的）。清单②③④共用（行上要有 comment_count / observed_ms / checked_ms /
     overdue）。「评论数观测时间」空着或表里没有这一列：写最近一次检查的时刻加「或更早」——查失败的轮次
     （已失效那一趟也是）照样推进检查时刻，评论数还是上一次的，不给旧数盖一个新时间。"""
+    c_status = getattr(r, "count_status", "")
     if r.comment_count is None:
+        if c_status == strategy_mod.COUNT_UNKNOWN:
+            return _muted("待核实") + "<span class=bad>（评论刷新失败）</span>"
         return _muted("—") + ("<span class=bad>（该查没查）</span>" if r.overdue else "")
     if r.observed_ms is not None:
         stamp = _e(_clock(r.observed_ms, now_ms, offset_hours))
     elif r.checked_ms is not None:
-        stamp = f"{_e(_clock(r.checked_ms, now_ms, offset_hours))} 或更早"
+        suffix = "前旧值" if c_status == strategy_mod.COUNT_FAILED else "或更早"
+        stamp = f"{_e(_clock(r.checked_ms, now_ms, offset_hours))} {suffix}"
     else:
         stamp = "—"
-    when = (f"<span class=bad>（{stamp}，该查没查）</span>" if r.overdue
-            else f"<span class=muted>（{stamp}）</span>")
+    if r.overdue:
+        when = f"<span class=bad>（{stamp}，该查没查）</span>"
+    elif c_status == strategy_mod.COUNT_FAILED:
+        when = f"<span class=bad>（{stamp}，刷新失败）</span>"
+    elif c_status == strategy_mod.COUNT_STALE:
+        when = f"<span class=bad>（{stamp}，未更新）</span>"
+    else:
+        when = f"<span class=muted>（{stamp}）</span>"
     return f"<span class=num>{r.comment_count}</span>{when}"
 
 
@@ -6711,8 +6726,12 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
     why = "、".join(f"<span class=chip>{_e(x)}</span>" for x in r.reasons)
     if not why:
         lacking = _new_lacking(r, settings)
-        why = (f"<span class=muted title='这张表缺{_e(lacking)}，判不全'>待核实</span>" if lacking
-               else _muted("—"))
+        if lacking:
+            why = f"<span class=muted title='这张表缺{_e(lacking)}，判不全'>待核实</span>"
+        elif getattr(r, "count_status", "") == strategy_mod.COUNT_UNKNOWN:
+            why = "<span class=bad title='首次评论刷新失败，尚无有效评论观测'>待核实</span>"
+        else:
+            why = _muted("—")
     return (f"<tr>{_record_cell(r)}"
             f"<td class='num c-persona'>{_e(r.persona) or _muted('—')}</td>{writer}"
             f"<td class=c-post>{post}</td><td class=c-why>{why}</td>{direction}"
@@ -7096,25 +7115,34 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
     现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
     （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在起量里，
     所以第二个数写「另 N 篇」（清单②的小计两样都算，数会比这里大）。
-    判不全的不说「没有」，写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；
-    已经算在起量里的不管）、项目没读全、数是旧的。「评论状态」只管「评论没显示」，这一句不用它。"""
+    只对评论观测可靠（未失败、未过期）的有效子集下结论，并列清排除篇数与原因；判不全的不说「没有」，
+    写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；已经算在起量里的不管）、项目没读全、
+    评论刷新失败或数据未更新。「评论状态」只管「评论没显示」，这一句不用它。"""
     hours = strategy_mod.NEW_POST_HOURS
     rows = board.new_posts
-    surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in rows)
+    valid_rows, excluded = strategy_mod.partition_new_posts(rows)
+    surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in valid_rows)
     near = sum(strategy_mod.REASON_NEAR in r.reasons and strategy_mod.REASON_SURGE not in r.reasons
-               for r in rows)
+               for r in valid_rows)
     lines = (*board.projects, *board.others)
-    lacking = sum(settings.fields.surge_time in r.missing for r in rows)
-    nocount = sum(r.to_line is None and strategy_mod.REASON_SURGE not in r.reasons for r in rows)
-    failed = sum(1 for p in lines if p.error)
+    lacking = sum(settings.fields.surge_time in r.missing for r in valid_rows)
+    nocount = sum(r.to_line is None and strategy_mod.REASON_SURGE not in r.reasons for r in valid_rows)
+    failed = sum(1 for p in lines if p.error or getattr(p, "incomplete", False))
     stale = sum(1 for p in lines if p.overdue_rows)
-    caveats = "、".join(x for x in (
-        f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
-        f"{nocount} 篇新帖还没有评论数" if nocount else "",
-        f"{failed} 个项目这一趟没读全" if failed else "",
-        f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
+    non_overdue_excluded = [r for r in excluded if not r.overdue]
+    overdue_excluded = [r for r in excluded if r.overdue]
     lead = f"今天要你定的：{_ended_text(ended)}；" if ended else "今天要你定的："
     if surge or near:
+        excluded_note = (
+            f"另 {_e(strategy_mod.describe_excluded_posts(excluded, board.as_of_ms, full_batch=False))}，未计入结论"
+            if excluded else ""
+        )
+        caveats = "、".join(x for x in (
+            f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
+            f"{nocount} 篇新帖还没有评论数" if nocount else "",
+            excluded_note,
+            f"{failed} 个项目这一趟没读全" if failed else "",
+            f"下面浅红那块里的 {stale} 个项目先别算" if (stale and not (excluded and not non_overdue_excluded)) else "") if x)
         what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
                                      f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
                                      f"{strategy_mod.REASON_NEAR}" if near else "")
@@ -7122,9 +7150,32 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         tail = f"<span class=muted>（{caveats}，可能不止这些）</span>" if caveats else ""
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里 {what}，"
                 f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
-    if caveats:
+    if rows and not valid_rows and non_overdue_excluded and not (failed or stale):
+        detail = _e(strategy_mod.describe_excluded_posts(excluded, board.as_of_ms, full_batch=True))
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时 "
+                f"<span class=bad>{detail}。暂不能判断今天是否需要投流或补评。</span></p>")
+    excluded_note = ""
+    if non_overdue_excluded:
+        note = _e(strategy_mod.describe_excluded_posts(
+            non_overdue_excluded, board.as_of_ms, full_batch=not valid_rows))
+        excluded_note = f"{note}，未计入结论"
+    caveats = "、".join(x for x in (
+        f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
+        f"{nocount} 篇新帖还没有评论数" if nocount else "",
+        excluded_note,
+        f"{failed} 个项目这一趟没读全" if failed else "",
+        f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
+    if caveats or overdue_excluded:
+        extra = ""
+        if overdue_excluded and any(r.observed_ms is not None for r in overdue_excluded):
+            note = _e(strategy_mod.describe_excluded_posts(
+                overdue_excluded, board.as_of_ms, full_batch=not valid_rows))
+            extra = f"{note}，暂不能判断今天是否需要投流或补评。"
+        if caveats:
+            return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在起量或"
+                    f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。{extra}</span></p>")
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在起量或"
-                f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
+                f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{extra}</span></p>")
     if ended:
         return (f"<p class=strat-decide>今天要你定的：{_ended_text(ended)}。近 {hours} 小时 {len(rows)} 篇新帖，"
                 f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
@@ -7445,7 +7496,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 清单②是块①的明细（PR-5a）：整块原样收进块①下面一个默认收起的折叠，条上写几篇；块①没放时也在这个位置。
     # 页头那两句的「↓」链接指着里面的标题，_STRATEGY_SCRIPT 的 reveal() 先把它打开再跳。
     # 有项目这一趟没读全时，收起来的条上也说一句（展开后里面那句「这不是结论」照旧），免得只看条上的「0 篇」当成没有。
-    unread = sum(1 for p in (*board.projects, *board.others) if p.error)
+    unread = sum(1 for p in (*board.projects, *board.others) if p.error or getattr(p, "incomplete", False))
     partial = f"<span class=bad>（{unread} 个项目没读全，可能不全）</span>" if unread else ""
     new = _strat_fold(f"明细：近 {strategy_mod.NEW_POST_HOURS} 小时的新帖 <b>{len(board.new_posts)}</b> 篇"
                       f"（投流、加评论用）{partial}",

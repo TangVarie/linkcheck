@@ -3894,6 +3894,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         periods = self._read_periods(period[0])
         by_direction = self._by_direction(board, overview, periods)
         out = {"error": error, "fetched_at": fetched_at, **payload,
+               "freshness": strategy_mod.freshness_json(board, self.deps.settings or Settings()),
                "search_daily": search_daily,
                "this_period": self._this_period_json(board, overview, period),
                "by_direction": self._by_direction_json(board, overview, periods, by_direction),

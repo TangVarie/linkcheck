@@ -321,6 +321,9 @@ class ReportRow:
     # 已经是空的、tags 里没有旧档位、pin_status 空着。只读的标记，留给后面用（页头「有 N 行是重发
     # 占了旧行」那句是收尾 PR-5 的事）；这次不上页面、不进 /api/strategy 或别的 JSON。
     old_post_measured: bool = False
+    # 策略面板时效判断：区分本轮「评论未取到（刷新失败 / 空壳首击未读到评论页）」与「详情可见性补查未成」。
+    comment_refresh_failed: bool = False
+    detail_failed: bool = False
 
 
 # ---------- 「老帖继续查」（见 keep.py）----------
@@ -861,6 +864,15 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
         and row.last_updated_ms is not None
         and observed_ms == row.last_updated_ms
     )
+    failure_text = feishu.read_text(cells.get(f.failure_reason))
+    comment_refresh_failed = (
+        refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
+        or (is_suspect and not comments_observed and row.last_updated_ms is not None)
+    )
+    detail_failed = (
+        "详情接口" in failure_text
+        and any(mark in failure_text for mark in ("没查成", "没用详情接口确认", "确认没成"))
+    )
     id_ms = row.id_publish_ms(now)
     published = row.publish_time_ms if row.publish_time_ms is not None else id_ms
     return ReportRow(
@@ -888,6 +900,8 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
                         else feishu.read_int(cells.get(f.previous_comment_count))),
         observed_ms=observed_ms,
         old_post_measured=row.old_post_measured,
+        comment_refresh_failed=comment_refresh_failed,
+        detail_failed=detail_failed,
         surge_ms=row.surge_time_ms, comment_status=row.comment_status.strip(),
         negative_status=feishu.read_text(cells.get(f.negative_status)).strip(),
         writer=clean(feishu.read_text(cells.get(WRITER_COLUMN)).strip()),
