@@ -158,7 +158,7 @@ class TestBlock(unittest.TestCase):
 
 
 class TestSameSentence(unittest.TestCase):
-    """各项目那一句都一样（12-13 交接前）：页面上只说一次「N 个项目都…」，逐项目那几段一字不差收进「展开看各项目」；
+    """各项目那一句都一样（12-13 交接前）：页面上只说一次「N 个项目一样：…」，逐项目那几段一字不差收进「展开看各项目」；
     「复制小结」那几行也收成一行。有一句不同、只有一个项目，照旧一个项目一段。"""
 
     def same(self):
@@ -169,9 +169,20 @@ class TestSameSentence(unittest.TestCase):
         self.assertEqual(a.sentence, b.sentence)
         html = dv.section(result_of(a, b))
         inner = dv._project(a, True) + dv._project(b, True)
-        self.assertIn(f"<p class=pc-say>{e('2 个项目都' + a.sentence)}</p>"
+        self.assertIn(f"<p class=pc-say>{e('2 个项目一样：' + a.sentence)}</p>"
                       f"<details class=pc-same><summary>展开看各项目</summary>{inner}</details>", html)
-        self.assertEqual(dv.summary_lines(result_of(a, b)), [("", "2 个项目都" + a.sentence)])
+        self.assertEqual(dv.summary_lines(result_of(a, b)), [("", "2 个项目一样：" + a.sentence)])
+
+    def test_sentences_that_start_with_this_table_still_read(self):
+        # 12-13 复核：原来硬拼「N 个项目都」+ 那一句，碰上「这张表…」开头的就成了「2 个项目都这张表没有…」。
+        for flags in ({"columns": frozenset({"链接"})}, {"error": "读表失败"}):
+            with self.subTest(**{k: str(v) for k, v in flags.items()}):
+                a, b = dt.one(dt.many(2, "流量-话题甲"), **flags), dt.one(dt.many(1, "流量-话题甲"), **flags)
+                self.assertTrue(a.sentence.startswith("这张表"), a.sentence)
+                html = dv.section(result_of(a, b))
+                self.assertIn(f"<p class=pc-say>{e('2 个项目一样：' + a.sentence)}</p>", html)
+                self.assertNotIn("个项目都这张表", html)
+                self.assertEqual(dv.summary_lines(result_of(a, b)), [("", "2 个项目一样：" + a.sentence)])
 
     def test_different_sentences_or_one_project_stay_one_paragraph_each(self):
         a, _ = self.same()
@@ -179,7 +190,7 @@ class TestSameSentence(unittest.TestCase):
             with self.subTest(n=len(result.projects)):
                 html = dv.section(result)
                 self.assertNotIn("pc-same", html)
-                self.assertNotIn("个项目都", html)
+                self.assertNotIn("个项目一样：", html)
                 self.assertEqual(dv.summary_lines(result),
                                  [(project.label, project.sentence) for project in result.projects])
 

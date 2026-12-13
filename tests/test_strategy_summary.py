@@ -204,10 +204,10 @@ class TestMissingAndFailed(unittest.TestCase):
         self.assertNotIn(dv.BLOCK_TITLE, lines)
 
     def test_the_same_sentence_in_every_project_is_one_line(self):
-        # 块③④各项目那一句都一样时，summary_lines 给 [("", 「N 个项目都…」)]：小结里那一行不带项目名、不带「：」。
+        # 块③④各项目那一句都一样时，summary_lines 给 [("", 「N 个项目一样：…」)]：小结里那一行不带项目名、不带「：」。
         quiet, _ = at.one([])
         lines = copied(page([(av.BLOCK_TITLE, av.summary_lines(ab.Result(projects=[quiet, quiet])))]))
-        self.assertEqual(lines[2:], ["爆帖之后搜索动没动？", "2 个项目都" + quiet.sentence])
+        self.assertEqual(lines[2:], ["爆帖之后搜索动没动？", "2 个项目一样：" + quiet.sentence])
 
     def test_no_blocks_still_gives_the_two_lines(self):
         self.assertEqual(len(copied(page())), 2)

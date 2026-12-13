@@ -2143,7 +2143,14 @@ class TestPage(unittest.TestCase):
         # 策略面板只说不再查、数停在哪天；上限、钱和「把上限调高」在监控面板（12-13 交接前）。
         self.assertIn("<p class=strat-flag>本月不再查，数停在 12-08。</p>", html)
         self.assertNotIn("上限", html)
-        self.assertIn("<span class=bad>本月上限 12-08 12:00 到了", search_daily_view.monitor_brief(view))
+        brief = search_daily_view.monitor_brief(view)
+        # 监控面板那句红字用全站都上色的 .strat-flag（.bad 只在策略页上色）；同一个状态只说一遍（12-13 复核）。
+        self.assertIn("<p class=strat-flag>本月上限 12-08 12:00 到了：要接着查就把上限调高（下一轮巡查起生效），"
+                      "或者等下个月 1 号。</p>", brief)
+        self.assertNotIn("class=bad", brief)
+        self.assertIn("这个月不再查了，没有今天的参照；试跑照常能点。", brief)
+        for once in ("本月上限", "另记一本账", "不再查"):
+            self.assertEqual(brief.count(once), 1, once)
         self.assertEqual(view["stale_hint"], "", "上限到了不再写新结果，不该说 cron 没在跑")
 
     def test_a_capped_month_says_it_stopped_instead_of_pointing_at_the_cron_log(self):

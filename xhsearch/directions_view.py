@@ -38,7 +38,8 @@ HOW = (
 )
 # 各项目那一句都一样时（至少两个项目）只说一次，逐项目那几段收进一个折叠（12-13 交接前；块③「爆帖之后」也用这一套）。
 # 「复制小结」里同样只一行（summary_lines 给 (「」, 这一句)，panel_view._strat_summary 不加项目名）。
-SAME = "{n} 个项目都{say}"
+# 写成「N 个项目一样：那一句」，不硬拼「N 个项目都」+ 那一句：有的句子以「这张表…」「本期…」开头，拼起来读不通（12-13 复核）。
+SAME = "{n} 个项目一样：{say}"
 SAME_OPEN = "展开看各项目"
 DETAIL_TITLE = "明细：按发布周（{n} 行）"
 DETAIL_WHY = ("一行一个方向，按本期篇数从多到少；一列一周（北京时间周一到周日，表头写那周周一），"
@@ -53,13 +54,13 @@ def same_say(sentences) -> str:
 
 
 def same_block(n: int, say: str, inner: str) -> str:
-    """「N 个项目都{那一句}」+ 折叠「展开看各项目」（里面是原来的逐项目段落，一字不差）。只看：普通 <details>，不用脚本。"""
+    """「N 个项目一样：{那一句}」+ 折叠「展开看各项目」（里面是原来的逐项目段落，一字不差）。只看：普通 <details>，不用脚本。"""
     return (f"<p class=pc-say>{_e(SAME.format(n=n, say=say))}</p>"
             f"<details class=pc-same><summary>{SAME_OPEN}</summary>{inner}</details>")
 
 
 def same_summary(labels_says: list) -> list:
-    """「复制小结」那几行：各项目那一句都一样时收成一行 [("", 「N 个项目都…」)]，否则原样。"""
+    """「复制小结」那几行：各项目那一句都一样时收成一行 [("", 「N 个项目一样：…」)]，否则原样。"""
     say = same_say(x for _label, x in labels_says)
     return [("", SAME.format(n=len(labels_says), say=say))] if say else labels_says
 

@@ -60,13 +60,15 @@ class TestRowPrice(unittest.TestCase):
         expected = providers.get_provider(providers.TIKHUB).yuan_per_call("xhs", providers.REPLIES)
         self.assertEqual(panel_view._row_yuan(), f"¥{expected:.2f}")
 
-    def test_strategy_page_shows_the_price_from_providers(self):
+    def test_strategy_page_shows_no_row_price(self):
+        # 12-13 交接前（方案 30「不教策略去花钱」）：策略面板不报每行单价，供应商调价也不会冒出来。
         board = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=2)]))
         fake = types.SimpleNamespace(yuan_per_call=lambda platform, kind: 0.1)
         with mock.patch.object(panel_view.providers, "get_provider", return_value=fake):
             html = page(board)
-        self.assertIn("¥0.10", html)
+        self.assertNotIn("¥0.10", html)
         self.assertNotIn("¥0.07", html)
+        self.assertNotIn("每行约", html)
 
 
 class TestPhoneWidth(unittest.TestCase):

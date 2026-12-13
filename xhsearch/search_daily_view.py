@@ -214,9 +214,11 @@ def _month_line(result: dict, view: dict, offset_hours: float) -> str:
                  "改过上限的话，下一轮巡查起按新的算。")
     out = f"<p class=strat-dy>{line}</p>"
     if _capped(result, view):
+        # 红字用全站都有的 .strat-flag（.bad 只在策略页上色，这一句现在在监控面板）。「这个月不再查」
+        # 监控那一小段开头已经说了（_monitor_brief），这里只说哪天到的、要接着查怎么办。
         when = _stamp(_ms(month.get("capped_at")), offset_hours) if month.get("capped_at") else ""
-        out += (f"<p class=strat-dy><span class=bad>本月上限{(' ' + _e(when) + ' ') if when else ''}到了："
-                "这个月剩下的日子不再查；要接着查就把上限调高（下一轮巡查起生效），或者等下个月 1 号。</span></p>")
+        out += (f"<p class=strat-flag>本月上限{(' ' + _e(when) + ' ') if when else ''}到了："
+                "要接着查就把上限调高（下一轮巡查起生效），或者等下个月 1 号。</p>")
     return out
 
 
@@ -287,9 +289,12 @@ def monitor_brief(view: Optional[dict], offset_hours: float = 8.0) -> str:
 
 def _monitor_money(view: dict, offset_hours: float) -> str:
     """监控面板那一小段末尾：日检这一份那天的钱（`_day_money`）、本月的钱（`_month_line`）+ 一句试跑另记一本账。
-    还没有日检结果 = 空串。"""
+    还没有日检结果、日检没开、上限写得看不懂 = 空串。"""
     result = view.get("result") if isinstance(view.get("result"), dict) else None
     if result is None:
+        return ""
+    if not view.get("enabled") or view.get("problem"):
+        # 日检没开 / 上限写得看不懂：开头已经说了「日检没开」，手里那份关之前的旧账不再摆（摆了像自相矛盾）。
         return ""
     today = result.get("today") if isinstance(result.get("today"), dict) else {}
     return (_day_money(today) + _month_line(result, view, offset_hours)
@@ -357,7 +362,8 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
     day = str(today.get("day") or "")
     now_day = str(view.get("day") or "")
     if _capped(result, view):
-        return f"<p class=strat-dy>{title}本月上限到了，这个月不再查；试跑另记一本账，照常能点。</p>"
+        # 只说这个月不查了；哪天到的上限、怎么接着查在后面钱那几行的红字里（_month_line），试跑另记一本账在最后一句。
+        return f"<p class=strat-dy>{title}这个月不再查了，没有今天的参照；试跑照常能点。</p>"
     if day != now_day:
         if view.get("refreshing"):
             return f"<p class=strat-dy>{title}后台正在重读，几秒钟后刷新这一页。</p>"

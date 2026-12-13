@@ -809,6 +809,14 @@ class TestMoreLinks(unittest.TestCase):
         self.assertIn(f"<p class=fold-why>{e(pv.MORE_WHY)}</p>", fold)
         self.assertNotIn("回到没加对照段的样子", fold)
 
+    def test_the_handbook_does_not_teach_editing_the_address_either(self):
+        # 12-13 复核：页面不教改网址以后，运营手册还写着「或者照它说的改网址（/strategy?vs=…）」，照着找找不到。
+        docs = pathlib.Path(pv.__file__).resolve().parent.parent / "docs"
+        handbook = (docs / "运营手册.md").read_text(encoding="utf-8")
+        self.assertIn("点开那一块的「再比一段」，用现成的链接；只在这个网址里，不存。", handbook)
+        self.assertNotIn("照它说的改网址", handbook)
+        self.assertNotIn("/strategy?vs=", handbook)
+
     def test_an_existing_entry_is_kept_with_amp(self):
         rows = pcs.series_rows(date(2026, 11, 1), [100] * 9) + pcs.series_rows(
             date(2026, 11, 10), [120] * 20)

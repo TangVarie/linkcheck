@@ -412,7 +412,7 @@ class TestSentence(unittest.TestCase):
         result, _ = scene(table([post(day(12, 2), A, hot=True, surge=day(12, 3))]), daily={})
         self.assertEqual((result.no_index, result.projects), (True, []))
         self.assertEqual(ab.build(None, None, None).no_index, True)
-        self.assertEqual(ab.NO_INDEX, "先在②接上搜索指数才有这一块。")
+        self.assertEqual(ab.NO_INDEX, "上面「这一期做出来没有」那一块有了搜索指数，这里才有数。")
 
     def test_a_project_without_an_index_line_is_left_out(self):
         zeta = table([post(day(12, 2), A, hot=True, surge=day(12, 3))], label="ZETA", table_id="tblZ")

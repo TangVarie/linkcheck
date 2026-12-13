@@ -77,7 +77,8 @@ class TestBlock(unittest.TestCase):
         for result in (None, ab.Result(no_index=True)):
             html = av.section(result)
             self.assertTrue(html.startswith(want))
-            self.assertIn("先在②接上搜索指数才有这一块。", html)
+            self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", html)
+            self.assertIsNone(re.search("[①-⑥]", html), "不写「②」这种编号代称（12-13 复核）")
             self.assertNotIn("怎么算的", html)
 
     def test_the_how_to(self):
@@ -107,10 +108,10 @@ class TestSameSentence(unittest.TestCase):
     def test_the_same_sentence_is_said_once(self):
         quiet, _ = at.one([])
         html = av.section(result_of(quiet, quiet))
-        self.assertIn(f"<p class=pc-say>2 个项目都{e(quiet.sentence)}</p>"
+        self.assertIn(f"<p class=pc-say>2 个项目一样：{e(quiet.sentence)}</p>"
                       f"<details class=pc-same><summary>展开看各项目</summary>{av._project(quiet)}{av._project(quiet)}"
                       "</details>", html)
-        self.assertEqual(av.summary_lines(result_of(quiet, quiet)), [("", "2 个项目都" + quiet.sentence)])
+        self.assertEqual(av.summary_lines(result_of(quiet, quiet)), [("", "2 个项目一样：" + quiet.sentence)])
 
     def test_different_sentences_stay_one_paragraph_each(self):
         quiet, _ = at.one([])
@@ -322,7 +323,7 @@ class TestRoute(unittest.TestCase):
     def test_without_the_feed_one_line(self):
         self.use(None)
         block = self.block(self._get("/strategy"))
-        self.assertIn("先在②接上搜索指数才有这一块。", block)
+        self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", block)
         self.assertEqual(json.loads(self._get("/api/strategy"))["after_burst"], [])
 
     def test_a_crash_only_costs_this_block(self):

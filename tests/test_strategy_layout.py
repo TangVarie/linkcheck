@@ -466,10 +466,16 @@ class TestPlainerPage(unittest.TestCase):
         return TestLayout().board()
 
     def test_no_block_numbers_on_the_page(self):
-        from xhsearch import directions, period_view, rising_view
+        from xhsearch import after_burst_view, directions, period_view, rising_view
         text = visible_text(page(self.board()))
         for word in ("块③", "块④", "清单②", "清单④"):
             self.assertNotIn(word, text)
+        # 裸的「②」也不行（12-13 复核：块③没有搜索指数时那一句原来写「先在②接上…」）。块③放上页、还没有搜索指数时
+        # 整页上一个圈号都没有。
+        bare = visible_text(page(self.board(), after_html=after_burst_view.section(None)))
+        self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", bare)
+        for check in (text, bare):
+            self.assertIsNone(re.search("[①-⑥]", check), re.findall(".{0,20}[①-⑥].{0,20}", check))
         self.assertIn("「爆帖之后搜索动没动」", directions.AFTER_BURST)
         self.assertIn("「爆帖之后搜索动没动」", period_view.MARKS_LEGEND)
         self.assertIn("「近 {hours} 小时的新帖」", rising_view.SUB)

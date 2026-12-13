@@ -76,7 +76,8 @@ BOOSTS_UNKNOWN = "unknown"
 BOOSTS_NO_COLUMNS = "no_columns"
 
 # 句子（`sentence`）。{period} 是本期的名字（period_check.period_name：「第二期」「本期」，和块②、块④一致）。
-NO_INDEX = "先在②接上搜索指数才有这一块。"
+# 不写「②」这种编号代称（12-13 交接前，方案 30）：写那一块的标题。谁去哪里贴，那一块自己说。
+NO_INDEX = "上面「这一期做出来没有」那一块有了搜索指数，这里才有数。"
 UNREAD = "帖子没读全，这一块先不算。"
 NO_BURSTS = "{period}还没有爆帖。"
 NO_SURGE = "{period} {n} 篇爆帖，表里都没有起量时间，分不了组。"
