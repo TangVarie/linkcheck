@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -80,6 +81,7 @@ from .protocol import Err, Failure, Ok, Result, build_body, endpoint, headers, p
 
 SOCIALDATAX = "socialdatax"
 TIKHUB = "tikhub"
+BUDGET_EXCEEDED_CODE = "budget_exceeded"
 
 # 评论排序：抽象名（rows.SORT_*）→ 两家各自的参数值。
 TIKHUB_SORTS = {"default": "default", "latest": "latest_v2"}
@@ -1411,6 +1413,201 @@ CONTRACT_CODES = frozenset({"no_data", "unexpected_shape"})
 # 换一家只会再花一次钱得到同一个答案。UNKNOWN 也不在——没看懂的错误
 # 换个供应商多半还是看不懂，白烧钱。
 FAILOVER_KINDS = frozenset({Failure.TRANSPORT, Failure.AUTH, Failure.QUOTA})
+
+
+# 供应商在 JSON 错误信封（顶层或 detail 的 message / message_zh）里明确写明「本次请求不扣费」的原话。
+# 只检查信封消息字段，绝不全文检索整个 body——避免回显的用户输入词里恰好含有「不扣费」导致误释放。
+FREE_WAIVER_PHRASES = (
+    "不会被扣费",
+    "不会扣费",
+    "不扣费",
+    "not be charged",
+    "will not be charged",
+)
+
+
+def is_explicit_free_response(response: transport.Response) -> bool:
+    """响应是否由供应商在错误信封中明确声明免单（仅对非 in_doubt 的完整 HTTP JSON 响应成立）。"""
+    if getattr(response, "in_doubt", False) or getattr(response, "status", 0) <= 0:
+        return False
+    try:
+        payload = json.loads(getattr(response, "body", "") or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    envelope = payload.get("detail") if isinstance(payload.get("detail"), dict) else payload
+    said = " ".join(
+        v for v in (envelope.get("message_zh"), envelope.get("message"))
+        if isinstance(v, str)
+    ).lower()
+    return bool(said) and any(phrase in said for phrase in FREE_WAIVER_PHRASES)
+
+
+def classify_attempt_charge(
+    provider_name: str,
+    response: transport.Response,
+    result: Result,
+) -> tuple[bool, bool]:
+    """判定单次传输尝试的费用归属 → (billed, in_doubt_retained)。
+
+    * (False, False)：确认免单（本地建连失败未发出 not_sent、供应商明确免单声明、
+      429/401/402/403/400/5xx 等未进计费业务层的响应，或失败不计费通道的错误响应），
+      可释放本次尝试预留的金额（已执行的出站请求仍计入调用次数闸门）。
+    * (False, True)：请求已发出但结果未知（读超时、远端断开等 response.in_doubt=True），
+      按可能收费保留预留金额并记入 unanswered。
+    * (True, False)：明确计费（业务成功 Ok，或失败也计费通道在 HTTP 2xx 下的业务失败且无免单声明）。
+    """
+    if response.status == 0 and getattr(response, "not_sent", False):
+        return False, False
+    if getattr(response, "in_doubt", False):
+        return False, True
+    if is_explicit_free_response(response):
+        return False, False
+    if isinstance(result, Ok):
+        return True, False
+    provider = get_provider(provider_name)
+    if provider.bills_failed_lookups and 200 <= response.status < 300:
+        return True, False
+    return False, False
+
+
+@dataclass
+class AttemptOutcome:
+    """一次供应商调用（含传输层重试）的对账结果。"""
+
+    result: Result
+    attempts: int = 0
+    billed_calls: int = 0
+    unanswered_calls: int = 0
+    waived_calls: int = 0
+    budget_blocked: bool = False
+
+
+def send_with_retry(
+    provider_name: str,
+    api_key: str,
+    platform: str,
+    purpose: str,
+    arguments: dict[str, Any],
+    *,
+    timeout: float = 30.0,
+    max_attempts: int = 3,
+    base_delay: float = 2.0,
+    deadline: Optional[float] = None,
+    sleep: Optional[Callable[[float], None]] = None,
+    reserve_attempt: Optional[Callable[[int, float], Any]] = None,
+    can_afford_attempt: Optional[Callable[[int, float], bool]] = None,
+    budget_stopped_reason: Optional[Callable[[], str]] = None,
+) -> AttemptOutcome:
+    """按每次可能收费的出站尝试执行预留、发送、对账与指数退避重试。
+
+    每一次真正调用 `transport.request` 之前都必须先拿到 `reserve_attempt(1, price)` 的独立令牌：
+    * 预留失败（触及次数或金额上限）→ 立即停止，绝不发出越界请求；
+    * 已发出且计费或 `in_doubt=True` 结果未知 → `ticket.commit()` 保留预留作为实扣/待核账；
+    * 已发出且确认免单（429、供应商明确免单信封、未进业务层的错误等）→ `ticket.release_free()`
+      释放金额预留（次数仍如实保留）。
+    """
+    provider = get_provider(provider_name)
+    req = provider.build(api_key, platform, purpose, arguments)
+    price = provider.yuan_per_call(platform, purpose)
+
+    sent = 0
+    billed_calls = 0
+    unanswered_calls = 0
+    waived_calls = 0
+    in_doubt_seen = 0
+    budget_blocked = False
+    last_result: Result = Err(Failure.UNKNOWN, "no_attempt", "未发起任何请求")
+
+    for attempt in range(max(1, max_attempts)):
+        if deadline is not None and time.monotonic() >= deadline:
+            if sent == 0:
+                cutoff = transport.Response(
+                    0, "", "已到本次运行的软截止，剩余重试留给下一轮", attempts=0)
+                last_result = provider.parse(
+                    platform, purpose, cutoff.status, cutoff.content_type,
+                    cutoff.body, cutoff.request_id, api_key)
+            break
+
+        ticket = None
+        if reserve_attempt is not None:
+            ticket = reserve_attempt(1, price)
+            if ticket is None:
+                budget_blocked = True
+                if sent == 0:
+                    reason = (
+                        (budget_stopped_reason() if budget_stopped_reason is not None else "")
+                        or "本轮预算已用完，剩余请求留给下一轮"
+                    )
+                    last_result = Err(Failure.UNKNOWN, BUDGET_EXCEEDED_CODE, reason)
+                break
+
+        # 一旦进入 transport.request，若中途发生未捕获的 BaseException（如取消/崩溃），
+        # 无法排除请求已发往线路的可能，故不做自动退回，遵循「结果未知按可能收费保留」。
+        resp = transport.request(req.method, req.url, req.headers, req.body, timeout=timeout)
+        sent += 1
+        resp.attempts = sent
+
+        parsed = provider.parse(
+            platform, purpose,
+            resp.status, resp.content_type, resp.body,
+            resp.request_id, api_key,
+        )
+        if (isinstance(parsed, Err)
+                and parsed.retry_after_seconds is None
+                and resp.retry_after is not None):
+            parsed.retry_after_seconds = resp.retry_after
+        last_result = parsed
+
+        billed, in_doubt_retained = classify_attempt_charge(provider_name, resp, parsed)
+        if billed:
+            billed_calls += 1
+            if ticket is not None:
+                ticket.commit()
+        elif in_doubt_retained:
+            unanswered_calls += 1
+            if ticket is not None:
+                ticket.commit()
+        else:
+            waived_calls += 1
+            if ticket is not None:
+                ticket.release_free()
+
+        if resp.ok or resp.oversized:
+            break
+        should_retry = False
+        if resp.status >= 500:
+            should_retry = True
+        elif resp.status == 0:
+            if resp.in_doubt:
+                in_doubt_seen += 1
+                should_retry = (in_doubt_seen <= 1) if provider.bills_failed_lookups else True
+            else:
+                should_retry = True
+        if not should_retry or attempt == max_attempts - 1:
+            break
+
+        if can_afford_attempt is not None and not can_afford_attempt(1, price):
+            probe = reserve_attempt(1, price) if reserve_attempt is not None else None
+            if probe is None:
+                budget_blocked = True
+                break
+            probe.abort_unsent()
+
+        delay = transport.backoff_delay(attempt, base_delay, resp.retry_after)
+        if deadline is not None and time.monotonic() + delay >= deadline:
+            break
+        (sleep or time.sleep)(delay)
+
+    return AttemptOutcome(
+        result=last_result,
+        attempts=sent,
+        billed_calls=billed_calls,
+        unanswered_calls=unanswered_calls,
+        waived_calls=waived_calls,
+        budget_blocked=budget_blocked,
+    )
 
 
 def credentials(api_key: Any) -> dict[str, str]:

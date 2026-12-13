@@ -22,6 +22,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Iterable, Optional
 
 from . import analyze, feishu, protocol, providers, shortlink, tags, transport
@@ -233,7 +234,11 @@ class RunReport:
 
     @property
     def cost_yuan(self) -> float:
-        return sum(o.cost_yuan for o in self.outcomes)
+        return _from_minor_yuan(sum(_to_minor_yuan(o.cost_yuan) for o in self.outcomes))
+
+    @property
+    def unfinished_rows(self) -> int:
+        return sum(1 for o in self.outcomes if o.status == STATUS_DEFERRED)
 
     def counts(self) -> dict[str, int]:
         tally: dict[str, int] = {}
@@ -416,91 +421,600 @@ class _Abort(Exception):
         super().__init__(reason)
 
 
-class RunBudget:
-    """一次运行的硬预算，**发请求之前**预留（SUP-001）。
+# 内部定点货币单位：1 元 = 10^9 纳元（精确覆盖 ¥0.072、¥0.0072 及汇率/折扣小数，彻底消除浮点累加漂移）。
+_YUAN_SCALE = 1_000_000_000
 
-    「预留」而不是「事后统计」是关键：等花完再统计，钱已经花出去了。
-    每一行在开跑前先把自己要花的调用数/金额记在账上，记不下就不跑——
-    没跑的行完全不写回，queued / 到期状态保持原样，下一轮自然继续。
 
-    线程安全：refresh() 的线程池会并发调用 reserve()。
+def _to_minor_yuan(value: Any, *, is_charge: bool = False) -> int:
+    """把金额（元）换算成精确的整数纳元。
+
+    * `is_charge=True`：对任何 > 0 的极小正收费至少计 1 纳元，绝不把正单价四舍五入成免费；
+    * 先按 12 位十进制有效小数消去 IEEE-754 双精度乘法噪声（如 `0.01 * 7.2 = 0.07200000000000001`），
+      再用 Decimal 定点量化，保证 `3 * 0.072 == 0.216`、`693 * 0.072 == 49.896` 严格整数相等。
+    """
+    if value is None:
+        return 0
+    if isinstance(value, Decimal):
+        dec = value
+    elif isinstance(value, int) and not isinstance(value, bool):
+        return max(0, value * _YUAN_SCALE)
+    else:
+        num = float(value)
+        if num != num or num <= 0.0:  # NaN 或非正数
+            return 0
+        if num == float("inf"):
+            raise ValueError("金额不能为无穷大")
+        dec = Decimal(f"{num:.12f}")
+    if dec <= 0:
+        return 0
+    units = int((dec * _YUAN_SCALE).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if is_charge and units == 0:
+        return 1
+    return units
+
+
+def _from_minor_yuan(minor: int) -> float:
+    return 0.0 if minor <= 0 else minor / _YUAN_SCALE
+
+
+def _format_cap_yuan(cap: float) -> str:
+    safe = max(0.0, float(cap))
+    if abs(round(safe, 2) - safe) < 1e-6:
+        return f"{safe:.2f}"
+    return f"{safe:.3f}"
+
+
+class AttemptTicket:
+    """单次出站尝试的原子预留凭证（绑定唯一 token_id，锁保护幂等状态转换）。
+
+    生命周期仅允许从 `"reserved"` 单向迁移一次：
+    * `commit()`：请求已发出且确认计费或结果未知（`in_doubt=True`），次数与金额永久入账；
+    * `release_free()`：请求已发出但确认免单（429、供应商明确免单声明等），保留 1 次调用、退还金额；
+    * `abort_unsent()`：在真正进入底层套接字发送前本地取消，次数与金额一并退还。
+    重复调用任何释放或确认方法均为线程安全的空操作，绝不发生双释放或双扣费。
     """
 
-    def __init__(self, budget: Budget):
+    __slots__ = ("_budget", "_row", "token_id", "calls", "minor_yuan", "_state")
+
+    def __init__(
+        self,
+        budget: "RunBudget",
+        token_id: int,
+        calls: int,
+        minor_yuan: int,
+        row: Optional["RowReservation"] = None,
+    ):
         self._budget = budget
+        self._row = row
+        self.token_id = token_id
+        self.calls = calls
+        self.minor_yuan = minor_yuan
+        self._state = "reserved"
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def yuan(self) -> float:
+        return _from_minor_yuan(self.minor_yuan)
+
+    @property
+    def active(self) -> bool:
+        return self._state == "reserved"
+
+    def commit(self) -> bool:
+        return self._budget._finish_ticket(self, "committed")
+
+    def release_free(self) -> bool:
+        return self._budget._finish_ticket(self, "waived")
+
+    def abort_unsent(self) -> bool:
+        return self._budget._finish_ticket(self, "aborted")
+
+    def release(self, *, sent: bool = True) -> bool:
+        return self.release_free() if sent else self.abort_unsent()
+
+
+class RowReservation:
+    """单行运行的预留池：首次已预留的额度不重复扣减，重试/补充页/详情/降级超出时向总预算原子追加。"""
+
+    def __init__(self, budget: "RunBudget", row_id: int, pool_calls: int, pool_minor_yuan: int):
+        self._budget = budget
+        self.row_id = row_id
+        self.pool_calls = pool_calls
+        self.pool_minor_yuan = pool_minor_yuan
+        self.active_calls = 0
+        self.active_minor_yuan = 0
+        self.committed_calls = 0
+        self.committed_minor_yuan = 0
+        self.waived_calls = 0
+        self.waived_minor_yuan = 0
+        self.active = True
+        self._tickets: list[AttemptTicket] = []
+
+    @property
+    def committed_yuan(self) -> float:
+        return _from_minor_yuan(self.committed_minor_yuan)
+
+    @property
+    def waived_yuan(self) -> float:
+        return _from_minor_yuan(self.waived_minor_yuan)
+
+    @property
+    def reserved_yuan(self) -> float:
+        return _from_minor_yuan(self.pool_minor_yuan + self.active_minor_yuan)
+
+    def reserve_attempt(
+        self,
+        calls: int = 1,
+        yuan: float = 0.0,
+        *,
+        record_stop: bool = True,
+    ) -> Optional[AttemptTicket]:
+        return self._budget._reserve_attempt(
+            calls=calls, yuan=yuan, row=self, record_stop=record_stop)
+
+    def can_afford_attempt(self, calls: int = 1, yuan: float = 0.0) -> bool:
+        return self._budget._can_possibly_afford(calls=calls, yuan=yuan, row=self)
+
+    def top_up(self, more_calls: int, more_yuan: float, *, record_stop: bool = False) -> bool:
+        return self._budget._top_up_row(self, more_calls, more_yuan, record_stop=record_stop)
+
+    def record_free_calls(self, count: int) -> None:
+        if count > 0:
+            self._budget._record_free_calls(self, count)
+
+    def close(self) -> None:
+        self._budget._close_row(self)
+
+    def __enter__(self) -> "RowReservation":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+class RunBudget:
+    """一次运行的硬预算，**每次可能收费的出站请求发送之前**原子预留（SUP-001 / Task D）。
+
+    「预留」而不是「事后统计」是关键：等花完再统计，钱已经花出去了。
+    1. 每一行开跑前先按悲观口径预留行额度池，首次计划内的请求直接消费行内预留，绝不重复扣减；
+    2. 每一次可能收费的出站尝试（含首次请求、传输层超时重试、429 退避重试、最新评论页、楼中楼、
+       详情、网页详情兜底、备用通道降级）在真正发往网络前都必须获取独立的 `AttemptTicket`；
+    3. 只有确认免单（本地未发出、供应商明确免单声明、429/4xx 等未进计费层的响应）才释放金额预留，
+       `in_doubt=True` / 超时 / 结果未知一律按可能收费保留；
+    4. 内部金额全程使用整数纳元（`_YUAN_SCALE = 10^9`）定点运算，消除浮点累加漂移。
+
+    注意：本类是**单进程单轮运行**的内存预算闸门；多进程/跨服务共享同一供应商账户余额时，
+    全账户硬限需由持久化租约/账本协调，单轮 `RunBudget` 不能冒充跨进程全账户硬限。
+    """
+
+    def __init__(
+        self,
+        budget: Budget,
+        *,
+        strict_zero: bool = False,
+        available_yuan: Optional[float] = None,
+        available_calls: Optional[int] = None,
+        available_records: Optional[int] = None,
+    ):
+        self._budget = budget
+        self._strict_zero = bool(strict_zero)
+        self._available_yuan = available_yuan
+        self._available_calls = available_calls
+        self._available_records = available_records
         self._lock = threading.Lock()
         self.records = 0
-        self.calls = 0
-        self.yuan = 0.0
+        self._calls = 0
+        self._minor_yuan = 0
+        self._in_flight_calls = 0
+        self._in_flight_minor_yuan = 0
+        self._released_minor_yuan = 0
+        self._free_waived_calls = 0
+        self._next_token_id = 0
+        self._next_row_id = 0
+        self._active_rows: dict[int, RowReservation] = {}
         self.stopped_reason = ""
 
     @property
     def limits(self) -> Budget:
         return self._budget
 
+    @property
+    def calls(self) -> int:
+        return self._calls
+
+    @calls.setter
+    def calls(self, value: int) -> None:
+        self._calls = max(0, int(value))
+
+    @property
+    def yuan(self) -> float:
+        return _from_minor_yuan(self._minor_yuan)
+
+    @yuan.setter
+    def yuan(self, value: float) -> None:
+        self._minor_yuan = _to_minor_yuan(value)
+
+    @property
+    def minor_yuan(self) -> int:
+        return self._minor_yuan
+
+    @property
+    def reserved_minor_yuan(self) -> int:
+        return max(0, self._in_flight_minor_yuan)
+
+    @property
+    def reserved_yuan(self) -> float:
+        return _from_minor_yuan(self.reserved_minor_yuan)
+
+    @property
+    def charged_minor_yuan(self) -> int:
+        return max(0, self._minor_yuan - self.reserved_minor_yuan)
+
+    @property
+    def charged_yuan(self) -> float:
+        return _from_minor_yuan(self.charged_minor_yuan)
+
+    @property
+    def released_minor_yuan(self) -> int:
+        return self._released_minor_yuan
+
+    @property
+    def released_yuan(self) -> float:
+        return _from_minor_yuan(self._released_minor_yuan)
+
+    @property
+    def free_waived_calls(self) -> int:
+        return self._free_waived_calls
+
+    def _records_cap(self) -> Optional[int]:
+        b = self._budget
+        caps: list[int] = []
+        if b.max_records_per_run != 0:
+            caps.append(max(0, int(b.max_records_per_run)))
+        if self._available_records is not None:
+            caps.append(max(0, int(self._available_records)))
+        return min(caps) if caps else None
+
+    def _calls_cap(self) -> Optional[int]:
+        b = self._budget
+        caps: list[int] = []
+        if b.max_calls_per_run != 0:
+            caps.append(max(0, int(b.max_calls_per_run)))
+        if self._available_calls is not None:
+            caps.append(max(0, int(self._available_calls)))
+        return min(caps) if caps else None
+
+    def _yuan_cap_minor(self) -> tuple[Optional[int], float]:
+        b = self._budget
+        caps: list[tuple[int, float]] = []
+        if b.max_yuan_per_run != 0 or self._strict_zero:
+            raw = max(0.0, float(b.max_yuan_per_run))
+            caps.append((_to_minor_yuan(raw, is_charge=False), raw))
+        if self._available_yuan is not None:
+            raw_avail = max(0.0, float(self._available_yuan))
+            caps.append((_to_minor_yuan(raw_avail, is_charge=False), raw_avail))
+        if not caps:
+            return None, 0.0
+        return min(caps, key=lambda item: item[0])
+
+    @property
+    def remaining_records(self) -> Optional[int]:
+        with self._lock:
+            cap = self._records_cap()
+            return None if cap is None else max(0, cap - self.records)
+
+    @property
+    def remaining_calls(self) -> Optional[int]:
+        with self._lock:
+            cap = self._calls_cap()
+            return None if cap is None else max(0, cap - self._calls)
+
+    @property
+    def remaining_yuan(self) -> Optional[float]:
+        with self._lock:
+            cap_minor, _ = self._yuan_cap_minor()
+            return None if cap_minor is None else _from_minor_yuan(max(0, cap_minor - self._minor_yuan))
+
+    def snapshot(self) -> dict[str, Any]:
+        """线程安全的对账快照：停止原因、调用数、在途预留、实扣（含未知保留）与已释放免单额。"""
+        with self._lock:
+            rec_cap = self._records_cap()
+            call_cap = self._calls_cap()
+            yuan_cap_minor, _ = self._yuan_cap_minor()
+            in_flight_minor = max(0, self._in_flight_minor_yuan)
+            charged_minor = max(0, self._minor_yuan - in_flight_minor)
+            return {
+                "stopped_reason": self.stopped_reason,
+                "records": self.records,
+                "calls": self._calls,
+                "yuan": _from_minor_yuan(self._minor_yuan),
+                "reserved_calls": max(0, self._in_flight_calls),
+                "reserved_yuan": _from_minor_yuan(in_flight_minor),
+                "charged_yuan": _from_minor_yuan(charged_minor),
+                "released_yuan": _from_minor_yuan(self._released_minor_yuan),
+                "free_waived_calls": self._free_waived_calls,
+                "remaining_records": None if rec_cap is None else max(0, rec_cap - self.records),
+                "remaining_calls": None if call_cap is None else max(0, call_cap - self._calls),
+                "remaining_yuan": (
+                    None if yuan_cap_minor is None
+                    else _from_minor_yuan(max(0, yuan_cap_minor - self._minor_yuan))
+                ),
+            }
+
+    def _check_and_add_locked(
+        self,
+        add_records: int,
+        add_calls: int,
+        add_minor: int,
+        *,
+        record_stop: bool,
+    ) -> bool:
+        rec_cap = self._records_cap()
+        if rec_cap is not None and add_records > 0 and self.records + add_records > rec_cap:
+            if record_stop:
+                self.stopped_reason = f"已达本轮行数上限 {rec_cap} 行，剩余行留给下一轮"
+            return False
+        call_cap = self._calls_cap()
+        if call_cap is not None and add_calls > 0 and self._calls + add_calls > call_cap:
+            if record_stop:
+                self.stopped_reason = f"已达本轮调用次数上限 {call_cap} 次，剩余行留给下一轮"
+            return False
+        yuan_cap_minor, yuan_cap_display = self._yuan_cap_minor()
+        if yuan_cap_minor is not None and (
+            (add_minor > 0 and self._minor_yuan + add_minor > yuan_cap_minor)
+            or (yuan_cap_minor == 0 and add_records > 0 and self._strict_zero)
+        ):
+            if record_stop:
+                self.stopped_reason = (
+                    f"已达本轮金额上限 ¥{_format_cap_yuan(yuan_cap_display)}，剩余行留给下一轮"
+                )
+            return False
+        self.records += add_records
+        self._calls += add_calls
+        self._minor_yuan += add_minor
+        return True
+
     def reserve(self, calls: int, yuan: float) -> bool:
         """给一行预留额度。返回 False = 预算不够，这一行不该跑。"""
-        b = self._budget
+        need_calls = max(0, int(calls))
+        need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
         with self._lock:
-            if b.max_records_per_run and self.records + 1 > b.max_records_per_run:
-                self.stopped_reason = (
-                    f"已达本轮行数上限 {b.max_records_per_run} 行，剩余行留给下一轮")
-                return False
-            if b.max_calls_per_run and self.calls + calls > b.max_calls_per_run:
-                self.stopped_reason = (
-                    f"已达本轮调用次数上限 {b.max_calls_per_run} 次，剩余行留给下一轮")
-                return False
-            if b.max_yuan_per_run and self.yuan + yuan > b.max_yuan_per_run + 1e-9:
-                self.stopped_reason = (
-                    f"已达本轮金额上限 ¥{b.max_yuan_per_run:.2f}，剩余行留给下一轮")
-                return False
-            self.records += 1
-            self.calls += calls
-            self.yuan += yuan
+            return self._check_and_add_locked(1, need_calls, need_minor, record_stop=True)
+
+    def reserve_more(self, calls: int, yuan: float, *, record_stop: bool = False) -> bool:
+        """给**已经在跑**的那一行追加额度（不占行数名额）。返回 False = 不够，别发。"""
+        need_calls = max(0, int(calls))
+        need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        with self._lock:
+            return self._check_and_add_locked(0, need_calls, need_minor, record_stop=record_stop)
+
+    def reserve_row(self, calls: int, yuan: float) -> Optional[RowReservation]:
+        """为一行建立隔离的预留池（占 1 行名额 + 悲观调用/金额预留），供每次出站尝试领票。"""
+        pool_calls = max(0, int(calls))
+        pool_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        with self._lock:
+            if not self._check_and_add_locked(1, pool_calls, pool_minor, record_stop=True):
+                return None
+            self._next_row_id += 1
+            row = RowReservation(self, self._next_row_id, pool_calls, pool_minor)
+            self._active_rows[row.row_id] = row
+            self._in_flight_calls += pool_calls
+            self._in_flight_minor_yuan += pool_minor
+            return row
+
+    def reserve_attempt(
+        self,
+        calls: int = 1,
+        yuan: float = 0.0,
+        *,
+        record_stop: bool = True,
+    ) -> Optional[AttemptTicket]:
+        """在出站发送前直接原子预留单次尝试（无行预留池时亦可独立使用）。"""
+        return self._reserve_attempt(calls=calls, yuan=yuan, row=None, record_stop=record_stop)
+
+    def _reserve_attempt(
+        self,
+        *,
+        calls: int,
+        yuan: float,
+        row: Optional[RowReservation],
+        record_stop: bool,
+    ) -> Optional[AttemptTicket]:
+        need_calls = max(0, int(calls))
+        need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        with self._lock:
+            if row is not None and row.active:
+                from_pool_calls = min(need_calls, row.pool_calls)
+                from_pool_minor = min(need_minor, row.pool_minor_yuan)
+            else:
+                from_pool_calls = 0
+                from_pool_minor = 0
+            extra_calls = need_calls - from_pool_calls
+            extra_minor = need_minor - from_pool_minor
+            if (extra_calls > 0 or extra_minor > 0) and not self._check_and_add_locked(
+                0, extra_calls, extra_minor, record_stop=record_stop
+            ):
+                return None
+            if row is not None and row.active:
+                row.pool_calls -= from_pool_calls
+                row.pool_minor_yuan -= from_pool_minor
+                row.active_calls += need_calls
+                row.active_minor_yuan += need_minor
+            self._in_flight_calls += extra_calls
+            self._in_flight_minor_yuan += extra_minor
+            self._next_token_id += 1
+            ticket = AttemptTicket(self, self._next_token_id, need_calls, need_minor, row=row)
+            if row is not None:
+                row._tickets.append(ticket)
+            return ticket
+
+    def _can_possibly_afford(
+        self,
+        *,
+        calls: int,
+        yuan: float,
+        row: Optional[RowReservation],
+    ) -> bool:
+        """快速判断下一次重试是否仍有可能放行（计入其他并行行尚未花掉的可退还余量）。"""
+        need_calls = max(0, int(calls))
+        need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        with self._lock:
+            other_pool_calls = sum(
+                r.pool_calls for r in self._active_rows.values() if r is not row
+            )
+            other_pool_minor = sum(
+                r.pool_minor_yuan for r in self._active_rows.values() if r is not row
+            )
+            own_pool_calls = row.pool_calls if (row is not None and row.active) else 0
+            own_pool_minor = row.pool_minor_yuan if (row is not None and row.active) else 0
+            extra_calls = max(0, need_calls - own_pool_calls)
+            extra_minor = max(0, need_minor - own_pool_minor)
+            call_cap = self._calls_cap()
+            if call_cap is not None and extra_calls > 0:
+                if (self._calls - other_pool_calls) + extra_calls > call_cap:
+                    return False
+            yuan_cap_minor, _ = self._yuan_cap_minor()
+            if yuan_cap_minor is not None and extra_minor > 0:
+                if (self._minor_yuan - other_pool_minor) + extra_minor > yuan_cap_minor:
+                    return False
             return True
 
-    def reserve_more(self, calls: int, yuan: float) -> bool:
-        """给**已经在跑**的那一行追加额度（不占行数名额）。返回 False = 不够，别发。
-
-        给「跑到一半才知道要不要」的那一次用（「有数没条」补查 detail，见
-        _check_visibility）：那种行很少，开跑前给每一行都按它预留，会让每轮挨着
-        金额上限的那几行白白提前留给下一轮。追加的额度跟这一行原来的预留一起，
-        跑完照常按实花 settle。不够时不写 stopped_reason：没有哪一行因此被推迟。
-        """
-        b = self._budget
+    def _top_up_row(
+        self,
+        row: RowReservation,
+        more_calls: int,
+        more_yuan: float,
+        *,
+        record_stop: bool,
+    ) -> bool:
+        need_calls = max(0, int(more_calls))
+        need_minor = _to_minor_yuan(more_yuan, is_charge=more_yuan > 0)
         with self._lock:
-            if b.max_calls_per_run and self.calls + calls > b.max_calls_per_run:
+            if not row.active:
                 return False
-            if b.max_yuan_per_run and self.yuan + yuan > b.max_yuan_per_run + 1e-9:
+            extra_calls = max(0, need_calls - row.pool_calls)
+            extra_minor = max(0, need_minor - row.pool_minor_yuan)
+            if (extra_calls > 0 or extra_minor > 0) and not self._check_and_add_locked(
+                0, extra_calls, extra_minor, record_stop=record_stop
+            ):
                 return False
-            self.calls += calls
-            self.yuan += yuan
+            row.pool_calls += extra_calls
+            row.pool_minor_yuan += extra_minor
+            self._in_flight_calls += extra_calls
+            self._in_flight_minor_yuan += extra_minor
             return True
+
+    def _record_free_calls(self, row: RowReservation, count: int) -> None:
+        add = max(0, int(count))
+        if not add:
+            return
+        with self._lock:
+            if row.active:
+                from_pool = min(add, row.pool_calls)
+                extra = add - from_pool
+                row.pool_calls -= from_pool
+                row.committed_calls += add
+                self._calls += extra
+                self._in_flight_calls = max(0, self._in_flight_calls - from_pool)
+            else:
+                row.committed_calls += add
+                self._calls += add
+
+    def _finish_ticket(self, ticket: AttemptTicket, target_state: str) -> bool:
+        with self._lock:
+            if ticket._state != "reserved":
+                return False
+            ticket._state = target_state
+            row = ticket._row
+            self._in_flight_calls = max(0, self._in_flight_calls - ticket.calls)
+            self._in_flight_minor_yuan = max(0, self._in_flight_minor_yuan - ticket.minor_yuan)
+            if row is not None:
+                row.active_calls = max(0, row.active_calls - ticket.calls)
+                row.active_minor_yuan = max(0, row.active_minor_yuan - ticket.minor_yuan)
+
+            if target_state == "committed":
+                if row is not None:
+                    row.committed_calls += ticket.calls
+                    row.committed_minor_yuan += ticket.minor_yuan
+                return True
+
+            if target_state == "waived":
+                # 请求已发出但确认免单：次数入账，金额退回（若行仍活跃先回行池供同行的重试/降级复用，行收尾统一退回总账）。
+                self._free_waived_calls += ticket.calls
+                self._released_minor_yuan += ticket.minor_yuan
+                if row is not None:
+                    row.committed_calls += ticket.calls
+                    row.waived_calls += ticket.calls
+                    row.waived_minor_yuan += ticket.minor_yuan
+                    if row.active:
+                        row.pool_minor_yuan += ticket.minor_yuan
+                        self._in_flight_minor_yuan += ticket.minor_yuan
+                    else:
+                        self._minor_yuan = max(0, self._minor_yuan - ticket.minor_yuan)
+                else:
+                    self._minor_yuan = max(0, self._minor_yuan - ticket.minor_yuan)
+                return True
+
+            if target_state == "aborted":
+                # 未进入底层发送前本地放弃：次数与金额一并退回。
+                self._released_minor_yuan += ticket.minor_yuan
+                if row is not None and row.active:
+                    row.pool_calls += ticket.calls
+                    row.pool_minor_yuan += ticket.minor_yuan
+                    self._in_flight_calls += ticket.calls
+                    self._in_flight_minor_yuan += ticket.minor_yuan
+                else:
+                    self._calls = max(0, self._calls - ticket.calls)
+                    self._minor_yuan = max(0, self._minor_yuan - ticket.minor_yuan)
+                return True
+
+            return False
+
+    def _close_row(self, row: RowReservation) -> None:
+        with self._lock:
+            if not row.active:
+                return
+            # 若行因未捕获异常/中断退出且仍有在途未确认的预留票据，按「结果未知按可能收费保留」转入实扣。
+            for ticket in row._tickets:
+                if ticket._state == "reserved":
+                    ticket._state = "committed"
+                    self._in_flight_calls = max(0, self._in_flight_calls - ticket.calls)
+                    self._in_flight_minor_yuan = max(
+                        0, self._in_flight_minor_yuan - ticket.minor_yuan)
+                    row.active_calls = max(0, row.active_calls - ticket.calls)
+                    row.active_minor_yuan = max(0, row.active_minor_yuan - ticket.minor_yuan)
+                    row.committed_calls += ticket.calls
+                    row.committed_minor_yuan += ticket.minor_yuan
+            unused_calls = row.pool_calls
+            unused_minor = row.pool_minor_yuan
+            row.pool_calls = 0
+            row.pool_minor_yuan = 0
+            row.active = False
+            self._active_rows.pop(row.row_id, None)
+            self._calls = max(0, self._calls - unused_calls)
+            self._minor_yuan = max(0, self._minor_yuan - unused_minor)
+            self._in_flight_calls = max(0, self._in_flight_calls - unused_calls)
+            self._in_flight_minor_yuan = max(0, self._in_flight_minor_yuan - unused_minor)
 
     def release_record(self) -> None:
-        """把一行占的行数名额还回去：这一行被上游限流、什么都没拿到也没花钱，
+        """把一行占的行数名额还回去：这一行被上游限流或预算挡在首请求前、什么都没拿到也没花钱，
         留给了下一轮。不还的话，排在最前面的几行持续被限流时会每一轮都占满
-        行数上限，后面健康的行永远轮不到。请求数和金额照 settle() 的实数记，不退。"""
+        行数上限，后面健康的行永远轮不到。"""
         with self._lock:
             if self.records > 0:
                 self.records -= 1
 
     def settle(self, reserved_yuan: float, actual_yuan: float,
                reserved_calls: int, actual_calls: int) -> None:
-        """一行跑完后按**实际**花销校正账面。
-
-        预留是按「此刻看起来会走哪家」算的，但一行跑到一半仍可能降级到更贵的
-        那家（预留时它还是健康的），或者少发一个请求。不校正的话账面会持续
-        偏离真实开销，后面的行就是拿一个假的余量在放行——
-        广告出去的硬上限必须真的是上限。
-        """
+        """兼容按行汇总校正的老调用方（内部按定点整数纳元计算差额）。"""
+        act_minor = _to_minor_yuan(max(0.0, actual_yuan), is_charge=actual_yuan > 0)
+        res_minor = _to_minor_yuan(max(0.0, reserved_yuan), is_charge=reserved_yuan > 0)
         with self._lock:
-            self.yuan += max(0.0, actual_yuan) - max(0.0, reserved_yuan)
-            self.calls += max(0, actual_calls) - max(0, reserved_calls)
-            if self.yuan < 0:
-                self.yuan = 0.0
-            if self.calls < 0:
-                self.calls = 0
+            self._minor_yuan = max(0, self._minor_yuan + act_minor - res_minor)
+            self._calls = max(0, self._calls + max(0, int(actual_calls)) - max(0, int(reserved_calls)))
 
 
 def _ms_to_utc(ms: Optional[int]) -> Optional[datetime]:
@@ -554,7 +1068,7 @@ class _Spend:
     """
 
     credits: int = 0
-    yuan: float = 0.0
+    minor_yuan: int = 0
     provider: str = ""
     tally: dict[str, int] = field(default_factory=dict)
     # 实际发出去的 HTTP 请求数（含传输层重试和降级到备胎的那几次）。
@@ -562,6 +1076,10 @@ class _Spend:
     requests: int = 0
     # 「发出去了、没拿到回答」又按已扣费记了账的次数（见 _call_once）。
     unanswered: int = 0
+
+    @property
+    def yuan(self) -> float:
+        return _from_minor_yuan(self.minor_yuan)
 
 
 @dataclass
@@ -572,7 +1090,7 @@ class _Fetched:
     snapshot: Optional[analyze.Snapshot] = None
     error: Optional[protocol.Err] = None
     credits: int = 0
-    yuan: float = 0.0
+    minor_yuan: int = 0
     failovers: int = 0
     requests: int = 0
     unanswered: int = 0
@@ -586,6 +1104,10 @@ class _Fetched:
     # 「二连限流不写回」只对一分钱没花的结果成立，见 refresh 里那一段。
     billed: bool = False
 
+    @property
+    def yuan(self) -> float:
+        return _from_minor_yuan(self.minor_yuan)
+
     def for_sibling(self) -> "_Fetched":
         """给同篇另一行的那一份：数据照抄，**钱和请求数一律是 0**——
         钱已经记在第一行头上了，再记一遍账面就比账单多。快照深拷贝：
@@ -593,7 +1115,7 @@ class _Fetched:
         return _Fetched(snapshot=copy.deepcopy(self.snapshot), error=self.error,
                         expanded_id=self.expanded_id, expanded_url=self.expanded_url,
                         shared=True,
-                        billed=bool(self.billed or self.yuan or self.credits))
+                        billed=bool(self.billed or self.minor_yuan or self.credits))
 
 
 class _ShareEntry:
@@ -791,6 +1313,42 @@ def _was_billed(provider_name: str, result: protocol.Result) -> bool:
     return status is not None and 200 <= status < 300
 
 
+def _call_provider(
+    provider_name: str,
+    api_key: str,
+    call: ToolCall,
+    *,
+    deadline: Optional[float],
+    timeout: float,
+    row_budget: Optional[RowReservation] = None,
+    budget: Optional[RunBudget] = None,
+) -> providers.AttemptOutcome:
+    """带每次出站前原子预留的供应商调用（委托给 providers.send_with_retry）。"""
+    reserve_fn: Optional[Callable[[int, float], Any]] = None
+    afford_fn: Optional[Callable[[int, float], bool]] = None
+    reason_fn: Optional[Callable[[], str]] = None
+    if row_budget is not None:
+        reserve_fn = row_budget.reserve_attempt
+        afford_fn = row_budget.can_afford_attempt
+        reason_fn = lambda: row_budget._budget.stopped_reason
+    elif budget is not None:
+        reserve_fn = budget.reserve_attempt
+        afford_fn = lambda c, y: budget._can_possibly_afford(calls=c, yuan=y, row=None)
+        reason_fn = lambda: budget.stopped_reason
+    return providers.send_with_retry(
+        provider_name,
+        api_key,
+        call.platform,
+        call.purpose,
+        call.arguments,
+        timeout=timeout,
+        deadline=deadline,
+        reserve_attempt=reserve_fn,
+        can_afford_attempt=afford_fn,
+        budget_stopped_reason=reason_fn,
+    )
+
+
 def _call_once(
     provider_name: str,
     api_key: str,
@@ -798,61 +1356,25 @@ def _call_once(
     *,
     deadline: Optional[float],
     timeout: float,
+    row_budget: Optional[RowReservation] = None,
+    budget: Optional[RunBudget] = None,
 ) -> tuple[protocol.Result, int, int]:
     """打一次供应商接口。返回（解析结果, **实际发出的 HTTP 请求数**,
     其中「发出去了、没拿到回答」的次数）。
 
-    请求数要如实返回：传输层的一次重试也是一个真实请求，按「计划调用数」记账
-    会让 MAX_CALLS_PER_RUN 名不副实。
-
-    「发出去了、没拿到回答」（读超时、对方中途断开，见 transport.Response.in_doubt）
-    要单独数：对失败也收费的通道（TikHub），那一次多半已经扣了钱，而以前
-    传输层会照样连试三次，账上一笔都不记。现在这种失败**最多再试一次**——
-    再试一次比降到备胎便宜（小红书 ¥0.072 对 ¥0.10），也不丢置顶和蓝词；
-    第二次还没回答就换人。建连失败（对方根本没收到）照旧按三次重试。
+    保持既有的三元组签名以兼容所有直接单测调用方；带预算时每次实际调用
+    `transport.request` 之前都会在 `providers.send_with_retry` 里原子预留。
     """
-    provider = providers.get_provider(provider_name)
-    request = provider.build(api_key, call.platform, call.purpose, call.arguments)
-    unanswered = 0
-
-    def should_retry(response: transport.Response) -> bool:
-        # 传输层只按 HTTP 状态判重试。业务错误可能走 HTTP 200 + body 里的字段，
-        # 传输层看不见，必须由下面按解析结果处理。
-        # 429 刻意**不**在这里重试：限流要按 retry_after 等待，那是 _fetch_one
-        # 的职责（它还要照顾软截止）。传输层的退避对它太短。
-        nonlocal unanswered
-        if response.status >= 500:
-            return True
-        if response.status != 0:
-            return False
-        if response.in_doubt:
-            unanswered += 1
-            if provider.bills_failed_lookups:
-                return unanswered <= 1
-        return True
-
-    response = transport.request_with_retry(
-        request.method,
-        request.url,
-        request.headers,
-        request.body,
-        timeout=timeout,
+    outcome = _call_provider(
+        provider_name,
+        api_key,
+        call,
         deadline=deadline,
-        should_retry=should_retry,
+        timeout=timeout,
+        row_budget=row_budget,
+        budget=budget,
     )
-    result = provider.parse(
-        call.platform, call.purpose,
-        response.status, response.content_type, response.body,
-        response.request_id, api_key,
-    )
-    # 把标准的 Retry-After 响应头补进 Err：只有 SocialDataX 会在 body 里给
-    # retry_after_seconds，TikHub 只给响应头。不补的话，一个明确告诉我们
-    # 「等 30 秒」的 429 会被按默认的 5 秒重试，撞回同一堵墙。
-    if (isinstance(result, protocol.Err)
-            and result.retry_after_seconds is None
-            and response.retry_after is not None):
-        result.retry_after_seconds = response.retry_after
-    return result, max(1, response.attempts), unanswered
+    return outcome.result, outcome.attempts, outcome.unanswered_calls
 
 
 def _call(
@@ -865,6 +1387,8 @@ def _call(
     disabled: set[str],
     spend: _Spend,
     watch: Optional[ContractWatch] = None,
+    row_budget: Optional[RowReservation] = None,
+    budget: Optional[RunBudget] = None,
 ) -> protocol.Result:
     """双通道：主通道失败就降到备胎，而不是让整批停下。
 
@@ -905,23 +1429,36 @@ def _call(
 
     last: protocol.Result = protocol.Err(protocol.Failure.UNKNOWN, "no_attempt", "没有发起任何请求")
     for index, name in enumerate(order):
-        result, attempts, unanswered = _call_once(name, keys[name], call,
-                                                  deadline=deadline, timeout=timeout)
+        outcome = _call_provider(
+            name, keys[name], call,
+            deadline=deadline, timeout=timeout,
+            row_budget=row_budget, budget=budget,
+        )
+        result = outcome.result
+        attempts = outcome.attempts
+        unanswered = outcome.unanswered_calls
+        if outcome.budget_blocked and attempts == 0:
+            # 这一次连首请求都在发出去之前被预算闸门拦下了：
+            # 若前面已经试过主通道，保留主通道那个真实错误返回；若第一家就拦下，原样返回预算错误。
+            if index == 0:
+                return result
+            return last
+
         spend.requests += attempts
         provider = providers.get_provider(name)
         price = provider.yuan_per_call(call.platform, call.purpose)
+        price_minor = _to_minor_yuan(price, is_charge=price > 0)
 
-        billed = isinstance(result, protocol.Ok) or _was_billed(name, result)
+        billed = outcome.billed_calls > 0
         if billed:
             spend.provider = name
-            spend.yuan += price
+            spend.minor_yuan += outcome.billed_calls * price_minor
             spend.credits += (getattr(result, "points_cost", None)
                               or (10 if name == providers.SOCIALDATAX else 0))
-            spend.tally[name] = spend.tally.get(name, 0) + 1
-        if unanswered and provider.bills_failed_lookups:
-            # 发出去了没回答的那几次：对失败也收费的通道多半已经扣了钱。
-            # 宁可账上多记一点，也不能让真实账单比报表多出一块看不见的。
-            spend.yuan += unanswered * price
+            spend.tally[name] = spend.tally.get(name, 0) + outcome.billed_calls
+        if unanswered:
+            # 发出去了没回答的那几次（in_doubt=True）：无法确认免单，按可能收费保留记账。
+            spend.minor_yuan += unanswered * price_minor
             spend.unanswered += unanswered
 
         if isinstance(result, protocol.Ok):
@@ -929,13 +1466,22 @@ def _call(
                 watch.clear(name, call.platform)
             return result
 
+        if outcome.budget_blocked:
+            # 主通道在传输重试那一步撞上了预算上限：剩余额度已不足以再发任何付费请求，不再尝试降级。
+            if not result.channel:
+                result = replace(result, channel=name, call=f"{call.platform}/{call.purpose}")
+            return result
+
         if _web_detail_applies(name, call, result, billed, unanswered):
             web_off = providers.scoped(name, WEB_DETAIL_WATCH)
             if web_off in disabled:
                 result = replace(result, also_tried=WEB_DETAIL_OFF)
             else:
-                result, web, web_billed = _web_detail(name, keys[name], call, result, price,
-                                                      spend, deadline=deadline, timeout=timeout)
+                result, web, web_billed = _web_detail(
+                    name, keys[name], call, result, price, spend,
+                    deadline=deadline, timeout=timeout,
+                    row_budget=row_budget, budget=budget,
+                )
                 if watch is not None and web is not None:
                     # 网页那一次自己记账：收了钱却回认不出来的东西，记一笔契约失败（下面那一段
                     # 看的是 app_v2 那一次，400 没扣钱，数不到它）。单独数、只停网页这一步：
@@ -1005,11 +1551,14 @@ def _web_detail_applies(name: str, call: ToolCall, result: protocol.Result,
     """
     return (name == providers.TIKHUB and call.platform == "xhs" and call.purpose == "detail"
             and isinstance(result, protocol.Err) and result.kind in _WEB_DETAIL_KINDS
+            and result.code != providers.BUDGET_EXCEEDED_CODE
             and not billed and not unanswered)
 
 
 def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, price: float,
                 spend: _Spend, *, deadline: Optional[float], timeout: float,
+                row_budget: Optional[RowReservation] = None,
+                budget: Optional[RunBudget] = None,
                 ) -> tuple[protocol.Result, Optional[protocol.Result], bool]:
     """app_v2 详情没查成：换网页那一代（providers.DETAIL_WEB）补发一次。
 
@@ -1030,17 +1579,24 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
         return replace(first, also_tried=(
             "表里这条链接既不是分享短链、也不带 xsec_token，换不了网页详情接口"
             "（换成 App 里「复制链接」得到的那条就行）")), None, False
-    result, attempts, unanswered = _call_once(name, api_key, web_call,
-                                              deadline=deadline, timeout=timeout)
-    spend.requests += attempts
-    billed = isinstance(result, protocol.Ok) or _was_billed(name, result)
+    outcome = _call_provider(
+        name, api_key, web_call,
+        deadline=deadline, timeout=timeout,
+        row_budget=row_budget, budget=budget,
+    )
+    result = outcome.result
+    if outcome.budget_blocked and outcome.attempts == 0:
+        return replace(first, also_tried="本轮预算已用完，未再尝试网页详情接口"), None, False
+    spend.requests += outcome.attempts
+    price_minor = _to_minor_yuan(price, is_charge=price > 0)
+    billed = outcome.billed_calls > 0
     if billed:
         spend.provider = name
-        spend.yuan += price
-        spend.tally[name] = spend.tally.get(name, 0) + 1
-    if unanswered and provider.bills_failed_lookups:
-        spend.yuan += unanswered * price
-        spend.unanswered += unanswered
+        spend.minor_yuan += outcome.billed_calls * price_minor
+        spend.tally[name] = spend.tally.get(name, 0) + outcome.billed_calls
+    if outcome.unanswered_calls:
+        spend.minor_yuan += outcome.unanswered_calls * price_minor
+        spend.unanswered += outcome.unanswered_calls
     if isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE:
         return result, result, billed
     if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
@@ -1102,6 +1658,7 @@ def _fetch_one(
     gone_check: bool = False,
     hidden_check: Optional[Callable[[], bool]] = None,
     recheck_visibility: bool = False,
+    row_budget: Optional[RowReservation] = None,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -1133,6 +1690,8 @@ def _fetch_one(
         url = calls[0].arguments.get("url", "")
         expansion = resolver.resolve(url)
         expand_requests = expansion.requests
+        if expand_requests and row_budget is not None:
+            row_budget.record_free_calls(expand_requests)
         if expansion.ok:
             calls = [replace(c, arguments=id_form(c.arguments, expansion.content_id,
                                                   c.platform))
@@ -1147,7 +1706,8 @@ def _fetch_one(
                                expand_failure=expand_failure,
                                retry_rate_limit=retry_rate_limit,
                                gone_check=gone_check, hidden_check=hidden_check,
-                               recheck_visibility=recheck_visibility)
+                               recheck_visibility=recheck_visibility,
+                               row_budget=row_budget)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -1194,6 +1754,7 @@ def _fetch_calls(
     gone_check: bool = False,
     hidden_check: Optional[Callable[[], bool]] = None,
     recheck_visibility: bool = False,
+    row_budget: Optional[RowReservation] = None,
 ) -> _Fetched:
     """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
 
@@ -1226,12 +1787,13 @@ def _fetch_calls(
         ]
         expected = candidates[0] if candidates else ""
         result = _call(c, keys, settings, deadline=deadline, timeout=timeout,
-                       disabled=disabled, spend=spend, watch=watch)
+                       disabled=disabled, spend=spend, watch=watch,
+                       row_budget=row_budget)
         # 多线程共享 tally / 报表计数：加锁——「读-改-写」在线程间会丢更新，
         # 账目哪怕只差一次也会让人怀疑整张账。
         with guard:
             out.credits += spend.credits
-            out.yuan += spend.yuan
+            out.minor_yuan += spend.minor_yuan
             out.requests += spend.requests
             out.unanswered += spend.unanswered
             for name, count in spend.tally.items():
@@ -1296,7 +1858,7 @@ def _fetch_calls(
 
         if (isinstance(result, protocol.Err) and call.min_count is not None
                 and result.kind not in protocol.FATAL):
-            # 「最新」那一页没取到（限流、上游抖动、说笔记没了……）：默认那一页
+            # 「最新」那一页没取到（限流、上游抖动、说笔记没了、本轮预算触顶……）：默认那一页
             # 已经到手，这一行照常下结论，只是负面这一轮只查了默认那一页——
             # 记一句，诊断信息里说出来（analyze.decide）。
             if out.snapshot is not None:
@@ -1344,7 +1906,7 @@ def _fetch_calls(
                                            extra_allowed=gone_check)
                 out.snapshot = None
                 return done(result)
-            if expand_failure and result.code not in ("deadline",):
+            if expand_failure and result.code not in ("deadline", providers.BUDGET_EXCEEDED_CODE):
                 # 短链展不开、请求又失败了：把展开失败的原因带给运营——
                 # 「不支持这种链接形态」或 TikHub 的 400 本身没说清为什么这一次
                 # 连免费的那一步都没走通（短链过期？落地页改版？网络？）。
@@ -1439,6 +2001,10 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
             return
         answer = attempt(check)
     if isinstance(answer, protocol.Err):
+        if answer.code == providers.BUDGET_EXCEEDED_CODE:
+            snapshot.hidden_note_check = "本轮额度不够，没用详情接口确认这篇对外还看不看得到，下一轮再查"
+            snapshot.visibility_inconclusive = True
+            return
         # 光秃秃的 HTTP 404 也归 GONE（providers），可那多半是接口路径的事，不是这篇
         # 笔记：不拿它打风控中，按「没查成」说一句。
         if answer.kind is protocol.Failure.GONE and answer.http_status != 404:
@@ -1680,7 +2246,9 @@ def _expand_replies(plan: ToolCall, snapshot: analyze.Snapshot,
         result = attempt(call)
         if isinstance(result, protocol.Err):
             snapshot.reply_error = str(result)[:120]
-            if result.kind is protocol.Failure.RATE_LIMIT or result.kind in protocol.FATAL:
+            if (result.kind is protocol.Failure.RATE_LIMIT
+                    or result.kind in protocol.FATAL
+                    or result.code == providers.BUDGET_EXCEEDED_CODE):
                 return
             continue
         page = analyze.read_reply_page(result.data, target)
@@ -2237,8 +2805,7 @@ def refresh(
         planned = plan_calls(row, settings, now)
         key = share_key(planned) if planned else None
         owned = key is not None and owners.get(id(row)) == key
-        reserved = False
-        reserved_yuan, reserved_calls = 0.0, 0
+        row_budget: Optional[RowReservation] = None
         fetched: Optional[_Fetched] = None
         try:
             if key is not None and not owned:
@@ -2248,18 +2815,14 @@ def refresh(
                     # 评论页证明不了它还在，自己去取（搭车的行就原样不动）。
                     fetched = None
             if fetched is None and not row.ride_along:
-                # —— 预算：在发请求**之前**预留（SUP-001）——
+                # —— 预算：在发请求**之前**预留行池 + 每次出站尝试前原子领票（SUP-001 / Task D）——
                 # 预留必须是**悲观**的：预留时主通道是健康的，可跑到一半它倒了、
-                # 这一行就走了贵十几倍的备胎。等 settle() 事后校正时钱已经花出去，
-                # MAX_YUAN_PER_RUN 在这一行上已经被越过了。所以按「这一行可能被收到
-                # 的最多的钱」预留——主通道收了钱却没给出能用的结果、再降到备胎，是
-                # 两家都收（rows._call_price）——跑完再 settle 退还差额：上限不被
-                # 突破，吞吐也不长期受压。
+                # 这一行就走了贵十几倍的备胎。所以先按「这一行可能被收到的最多的钱」预留行池；
+                # 行内每一次真正出站（首次、超时重试、429 重试、最新评论页、楼中楼、详情、降级）
+                # 都在发请求前从行池领票，行池不够时向总预算原子追加、越界即拦；
+                # 确认免单释放金额预留，`in_doubt=True` / 结果未知保留为可能收费，行收尾自动退回未用余量。
                 reserved_yuan = estimate_yuan([row], settings, now, keys=keys,
                                               disabled=disabled, worst_case=True)
-                # 调用数同理：一个计划中的调用最多会打 len(order) 家。传输层的重试
-                # （最多 3 次，且只在网络/5xx 上发生）不预留，但会在 settle 里如实计入。
-                # 展开楼中楼是「最多 N 次」，按 N 次预留（ToolCall.requests）。
                 channels = len(providers.usable_order(settings.channels, platform, keys,
                                                       disabled))
                 reserved_calls = sum(c.requests for c in planned) * max(1, channels)
@@ -2273,38 +2836,26 @@ def refresh(
                     settings.channels, platform, keys, disabled)
                 gone_check = (platform == "xhs" and gone_check_needed(row, settings)
                               and tikhub_up)
-                # 为空壳确认多留的那一截：评论页不是空壳时它用不上，「有数没条」补查先拿它抵。
-                gone_calls, gone_yuan = 0, 0.0
+                # 为空壳确认多留的那一截：评论页不是空壳时它留在行预留池里，「有数没条」补查直接先抵它。
                 if gone_check:
                     gone_calls, gone_yuan = gone_check_reserve(
                         planned, settings, keys, disabled, channels=channels,
                         planned_calls=reserved_calls, planned_yuan=reserved_yuan)
                     reserved_calls += gone_calls
                     reserved_yuan += gone_yuan
-                # 评论页「报有 N 条、一条都不给」时补查的那一次 detail（rows.hidden_check_needed）：
-                # 很少见（12-08 那 14 小时 179 行里 3 行），不在开跑前给每行都留，
-                # 碰上了再向预算追加（RunBudget.reserve_more），追加的跟这一行一起 settle。
-                # 两条路不会在一行里都走（评论页要么是空壳、要么不是）：上面为空壳确认
-                # 多留的那一截这时用不上，先拿它抵，只追加差额。
-                # 「有数没条」只认 TikHub 那一页（analyze._hidden_count 的 _empty_page）。
+                row_budget = budget.reserve_row(reserved_calls, reserved_yuan)
+                if row_budget is None:
+                    return Outcome(row.record_id, STATUS_DEFERRED, {},
+                                   budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
                 hidden_check: Optional[Callable[[], bool]] = None
                 if platform == "xhs" and tikhub_up and hidden_check_needed(row, settings):
                     def afford_hidden_check() -> bool:
-                        nonlocal reserved_calls, reserved_yuan
+                        if row_budget is None:
+                            return False
                         more_calls, more_yuan = hidden_check_reserve(
                             planned, settings, keys, disabled, channels=channels)
-                        more_calls = max(0, more_calls - gone_calls)
-                        more_yuan = max(0.0, more_yuan - gone_yuan)
-                        if not budget.reserve_more(more_calls, more_yuan):
-                            return False
-                        reserved_calls += more_calls
-                        reserved_yuan += more_yuan
-                        return True
+                        return row_budget.top_up(more_calls, more_yuan, record_stop=False)
                     hidden_check = afford_hidden_check
-                if not budget.reserve(reserved_calls, reserved_yuan):
-                    return Outcome(row.record_id, STATUS_DEFERRED, {},
-                                   budget.stopped_reason or "本轮预算已用完，留给下一轮", 0)
-                reserved = True
                 # 行上（或同篇另一行上）挂着还没推翻的「查不到」结论：评论页正常也补查 detail。
                 # 「有数没条」补查关着时不补，照旧凭评论页（两个开关都关着就是没有这套检查）。
                 recheck_visibility = (platform == "xhs" and hidden_check_needed(row, settings)
@@ -2315,6 +2866,7 @@ def refresh(
                     share=share, watch=watch, owned_key=key if owned else None,
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
                     hidden_check=hidden_check, recheck_visibility=recheck_visibility,
+                    row_budget=row_budget,
                 )
                 if _needs_own_look(row, fetched, settings):
                     # 拿到的是同篇另一行（可能是前一张表）取的、没有 detail 回答的结果：
@@ -2325,26 +2877,25 @@ def refresh(
                         share=None, watch=watch, owned_key=None,
                         retry_rate_limit=not single_attempt, gone_check=gone_check,
                         hidden_check=hidden_check, recheck_visibility=recheck_visibility,
+                        row_budget=row_budget,
                     )
         except _Abort as exc:
-            # 中止的行也可能已经花过钱：按实际花销校正账面再走。
-            # 请求数按预留值保守留着——中止路径拿不到真实计数，宁可多算。
-            if reserved:
-                budget.settle(reserved_yuan, exc.yuan, reserved_calls, reserved_calls)
+            if row_budget is not None:
+                row_budget.close()
             with lock:
                 dead_platforms.setdefault(exc.platform or platform, exc.reason)
+            spent_yuan = row_budget.committed_yuan if row_budget is not None else exc.yuan
             # 这一行没有完整结论，不写回；但已经花掉的钱要入账。
             return Outcome(row.record_id, STATUS_DEFERRED, {},
                            f"{exc.platform or platform} 平台中止：{exc.reason[:150]}",
-                           exc.credits, exc.yuan)
+                           exc.credits, spent_yuan)
+        finally:
+            if row_budget is not None:
+                row_budget.close()
         if fetched is None:
             # 只有搭车的行会走到这里：同篇那一行这一轮没刷成。
             return Outcome(row.record_id, STATUS_RIDE_SKIPPED, {},
                            "同一篇内容的另一行这一轮没刷成，这一行还没到期，不单独花钱", 0)
-        # 按**实际**值校正账面：金额是真花掉的，请求数是真发出去的
-        # （含传输层重试和降级到备胎的那几次）。悲观预留的差额在这里退还，
-        # 后面的行才是拿真实余量在放行。白拿的行两边都是 0，什么都不动。
-        budget.settle(reserved_yuan, fetched.yuan, reserved_calls, fetched.requests)
         with lock:
             report.failovers += fetched.failovers
             report.unanswered += fetched.unanswered
@@ -2378,6 +2929,15 @@ def refresh(
             return Outcome(row.record_id, STATUS_DEFERRED, {},
                            "已到软截止，留给下一轮", credits, cost_yuan)
 
+        # —— 预算在拿到首个有效回答前就触顶（如 429 免单退避后重打前调用次数触顶）且未产生费用：顺延 ——
+        if (snapshot is None and error is not None
+                and error.code == providers.BUDGET_EXCEEDED_CODE
+                and not (cost_yuan or credits or fetched.billed)):
+            if row_budget is not None:
+                budget.release_record()
+            return Outcome(row.record_id, STATUS_DEFERRED, {},
+                           budget.stopped_reason or error.message or "本轮预算已用完，留给下一轮", 0)
+
         # —— 二连限流、手里一点数据都没有、一分钱没花：不写回，留给下一轮 ——
         # 退避一次再试还是 429（_fetch_calls 里那句「把这一行留给下一轮」）。以前
         # 这个结果往下掉进「刷新失败」：盖「最近检查时间」、清「排队刷新」的勾——
@@ -2403,7 +2963,7 @@ def refresh(
             if not (cost_yuan or credits or fetched.billed):
                 with lock:
                     rate_limited["rows"] += 1
-                if reserved:
+                if row_budget is not None:
                     budget.release_record()
                 return Outcome(row.record_id, STATUS_DEFERRED, {},
                                "上游限流（本轮该平台持续限流，只问了一次），留给下一轮"
