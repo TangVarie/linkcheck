@@ -757,7 +757,7 @@ def _new_row(project: summary.ProjectSnapshot, row: Any, settings: Settings, lev
 
 
 # 「自己查（数据大库）」：每个项目四个链接（名字照这里，页面原样写）。
-SELF_HOT = "本期爆帖按方向"
+SELF_HOT = "本期爆贴按方向"
 SELF_NEAR = "差一点到线的"
 SELF_RECENT_DAYS = 7
 SELF_RECENT = f"近 {SELF_RECENT_DAYS} 天按方向"

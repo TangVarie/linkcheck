@@ -25,7 +25,7 @@ from . import milestones as ms
 from . import milestones_view as mv
 from . import period_check
 from . import project_notes as pn
-from .panel_view import _e, _plain, _safe_href, _strat_fold
+from .panel_view import _e, _safe_href, _strat_fold
 
 NEVER = "没写过"
 LATE = "（{n} 天前，可能过期）"
@@ -37,6 +37,10 @@ FOLD_TITLE = f"最近 {dn.RECENT_DAYS} 天的发现和知识"
 FOLD_WHY = (f"「项目要事」表里最近 {dn.RECENT_DAYS} 天（今天往前数）记下的发现和知识，新的在前，"
             f"最多列 {dn.RECENT_MAX} 条。")
 MORE = "还有 {n} 条"
+# 折叠标题下面第一行灰字（12-13 夜）：新发现记在哪。运营面板那一节叫「策略记的发现」（ops_view.FINDINGS）；
+# 运营那边一存就重读，策略页这边离上次读超过 1 分钟才在后台再读（manual_numbers.FEED_TTL），所以说「一两分钟」。
+# 不放链接（三个面板不互链）。
+ADD_WHERE = "有新发现：发给运营，在运营面板这个项目的「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。"
 
 
 def _said(text: str) -> str:
@@ -112,7 +116,8 @@ def recent_fold(result: Optional["dn.Result"]) -> str:
     more = len(result.recent) - len(shown)
     tail = f"<p class=fold-why>{MORE.format(n=more)}</p>" if more > 0 else ""
     return _strat_fold(f"{_e(FOLD_TITLE)} <b>{len(result.recent)}</b> 条",
-                       f"<p class=fold-why>{_e(FOLD_WHY)}</p><ul class=strat-others>{items}</ul>{tail}")
+                       f"<p class=fold-why>{_e(ADD_WHERE)}</p><p class=fold-why>{_e(FOLD_WHY)}</p>"
+                       f"<ul class=strat-others>{items}</ul>{tail}")
 
 
 # ---------- 清单③ ----------
@@ -151,4 +156,4 @@ def summary_lines(found: Optional["ms.Result"], result: Optional["dn.Result"], f
         return [mv.EMPTY]
     if found.state == ms.ERROR:
         return [mv.READ_ERROR]
-    return [_plain(mv.head(found)), direction_sentence(result)]
+    return [mv.head_text(found), direction_sentence(result)]

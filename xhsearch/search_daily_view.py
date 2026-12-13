@@ -247,7 +247,8 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
     if today.get("done"):
         state = "查完了"
     elif capped:
-        state = "停了（这个月不再查）"
+        # 「这个月不再查」上面红字刚说过（_capped_line），这里不再说一遍（12-13 夜）。
+        state = "没查完"
     else:
         state = "还没查完，下一轮巡查接着查"
     # 今天发了几次请求、花了多少、哪些不扣费：12-13 交接前起不写在策略面板（钱的事归监控面板，见 _day_money）。
@@ -262,7 +263,7 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
             lead = f"今天（{now_day}）的还没开始：北京时间 11:00 以后第一轮巡查查。下面是 {_e(day[5:])} 的。"
         else:
             lead = (f"今天（{now_day}）的还没写出来：11:00 以后的巡查会查；过了中午还这样，"
-                    f"截图告诉技术。下面是 {_e(day[5:])} 的。")
+                    f"截图发 owner。下面是 {_e(day[5:])} 的。")
         lead = f"<p class=strat-flag>{lead}</p>"
     return f"{lead}<p class=strat-dy>{text}</p>"
 
@@ -298,7 +299,7 @@ def _monitor_money(view: dict, offset_hours: float) -> str:
         return ""
     today = result.get("today") if isinstance(result.get("today"), dict) else {}
     return (_day_money(today) + _month_line(result, view, offset_hours)
-            + "<p class=foot-note>下面的「搜索可见试跑」另记一本账、另有自己的上限，不算在日检这个每月上限里。</p>")
+            + "<p class=foot-note>试跑另记一本账、另有自己的上限，不算在日检这个每月上限里。</p>")
 
 
 def _day_money(today: dict) -> str:
@@ -373,7 +374,7 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
         if int(view.get("hour") or 0) < int(view.get("start_hour") or search_daily.START_HOUR):
             return f"<p class=strat-dy>{title}今天（{_e(now_day[5:])}）的还没开始，11:00 以后第一轮巡查查。</p>"
         return (f"<div class=note>{title}今天（{_e(now_day[5:])}）的还没写出来：11:00 以后的巡查会查；"
-                "过了中午还这样，截图告诉技术。</div>")
+                "过了中午还这样，截图发 owner。</div>")
     full, first, part, none = _word_pages(_items(today.get("tables")))
     total = full + first + part + none
     done = bool(today.get("done"))
@@ -436,14 +437,13 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
     head = _head()
     if view is None:
         return (f"{head}<div class=empty>{_icon('inbox')}没开：日检的账本和结果还没地方存。"
-                "找技术配。</div>")
+                "截图发 owner。</div>")
     parts = [head]
     if view.get("problem"):
         parts.append(f"<div class=empty>{_icon('alert-triangle')}没开：每月上限写得看不懂"
                      f"（要写一个正数，单位元，最多 {search_daily.CAP_MAX_YUAN:.0f}）。</div>")
     elif not view.get("enabled"):
-        parts.append(f"<div class=empty>{_icon('inbox')}没开：要负责人定每月最多花多少钱（单位元），"
-                     "找技术配；设成 0 就关。</div>")
+        parts.append(f"<div class=empty>{_icon('inbox')}没开：每月最多花多少钱还没定，截图发 owner。</div>")
     if view.get("read_error"):
         parts.append(f"<p class=strat-flag>{_e(view['read_error'])}</p>")
     if view.get("stale_hint"):

@@ -898,7 +898,7 @@ class TestReadersBeforeTheFirstCheck(unittest.TestCase):
         self.assertEqual([panel_view._seen_count(r, board.as_of_ms, 8) for r in board.new_posts],
                          ["<span class=muted>—</span>"] * 2)
         self.assertEqual(panel_view._strat_decide(board, Settings()),
-                         "<p class=strat-decide>今天要你定的：近 72 小时的新帖里暂时没查到在起量或离线不到 20 条的，"
+                         "<p class=strat-decide>今天要你定的：近 72 小时的新帖里暂时没查到在冒头或离线不到 20 条的，"
                          "<span class=bad>但这不是结论：2 篇新帖还没有评论数。</span></p>")
         (block,) = rising.build(board, Settings(), None, now_ms=board.as_of_ms).projects
         self.assertEqual(block.caveats, ["2 篇新帖还没有评论数"])

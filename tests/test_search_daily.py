@@ -2108,13 +2108,14 @@ class TestPage(unittest.TestCase):
 
     def test_the_page_says_off_until_the_owner_sets_a_cap(self):
         off = search_daily_view.section(self.view(None, cap=None))
-        self.assertIn("没开：要负责人定每月最多花多少钱", off)
-        self.assertIn("找技术配", off)
+        self.assertIn("没开：每月最多花多少钱还没定，截图发 owner。", off)
+        self.assertNotIn("找技术", off)
+        self.assertNotIn("负责人", off)
         self.assertNotIn(search_daily.ENV, off, "设置名不上页面（12-14 前界面小改）")
         bad = search_daily_view.section(self.view(None, cap=None, problem=search_daily.CAP_PROBLEM))
         self.assertIn("每月上限写得看不懂", bad)
         unset = search_daily_view.section(None)
-        self.assertIn("日检的账本和结果还没地方存。找技术配。", unset)
+        self.assertIn("日检的账本和结果还没地方存。截图发 owner。", unset)
         self.assertNotIn("FEISHU_REGISTRY", unset)
         old = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT),
                                                   cap=None))
@@ -2161,7 +2162,9 @@ class TestPage(unittest.TestCase):
         for now in (NOON + 600, bj(10, 14)):              # 上限到的那一天、两天以后
             html = search_daily_view.section(self.view(text, cap=cap, now=now))
             self.assertIn("本月不再查，数停在 12-08。", html)
-            self.assertIn("写的这一份，停了（这个月不再查）。", html)
+            # 12-13 夜：上面红字已经说了不再查，下面这一句不再说一遍。
+            self.assertIn("写的这一份，没查完。", html)
+            self.assertEqual(html.count("不再查"), 1, "「这个月不再查」只说一次")
             self.assertNotIn("还没查完，下一轮巡查接着查", html)
             self.assertNotIn("还没写出来", html)
             self.assertNotIn("看 cron 日志", html)
@@ -2205,6 +2208,8 @@ class TestPage(unittest.TestCase):
         self.assertIn("今天（12-09）的还没开始", early)
         late = search_daily_view.section(self.view(text, now=bj(9, 13)))
         self.assertIn("今天（12-09）的还没写出来", late)
+        self.assertIn("过了中午还这样，截图发 owner。", late)
+        self.assertNotIn("技术", late)
 
     def test_the_section_has_no_button_form_or_fetch(self):
         html = search_daily_view.section(self.view(ranked_day().table.value(search_daily.KEY_RESULT)))

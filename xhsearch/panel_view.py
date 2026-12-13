@@ -24,7 +24,7 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 from . import board as board_mod, channels as channels_mod, keep as keep_mod, panel_fonts, \
-    people as people_mod, providers, strategy as strategy_mod, summary
+    people as people_mod, strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -1005,6 +1005,9 @@ ul.foot-note li{margin:4px 0}
 .strat-decide .muted{font-weight:400}
 .strat-answer{margin:8px 0 0;max-width:44em;font-size:var(--sm);font-weight:400;line-height:1.6;
   color:var(--t2)}
+/* 页头那张小清单（milestones_view.head，12-13 夜）：一项一行、日期打头，带圆点，只缩进一点。 */
+ul.strat-due{margin:2px 0 0;padding-left:20px}
+ul.strat-due li{margin:2px 0}
 .strat-hand{margin-top:32px}
 .strat-hand>summary{font-size:var(--body)}
 .strat-hand>.lede{margin:0 0 16px}
@@ -1070,8 +1073,10 @@ p.strat-group{margin-top:24px}
 .pc-same>summary+.pc{margin-top:16px}
 .pc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;
   max-width:880px;margin:16px 0 0}
-/* 卡片白底（12-13 交接前改，原来是灰底 --fill）：页面底是灰的，白卡才分得开、不像禁用。 */
-.pc-card{min-width:0;padding:16px 20px;background:var(--surface);border-radius:var(--radius-container)}
+/* 卡片白底（12-13 交接前改，原来是灰底 --fill）：页面底是灰的，白卡才分得开、不像禁用。
+ * 12-13 夜再加一圈发丝线：浅色模式下白卡和浅灰底还是贴得太近（.pc-card 只在策略页用）。 */
+.pc-card{min-width:0;padding:16px 20px;background:var(--surface);border:1px solid var(--hl);
+  border-radius:var(--radius-container)}
 .pc-card ul{margin:0;padding:0;list-style:none}
 .pc-card li{margin:8px 0 0}
 .pc-ct{margin:0;font-size:var(--mi);font-weight:600;color:var(--t3)}
@@ -1079,6 +1084,12 @@ p.strat-group{margin-top:24px}
   overflow-wrap:anywhere}
 .pc-s{display:block;font-size:var(--mi);line-height:1.5;color:var(--t3);overflow-wrap:anywhere}
 .pc-svg{display:block;width:100%;max-width:560px;height:auto;margin:16px 0 0}
+/* 图外面一层框（period_view._project 包的 .pc-chart）：宽屏上什么都不做；手机上图缩到字只有 7～8 像素，
+ * 改成按原宽 560 画、框里横着滑，框边一圈发丝线提示能滑（12-13 夜）。 */
+@media (max-width:700px){
+  .pc-chart{margin:16px 0 0;overflow-x:auto;border:1px solid var(--hl);border-radius:var(--radius-container)}
+  .pc-chart .pc-svg{min-width:560px;margin:0}
+}
 .pc-ctl{fill:var(--fill)}
 .pc-per{fill:var(--tint-primary)}
 .pc-line{fill:none;stroke:var(--primary);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
@@ -6673,11 +6684,13 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
 
 
 def _strat_lines(lines, now_ms: int, offset_hours: float, settling: bool = False,
-                 extra: Optional[dict] = None) -> str:
+                 extra: Optional[dict] = None, archive_days: int = 30) -> str:
     """项目条。`extra`：{table_id: 紧跟在这个项目那一行后面的一行 <tr>}（「项目要事」的进度那一行，
-    milestones_view.progress_rows 拼好的）；不给就和加它以前一字不差。"""
+    milestones_view.progress_rows 拼好的）；不给就和加它以前一字不差。
+    「归档线内爆了」那一格表头带悬停提示（archive_word，12-13 夜 S-8）。"""
     head = ("<tr><th>项目</th><th class=right>近 7 天发</th>"
-            "<th class=right>归档线内爆了（小红书）</th><th>置顶上了 / 爆了</th>"
+            f"<th class=right title='{_e(archive_word(archive_days))}'>归档线内爆了（小红书）</th>"
+            "<th>置顶上了 / 爆了</th>"
             "<th class=right>其中置顶掉了</th><th>失效 · 风控（全表，同日报）</th>"
             "<th>比上次结算新出现</th><th>最近查到</th></tr>")
     extra = extra or {}
@@ -6786,16 +6799,21 @@ def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
             f"<td class='nowrap c-next'><b>{_e(step)}</b></td></tr>")
 
 
+def _copy_tools(rows, copy_id: str) -> str:
+    """「复制这几条」按钮 + 它复制的那段字（藏着的 textarea，素人编号 + 链接，一行一条）。
+    清单①、清单③共用（12-13 夜清单③也加：要转交的行复制发给监控投流，S-3 按建议）。"""
+    return (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>复制这几条</button>"
+            "<span class=muted>只复制素人编号和链接，一行一条；不写表、不发请求</span></div>"
+            f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
+            f"<textarea id={copy_id} class=daily-text readonly hidden>"
+            f"{_e(strategy_mod.copy_text(rows))}</textarea>")
+
+
 def _pin_table(rows, copy_id: str, now_ms: int, offset_hours: float) -> str:
     head = ("<tr><th>项目</th><th>素人编号</th><th>帖子</th><th>发布第几天</th>"
             "<th>爆贴/大爆</th><th>评论数（几点查的）</th><th>置顶状态</th><th>下一步</th></tr>")
     body = "".join(_pin_row(r, now_ms, offset_hours) for r in rows)
-    tools = (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>复制这几条</button>"
-             "<span class=muted>只复制素人编号和链接，一行一条；不写表、不发请求</span></div>"
-             f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
-             f"<textarea id={copy_id} class=daily-text readonly hidden>"
-             f"{_e(strategy_mod.copy_text(rows))}</textarea>")
-    return (f"{tools}<div class='tablewrap strat-wrap'><table class='strat strat-pin'>"
+    return (f"{_copy_tools(rows, copy_id)}<div class='tablewrap strat-wrap'><table class='strat strat-pin'>"
             f"<thead>{head}</thead><tbody>{body}</tbody></table></div>")
 
 
@@ -6817,27 +6835,21 @@ def _refresh_rule(settings: Settings) -> str:
     return "默认发布 " + "，".join(parts)
 
 
-def _row_yuan() -> str:
-    """「每行约 ¥… 起」那个价：刷一行小红书至少发一次 TikHub 请求，钱数从 providers 读（供应商调价只改那一处，
-    页面跟着变；12-14 前界面小改起不再写死）。12-13 交接前起策略面板不报这个价（方案 30「不教策略去花钱」），
-    眼下页面上没有地方用它；留着给要报单价的地方用（tests/test_plain_words 钉着它跟着 providers 走）。"""
-    return f"¥{providers.get_provider(providers.TIKHUB).yuan_per_call('xhs', providers.REPLIES):.2f}"
-
-
 def _strat_notes(settings: Settings) -> str:
     grace = strategy_mod.OVERDUE_GRACE_HOURS
     # 「想马上确认某一篇」「已归档的想再看」只说找监控投流（12-13 交接前，方案 30「不教策略去花钱」）：
     # 以前这里教去飞书那一行勾「排队刷新」、手机上去监控面板勾、报每行单价和「老帖继续查」每次多少钱，
     # 都删了——刷新要花钱，是监控面板的活（监控投流知道「无置顶」的行在监控面板上没有勾选框、要去飞书勾）。
     # 只写人和页面的名字，不放链接（三个面板不互相跳）。
+    # 12-13 夜（S-3 按建议，owner 还没点头）：排队刷新、补置顶都归监控投流，统一写成「复制这几条发给监控投流」。
     notes = [
         "「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
-        "还是第一次检查之前就掉了。这张名单是去问执行的起点，不是结论。",
+        "还是第一次检查之前就掉了。这张名单是去核对的起点，不是结论。",
         f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
         "（改过参数的项目，项目名下面写着它自己的）。",
-        "想马上确认某一篇：把素人编号和帖子链接发给监控投流（「复制这几条」能一次复制），请他刷新一次。"
-        "这一页本身不排队、不花钱。",
-        "过了归档线的不会自己更新。想再看一次，或者想让机器接着查（监控面板「老帖继续查」），也找监控投流。",
+        "要更新的数：点「复制这几条」发给监控投流，请他刷新一次。这一页本身不排队、不花钱。",
+        "过了归档线的不会自己更新。想再看一次，或者想让机器接着查：点「复制这几条」发给监控投流"
+        "（他在监控面板「老帖继续查」里加）。",
         "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
         "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
         "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
@@ -7000,8 +7012,8 @@ def _new_notes(settings: Settings) -> str:
         "两列）。这一行没填关键词，或机器还没看到过它的评论页，就不判，写「没判」；手填的值照原样写。"
         "「为什么在这」里的"
         f"「{strategy_mod.REASON_HIDDEN}」只认机器写的「{_e(settings.comment_status.not_displayed)}」。",
-        "曝光是运营传截图、AI 读出来的，和表里「曝光量」那一列同一个拆法；截图是哪一刻截的没记，"
-        "当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
+        "曝光是从这一行「相关截图」里的后台截图 AI 读出来的，和表里「曝光量」那一列同一个拆法；"
+        "截图是哪一刻截的没记，当天的帖大多还没有。没截图的写「没截图」，传了截图没读出曝光的写「截图没读出」。",
         f"撰稿人只有经写作台导出的行才有，手贴进表的写「没记」；这几行的表都没有「"
         f"{_e(summary.WRITER_COLUMN)}」这一列时整列不显示。",
         f"方向是执行发帖时在表里填的「{_e(summary.DIRECTION_COLUMN)}」，原样照列（一格几个值用「、」连，"
@@ -7110,17 +7122,17 @@ def _comment_notes(settings: Settings, archived: int) -> str:
         f"「{_e(settings.comment_status.not_displayed)}」是这一行配了「{_e(f.seed_keywords)}」、第一页评论"
         f"一条都没命中（「{_e(f.comment_status)}」那一列，只认机器写的这个值，手填的「改评发布」之类不算）。"
         "两样都是第一页评论，两个平台机器都判。空着写「没判」：没填词，或机器还没看到过它的评论页。",
-        f"「{strategy_mod.NEXT_HANDOFF}」就是监控面板上那个转交：去监控面板"
-        "「要人管的行」点开这一行，详情里有「转交评论区」，拼好转交单复制发出去。"
+        f"「{strategy_mod.NEXT_HANDOFF}」由监控投流在监控面板上转交：要转交的行，点「复制这几条」发给他。"
         f"「{strategy_mod.NEXT_RECOMMENT}」：我们铺的那条没显示出来，补一条，或改原来那条。"
-        "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着，转交前先看监控面板那一行有没有「已转交」。",
+        "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着。",
         f"挂着「{_e(strategy_mod.drop_names(settings)['link_dead'])}」的帖子取不到评论页，评论数、评论状态、"
         f"负面都停在失效之前那次检查，下一步只写「{strategy_mod.NEXT_DEAD}」，排在最后；"
         f"挂着「{_e(settings.tags.risk)}」的照样列、标出来，它本身怎么处理归执行（见「掉了的帖」）。"
         f"评论数后面的时刻是那个数量到的时刻；「{_e(f.count_observed_at)}」空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」。",
         # 不教去飞书勾「排队刷新」、不报单价（12-13 交接前，方案 30）：刷新是监控投流的活。
-        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话找监控投流刷新一次。",
+        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话点「复制这几条」发给监控投流，"
+        "请他刷新一次。",
         (f"已归档的另有 {archived} 篇有负面或评论没显示，机器不再自动查，状态停在最后一次检查，不列在这里。"
          if archived else "已归档的（机器不再自动查）不列在这里。"),
         "写「待核实」的是这张表里没有那一列，不是 0。只算勾了「是否巡查」的行，按表行数数。",
@@ -7152,6 +7164,8 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
     tally = (f"{_comment_tally(board, f.negative_status, '有负面', sum(r.negative for r in rows))}、"
              f"{_comment_tally(board, f.comment_status, '评论没显示', sum(r.hidden for r in rows))}"
              f"{f'，其中 {dead} 篇已失效' if dead else ''}")
+    # 12-13 夜（S-3 按建议）：转交评论区归监控投流，策略把要转交的行复制给他（名单空着不说这句）。
+    send = "要转交的行：点「复制这几条」发给监控投流。" if rows else ""
     head = (f"<h2 id=s-cmt>评论区要动的 <span class=n>{len(rows)}</span></h2>"
             f"<p class=sub>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
             f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。"
@@ -7160,7 +7174,7 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
             f"「{_e(f.comment_status)}」是「{_e(settings.comment_status.not_displayed)}」的"
             f"（{tally}，一篇可以两样都有）。小红书和抖音都在"
             "（抖音的标着「抖音」）。先有负面的，再只是评论没显示的；同一组里新发的在前；已失效的排最后。"
-            f"不设行数上限。</p>{directions}")
+            f"不设行数上限。{send}</p>{directions}")
     gaps = "；".join(x for x in (_failed_note(board, "帖子"), _gaps_note(board.comment_gaps)) if x)
     if not rows:
         body = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到有负面或评论没显示的帖子，"
@@ -7171,7 +7185,8 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
                   "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th></tr>")
     body = "".join(_comment_row(r, now_ms, offset_hours, settings) for r in rows)
     flag = f"<p class=strat-flag>名单可能不全，{gaps}。</p>" if gaps else ""
-    return (f"{head}{flag}<div class='tablewrap strat-wrap'><table class='strat strat-cmt'>"
+    return (f"{head}{flag}{_copy_tools(rows, 'copyComments')}"
+            f"<div class='tablewrap strat-wrap'><table class='strat strat-cmt'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
             f"{_comment_notes(settings, board.comment_archived)}")
 
@@ -7252,8 +7267,8 @@ def _drop_notes(settings: Settings) -> str:
         f"之前）；「{_e(settings.fields.count_observed_at)}」空着或表里没有这一列的，写最近一次检查的时刻加"
         "「或更早」。红字「上次结算后新出现」是此刻挂着、上一次结算那一刻没挂着的（只比失效、风控；一行两样"
         "都是新挂上的也只标一次）。",
-        "转交给执行在监控面板「要人管的行」里做：勾上这几行，点「转交执行」"
-        "（只收已失效、风控中两样）。这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
+        "转交执行由监控投流在监控面板「要人管的行」里做（只收已失效、风控中两样）。"
+        "这一页不转交、不排队，也不读转交记录：已转交执行的照样列着。",
         "写「待核实」的是这张表里没有那一列，不是 0。",
     ]
     return "<ul class=foot-note>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>"
@@ -7341,9 +7356,10 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
     （period_check.ended_recently，2026-12 第二步加）：句首先说「… 执行期 12-09 结束了 → 定下一期拿什么接搜索」，
     跳到「这一期做出来没有」那一块；后面照旧说新帖。空着时这一句和加它以前一字不差。
 
-    现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在起量、离爆贴线不到 NEAR_LINE 条的
-    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在起量里，
+    现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在冒头（起量）、离爆贴线不到 NEAR_LINE 条的
+    （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在冒头里，
     所以第二个数写「另 N 篇」（清单②的小计两样都算，数会比这里大）。
+    页面字叫「在冒头」，和块①、首页同一个叫法（12-13 夜，原来叫「在起量」）。
     判不全的不说「没有」，写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；
     已经算在起量里的不管）、项目没读全、数是旧的。「评论状态」只管「评论没显示」，这一句不用它。"""
     hours = strategy_mod.NEW_POST_HOURS
@@ -7363,7 +7379,7 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
     lead = f"今天要你定的：{_ended_text(ended)}；" if ended else "今天要你定的："
     if surge or near:
-        what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在起量" if surge else "",
+        what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在冒头" if surge else "",
                                      f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
                                      f"{strategy_mod.REASON_NEAR}" if near else "")
                          if x)
@@ -7371,17 +7387,26 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里 {what}，"
                 f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
     if caveats:
-        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在起量或"
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在冒头或"
                 f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
     if ended:
         return (f"<p class=strat-decide>今天要你定的：{_ended_text(ended)}。近 {hours} 小时 {len(rows)} 篇新帖，"
-                f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
+                f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
     return (f"<p class=strat-decide>今天要你定的：没有。近 {hours} 小时 {len(rows)} 篇新帖，"
-            f"没有在起量或{strategy_mod.REASON_NEAR}的。</p>")
+            f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
 
 
 # 原来在页头小标里的两句，12-14 前界面小改挪到页底。
 STRAT_FOOT = "每个数旁边写的是那一行几点查的；评论数里有我们自己铺的评论。"
+# 页底再一行：两个以前只在手册里解释过的词（12-13 夜 S-8）。页面上这两个词旁边的悬停提示也是这两句。
+SHOT_WORD = "截图读数＝从截图上估出来的搜索指数，不是导出的准数"
+
+
+def archive_word(days: int) -> str:
+    """「归档线＝…」那一句（页底小字、项目条表头的悬停提示）。days = 全局默认的归档天数
+    （config.RefreshTiers.archive_after_days）；改过的表项目名下面写着它自己的（_strat_meta）。"""
+    return (f"归档线＝发布满 {days} 天后不再自动查（改过天数的表，项目名下面写着它自己的）；"
+            "在「老帖继续查」名单上的仍算线内")
 
 # 「复制小结」（收尾第 2 步 PR-5b）：页头一个按钮，复制页面上已经有的那几句，纯文本。
 # 块①～④每个项目那一句是各块自己的 summary_lines 给的（和页面上 pc-say 同一句，panel 拼好传进来）。
@@ -7417,7 +7442,8 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     （periods 是 None，「自己查」那一块已经说了一句）、一个都没有：空串，整页和加它以前一字不差。
     用页头现成的灰字小样式（和「14 天内要到的」同一个）；不进「复制小结」，不进 /api/strategy。
     句末一个「去流量看板填执行期」链接（owner 批过的三处放宽之一，12-13 交接前加）：到 /board#bdPeriods，
-    流量看板那边见到这个井号就把最下面「设置各项目执行期」展开、滚过去（_BOARD_SCRIPT）。"""
+    流量看板那边见到这个井号就把最下面「设置各项目执行期」展开、滚过去（_BOARD_SCRIPT）。
+    执行期由监控投流填（12-13 夜按建议，owner 还没点头）：句子说「告诉监控投流去流量看板填」，链接留着。"""
     if board is None or periods is None:
         return ""
     names = [line.label for line in board.projects if _period_unset(periods, line.table_id)]
@@ -7427,7 +7453,7 @@ def _unset_period_line(board: Optional["strategy_mod.Board"], periods: Optional[
     more = f" 等 {len(names)} 个" if len(names) > UNSET_PERIOD_MAX else ""
     return (f"<p class=strat-answer>没设执行期的项目：{shown}{more}。"
             f"这一页按最近 {board_mod.DEFAULT_DAYS} 天数；流量看板把没设执行期的算作已结束、数全部帖子，"
-            "所以两边的数不一样。还在跑的项目，去流量看板最下面「设置各项目执行期」填上。"
+            "所以两边的数不一样。还在跑的项目没设执行期：告诉监控投流去流量看板填。"
             " <a class=sm href='/board#bdPeriods'>去流量看板填执行期</a></p>")
 
 
@@ -7503,7 +7529,7 @@ def _stale_banner(board: "strategy_mod.Board", offset_hours: float,
     return (f"<div class=problem>{_icon('alert-triangle')}<span>这些项目的数是旧的，"
             f"比它们自己的间隔多出 {strategy_mod.OVERDUE_GRACE_HOURS} 小时还没查："
             f"<ul>{''.join(items)}</ul>"
-            "机器会自己补查；半天后这里还在，就告诉工程（多半是机器没按时跑）。</span></div>")
+            "机器会自己补查；半天后这里还在，截图发 owner（多半是机器没按时跑）。</span></div>")
 
 
 def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
@@ -7534,7 +7560,7 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
     days = board_mod.DEFAULT_DAYS
     tags = settings.tags
     sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾两列是方向、起量时间）。"
-           f"「本期」是流量看板上这张表的执行期；爆帖 = {_e(tags.hot)}、{_e(tags.super_hot)}；"
+           f"「本期」是流量看板上这张表的执行期；爆贴 = {_e(tags.hot)}、{_e(tags.super_hot)}；"
            f"差一点到线 = 评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条；"
            "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
     if periods is None:
@@ -7627,7 +7653,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         lede = "这一页只看不改、不花钱。"
     else:
         # 不教策略去飞书勾「排队刷新」、不报每行单价（12-13 交接前，方案 30：那是监控面板的事）。
-        lede = (("下面名单里的帖子交给执行去补置顶；" if board.live else "名单空着；")
+        # 12-13 夜（S-3 按建议）：补置顶、转交评论区、刷新都归监控投流，策略只把行复制给他。
+        lede = (("要补置顶、要转交的行：点各块的「复制这几条」发给监控投流；" if board.live or board.comments
+                 else "名单空着；")
                 + "这一页只看不改。")
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
     # 标题 → 「今天要你定的」→「14 天内要到的」→「搜索指数填到 …」→「指数异动：…」（12-14 前界面小改）。
@@ -7647,7 +7675,8 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
-    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling, notes_rows)
+    archive_days = settings.refresh.archive_after_days
+    strip = (_strat_lines(board.projects, now_ms, offset_hours, board.close_settling, notes_rows, archive_days)
              if board.projects
              else f"<div class=empty>{_icon('inbox')}近 30 天没有哪个项目发过帖。</div>")
     douyin = "".join(
@@ -7687,8 +7716,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 清单①③④和「其他项目」都是交给执行、评论、监控的活（12-10 改版）：整块收进最下面一个折叠，
     # 一字不删，「复制这几条」照常能用；页头那句的跳转链接会先把它打开（_STRATEGY_SCRIPT）。
     hand = (f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
-            f"<p class=sub>下一步交给执行：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。"
-            "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
+            f"<p class=sub>下一步：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。"
+            + ("要补的行：点「复制这几条」发给监控投流，由他转给执行。" if board.live or board.archived else "")
+            + "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
             f"{douyin}{live}{archived}{_strat_notes(settings)}"
             f"{_comment_section(board, settings, now_ms, offset_hours, notes_comment)}"
             f"{_drop_section(board, settings, now_ms, offset_hours)}"
@@ -7697,8 +7727,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if board.quiet:
         quiet = (f"<p class=foot-note>近 30 天没有新帖、没有挂着要处理的行、也没有该查没查的行："
                  f"{'、'.join(_e(n) for n in board.quiet)}。</p>")
-    # 原来在小标里的两句（12-14 前界面小改挪到页底）。
-    quiet += f"<p class=foot-note>{STRAT_FOOT}</p>"
+    # 原来在小标里的两句（12-14 前界面小改挪到页底）；再一行说「截图读数」「归档线」是什么（12-13 夜 S-8）。
+    quiet += (f"<p class=foot-note>{STRAT_FOOT}</p>"
+              f"<p class=foot-note>{_e(SHOT_WORD)}。{_e(archive_word(archive_days))}。</p>")
     # 清单②是块①的明细（PR-5a）：整块原样收进块①下面一个默认收起的折叠，条上写几篇；块①没放时也在这个位置。
     # 页头那两句的「↓」链接指着里面的标题，_STRATEGY_SCRIPT 的 reveal() 先把它打开再跳。
     # 有项目这一趟没读全时，收起来的条上也说一句（展开后里面那句「这不是结论」照旧），免得只看条上的「0 篇」当成没有。

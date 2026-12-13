@@ -4,7 +4,7 @@
 北京时间 12-08 14:00（tests/test_strategy.py 的 NOW，路由里用 FrozenDatetime），不用真时钟。
 
 钉的几件事：
-* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）；
+* 整块的顺序：标题（带「每轮巡查后更新」）→ 一句说明 → 每个项目（项目名 → 一句 + 灰字的判不全 → 建议 → 卡片）；
   明细（清单②，#s-new）是紧跟在这一块下面的折叠（PR-5a），这一块里不再放跳过去的链接；
 * 放在所有块的最前面：清单②那个折叠、块②（s-period）之前；`rising_html` 空着时整页和以前一字不差；
 * 表里来的字（项目名、方向、素人编号）一律转义；链接只放行 http(s)；没有按钮、表单、脚本；
@@ -31,7 +31,7 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import F, NOW, FrozenDatetime, SpyTable, build, ms, rec, snap, xhs
 from tests.test_strategy_directions import DIRECTION, TOPIC_A, TOPIC_B
 
-HEAD = "<h2 id=s-rising>近 3 天有没有冒头的帖？ <span class=n>随面板刷新</span></h2>"
+HEAD = "<h2 id=s-rising>近 3 天有没有冒头的帖？ <span class=n>每轮巡查后更新</span></h2>"
 
 
 def e(text: str) -> str:
@@ -113,8 +113,8 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(rv.rising, "cards", side_effect=KeyError("secret 3,420")):
             html = rv.section(result_of(golden()))
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
-        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
-        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+        self.assertEqual(rv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
 
     def test_the_window_follows_new_post_hours(self):
         with mock.patch.object(strategy, "NEW_POST_HOURS", 48):

@@ -317,8 +317,9 @@ class TestNotesTableOverHttp(unittest.TestCase):
         (_, before_html), (_, before_body) = self._before_notes(cookie)
         self.assertEqual(status, 200)
         # 「复制小结」：「今天要你定的」后面紧跟两句（这一刻是北京时间 12-08）。
-        summary_text = "\n14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
-        head = "<p class=strat-answer>14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天</p>"
+        summary_text = "\n14 天内要到的：12-20 · DEMO · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
+        head = ("<div class=strat-answer>14 天内要到的：<ul class=strat-due><li>12-20 · DEMO · 示例节点一 · 剩 12 天"
+                "</li></ul></div>")
         # 项目条 DEMO_phase1 那一行下面多一格：进度（假的登记表里没设执行期，只说一句、不写 0），再起一行方向、知识。
         progress = ("<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了"
                     "<br>方向 今天 · <span class=bad>知识 没写过</span></td></tr>")

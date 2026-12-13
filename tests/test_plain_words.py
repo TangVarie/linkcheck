@@ -1,7 +1,7 @@
 """12-14 前界面小改（PR-B）：页面上的字说人话、价钱从设置读、手机 390 宽不撑宽。
 
 只钉这次新加的判断：运行历史里日志的名字（sweep / queue、错误名、退出码）不上页面，放进悬停提示；
-「上一次读飞书没读成」那句不露错误名；「每行约 ¥… 起」跟着 providers 走；「看帖子」不折行、下拉框不撑宽。
+「上一次读飞书没读成」那句不露错误名；策略面板不报「每行约 ¥… 起」；「看帖子」不折行、下拉框不撑宽。
 """
 
 import re
@@ -56,15 +56,15 @@ class TestReadFailed(unittest.TestCase):
 
 
 class TestRowPrice(unittest.TestCase):
-    def test_follows_providers(self):
-        expected = providers.get_provider(providers.TIKHUB).yuan_per_call("xhs", providers.REPLIES)
-        self.assertEqual(panel_view._row_yuan(), f"¥{expected:.2f}")
+    def test_the_unused_row_price_helper_is_gone(self):
+        # 12-13 夜：页面上不报单价以后 _row_yuan 没人用了，删掉（原来那条只钉它跟着 providers 走的测试一起删）。
+        self.assertFalse(hasattr(panel_view, "_row_yuan"))
 
     def test_strategy_page_shows_no_row_price(self):
         # 12-13 交接前（方案 30「不教策略去花钱」）：策略面板不报每行单价，供应商调价也不会冒出来。
         board = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=2)]))
         fake = types.SimpleNamespace(yuan_per_call=lambda platform, kind: 0.1)
-        with mock.patch.object(panel_view.providers, "get_provider", return_value=fake):
+        with mock.patch.object(providers, "get_provider", return_value=fake):
             html = page(board)
         self.assertNotIn("¥0.10", html)
         self.assertNotIn("¥0.07", html)

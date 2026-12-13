@@ -233,15 +233,22 @@ class TestCommentCells(unittest.TestCase):
         """本周方向等策略版本页做出来再显示：12-10 改版删掉了占位的那一句，也不放输入框、不编一个来源。"""
         html = section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt")
         self.assertNotIn("本周方向", html)
-        for tag in ("<input", "<textarea", "<form", "<button"):
+        for tag in ("<input", "<form"):
             self.assertNotIn(tag, html)
+        # 12-13 夜（S-3 按建议）：唯一的按钮和 textarea 是「复制这几条」（只读、藏着，复制素人编号和链接）。
+        self.assertEqual(re.findall(r"<button\b[^>]*>", html), ["<button type=button class=sm data-copy=copyComments>"])
+        self.assertEqual(re.findall(r"<textarea\b[^>]*>", html),
+                         ["<textarea id=copyComments class=daily-text readonly hidden>"])
 
     def test_says_what_the_next_steps_mean(self):
         text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt"))
         self.assertIn("下一步：有负面的转交评论区，我们铺的评论没显示的补评或改评，两样都有的两样都写；"
                       "已失效的不动评论区。", text)
         self.assertIn("这一页不读转交记录：已经转交过、还在等评论区处理的照样列着", text)
-        self.assertIn("「转交评论区」就是监控面板上那个转交", text)
+        # 12-13 夜（S-3 按建议）：转交归监控投流，策略把要转交的行复制发给他；不再教策略去监控面板点。
+        self.assertIn("「转交评论区」由监控投流在监控面板上转交：要转交的行，点「复制这几条」发给他。", text)
+        self.assertIn("要转交的行：点「复制这几条」发给监控投流。", text)
+        self.assertNotIn("拼好转交单", text)
 
     def test_escaped(self):
         html = section(page(build(snap([rec("r", xhs(1), persona="<b>S</b>", **NEG,
@@ -647,9 +654,10 @@ class TestRoute(unittest.TestCase):
         self.assertEqual([r["record_id"] for r in payload["dropped_archived"]], ["d2"])
         self.assertEqual(self.table.method_calls, before, "清单③④不该另读或写飞书")
         self.assertIsNone(re.search(r"<input\b", html))
-        # 唯一的 textarea 是页头「复制小结」藏着的那段字（PR-5b，只读、藏着，和「复制这几条」一样）。
+        # textarea 只有两段藏着的字：页头「复制小结」（PR-5b）、清单③「复制这几条」（12-13 夜），都只读。
         self.assertEqual(re.findall(r"<textarea\b[^>]*>", html),
-                         ["<textarea id=copySummary class=daily-text readonly hidden>"])
+                         ["<textarea id=copySummary class=daily-text readonly hidden>",
+                          "<textarea id=copyComments class=daily-text readonly hidden>"])
 
 
 if __name__ == "__main__":

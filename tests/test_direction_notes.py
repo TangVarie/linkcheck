@@ -236,6 +236,11 @@ class TestRecentFold(unittest.TestCase):
         self.assertTrue(html.startswith("<details class=fold><summary>"))
         self.assertIn("<ul class=strat-others><li>", html)
         self.assertIn("<span class=fold-t>最近 14 天的发现和知识 <b>4</b> 条</span>", html)
+        # 12-13 夜：标题下面第一行灰字说新发现记在哪（运营面板那一节的真名、实际多久能看到），不放链接。
+        self.assertIn("</summary><p class=fold-why>有新发现：发给运营，在运营面板这个项目的「策略记的发现」里加；"
+                      "加完过一两分钟刷新这一页就能看到。</p><p class=fold-why>「项目要事」表里", html)
+        self.assertNotIn("第二天", html)
+        self.assertNotIn("<a href='/ops", html)
         self.assertEqual([text(i) for i in self.items(html)], [
             f"{mmdd(0)} · DEMO · 发现 · 示例发现今", f"{mmdd(0)} · DEMO · 知识 · 示例知识今",
             f"{mmdd(-3)} · DEMO2 · 发现 · 示例发现乙", f"{mmdd(-14)} · DEMO · 发现 · 示例发现边"])
@@ -309,8 +314,8 @@ class TestSummary(unittest.TestCase):
         lines = summary_text(html).split("\n")
         self.assertTrue(lines[0].startswith("策略面板小结（内部，勿外发）"))
         self.assertTrue(lines[1].startswith("今天要你定的："))
-        self.assertEqual(lines[2], "14 天内要到的：DEMO · 12-20 · 中期汇报 · 剩 9 天；"
-                                   "DEMO · 12-21 · 爆贴截止 4/6（含铺评） · 剩 10 天；DEMO · 12-21 · 篇数截止 8/12 · 剩 10 天")
+        self.assertEqual(lines[2], "14 天内要到的：12-20 · DEMO · 中期汇报 · 剩 9 天；"
+                                   "12-21 · DEMO · 爆贴截止 4/6（含铺评） · 剩 10 天；12-21 · DEMO · 篇数截止 8/12 · 剩 10 天")
         self.assertEqual(lines[3], "本周方向：DEMO 主推 示例方向甲 停 示例方向乙；DEMO2 示例方向丙（9 天前）")
         self.assertEqual(lines[4:], ["块一的问题", "DEMO_phase2：示例一句"])
 
@@ -334,7 +339,7 @@ class TestSummary(unittest.TestCase):
     def test_no_direction_anywhere(self):
         found, result = both([row(1, 日期=day(3))])
         self.assertEqual(dnv.summary_lines(found, result),
-                         [f"14 天内要到的：DEMO · {mmdd(3)} · 示例节点一 · 剩 3 天", "本周方向：没写过"])
+                         [f"14 天内要到的：{mmdd(3)} · DEMO · 示例节点一 · 剩 3 天", "本周方向：没写过"])
         self.assertIn("（8 天前）", dnv.direction_sentence(both([direction(1, -8)])[1]))
         self.assertNotIn("天前", dnv.direction_sentence(both([direction(1, -7)])[1]))
 

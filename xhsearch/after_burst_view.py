@@ -18,12 +18,12 @@ from . import after_burst, board, config, period_check
 from .directions_view import _span, same_block, same_say, same_summary
 from .panel_view import _e, _icon, _strat_how
 
-BLOCK_TITLE = "爆帖之后搜索动没动？"
+BLOCK_TITLE = "爆贴之后搜索动没动？"
 BLOCK_HEAD = f"<h2 id=s-after>{BLOCK_TITLE}</h2>"
-BLOCK_SUB = (f"系统给数、策略判：本期的爆帖按起量日分组，每组起量后 {after_burst.AFTER_DAYS} 天的搜索指数比前 "
+BLOCK_SUB = (f"系统给数、策略判：本期的爆贴按起量日分组，每组起量后 {after_burst.AFTER_DAYS} 天的搜索指数比前 "
              f"{after_burst.BEFORE_DAYS} 天高多少、低多少，前后有没有投流记录、有没有发产品帖，只摆数、不下结论。")
 # 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
-FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。"
 FILLED = "搜索指数填到 {day}"
 
 
