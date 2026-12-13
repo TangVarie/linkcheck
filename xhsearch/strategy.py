@@ -771,7 +771,8 @@ def self_queries(table_id: str, period: Optional[board_mod.Period],
     period = 流量看板存着的这张表的执行期（board.stored_periods 里那一段；None 或两头空 = 没设）。设了的，
     「本期」那三个带 from / to（哪头空着哪头不带）；没设的带 days=30（board.DEFAULT_DAYS）。爆帖 = 流量状态里
     「爆贴」「大爆」两个精确的名字（settings 里的，任一）；差一点到线 = 评论数大于 29、小于 50；掉了 = cat=drop。
-    查询串照 board.query_params 拼（和数据大库自己的筛选、导出同一个写法，parse_query 读回来一样）。"""
+    查询串照 board.query_params 拼（和数据大库自己的筛选、导出同一个写法，parse_query 读回来一样），
+    末尾再带 via=strategy（board.via_params，2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。"""
     if period is not None and period.is_set:
         span: dict = {"start": period.start, "end": period.end}
     else:
@@ -786,7 +787,8 @@ def self_queries(table_id: str, period: Optional[board_mod.Period],
                                       sort=board_mod.SORT_DIRECTION)),
         (SELF_DROP, board_mod.Query(tables=tables, cat=board_mod.CAT_DROP, **span)),
     )
-    return [(name, board_mod.query_params(query)) for name, query in queries]
+    via = board_mod.via_params(board_mod.VIA_STRATEGY)
+    return [(name, board_mod.query_params(query) + via) for name, query in queries]
 
 
 # 贴进表格时，开头是这几个字的格子会被当成公式（公式注入）。

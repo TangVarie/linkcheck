@@ -74,7 +74,7 @@ class TestBlock(unittest.TestCase):
 
     def test_a_card_line(self):
         html = dv.section(result_of(compared()))
-        href = e("/data?t=tblP2&from=2026-12-01&to=2026-12-20&dir=" + quote(dt.A))
+        href = e("/data?t=tblP2&from=2026-12-01&to=2026-12-20&dir=" + quote(dt.A) + "&via=strategy")
         self.assertIn(f"<li><span class=pc-m><a href='{href}'>「流量-话题甲」</a>本期 3 篇、爆 1、风控·失效 0</span>"
                       "<span class=pc-s>上期 2 篇、爆 1</span></li>", html)
         self.assertIn("<li><span class=pc-m>流量 4 篇 · 爆 1</span>", html)
@@ -298,7 +298,7 @@ class TestRoute(unittest.TestCase):
         self.assertIn("<p class=pc-h><b>DEMO</b> · 执行期 12-01～12-20</p>", block)
         self.assertIn("<p class=pc-say>本期流量 2 篇出 1 爆，全在「流量-话题甲」（2 篇）。"
                       "产品 1 篇是承接帖，不按爆算。</p>", block, "40 天前那篇不在本期")
-        self.assertIn(e("/data?t=tblDEMO&from=2026-12-01&to=2026-12-20&dir=" + quote(TOPIC_A)), block)
+        self.assertIn(e("/data?t=tblDEMO&from=2026-12-01&to=2026-12-20&dir=" + quote(TOPIC_A) + "&via=strategy"), block)
         self.assertLess(html.index("<h2 id=s-direction>"), html.index("<h2 id=s-self>"))
         payload = json.loads(self._get("/api/strategy"))
         (item,) = payload["by_direction"]
@@ -315,7 +315,7 @@ class TestRoute(unittest.TestCase):
         block = self.block(self._get("/strategy"))
         self.assertIn("执行期这一趟还没读到", block)
         self.assertIn("<p class=pc-h><b>DEMO</b> · 看最近 30 天（11-09～12-08）</p>", block)
-        self.assertIn(e("/data?t=tblDEMO&days=30&dir=" + quote(TOPIC_A)), block)
+        self.assertIn(e("/data?t=tblDEMO&days=30&dir=" + quote(TOPIC_A) + "&via=strategy"), block)
         (item,) = json.loads(self._get("/api/strategy"))["by_direction"]
         self.assertEqual(item["period"], {"from": "2026-11-09", "to": "2026-12-08", "own": False})
 

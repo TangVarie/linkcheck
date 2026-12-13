@@ -219,9 +219,13 @@ class TestBrandField(unittest.TestCase):
         """语法「判断先行」：青面上是一句 ≤14 字、能被复述的判断。登录页是三个面板共用的入口
         （owner 12-11），那一句说的是三个面板各管各的；「面板负责发现」是监控面板自己的话，不放这里。"""
         html = panel_view.login_page("")
-        say = re.search(r"<p class=say>([^<]+)</p>", html)
+        say = re.search(r"<p class=say>(.*?)</p>", html)
         self.assertIsNotNone(say, "青面块里没有那一句")
-        text = say.group(1).rstrip("。")
+        # 按逗号分两行排（2026-12-13，每行一个 <span>，CSS 让它独占一行），字还是那一句。
+        self.assertEqual(say.group(1), "".join(f"<span>{line}</span>" for line in panel_view.LOGIN_SAY_LINES))
+        self.assertEqual(panel_view.LOGIN_SAY_LINES, ("三个面板各管各的，", "从这里进。"))
+        self.assertIn(".login .field .say span{display:block}", css_without_comments())
+        text = re.sub(r"<[^>]+>", "", say.group(1)).rstrip("。")
         self.assertLessEqual(len(text), 14, f"那一句太长了：{text}")
         self.assertIn("各管各的", text)
         self.assertNotIn("面板负责发现", html)
@@ -1008,7 +1012,7 @@ class TestEmbeddedFonts(unittest.TestCase):
             if "<div class=login>" not in html:
                 texts += re.findall(r"<h1>([^<]+)</h1>", html)
             texts += [t.strip() for t in re.findall(r"<h2 id=s-[\w-]+>([^<]+)", html)]
-            texts += re.findall(r"<p class=say>([^<]+)</p>", html)
+            texts += [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<p class=say>(.*?)</p>", html)]
             texts += [t.strip() for t in re.findall(
                 r"class='(?:n|big) num'>[^<]*<small>([^<]+)</small>", html)]
         return texts

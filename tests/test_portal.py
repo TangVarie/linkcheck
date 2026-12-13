@@ -2,9 +2,11 @@
 
 * 路径：/ 是首页，监控面板挪到 /monitor（`_page()` 原样），/ops、/strategy 不变；没登录都给登录页，
   `next` 只认 LOGIN_TARGETS 里的常量，乱写的回 /。
-* 首页：三张卡、三个链接各一个；不读飞书、不读写作台、不摆数（假 deps 一个都没被调）。
+* 首页：三张卡、三个链接各一个，卡下面一行「常用页：流量看板 · 数据大库 · 素人发帖」（owner 12-13 批的放宽）；
+  不读飞书、不读写作台、不摆数（假 deps 一个都没被调）。
 * 标题：PANEL_PORTAL_TITLE 没设是「系统工作台」，设了就用它（转义、最多 30 个字）；登录页的大标题也是它。
-* 不互通：监控、策略、运营三页各自只有一个回 / 的「工作台」，没有指向另外两个面板的链接。
+* 不互通：监控、策略、运营三页各自只有一个回 / 的「工作台」，没有指向另外两个面板的链接。从策略面板点进
+  流量看板 / 数据大库（via=strategy）时，那两页顶栏是「工作台 · 回策略面板 · 流量看板 · 数据大库」，点不进监控面板。
 
 真起一个本机 HTTP 服务；「项目要事」表、写作台都是 tests/test_ops.py 里的假的。不连任何网络。
 """
@@ -84,7 +86,12 @@ class TestPortalPage(unittest.TestCase):
         ])
         for word in ("后台", "AI", "要人管的行"):
             self.assertNotIn(word, "".join(c[3] for c in cards))
-        self.assertEqual(len(re.findall(r"<a\b", html)), 3, "只有三张卡是链接")
+        # 三张卡，再加卡下面一行「常用页」三个子页（owner 12-13 批的放宽），别的没有链接。
+        self.assertEqual(len(re.findall(r"<a\b", html)), 6, "三张卡 + 常用页三个")
+        self.assertIn("<p class=portal-more>常用页：<a href='/board'>流量看板</a> · <a href='/data'>数据大库</a>"
+                      " · <a href='/people'>素人发帖</a><span class=muted>（只看数，不改东西）</span></p>", html)
+        self.assertLess(html.index("<div class='grid portal-cards'>"), html.index("<p class=portal-more>"),
+                        "常用页在三张卡下面")
         top = top_bar(html)
         self.assertIn("id=themeBtn", top)
         self.assertIn("<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>",
@@ -130,7 +137,10 @@ class TestPortalPage(unittest.TestCase):
         self.assertIn("<h1>系统工作台</h1>", html)
         self.assertIn("<title>系统工作台</title>", html)
         self.assertIn("<p class=muted>监控 · 运营 · 策略</p>", html)
-        self.assertIn("<p class=say>三个面板各管各的，从这里进。</p>", html)
+        self.assertIn("<p class=say><span>三个面板各管各的，</span><span>从这里进。</span></p>", html)
+        # 口令框上面有看得见的「口令」（2026-12-13，以前只给读屏）。
+        self.assertIn("<label class=login-lbl for=loginPassword>口令</label>", html)
+        self.assertNotIn("class=sr-only for=loginPassword", html)
         self.assertNotIn("面板负责发现", html)
         self.assertNotIn("内容监控面板", html)
         mine = panel_view.login_page("", next_path="/monitor", title=TITLE_HTML)
@@ -307,6 +317,38 @@ class TestPortalOverHttp(unittest.TestCase):
                 if sub != path:
                     self.assertIn(f"href='{sub}'", top, path)
             self.assertEqual(top.count("<a "), 5, path)
+
+    def test_board_and_data_from_strategy_go_back_to_strategy(self):
+        """UI-34：带 via=strategy 进来的看板、大库，顶栏是「回策略面板」，不出去监控面板的链接。"""
+        _s, _l, auth = self._login()
+        for path in ("/board", "/data"):
+            status, html, _ = self._call(f"{path}?via=strategy", headers=auth)
+            self.assertEqual(status, 200, path)
+            top = top_bar(html)
+            self.assertIn("<a href='/strategy'>回策略面板</a>", top, path)
+            self.assertIn("策略面板 › ", top, path)
+            self.assertNotIn("href='/monitor'", html, path)
+            self.assertNotIn("href='/people", top, path)
+            other = "/data" if path == "/board" else "/board"
+            self.assertIn(f"href='{other}?via=strategy'", top, path)
+            # 认不出来的 via 当没带：还是监控面板的顶栏。
+            junk = top_bar(self._call(f"{path}?via=evil", headers=auth)[1])
+            self.assertIn("<a href='/monitor'>监控面板</a>", junk, path)
+            self.assertNotIn("回策略面板", junk, path)
+
+    def test_login_errors_say_what_to_do(self):
+        """UI-37：口令错了说「再输一次」和连错的后果；被限速时说几分钟后再试。"""
+        status, html, _ = self._call("/login", data=b"password=wrong")
+        self.assertEqual(status, 401)
+        self.assertIn(panel.LOGIN_WRONG, html)
+        self.assertIn("口令不对，再输一次。", html)
+        deps = self.server.deps
+        with mock.patch.object(deps, "throttle", panel.LoginThrottle(max_failures=1)):
+            self.assertEqual(self._call("/login", data=b"password=wrong")[0], 401)
+            status, html, _ = self._call("/login", data=b"")
+        self.assertEqual(status, 429)
+        self.assertIn(panel.LOGIN_BLOCKED, html)
+        self.assertIn("分钟后再试", html)
 
 
 if __name__ == "__main__":

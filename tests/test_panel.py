@@ -898,7 +898,10 @@ class TestRendering(unittest.TestCase):
     def test_cold_start_page_does_not_crash(self):
         page = panel_view.overview_page(
             overview=None, error="", fetched_at=0.0, config=config(), csrf="")
-        self.assertIn("正在第一次取数", page)
+        # 顶栏左边只写在哪个面板（2026-12-13 各页统一）；「正在读」由标题下那句说。
+        self.assertIn("<div class=top><span class=when>监控面板</span>", page)
+        self.assertNotIn("正在第一次取数", page)
+        self.assertIn("正在把每张表读一遍", page)
 
     def test_login_page_escapes_its_message(self):
         page = panel_view.login_page("<script>alert(1)</script>")
@@ -1158,7 +1161,8 @@ class TestOverHttp(unittest.TestCase):
     def test_wrong_password_is_401_and_grants_nothing(self):
         status, body, headers = self._call("/login", data=b"password=nope")
         self.assertEqual(status, 401)
-        self.assertIn("口令不对", body)
+        self.assertIn(panel.LOGIN_WRONG, body)
+        self.assertIn("口令不对，再输一次。", body)
         self.assertNotIn("Set-Cookie", headers)
 
     def test_oversized_body_is_rejected_before_reading(self):

@@ -86,6 +86,13 @@ DEFAULT_DAYS = 30
 BOARD_DAYS = (7, 14, 30, 60, 90)
 ALL_TIME = "all"          # 查询串 days=all：不限时间
 
+# 从策略面板点进流量看板 / 数据大库时链接上带的来源（owner 12-13 批的放宽，2026-12-13 加）：这两页的顶栏
+# 换成「工作台 · 回策略面板 · 流量看板 · 数据大库」，不挂监控面板、素人发帖（不然从策略一路点得进监控面板）；
+# 页面里的数字链接、筛选表单、「清空」把它一路带着。不叫 from：from 已经是这两页的「开始日期」。
+# 只认 via=strategy，别的当没带。只管顶栏和链接，取数、分组、数出来的数一样都不碰。
+VIA = "via"
+VIA_STRATEGY = "strategy"
+
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # 失效类的三种（巡查状态的原值）。一篇只归一种，按这个顺序取第一个沾上的。
@@ -392,6 +399,17 @@ def parse_board_query(params: dict) -> tuple[BoardQuery, list[str]]:
                       per_project=per_project, unset_all=per_project), problems
 
 
+def parse_via(params: dict) -> str:
+    """查询串（parse_qs 的结果）里的来源：via=strategy 才算（给 VIA_STRATEGY），没带、乱写的一律空串。"""
+    values = params.get(VIA) or [""]
+    return VIA_STRATEGY if (values[-1] or "").strip() == VIA_STRATEGY else ""
+
+
+def via_params(via: str) -> list[tuple[str, str]]:
+    """拼链接时接在查询串最后的那一对：从策略面板来 = [("via", "strategy")]，别的 = 空。"""
+    return [(VIA, VIA_STRATEGY)] if via == VIA_STRATEGY else []
+
+
 def board_params(query: BoardQuery) -> list[tuple[str, str]]:
     """BoardQuery → 看板自己的查询串（导出链接用）。和 parse_board_query 互逆：按各项目执行期 = 时间什么都不带。"""
     out = [("t", t) for t in query.tables]
@@ -675,13 +693,14 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
 
 
 def data_link(table_id: str, query: BoardQuery, cat: str,
-              time_params: Optional[list] = None) -> str:
+              time_params: Optional[list] = None, via: str = "") -> str:
     """看板上一个数字点过去：数据大库里筛出的就是这几篇（同一个项目、同一段时间、同一类）。
-    time_params = 这一列自己的时间（BoardColumn.time_params，按各项目执行期时各列不同）。"""
+    time_params = 这一列自己的时间（BoardColumn.time_params，按各项目执行期时各列不同）。
+    via = 看板是从哪儿点进来的（parse_via）：从策略面板来的，点过去的数据大库顶栏也还是策略那一套。"""
     params = [("t", table_id), *(query.time_params() if time_params is None else time_params)]
     if cat != CAT_ALL:
         params.append(("cat", cat))
-    return "/data?" + urlencode(params)
+    return "/data?" + urlencode(params + via_params(via))
 
 
 def board_tsv(board: Board, settings: Settings) -> str:

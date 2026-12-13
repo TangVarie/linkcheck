@@ -42,7 +42,7 @@ SORT_LAST = "last"          # 最近一次发帖从早到晚（最久没发的�
 SORT_POSTS = "posts"        # 发帖次数从多到少
 SORT_BRANDS = "brands"      # 发过的品牌数从多到少
 PEOPLE_SORTS = {SORT_LAST: "最久没发的在前", SORT_POSTS: "发帖次数从多到少",
-                SORT_BRANDS: "发过的品牌从多到少"}
+                SORT_BRANDS: "发过的项目从多到少"}
 
 DISPLAY_LIMIT = 1000
 MAX_DAYS = 3660
@@ -265,7 +265,7 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
         days["from"], days["to"] = days["to"], days["from"]
     numbers = {}
     for key, word, low, high in (("idle", "「至少几天没发」", 1, MAX_DAYS),
-                                 ("min_brands", "「至少发过几个品牌」", 1, 999)):
+                                 ("min_brands", "「至少发过几个项目」", 1, 999)):
         value = None
         if one(key):
             try:

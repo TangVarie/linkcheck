@@ -548,11 +548,39 @@ class TestPages(unittest.TestCase):
         self.assertIn("href='/data?t=tblA&amp;days=30&amp;cat=dead'", page(build(*p)))
 
     def test_still_loading(self):
-        self.assertIn("第一次读表", panel_view.board_page(query=board.BoardQuery(), problems=[],
-                                                     board=None, error="", fetched_at=0))
+        # 2026-12-13：不再叫人「几秒钟后刷新这一页」，页面隔几秒自己重开（_first_read_empty）。
         query, _ = board.parse_query({})
-        self.assertIn("第一次读表", panel_view.data_page(query=query, problems=[], found=None,
-                                                    error="", fetched_at=0))
+        for html in (panel_view.board_page(query=board.BoardQuery(), problems=[], board=None, error="",
+                                           fetched_at=0),
+                     panel_view.data_page(query=query, problems=[], found=None, error="", fetched_at=0)):
+            self.assertIn("正在读飞书，第一次要几秒，好了自动出来。", html)
+            self.assertIn("<script>setTimeout(function(){location.reload()},4000)</script>", html)
+            self.assertNotIn("几秒钟后刷新这一页", html)
+
+    def test_first_read_failed_does_not_keep_reloading(self):
+        # 第一次就没读成（一份数都没有）：不重开（重开拿到的还是同一个错，页面一直闪），也不说「下面还是之前读到的数」。
+        query, _ = board.parse_query({})
+        err = "读登记表失败：TimeoutError"
+        for html in (panel_view.board_page(query=board.BoardQuery(), problems=[], board=None, error=err,
+                                           fetched_at=0),
+                     panel_view.data_page(query=query, problems=[], found=None, error=err, fetched_at=0)):
+            # 页面脚本里存执行期成功后也有一句 location.reload()，所以钉的是到点重开的那一段
+            self.assertNotIn("setTimeout(function(){location.reload()}", html)
+            self.assertNotIn(panel_view.FIRST_READ, html)
+            self.assertNotIn(panel_view.READ_FAILED, html)
+            self.assertIn(panel_view.FIRST_READ_FAILED, html)
+            self.assertEqual(panel_view.FIRST_READ_FAILED,
+                             "第一次读飞书没读成，过几分钟再开这一页；还这样截图给技术。")
+            self.assertIn(f"<div class=empty title='{err}'>", html, "错误原话只在悬停提示里")
+        # 看不懂的筛选条件照旧说
+        bad_query, problems = board.parse_query({"cmin": ["abc"]})
+        self.assertTrue(problems)
+        html = panel_view.data_page(query=bad_query, problems=problems, found=None, error=err, fetched_at=0)
+        self.assertIn(problems[0], html)
+        # 手里有一份旧数、这一趟没读成：还是 READ_FAILED，不是空状态
+        html = page(build(project([row("a1", 1)])), error=err)
+        self.assertIn(panel_view.READ_FAILED, html)
+        self.assertNotIn(panel_view.FIRST_READ_FAILED, html)
 
     def test_page_limit_and_export_link(self):
         rows = [row(f"r{i}", i, comments=i) for i in range(board.DISPLAY_LIMIT + 3)]

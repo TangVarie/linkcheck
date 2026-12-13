@@ -37,7 +37,7 @@ from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, N
                           NOTES_WHY_AGAIN, READ_ERROR, READ_ERROR_FIRST, _empty, _line, _note, _notes_problem)
 
 TITLE = "运营面板"
-WHEN = "运营面板 · 写进「项目要事」表"
+WHEN = "运营面板"           # 顶栏左边只写在哪个面板（2026-12-13 各页统一）
 # 顶栏只有「工作台」（回 /）：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11），不链监控面板、策略面板。
 TOP_LINKS = (("/", "工作台"),)
 # 背景卡是什么（U-03）：固定那句末尾和现状句后面都接这一句，页头换成现状句时第一次来的人也看得到。

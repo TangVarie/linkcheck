@@ -127,23 +127,28 @@ class TestSelfQueries(unittest.TestCase):
         self.assertEqual([name for name, _ in got],
                          ["本期爆帖按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
         span = [("from", "2026-12-01"), ("to", "2026-12-20")]
+        # 末尾都带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
+        via = ("via", "strategy")
         self.assertEqual([params for _, params in got], [
-            [("t", "tblDEMO"), *span, ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction")],
-            [("t", "tblDEMO"), *span, ("cmin", "29"), ("cmax", "50")],
-            [("t", "tblDEMO"), ("days", "7"), ("sort", "direction")],
-            [("t", "tblDEMO"), *span, ("cat", "drop")],
+            [("t", "tblDEMO"), *span, ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"), via],
+            [("t", "tblDEMO"), *span, ("cmin", "29"), ("cmax", "50"), via],
+            [("t", "tblDEMO"), ("days", "7"), ("sort", "direction"), via],
+            [("t", "tblDEMO"), *span, ("cat", "drop"), via],
         ])
 
     def test_without_a_period_is_the_last_30_days(self):
         for period in (None, board.Period()):
             got = dict(strategy.self_queries("tblZETA", period, Settings()))
-            self.assertEqual(got["本期掉了的"], [("t", "tblZETA"), ("days", "30"), ("cat", "drop")])
+            self.assertEqual(got["本期掉了的"], [("t", "tblZETA"), ("days", "30"), ("cat", "drop"),
+                                            ("via", "strategy")])
             self.assertEqual(got["差一点到线的"][1], ("days", "30"))
-            self.assertEqual(got["近 7 天按方向"], [("t", "tblZETA"), ("days", "7"), ("sort", "direction")])
+            self.assertEqual(got["近 7 天按方向"], [("t", "tblZETA"), ("days", "7"), ("sort", "direction"),
+                                              ("via", "strategy")])
 
     def test_one_open_end(self):
         got = dict(strategy.self_queries("tblDEMO", board.Period(start="2026-12-01"), Settings()))
-        self.assertEqual(got["本期掉了的"], [("t", "tblDEMO"), ("from", "2026-12-01"), ("cat", "drop")])
+        self.assertEqual(got["本期掉了的"], [("t", "tblDEMO"), ("from", "2026-12-01"), ("cat", "drop"),
+                                        ("via", "strategy")])
 
     def test_tag_names_follow_settings(self):
         settings = Settings()
@@ -157,7 +162,9 @@ class TestSelfQueries(unittest.TestCase):
             for _name, params in strategy.self_queries("tblDEMO", period, Settings()):
                 query, problems = parsed(params)
                 self.assertEqual(problems, [], params)
-                self.assertEqual(board.query_params(query), params)
+                # 筛选条件读回来一字不差；末尾那个来源（via=strategy）数据大库认得，不算看不懂的条件。
+                self.assertEqual(board.query_params(query) + [("via", "strategy")], params)
+                self.assertEqual(board.parse_via(parse_qs(urlencode(params))), board.VIA_STRATEGY)
                 self.assertEqual(query.tables, ("tblDEMO",))
 
     def test_they_find_the_right_posts(self):
@@ -198,15 +205,19 @@ class TestSelfSection(unittest.TestCase):
         first = visible_text(lines[0])
         self.assertIn("本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的", first)
         self.assertNotIn("没设执行期", first)
-        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop'>"
-                      "本期掉了的</a>", lines[0])
+        # 每个链接末尾带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
+        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop"
+                      "&amp;via=strategy'>本期掉了的</a>", lines[0])
         self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cmin=29"
-                      "&amp;cmax=50'>差一点到线的</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblDEMO&amp;days=7&amp;sort=direction'>近 7 天按方向</a>", lines[0])
+                      "&amp;cmax=50&amp;via=strategy'>差一点到线的</a>", lines[0])
+        self.assertIn("<a href='/data?t=tblDEMO&amp;days=7&amp;sort=direction&amp;via=strategy'>近 7 天按方向</a>",
+                      lines[0])
         hot = urlencode([("t", "tblDEMO"), ("from", "2026-12-01"), ("to", "2026-12-20"),
-                         ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction")]).replace("&", "&amp;")
+                         ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"),
+                         ("via", "strategy")]).replace("&", "&amp;")
         self.assertIn(f"<a href='/data?{hot}'>本期爆帖按方向</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblZETA&amp;days=30&amp;cat=drop'>本期掉了的</a>", lines[1])
+        self.assertIn("<a href='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'>本期掉了的</a>",
+                      lines[1])
         self.assertIn("<span class=muted>没设执行期，按最近 30 天</span>", lines[1])
 
     def test_periods_not_read_yet(self):

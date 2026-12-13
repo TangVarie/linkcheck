@@ -502,12 +502,14 @@ class Card:
 
 def data_params(project: Project, value: str) -> list:
     """去数据大库看这个方向本期那几篇的查询串：这张表 + 本期（执行期的 from / to，哪头空着哪头不带；
-    没设执行期 days=30）+ dir=方向名（空着那几篇是「（空）」）。照 board.query_params 拼，数据大库读回来一样。"""
+    没设执行期 days=30）+ dir=方向名（空着那几篇是「（空）」）。照 board.query_params 拼，数据大库读回来一样；
+    末尾再带 via=strategy（这一块只在策略面板上，2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。"""
     if project.own and project.period is not None:
         span: dict = {"start": project.period.start, "end": project.period.end}
     else:
         span = {"days": board.DEFAULT_DAYS}
-    return board.query_params(board.Query(tables=(project.table_id,), dirs=(value,), **span))
+    return (board.query_params(board.Query(tables=(project.table_id,), dirs=(value,), **span))
+            + board.via_params(board.VIA_STRATEGY))
 
 
 def _named(project: Project, t: Tally) -> tuple:

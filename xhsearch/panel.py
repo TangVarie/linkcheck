@@ -121,6 +121,10 @@ LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
+# 登录页上那一句（2026-12-13 改：以前只说「口令不对」，不说还能试几次、错多了会怎样）。次数、分钟数跟着上面两个数。
+LOGIN_WRONG = (f"口令不对，再输一次。连错 {LOGIN_MAX_FAILURES} 次要等 "
+               f"{LOGIN_WINDOW_SECONDS // 60} 分钟。")
+LOGIN_BLOCKED = f"连错太多次了，{LOGIN_WINDOW_SECONDS // 60} 分钟后再试。"
 
 
 class ConfigError(RuntimeError):
@@ -3400,7 +3404,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         source = self._client_key()
         if self.deps.throttle.blocked(source):
             return self._send_html(
-                429, self._login_html("试得太频繁了，先歇五分钟再来"))
+                429, self._login_html(LOGIN_BLOCKED))
         body = self._read_body()
         if body is None:
             return None
@@ -3412,7 +3416,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not check_password(self.deps.config, password):
             self.deps.throttle.record_failure(source)
             self.log_message("登录失败")
-            return self._send_html(401, self._login_html("口令不对", next_path=target))
+            return self._send_html(401, self._login_html(LOGIN_WRONG, next_path=target))
         self.deps.throttle.clear(source)
         token = issue_session(self.deps.config)
         self.send_response(303)
@@ -4035,7 +4039,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             settings=self.deps.settings or Settings(),
             periods_base=board_mod.stored_at(raw), periods_error=periods_error,
             editable=editable,
-            csrf=csrf_token(self.deps.config, self._session_token()) if editable else "")
+            csrf=csrf_token(self.deps.config, self._session_token()) if editable else "",
+            via=self._via())
+
+    def _via(self) -> str:
+        """流量看板、数据大库是不是从策略面板点进来的（via=strategy，board.parse_via）：只换顶栏、带着链接，不碰取数。"""
+        return board_mod.parse_via(parse_qs(urlparse(self.path).query))
 
     def _board_periods_action(self):
         """存流量看板的执行期。**不发任何付费请求**，只写「面板设置」那一格。"""
@@ -4077,7 +4086,8 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _data_page(self) -> str:
         query, problems, found, error, fetched_at = self._data_query()
         return panel_view.data_page(query=query, problems=problems, found=found, error=error,
-                                    fetched_at=fetched_at, settings=self.deps.settings or Settings())
+                                    fetched_at=fetched_at, settings=self.deps.settings or Settings(),
+                                    via=self._via())
 
     def _board_export(self, path: str):
         settings = self.deps.settings or Settings()
