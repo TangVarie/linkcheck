@@ -149,9 +149,8 @@ class TestLayout(unittest.TestCase):
         summary_text = visible_text(fold[:fold.index("</summary>")])
         self.assertIn("交给执行的：爆了没置顶、置顶掉了 1 篇 · 评论区要动的 1 篇 · 掉了的帖 1 篇", summary_text)
         # 原来第一屏那句挪进这一块开头；12-13 交接前起只说谁动手、只看不改（不教去飞书勾、不报价）。
-        # 12-13 夜（S-3 按建议）：要处理的行复制发给监控投流。
-        self.assertIn("<p class=lede>要补置顶、要转交的行：点各块的「复制这几条」发给监控投流；这一页只看不改。</p>",
-                      fold)
+        # 12-13 夜（S-3 按建议）：要处理的行复制发给监控投流——复核后只在各块小标里说一次，这句不再重复。
+        self.assertIn("<p class=lede>这一页只看不改。</p>", fold)
         header = html[:html.index("</header>")]
         self.assertNotIn("<p class=lede>", header)
 
@@ -535,6 +534,16 @@ class TestSecondRoundWords(unittest.TestCase):
         self.assertIn(".pc-chart .pc-svg{min-width:560px;margin:0}", chart[0])
         self.assertIn(".pc-card{min-width:0;padding:16px 20px;background:var(--surface);border:1px solid var(--hl);",
                       css)
+
+    def test_charts_open_scrolled_to_this_period(self):
+        """12-13 夜复核：手机上图比框宽，本期那一段在右边——页面一打开就把框滚到最右（宽屏上框不溢出，不起作用）。
+        只是这一页自己的脚本里一行，不发请求。"""
+        script = panel_view._STRATEGY_SCRIPT
+        self.assertIn('document.querySelectorAll(".pc-chart"), function(c){ c.scrollLeft = c.scrollWidth; }',
+                      script)
+        self.assertNotIn("fetch(", script)
+        html = page(self.board())
+        self.assertIn("c.scrollLeft = c.scrollWidth", html)
 
     def test_exposure_comes_from_the_rows_own_screenshots(self):
         text = visible_text(page(build(snap([rec("n", xhs(1), days=1)]))))

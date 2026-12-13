@@ -774,10 +774,15 @@ class TestPageText(unittest.TestCase):
     def test_says_who_acts(self):
         """「交给执行的」开头那句：谁动手、这一页只看不改。12-13 交接前起不再教策略去飞书勾「排队刷新」、
         不报每行单价（方案 30：那是监控面板的事）。
-        12-13 夜（S-3 按建议）：补置顶、转交、刷新都归监控投流——策略把要处理的行「复制这几条」发给他。"""
+        12-13 夜（S-3 按建议）：补置顶、转交、刷新都归监控投流——策略把要处理的行「复制这几条」发给他。
+        12-13 夜复核：怎么复制、发给谁只在各块小标里说一次，开头那句不再重复。"""
         html = self._page()
         lede = re.search(r"<p class=lede>(.*?)</p>", html).group(1)
-        self.assertEqual(visible_text(lede), "要补置顶、要转交的行：点各块的「复制这几条」发给监控投流；这一页只看不改。")
+        self.assertEqual(visible_text(lede), "这一页只看不改。")
+        # 「点「复制这几条」发给监控投流」整个「交给执行的」折叠里只说一次（清单①小标），说明里不再重复。
+        hand = visible_text(html[html.index("id=s-hand"):])
+        self.assertEqual(hand.count("点「复制这几条」发给监控投流"), 1)
+        self.assertNotIn("点各块的", hand)
         self.assertNotIn("想马上看某一篇的新状态", visible_text(html))
         self.assertIn("下一步：安排置顶 / 补置顶。要补的行：点「复制这几条」发给监控投流，由他转给执行。",
                       visible_text(html))
@@ -794,8 +799,16 @@ class TestPageText(unittest.TestCase):
         only_old = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=40)]))
         lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=only_old, error="", fetched_at=NOW.timestamp())).group(1)
-        # 只有已归档的：也不再指到飞书去勾「排队刷新」、不报价（12-13 交接前）。
-        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改。")
+        # 只有已归档的：不说「名单空着」（下面已归档折叠里有行、有「复制这几条」；12-13 夜复核），
+        # 也不再指到飞书去勾「排队刷新」、不报价（12-13 交接前）。
+        self.assertEqual(visible_text(lede), "这一页只看不改。")
+        # 只有清单④（掉了的帖）有行：也不说「名单空着」。
+        only_drop = build(snap([rec("a", xhs(1), tags=["风控中"])]))
+        self.assertTrue(only_drop.dropped)
+        self.assertFalse(only_drop.live or only_drop.archived or only_drop.comments)
+        lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
+            board=only_drop, error="", fetched_at=NOW.timestamp())).group(1)
+        self.assertEqual(visible_text(lede), "这一页只看不改。")
         first = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=None, error="", fetched_at=0)).group(1)
         self.assertEqual(first, "这一页只看不改、不花钱。")
@@ -892,12 +905,16 @@ class TestRefreshAdvice(unittest.TestCase):
         text = visible_text(html)
         # 名单（线内两行 + 已归档两行）每一行照旧带着「表里这一行」（给要看原表的人，不再是「去那儿勾」）。
         self.assertEqual(html.count(">表里这一行</a>"), 4)
-        # 12-13 夜（S-3 按建议）：统一成「复制这几条发给监控投流」。
-        self.assertIn("要更新的数：点「复制这几条」发给监控投流，请他刷新一次。这一页本身不排队、不花钱。", text)
-        self.assertIn("过了归档线的不会自己更新。想再看一次，或者想让机器接着查：点「复制这几条」发给监控投流"
-                      "（他在监控面板「老帖继续查」里加）。", text)
-        self.assertIn("补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话点「复制这几条」发给监控投流，"
-                      "请他刷新一次。", text)
+        # 12-13 夜（S-3 按建议）：统一成「复制这几条发给监控投流」。复核后：按钮复制整张表，刷新、「老帖继续查」
+        # 都按条花钱，写明只留下要的那几篇再发；「要更新的数」这个说法不再用。
+        self.assertIn("过了归档线的不会自己更新。想马上看某几篇的新数，或者想让过了归档线的接着查：点「复制这几条」，"
+                      "只留下那几篇，发给监控投流，请他刷新或加进监控面板「老帖继续查」。两样都按条花钱，别整张发；"
+                      "这一页本身不排队、不花钱。", text)
+        self.assertNotIn("要更新的数", text)
+        self.assertNotIn("想让机器接着查：点「复制这几条」发给监控投流", text)
+        # 清单③的按钮只复制要转交的行，刷新那句不点名按钮。
+        self.assertIn("补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话只把要看的那几篇发给监控投流，"
+                      "请他刷新（按条花钱）。", text)
         # 不教去飞书勾、不教去监控面板勾、不报单价（以前三处「¥0.07」、四处「排队刷新」）。
         for gone in ("排队刷新", "¥", "每行约", "每次每篇", "一直花到", "手机上也能刷", "在飞书里勾"):
             self.assertNotIn(gone, text)
@@ -924,7 +941,7 @@ class TestRefreshAdvice(unittest.TestCase):
         quiet.refresh.tiers = []
         for settings in (None, quiet):
             text = visible_text(self._page(settings))
-            self.assertIn("想让机器接着查：点「复制这几条」发给监控投流（他在监控面板「老帖继续查」里加）。", text)
+            self.assertIn("只留下那几篇，发给监控投流，请他刷新或加进监控面板「老帖继续查」。", text)
             for gone in ("放进去也不会查", "一直花到", "最多 20 篇", "¥"):
                 self.assertNotIn(gone, text)
 

@@ -2108,7 +2108,13 @@ class TestPage(unittest.TestCase):
 
     def test_the_page_says_off_until_the_owner_sets_a_cap(self):
         off = search_daily_view.section(self.view(None, cap=None))
-        self.assertIn("没开：每月最多花多少钱还没定，截图发 owner。", off)
+        # 空着和设成 0 都是 cap=None（search_daily.monthly_cap），这句两种都说到，不说「还没定」（12-13 夜复核）。
+        self.assertIn("没开：每月上限没设，或者设成了 0（关着）。要开就截图发 owner。", off)
+        self.assertNotIn("还没定", off)
+        for raw in ("", "0"):
+            cap, problem = search_daily.monthly_cap({search_daily.ENV: raw})
+            self.assertEqual((cap, problem), (None, ""))
+            self.assertIn("设成了 0（关着）", search_daily_view.section(self.view(None, cap=cap, problem=problem)))
         self.assertNotIn("找技术", off)
         self.assertNotIn("负责人", off)
         self.assertNotIn(search_daily.ENV, off, "设置名不上页面（12-14 前界面小改）")

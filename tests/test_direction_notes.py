@@ -256,7 +256,20 @@ class TestRecentFold(unittest.TestCase):
         self.assertNotIn("还有", dnv.recent_fold(both(rows)[1]), "正好 10 条不写")
 
     def test_nothing_recent_no_fold(self):
-        self.assertEqual(dnv.recent_fold(both([finding(1, -15), direction(2, -1), row(3)])[1]), "")
+        """14 天里没人记过发现和知识：不放空折叠，但那句「新发现记在哪」照样在（12-13 夜复核）。"""
+        html = dnv.recent_fold(both([finding(1, -15), direction(2, -1), row(3)])[1])
+        self.assertNotIn("<details", html)
+        self.assertEqual(html, "<p class=foot-note>最近 14 天的发现和知识：还没有。有新发现：发给运营，"
+                               "在运营面板这个项目的「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。</p>")
+
+    def test_empty_table_still_says_where_to_add(self):
+        """表建好了、一行都没填（第一次用）：块④下面也有那句「有新发现：…」，不放折叠、不放链接。"""
+        _, result = both(())
+        self.assertEqual(result.state, ms.EMPTY)
+        html = dnv.recent_fold(result)
+        self.assertIn("有新发现：发给运营，在运营面板这个项目的「策略记的发现」里加", html)
+        self.assertNotIn("<details", html)
+        self.assertNotIn("<a ", html)
 
     def test_link_opens_only_http(self):
         rows = [finding(1, -1, "示例发现一", link="https://demo.example.cn/a"),

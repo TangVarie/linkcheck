@@ -6,7 +6,7 @@
   交给 milestones_view.progress_rows 和进度那一行拼在同一格）。过线、没写过的红字。
 * `block_line`：块④每个项目上面「本周方向（12-08）：…」，下面一行小一号灰字是上一条（directions_view 拼进去）；
   `TAG` 是块④里对得上的方向值后面那个「本周定的」小标签。
-* `recent_fold`：块④下面一个收起来的「最近 14 天的发现和知识」，没有就不放。
+* `recent_fold`：块④下面一个收起来的「最近 14 天的发现和知识」；一条都没有只放一行灰字说新发现记在哪。
 * `comment_lines`：清单③「评论区要动的」标题下面，每个写过方向的项目一句「DEMO 本周方向（12-08）：…」。
 * `summary_lines`：「复制小结」里「今天要你定的」后面那两句（纯文本）。
 
@@ -41,6 +41,8 @@ MORE = "还有 {n} 条"
 # 运营那边一存就重读，策略页这边离上次读超过 1 分钟才在后台再读（manual_numbers.FEED_TTL），所以说「一两分钟」。
 # 不放链接（三个面板不互链）。
 ADD_WHERE = "有新发现：发给运营，在运营面板这个项目的「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。"
+# 一条都没有时块④下面只放这一行灰字（不放空折叠）。
+NONE_YET = f"{FOLD_TITLE}：还没有。{ADD_WHERE}"
 
 
 def _said(text: str) -> str:
@@ -107,9 +109,13 @@ def block_line(steer: "dn.Steer") -> str:
 
 def recent_fold(result: Optional["dn.Result"]) -> str:
     """块④下面那个收起来的「最近 14 天的发现和知识」：一行「MM-DD · 代号 · 类别 · 内容 · 打开」，新的在前，
-    最多 10 条，多的写「还有 N 条」。一条都没有就不放。"""
-    if result is None or result.state != dn.READY or not result.recent:
+    最多 10 条，多的写「还有 N 条」。一条都没有（表建好了一行没填，或者 14 天里没人记过）不放折叠，只放一行灰字
+    「最近 14 天的发现和知识：还没有。有新发现：…」（12-13 夜复核：最需要知道记在哪的时候恰恰是一条都没有的时候）。
+    表没建、没接登记表、读挂了还是空串。"""
+    if result is None or result.state not in (dn.READY, ms.EMPTY):
         return ""
+    if not result.recent:
+        return f"<p class=foot-note>{_e(NONE_YET)}</p>"
     shown = result.recent[:dn.RECENT_MAX]
     items = "".join(f"<li>{period_check.mmdd(n.day)} · {_e(n.code)} · {_e(n.kind)} · {_said(n.text)}"
                     f"{_open(n.link)}</li>" for n in shown)

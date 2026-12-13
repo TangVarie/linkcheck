@@ -210,8 +210,10 @@ class TestSelfSection(unittest.TestCase):
         # 四个链接只摆一排，字只出现一次。
         text = visible_text(html)
         self.assertEqual(text.count("本期爆贴按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的"), 1)
-        # 12-13 夜：页面字统一写「爆贴」（标签名照设置，不改）。
-        self.assertIn("爆贴 = 爆贴、大爆", text)
+        # 12-13 夜：页面字统一写「爆贴」（标签名照设置，不改）。复核后：「爆贴 = 爆贴、大爆」等号两边同一个词，
+        # 改成说流量状态是哪两个值。
+        self.assertIn("爆贴 = 流量状态是「爆贴」或「大爆」；", text)
+        self.assertNotIn("爆贴 = 爆贴", text)
         self.assertNotIn("爆帖", text)
         # 默认的链接是第一个项目（DEMO，设了执行期）的。
         self.assertIn("<a data-self=3 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop&amp;via=strategy'>"

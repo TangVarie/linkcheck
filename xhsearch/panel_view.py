@@ -6558,7 +6558,10 @@ _STRATEGY_SCRIPT = r"""
     if (note) note.textContent = opt.getAttribute("data-note") || "";
   }
   if (selfPick) { selfPick.addEventListener("change", pickSelf); pickSelf(); }
-  // 「复制这几条」：把页面上已经拼好的那段字（素人编号 + 链接）放进剪贴板。不发请求、不写表。
+  // 「这一期做出来没有」的图：手机上框比图窄、能横滑（.pc-chart），打开时停在最右边——本期那一段在右边，
+  // 往左滑看更早的。宽屏上框不溢出，这一行不起作用（12-13 夜复核）。
+  Array.prototype.forEach.call(document.querySelectorAll(".pc-chart"), function(c){ c.scrollLeft = c.scrollWidth; });
+  // 复制按钮（data-copy）：把页面上已经拼好的那段字放进剪贴板。不发请求、不写表。
   // 浏览器不让自动复制时，把那段字摊开、选中，自己复制。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
     var label = b.textContent;
@@ -6799,11 +6802,18 @@ def _pin_row(r: "strategy_mod.PinRow", now_ms: int, offset_hours: float) -> str:
             f"<td class='nowrap c-next'><b>{_e(step)}</b></td></tr>")
 
 
-def _copy_tools(rows, copy_id: str) -> str:
-    """「复制这几条」按钮 + 它复制的那段字（藏着的 textarea，素人编号 + 链接，一行一条）。
-    清单①、清单③共用（12-13 夜清单③也加：要转交的行复制发给监控投流，S-3 按建议）。"""
-    return (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>复制这几条</button>"
-            "<span class=muted>只复制素人编号和链接，一行一条；不写表、不发请求</span></div>"
+# 复制按钮上的字（说明里点名按钮就用这两个常量，按钮叫什么、说明里就叫什么）。
+COPY_ROWS = "复制这几条"
+COPY_HANDOFF = "复制要转交的"
+_COPY_WHAT = "只复制素人编号和链接，一行一条；不写表、不发请求"
+
+
+def _copy_tools(rows, copy_id: str, label: str = COPY_ROWS, what: str = _COPY_WHAT) -> str:
+    """复制按钮 + 它复制的那段字（藏着的 textarea，素人编号 + 链接，一行一条）。
+    清单①是「复制这几条」（整张表）；清单③是「复制要转交的」，`rows` 只给要转交评论区的那几行
+    （strategy.handoff_rows；12-13 夜，S-3 按建议，复核后改成只复制要转交的）。"""
+    return (f"<div class=strat-tools><button type=button class=sm data-copy={copy_id}>{label}</button>"
+            f"<span class=muted>{what}</span></div>"
             f"<label class=sr-only for={copy_id}>素人编号和链接</label>"
             f"<textarea id={copy_id} class=daily-text readonly hidden>"
             f"{_e(strategy_mod.copy_text(rows))}</textarea>")
@@ -6847,9 +6857,10 @@ def _strat_notes(settings: Settings) -> str:
         "还是第一次检查之前就掉了。这张名单是去核对的起点，不是结论。",
         f"补上置顶以后，这张表按自己的间隔更新：{_refresh_rule(settings)}"
         "（改过参数的项目，项目名下面写着它自己的）。",
-        "要更新的数：点「复制这几条」发给监控投流，请他刷新一次。这一页本身不排队、不花钱。",
-        "过了归档线的不会自己更新。想再看一次，或者想让机器接着查：点「复制这几条」发给监控投流"
-        "（他在监控面板「老帖继续查」里加）。",
+        # 12-13 夜复核：按钮复制的是整张表，刷新、「老帖继续查」都按条花钱——写明只留下要的那几篇再发。
+        f"过了归档线的不会自己更新。想马上看某几篇的新数，或者想让过了归档线的接着查：点「{COPY_ROWS}」，"
+        "只留下那几篇，发给监控投流，请他刷新或加进监控面板「老帖继续查」。两样都按条花钱，别整张发；"
+        "这一页本身不排队、不花钱。",
         "发布第几天按完整天数算，刚发的是第 0 天，和归档线同一个算法。表里没填发布时间的按链接 ID 推，"
         "只知道一个范围，写成「约第 26～40 天」：小的那头按最晚可能的发布时刻算，归档线也按它判，"
         "所以这种行在线内时，大的那头（按链接 ID 的时刻）可能已经过了线。",
@@ -7122,7 +7133,7 @@ def _comment_notes(settings: Settings, archived: int) -> str:
         f"「{_e(settings.comment_status.not_displayed)}」是这一行配了「{_e(f.seed_keywords)}」、第一页评论"
         f"一条都没命中（「{_e(f.comment_status)}」那一列，只认机器写的这个值，手填的「改评发布」之类不算）。"
         "两样都是第一页评论，两个平台机器都判。空着写「没判」：没填词，或机器还没看到过它的评论页。",
-        f"「{strategy_mod.NEXT_HANDOFF}」由监控投流在监控面板上转交：要转交的行，点「复制这几条」发给他。"
+        f"「{strategy_mod.NEXT_HANDOFF}」由监控投流在监控面板上转交。"
         f"「{strategy_mod.NEXT_RECOMMENT}」：我们铺的那条没显示出来，补一条，或改原来那条。"
         "这一页不读转交记录：已经转交过、还在等评论区处理的照样列着。",
         f"挂着「{_e(strategy_mod.drop_names(settings)['link_dead'])}」的帖子取不到评论页，评论数、评论状态、"
@@ -7131,8 +7142,9 @@ def _comment_notes(settings: Settings, archived: int) -> str:
         f"评论数后面的时刻是那个数量到的时刻；「{_e(f.count_observed_at)}」空着或表里没有这一列的，"
         "写最近一次检查的时刻加「或更早」。",
         # 不教去飞书勾「排队刷新」、不报单价（12-13 交接前，方案 30）：刷新是监控投流的活。
-        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话点「复制这几条」发给监控投流，"
-        "请他刷新一次。",
+        # 12-13 夜复核：这里的按钮只复制要转交的行，所以这句不点名按钮，只说把要看的那几篇发过去。
+        "补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话只把要看的那几篇发给监控投流，"
+        "请他刷新（按条花钱）。",
         (f"已归档的另有 {archived} 篇有负面或评论没显示，机器不再自动查，状态停在最后一次检查，不列在这里。"
          if archived else "已归档的（机器不再自动查）不列在这里。"),
         "写「待核实」的是这张表里没有那一列，不是 0。只算勾了「是否巡查」的行，按表行数数。",
@@ -7164,8 +7176,10 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
     tally = (f"{_comment_tally(board, f.negative_status, '有负面', sum(r.negative for r in rows))}、"
              f"{_comment_tally(board, f.comment_status, '评论没显示', sum(r.hidden for r in rows))}"
              f"{f'，其中 {dead} 篇已失效' if dead else ''}")
-    # 12-13 夜（S-3 按建议）：转交评论区归监控投流，策略把要转交的行复制给他（名单空着不说这句）。
-    send = "要转交的行：点「复制这几条」发给监控投流。" if rows else ""
+    # 12-13 夜（S-3 按建议）：转交评论区归监控投流，策略把要转交的行复制给他。按钮只复制要转交的那几行
+    # （有负面、没失效；只补评的、已失效的不进），一行都没有就不放按钮、不说这句。
+    handoff = strategy_mod.handoff_rows(rows)
+    send = f"要转交的行：点「{COPY_HANDOFF}」发给监控投流。" if handoff else ""
     head = (f"<h2 id=s-cmt>评论区要动的 <span class=n>{len(rows)}</span></h2>"
             f"<p class=sub>下一步：有负面的{strategy_mod.NEXT_HANDOFF}，我们铺的评论没显示的"
             f"{strategy_mod.NEXT_RECOMMENT}，两样都有的两样都写；已失效的不动评论区。"
@@ -7185,7 +7199,10 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
                   "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th></tr>")
     body = "".join(_comment_row(r, now_ms, offset_hours, settings) for r in rows)
     flag = f"<p class=strat-flag>名单可能不全，{gaps}。</p>" if gaps else ""
-    return (f"{head}{flag}{_copy_tools(rows, 'copyComments')}"
+    tools = (_copy_tools(handoff, "copyComments", COPY_HANDOFF,
+                         f"只复制要转交评论区的 {len(handoff)} 条（有负面、没失效）：素人编号和链接，一行一条；"
+                         "不写表、不发请求") if handoff else "")
+    return (f"{head}{flag}{tools}"
             f"<div class='tablewrap strat-wrap'><table class='strat strat-cmt'>"
             f"<thead>{table_head}</thead><tbody>{body}</tbody></table></div>"
             f"{_comment_notes(settings, board.comment_archived)}")
@@ -7560,7 +7577,7 @@ def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings
     days = board_mod.DEFAULT_DAYS
     tags = settings.tags
     sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾两列是方向、起量时间）。"
-           f"「本期」是流量看板上这张表的执行期；爆贴 = {_e(tags.hot)}、{_e(tags.super_hot)}；"
+           f"「本期」是流量看板上这张表的执行期；爆贴 = 流量状态是「{_e(tags.hot)}」或「{_e(tags.super_hot)}」；"
            f"差一点到线 = 评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条；"
            "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
     if periods is None:
@@ -7654,9 +7671,11 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     else:
         # 不教策略去飞书勾「排队刷新」、不报每行单价（12-13 交接前，方案 30：那是监控面板的事）。
         # 12-13 夜（S-3 按建议）：补置顶、转交评论区、刷新都归监控投流，策略只把行复制给他。
-        lede = (("要补置顶、要转交的行：点各块的「复制这几条」发给监控投流；" if board.live or board.comments
-                 else "名单空着；")
-                + "这一页只看不改。")
+        # 12-13 夜复核：怎么复制、发给谁只在各块小标里说一次，这里不再重复；「名单空着」只在四张名单
+        # （含已归档的）和「其他项目」全空时说。
+        empty = not (board.live or board.archived or board.comments or board.dropped
+                     or board.dropped_archived or board.others)
+        lede = ("名单空着；" if empty else "") + "这一页只看不改。"
     # 读表之前（board 是 None）那句「只看不改、不花钱」还在第一屏；读到了，它挪进「交给执行的」那一块。
     # 标题 → 「今天要你定的」→「14 天内要到的」→「搜索指数填到 …」→「指数异动：…」（12-14 前界面小改）。
     filled = (period_head[3:] if period_head.startswith(" · ") else period_head) if board is not None else ""
@@ -7717,7 +7736,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 一字不删，「复制这几条」照常能用；页头那句的跳转链接会先把它打开（_STRATEGY_SCRIPT）。
     hand = (f"<h2 id=s-pin>爆了没置顶、置顶掉了 <span class=n>{len(board.live)}</span></h2>"
             f"<p class=sub>下一步：{strategy_mod.NEXT_PIN} / {strategy_mod.NEXT_REPIN}。"
-            + ("要补的行：点「复制这几条」发给监控投流，由他转给执行。" if board.live or board.archived else "")
+            + (f"要补的行：点「{COPY_ROWS}」发给监控投流，由他转给执行。" if board.live or board.archived else "")
             + "只算小红书，归档线以内。先「置顶掉了」，再「无置顶」；同一组里新发的在前。不设行数上限。</p>"
             f"{douyin}{live}{archived}{_strat_notes(settings)}"
             f"{_comment_section(board, settings, now_ms, offset_hours, notes_comment)}"

@@ -322,6 +322,12 @@ def comment_steps(negative: bool, hidden: bool, dead: bool = False) -> list[str]
     return [step for step, on in ((NEXT_HANDOFF, negative), (NEXT_RECOMMENT, hidden)) if on]
 
 
+def handoff_rows(rows: list) -> list:
+    """清单③里要转交评论区的那几行：下一步里有 NEXT_HANDOFF 的（有负面、没失效）。页面上「复制要转交的」只复制
+    它们（2026-12-13 夜复核：只补评或改评的、已失效的不进，免得监控投流把它们也当成要转交的）。"""
+    return [row for row in rows if NEXT_HANDOFF in row.next_steps]
+
+
 @dataclass
 class DropRow:
     """清单④的一行：挂着已失效、风控中、疑似限流里的一样或几样（states 是 DROP_KEYS 里的键，

@@ -370,8 +370,12 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertEqual(out["notes_head"], {"state": "empty", "days": 14, "items": []})
         self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
         self.assertIn("<p class=sub>项目要事表还空着</p><div class='tablewrap strat-wrap'>", html, "项目条正上面")
-        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", ""),
-                         before_html)
+        # 12-13 夜复核：表建好了、一行没填（第一次用）时块④下面多一行灰字说新发现记在哪（没有折叠）。
+        where = ("<p class=foot-note>最近 14 天的发现和知识：还没有。有新发现：发给运营，在运营面板这个项目的"
+                 "「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。</p>")
+        self.assertEqual(html.count(where), 1)
+        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", "")
+                         .replace(where, ""), before_html)
 
     def test_a_read_error_is_one_grey_line(self):
         headers = self._login()

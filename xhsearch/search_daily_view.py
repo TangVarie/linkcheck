@@ -443,7 +443,9 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
         parts.append(f"<div class=empty>{_icon('alert-triangle')}没开：每月上限写得看不懂"
                      f"（要写一个正数，单位元，最多 {search_daily.CAP_MAX_YUAN:.0f}）。</div>")
     elif not view.get("enabled"):
-        parts.append(f"<div class=empty>{_icon('inbox')}没开：每月最多花多少钱还没定，截图发 owner。</div>")
+        # 上限空着和设成 0 都走到这里（search_daily.monthly_cap：0 = 关），两种都说到（12-13 夜复核）。
+        parts.append(f"<div class=empty>{_icon('inbox')}没开：每月上限没设，或者设成了 0（关着）。"
+                     "要开就截图发 owner。</div>")
     if view.get("read_error"):
         parts.append(f"<p class=strat-flag>{_e(view['read_error'])}</p>")
     if view.get("stale_hint"):
