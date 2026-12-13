@@ -1684,5 +1684,57 @@ class TestCliSharesTheStore(unittest.TestCase):
         self.assertIn("只认 local 或 registry", out)
 
 
+# ---------- 2026-12-13 owner 试跑之后 ----------
+
+
+class TestAfterTrial1213(unittest.TestCase):
+    def setUp(self):
+        self.table = SettingsTable()
+        self.tables = [("甲表", two_word_table())]
+
+    def test_all_400_says_wait_instead_of_click_again(self):
+        bad = transport.Response(400, "application/json", json.dumps(
+            {"detail": {"code": 400, "message": "请求失败，请重试。本次请求不会被扣费"}}))
+        job = make_trial(self.table, self.tables, Sender(default=lambda _r: bad)).start("first", 6)
+        said = "\n".join(job["lines"])
+        self.assertIn("这次没拿到的 2 页 TikHub 全回了 HTTP 400，TikHub 写明不扣费、没记钱，一页都没拿到", said)
+        self.assertIn("等至少一个小时再点", said)
+        self.assertNotIn("再点一次同一个按钮只补这几页", said)
+
+    def test_some_400_says_try_later(self):
+        count = [0]
+
+        def second_word_fails(request):
+            count[0] += 1
+            return by_page(request) if count[0] <= 3 else transport.Response(
+                400, "application/json", json.dumps({"detail": {"code": 400, "message": "x"}}))
+        job = make_trial(self.table, self.tables, Sender(default=second_word_fails)).start("first", 6)
+        said = "\n".join(job["lines"])
+        self.assertIn("没拿到的 1 页都是 TikHub 回的 HTTP 400：它的搜索这会儿时好时坏", said)
+        self.assertNotIn("再点一次同一个按钮只补这几页", said)
+
+    def test_other_failures_keep_the_old_sentence(self):
+        broken = transport.Response(502, "text/plain", "bad gateway")
+        job = make_trial(self.table, self.tables, Sender(default=lambda _r: broken)).start("first", 6)
+        self.assertIn("再点一次同一个按钮只补", "\n".join(job["lines"]))
+
+    def test_only_words_in_the_table_count_toward_the_fifteen(self):
+        make_trial(self.table, self.tables, Sender(default=by_page)).start("first", 6)
+        fifteen = TrialTable([trial_record(100 + i, f"新词{i}") for i in range(15)])
+        later = make_trial(self.table, [("甲表", fifteen)], Sender())     # 发了就炸
+        keywords = later.status()["keywords"]
+        self.assertEqual((keywords["total"], keywords["gone"], keywords["over"]), (15, 2, False))
+        dry = later.dry_run("first")
+        self.assertTrue(dry["ok"], dry["lines"])
+        sixteen = TrialTable([trial_record(100 + i, f"新词{i}") for i in range(16)])
+        refused = make_trial(self.table, [("甲表", sixteen)], Sender())
+        self.assertTrue(refused.status()["keywords"]["over"])
+        self.assertIn("表里现在有 16 个", "\n".join(refused.dry_run("first")["lines"]))
+
+    def test_the_page_no_longer_says_deleted_words_take_a_slot(self):
+        self.assertNotIn("照样占名额", panel_view._SCRIPT)
+        self.assertIn("不占名额，查过的页和花的钱照样算在账上", panel_view._SCRIPT)
+
+
 if __name__ == "__main__":
     unittest.main()

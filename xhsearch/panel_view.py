@@ -3917,7 +3917,7 @@ _SCRIPT = r"""
     if (k) {
       html.push("<div class=srow>不同的词一共 <b>" + k.total + "</b> 个，上限 <b>" + L.keywords + "</b> 个" +
         (k.over ? " <span class='chip r'>超了，跑不了</span>" : " <span class='chip g'>没超</span>") +
-        (k.gone ? " <span class=muted>（其中 " + k.gone + " 个是以前查过、现在表里已经没有的，照样占名额）</span>" : "") + "</div>");
+        (k.gone ? " <span class=muted>（另有 " + k.gone + " 个是以前查过、现在表里已经没有的：不占名额，查过的页和花的钱照样算在账上）</span>" : "") + "</div>");
       if (k.sentence_cells || k.too_long) html.push("<div class=srow><span class='chip a'>没收的格子</span> " +
         (k.sentence_cells ? "像一句话、整格没收的 " + k.sentence_cells + " 格（有句号、问号、冒号，或有一段超过 " + L.keyword_chars + " 个字）" : "") +
         (k.sentence_cells && k.too_long ? "；" : "") +

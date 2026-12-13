@@ -1496,8 +1496,8 @@ class TestReport(unittest.TestCase):
         text = visibility.render_report(report)
         self.assertIn("至少在一个词下面搜到 1 篇（查全的 1 篇里占 100%），哪个词下面都没搜到 0 篇，没查全（说不准）1 篇", text)
         self.assertIn("- K02：还没查，一页都没拿到\n"
-                      "  全部：1 篇，搜到 0 篇；没查全（说不准，不算进比例）1 篇\n"
-                      "  按帖龄：3天内 1 篇，搜到 0 篇；没查全（说不准，不算进比例）1 篇", text)
+                      "  全部：1 篇，都没查全（有页没拿到，说不准搜不搜得到）\n"
+                      "  按帖龄：3天内 1 篇，都没查全（有页没拿到，说不准搜不搜得到）", text)
 
     def test_posts_under_a_keyword_the_cap_stopped_before_are_incomplete(self):
         other = "另一个词"
@@ -1719,7 +1719,7 @@ class TestTableMatching(unittest.TestCase):
         self.assertEqual((rows["K02"]["篇数"], rows["K02"]["21到40"], rows["K02"]["41到60"],
                           rows["K02"]["没搜到"]), (5, 1, 1, 3))
         text = visibility.render_report(report)
-        self.assertIn("- K01：这个词翻了 3 页，里面一共 60 篇笔记（广告不算；查全了）\n"
+        self.assertIn("- K01：这个词翻了 3 页，里面一共 60 篇笔记（广告不算；查全了）；01-15 16:00（北京时间）查的\n"
                       "  全部：5 篇，搜到 1 篇（20%）：前20 1\n", text)
 
     def test_the_report_reads_plainly_when_nothing_is_found(self):
@@ -1745,7 +1745,7 @@ class TestTableMatching(unittest.TestCase):
                       "认不出是哪篇笔记的 12 条，就是这些广告。", text)
         self.assertNotIn("写了这个词的表的帖子", text)
         self.assertIn("每个词都拿这张表的全部帖子去对，不是只对标题、正文里写了这个词的帖子", text)
-        self.assertIn("- K01：这个词翻了 3 页，里面一共 54 篇笔记（广告不算；查全了）\n"
+        self.assertIn("- K01：这个词翻了 3 页，里面一共 54 篇笔记（广告不算；查全了）；01-15 16:00（北京时间）查的\n"
                       "  全部：4 篇，搜到 0 篇（0%）\n"
                       "  按帖龄：3天内 2 篇，搜到 0 篇（0%）；4到7天 1 篇，搜到 0 篇（0%）；"
                       "更早 1 篇，搜到 0 篇（0%）", text)
@@ -2305,12 +2305,12 @@ class TestTitleMatch(unittest.TestCase):
             "K04": "没拿到标题"})
         self.assertEqual(report["第 1 页对了几篇"], {"K01": 5, "K02": 3, "K03": 2, "K04": 0})
         text = visibility.render_report(report)
-        self.assertIn("- K01：第 1 页第 2 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n", text)
+        self.assertIn("- K01：第 1 页第 2 位有一篇标题和这个词对得上的笔记，它就是表里的帖子；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n", text)
         self.assertIn("- K02：第 1 页第 3 位有一篇标题和这个词对得上的笔记，它不在表里的帖子中"
-                      "（表里没有这篇，或者那一行的链接指向的是别的笔记）\n", text)
+                      "（表里没有这篇，或者那一行的链接指向的是别的笔记）；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n", text)
         self.assertIn("- K03：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
-                      "（只对了第 1 页，更靠后的没对过）\n", text)
-        self.assertIn("- K04：第 1 页没拿到标题，对不了\n", text)
+                      "（只对了第 1 页，更靠后的没对过）；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n", text)
+        self.assertIn("- K04：第 1 页没拿到标题，对不了；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n", text)
         self.assertNotIn("- K05：第 1 页", text)
         self.assertNotIn("- K06：第 1 页", text)
         dumped = json.dumps(report, ensure_ascii=False)
@@ -2330,7 +2330,7 @@ class TestTitleMatch(unittest.TestCase):
                                          current_words=set(self.digests[:2]))
         self.assertEqual(report["标题对得上的笔记"], {"K01": {"名次": 5, "在表里": True},
                                                        "K02": {"名次": 3, "在表里": True}})
-        self.assertIn("- K01：第 1 页第 5 位有一篇标题和这个词对得上的笔记，它就是表里的帖子\n",
+        self.assertIn("- K01：第 1 页第 5 位有一篇标题和这个词对得上的笔记，它就是表里的帖子；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n",
                       visibility.render_report(report))
         # 表里的那篇不在对得上的里面：还是挑名次最好的那篇。
         report = visibility.build_report(self.state, posts[1:], tz=BJ, now=AT,
@@ -2348,7 +2348,7 @@ class TestTitleMatch(unittest.TestCase):
                          ({"K01": "没有"}, {"K01": 2}))
         text = visibility.render_report(report)
         self.assertIn("- K01：第 1 页留下的 2 篇有标题的笔记里，没有标题和这个词对得上的"
-                      "（只对了第 1 页，更靠后的没对过）\n", text)
+                      "（只对了第 1 页，更靠后的没对过）；这一页是 01-15 16:00（北京时间）拿的，之后才发的帖子不在里面\n", text)
         self.assertNotIn("TikHub 给的结果里没有它", text)
 
     def test_a_post_in_two_tables_gives_both_tables_words_a_verdict(self):
@@ -2879,6 +2879,120 @@ class TestNothingScheduled(unittest.TestCase):
                         and child.func.value.id == "trial":
                     callers.add(node.name)
         self.assertEqual(callers, {"_trial_action"})
+
+
+# ---------- 2026-12-13 owner 试跑之后：名额只数表里的词、报告标明哪天查的、第 1 页放久了先重拿 ----------
+
+
+BAD_400 = transport.Response(400, "application/json",
+                             json.dumps({"detail": {"code": 400, "message": "x"}}))
+
+
+class TestAfterTrial1213(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.state = fresh_state(self.dir.name)
+
+    def test_words_deleted_from_the_table_do_not_take_a_slot(self):
+        """owner 12-13：「现在没有的词也会占名额」。只数这一次表里的词；编号接着往后编。"""
+        self.assertEqual(self.state.register([f"旧词{i}" for i in range(1, 15)]), "")
+        fresh = [f"新词{i}" for i in range(1, 16)]
+        self.assertIn("已经查过的加上表里新出现的一共 29 个", self.state.register(fresh))
+        self.assertEqual(self.state.register(fresh, live_only=True), "")
+        self.assertEqual(len(self.state.data["keywords"]), 29)
+        self.assertEqual(self.state.number(visibility.keyword_hash("新词1")), 15)
+        refusal = self.state.register(fresh + ["第十六个"], live_only=True)
+        self.assertIn("表里现在有 16 个", refusal)
+        self.assertIsNone(self.state.number(visibility.keyword_hash("第十六个")))
+
+    def test_a_full_round_gives_the_slots_of_deleted_words_back(self):
+        old = [visibility.keyword_hash(f"旧词{i}") for i in range(1, 16)]
+        new = [visibility.keyword_hash(f"新词{i}") for i in range(1, 4)]
+        self.state.register([f"旧词{i}" for i in range(1, 16)])
+        self.state.register([f"新词{i}" for i in range(1, 4)], live_only=True)
+        self.state.mark_round("first", AT, old)
+        selection, now, left = visibility.select(visibility.ROUNDS["first"], old[:2] + new,
+                                                 self.state)
+        self.assertEqual(selection, old + new)          # 删掉的词还记着（页和钱在账上）
+        self.assertEqual((now, left), (old[:2] + new, []))
+        # depth 只查 2 个词：照旧按定下来的个数算，删掉了也不换。
+        self.state.mark_round("depth", AT, old[:2])
+        selection, now, left = visibility.select(visibility.ROUNDS["depth"], new, self.state)
+        self.assertEqual((selection, now, left), (old[:2], [], new))
+
+    def test_the_report_says_when_each_word_was_fetched(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        self.state.register([word])
+        run("first", [(word, digest)], self.state, Sender(default=by_page))
+        posts = [visibility.Post(nid(105), (word,), days_before(2)),
+                 visibility.Post(nid(999), (word,), int((AT + 3600) * 1000))]   # 查完才发
+        report = visibility.build_report(self.state, posts, tz=BJ, now=AT + 7200)
+        row = report["各轮"]["first"]["按词"][0]
+        self.assertEqual((row["查的时刻"], row["查之后才发的"]), ("01-15 16:00（北京时间）", 1))
+        self.assertEqual(report["各轮"]["first"]["页是什么时候查的"],
+                         {"最早": "01-15 16:00（北京时间）", "最晚": "01-15 16:00（北京时间）"})
+        text = visibility.render_report(report)
+        self.assertIn("第一轮各词的页是 01-15 16:00（北京时间）查的：报告是现在生成的，页不是现在现查的", text)
+        self.assertIn("（广告不算；查全了）；01-15 16:00（北京时间）查的，之后才发的 1 篇不在这几页里，没对",
+                      text)
+
+    def test_nothing_checked_is_not_written_as_found_nothing(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        self.state.register([word])
+        result, _logs = run("first", [(word, digest)], self.state, Sender([BAD_400]))
+        self.assertEqual((result.failed, result.failed_400, result.fetched), (1, 1, 0))
+        report = visibility.build_report(self.state, [visibility.Post(nid(1), (word,), days_before(2))],
+                                         tz=BJ, now=AT)
+        text = visibility.render_report(report)
+        self.assertIn("发布 3 天内的帖子 1 篇，这次都没查全", text)
+        self.assertIn("1 篇，都没查全（有页没拿到，说不准搜不搜得到）", text)
+        self.assertNotIn("搜到 0 篇", text)
+        self.assertIn("其中 1 次是 TikHub 回的 HTTP 400", text)
+
+    def run_at(self, at, keywords, sender, **kwargs):
+        logs: list[str] = []
+        result = visibility.run_round(visibility.ROUNDS["first"], keywords, self.state, KEY,
+                                      send=sender, sleep=lambda _s: None, clock=lambda: at,
+                                      log=logs.append, **kwargs)
+        return result, logs
+
+    def test_a_stale_first_page_is_fetched_again_before_the_later_pages(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        first_round = visibility.ROUNDS["first"]
+        self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), BAD_400]))   # 第 2 页 400
+        self.assertEqual(visibility.plan(first_round, [digest], self.state), (2, 1))
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT), (3, 1))
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT - 7000), (2, 1))
+        # 重拿也 400：旧的第 1 页留着，后面的页不翻。
+        sender = Sender([BAD_400])
+        result, logs = self.run_at(AT, pair, sender, refresh_stale=True)
+        self.assertEqual((len(sender.requests), result.failed), (1, 1))
+        self.assertIn("先重拿第 1 页", "\n".join(logs))
+        self.assertEqual(self.state.page("first", digest, 1)["at"], int(AT - 7200))
+        # 这次好了：重拿第 1 页，用它新给的翻页值补第 2、3 页。
+        sender = Sender(default=by_page)
+        result, _logs = self.run_at(AT, pair, sender, refresh_stale=True)
+        self.assertEqual([("page=1" in r.url, "search_id" in r.url) for r in sender.requests],
+                         [(True, False), (False, True), (False, True)])
+        self.assertEqual((result.fetched, result.todo), (3, 0))
+        self.assertEqual(self.state.page("first", digest, 1)["at"], int(AT))
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT + 86400), (0, 3))
+
+    def test_without_refresh_the_old_session_is_reused_as_before(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        self.state.register([word])
+        self.run_at(AT - 7200, [(word, digest)], Sender([ok(page_of(100)), BAD_400]))
+        sender = Sender(default=by_page)
+        self.run_at(AT, [(word, digest)], sender)
+        self.assertEqual(len(sender.requests), 2)
+        self.assertTrue(all("page=1" not in r.url for r in sender.requests))
 
 
 if __name__ == "__main__":

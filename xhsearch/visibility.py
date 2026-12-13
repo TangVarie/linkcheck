@@ -101,6 +101,10 @@ MAX_KEYWORD_CHARS = 30
 PACE_SECONDS = 0.5
 # 限流时对方没说等多久，就等这么久（和 runner 里一个数）。
 RATE_LIMIT_WAIT_SECONDS = 5.0
+# 第 1 页拿到以后过了这么久，后面的页还没拿全：翻页要回传的会话值（第 1 页给的）多半已经过期，
+# 补后面的页之前先重拿第 1 页（多花 1 次）。只有试跑这么做（`run_round(refresh_stale=True)`），
+# 日检当天拿当天的，用不上。2026-12-13 加：以前隔几天补第 2 页，用的还是几天前那一页给的值。
+SESSION_FRESH_SECONDS = 30 * 60
 
 
 @dataclass(frozen=True)
@@ -544,20 +548,27 @@ class State:
         value = self.data["keywords"].get(digest)
         return value if isinstance(value, int) else None
 
-    def register(self, words: list[str]) -> str:
+    def register(self, words: list[str], *, live_only: bool = False) -> str:
         """给这次读到的词编号（已经有号的不变）。返回空串 = 好了；否则是拒跑的原因。
 
         **先数再记**：加上新词会超过 15 个就一个都不记——记了一半再拒，下次这几个
         没查过的词还占着名额。
+
+        `live_only`（2026-12-13 加，试跑用）：名额只数这一次表里有的词。表里已经删掉的词
+        不占名额（owner 12-13：「现在没有的词也会占名额」）；它们查过的页和花的钱照样记在
+        账本里，钱由 `blocked` 的总上限（次数 / 金额）管着，不靠词数。不给就和以前一样，
+        账本里编过号的词都算。
         """
         fresh = [keyword_hash(w) for w in words]
+        live = len(set(fresh))
         fresh = [d for i, d in enumerate(fresh)
                  if d not in self.data["keywords"] and d not in fresh[:i]]
-        total = len(self.data["keywords"]) + len(fresh)
+        total = live if live_only else len(self.data["keywords"]) + len(fresh)
         if total > MAX_KEYWORDS:
             return (f"词太多了：这次试跑最多 {MAX_KEYWORDS} 个不同的词，"
-                    f"已经查过的加上表里新出现的一共 {total} 个。"
-                    f"上限（{MAX_CALLS} 次 / ¥{MAX_YUAN:.0f}）是按 {MAX_KEYWORDS} 个词算的，"
+                    + (f"表里现在有 {total} 个。" if live_only else
+                       f"已经查过的加上表里新出现的一共 {total} 个。")
+                    + f"上限（{MAX_CALLS} 次 / ¥{MAX_YUAN:.0f}）是按 {MAX_KEYWORDS} 个词算的，"
                     "多一个都装不下——把「搜索关键词」里多出来的词删掉再跑")
         for digest in fresh:
             self.data["keywords"][digest] = len(self.data["keywords"]) + 1
@@ -800,20 +811,52 @@ def select(round_: Round, available: list[str],
     纯函数，不改进度文件。
     """
     selection = list(state.selection(round_.name)[0])
+    # 查全部词的轮（每轮 15 个）：表里已经删掉的词还留在定下来的词里（查过的页和钱照样记着），
+    # 但不占空位，空位只数表里现在还有的（2026-12-13，和 `State.register(live_only=True)` 一起）。
+    # 只查一部分词的轮（depth 只查 2 个）照旧按定下来的全部词数：那一轮的花费是按个数说好的。
+    counting = (set(available) if round_.keywords >= MAX_KEYWORDS else None)
     for digest in available:
-        if digest not in selection and len(selection) < round_.keywords:
+        taken = (len(selection) if counting is None
+                 else sum(1 for d in selection if d in counting))
+        if digest not in selection and taken < round_.keywords:
             selection.append(digest)
     now = [d for d in available if d in selection]
     left = [d for d in available if d not in selection]
     return selection, now, left
 
 
-def plan(round_: Round, digests: list[str], state: State) -> tuple[int, int]:
+def stale_first(round_: Round, digest: str, state: State, now: Optional[float]) -> bool:
+    """这个词的第 1 页放久了（超过 `SESSION_FRESH_SECONDS`）、后面还有页要拿：补之前要先重拿第 1 页。
+
+    只看这种情况：第 1 页有笔记、给了翻页的值（不是 `first_only`），后面有页没拿到、也没在
+    中间翻到底。`now` 是 None 就一律不算（日检、报告、命令行都不传）。"""
+    if now is None or round_.pages < 2:
+        return False
+    record = state.page(round_.name, digest, 1)
+    if not record or not record.get("ids") or not record.get("sid") or first_only(round_, record):
+        return False
+    for page in range(2, round_.pages + 1):
+        later = state.page(round_.name, digest, page)
+        if later is None:
+            break                         # 有页要补
+        if not later.get("ids"):
+            return False                  # 中间翻到底了，后面没有要补的
+    else:
+        return False                      # 都拿到了
+    at = record.get("at")
+    return isinstance(at, (int, float)) and now - float(at) > SESSION_FRESH_SECONDS
+
+
+def plan(round_: Round, digests: list[str], state: State,
+         now: Optional[float] = None) -> tuple[int, int]:
     """这一轮（最多还要发几页, 已经拿到几页）。按「每个词都翻满」算，是上界。
     `digests` 是要算的那几个词（调用方用 `select` 定好的，这里不再截）。
-    第 1 页没给翻页的值、有意留下的词（`first_only`），后面的页翻不了，不算「还要发」。"""
+    第 1 页没给翻页的值、有意留下的词（`first_only`），后面的页翻不了，不算「还要发」。
+    给了 `now`（试跑）：第 1 页放久了要重拿的词（`stale_first`）多算 1 次。"""
     have = need = 0
     for digest in digests:
+        if stale_first(round_, digest, state, now):
+            need += 1
         ended = False
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
@@ -837,8 +880,11 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
               log: Callable[[str], None] = print,
               timeout: float = 30.0, pace: Optional[float] = None,
               guard: Optional[Callable[[], str]] = None,
-              budget: Optional[int] = None) -> RunResult:
+              budget: Optional[int] = None, refresh_stale: bool = False) -> RunResult:
     """跑一轮。`keywords` 是按编号排好的 [(词的原文, 哈希)]。
+
+    `refresh_stale`（试跑传 True）：第 1 页放久了、后面还有页要补的词（`stale_first`），
+    先重拿第 1 页、用新给的翻页值补后面的页。重拿没成功的话，旧的第 1 页照样留着。
 
     `budget` 是这一次最多发几个请求（开跑前告诉人的那个「最多 N 次」）。失败重试、
     限流重试的那一次也是一个进账的请求，也算在里面：发满了就停，差的页下次再补。
@@ -870,7 +916,7 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
             f"表里另外 {len(left)} 个词这一轮不查")
     try:
         _run_round(round_, keywords, chosen, state, api_key, provider, price, out,
-                   send, sleep, clock, log, timeout, pace, guard, budget)
+                   send, sleep, clock, log, timeout, pace, guard, budget, refresh_stale)
     except StateError as exc:
         # 发完请求之后账本存不上：这一次的钱在发之前就记上、存好了，只是这一页没留住。
         # 不接着发——接着发的每一页都留不住，全是白花。
@@ -883,7 +929,8 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                state: State, api_key: str, provider: Any, price: float, out: RunResult,
                send: Send, sleep: Callable[[float], None], clock: Callable[[], float],
                log: Callable[[str], None], timeout: float, pace: float,
-               guard: Optional[Callable[[], str]], budget: Optional[int] = None) -> None:
+               guard: Optional[Callable[[], str]], budget: Optional[int] = None,
+               refresh_stale: bool = False) -> None:
     """`run_round` 的正文：一个词一个词、一页一页地拿。停下来的原因写在 `out.stopped`。"""
     last_sent = [0.0]
     free = [False]                # 最近那一次：TikHub 写明不扣费（`not_charged`），钱没记
@@ -969,6 +1016,11 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
         session: dict[str, str] = {}
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
+            if page == 1 and refresh_stale and stale_first(round_, digest, state, clock()):
+                hours = (clock() - float(record["at"])) / 3600
+                log(f"  K{number:02d} 第 1 页是 {hours:.1f} 小时前拿的，后面还有页没拿到：翻页用的会话值多半"
+                    "过期了，先重拿第 1 页（多花 1 次）")
+                record = None             # 当没有：下面重拿，成功了盖掉旧的，失败了旧的还在
             if page > 1 and first_only(round_, state.page(round_.name, digest, 1)):
                 # 第 1 页没给翻页的值（以前那一次留下的）：后面的页翻不了，不发、不记账。
                 log(f"  K{number:02d} 第 1 页上次就没给翻页用的会话值，后面的页翻不了，不再发请求")
@@ -1300,6 +1352,7 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         # 这一轮里每一篇帖子对出来的结果：{笔记 ID: [(词的哈希, 标签, 名次)]}。
         pairs: dict[str, list[tuple[str, str, Optional[int]]]] = {}
         seen_ats: dict[str, float] = {}
+        fetched_ats: list[float] = []     # 这一轮各词第 1 页是哪一刻拿的（有页的词才有）
         touched: set[str] = set()         # 这一轮里至少有一个词轮到它的帖子（含后来才发的）
         for number, digest in chosen:
             found = listings[digest]
@@ -1323,11 +1376,18 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             # （第 1 页失败了，或者上限先到、还没轮到它）就用这一轮跑的那一刻。
             seen_at = found.at if found.pages and found.at else round_at
             seen_ats[digest] = seen_at
+            if found.pages and found.at:
+                # 这个词的页是哪一刻拿的（2026-12-13 owner 试跑：报告看着像今天现查的，其实
+                # K05 的页是几天前拿的，之后发的帖子根本不在那几页里）。只有时刻，不进别的。
+                row["查的时刻"] = _moment_text(found.at, tz)
+                fetched_ats.append(found.at)
             for post in by_word.get(digest, []):
                 touched.add(post.note_id)
                 if post.publish_ms is not None and post.publish_ms > seen_at * 1000:
                     # 那一刻这一篇还没发：它不在这个词当时对的那批帖子里。算进来的话
                     # 帖龄是负的，会被说成「3 天内、没搜到」。
+                    if found.pages:
+                        row["查之后才发的"] = row.get("查之后才发的", 0) + 1
                     continue
                 # 一页都没拿到的词，这张表的帖子在它下面是「没查全」，不是不存在。
                 label, rank = (found.result(post.note_id) if found.pages
@@ -1406,6 +1466,9 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
             "按词": per_word,
         }
         block = rounds[round_.name]
+        if fetched_ats:
+            block["页是什么时候查的"] = {"最早": _moment_text(min(fetched_ats), tz),
+                                  "最晚": _moment_text(max(fetched_ats), tz)}
         if gone:
             block["表里已经删掉的词"] = [f"K{n:02d}" for n in gone]
         first_only_words = sum(1 for d in digests if listings[d].first_only)
@@ -1499,6 +1562,13 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         if verdicts:
             report["标题对得上的笔记"] = verdicts
             report["第 1 页对了几篇"] = compared
+            # 每个词对的是哪一刻拿的第 1 页（2026-12-13：之后才发的帖子不在里面，对不上很正常）。
+            tops = state.data.get("top") or {}
+            when = {f"K{n:02d}": _moment_text(float(tops[d]["at"]), tz) for n, d in numbered
+                    if f"K{n:02d}" in verdicts and isinstance(tops.get(d), dict)
+                    and isinstance(tops[d].get("at"), (int, float)) and tops[d]["at"] > 0}
+            if when:
+                report["第 1 页是哪一刻拿的"] = when
     if intake_info is not None:
         report["读表"] = {"表": intake_info.tables,
                         "写了词的表": intake_info.tables_with_keywords,
@@ -1609,6 +1679,17 @@ def top_lists(state: State) -> list[dict[str, Any]]:
     return [entry for _n, entry in sorted(out, key=lambda pair: pair[0])]
 
 
+def _moment_text(at: float, tz: timezone) -> str:
+    """时刻 → 「12-08 20:19（北京时间）」。表里日期是北京时间的（UTC+8）才写「北京时间」。"""
+    try:
+        moment = datetime.fromtimestamp(at, tz=tz)
+    except (OverflowError, OSError, ValueError):
+        return "时刻不明"
+    offset = moment.utcoffset()
+    zone = "（北京时间）" if offset is not None and offset.total_seconds() == 8 * 3600 else ""
+    return moment.strftime("%m-%d %H:%M") + zone
+
+
 def _found(bucket: dict[str, int]) -> int:
     return sum(bucket.get(label, 0) for label in FOUND_BANDS)
 
@@ -1631,6 +1712,9 @@ def _counts(bucket: dict[str, int]) -> str:
         return "0 篇"
     found = _found(bucket)
     unknown = bucket.get(INCOMPLETE, 0)
+    if unknown == total:
+        # 一篇都没查全（词有页没拿到）：别写成「搜到 0 篇」，读起来像查过、没搜到。
+        return f"{total} 篇，都没查全（有页没拿到，说不准搜不搜得到）"
     text = f"{total} 篇，搜到 {found} 篇{_share(found, total - unknown, unknown)}"
     bands = [f"{label} {bucket[label]}" for label in FOUND_BANDS if bucket.get(label)]
     if bands:
@@ -1677,9 +1761,19 @@ def render_report(report: dict[str, Any]) -> str:
                 f"{k} {v}" for k, v in unread["条目类型"].items()) or "（没有）")
             + "；条目里的键名：" + ("、".join(unread["条目键名"]) or "（没有）") + "。",
             ""]
+    first = (report.get("各轮") or {}).get("first") or {}
+    when = first.get("页是什么时候查的")
+    if when:
+        span = (when["最早"] if when["最早"] == when["最晚"]
+                else f"{when['最早']}到 {when['最晚']}")
+        lines.append(f"第一轮各词的页是 {span}查的：报告是现在生成的，页不是现在现查的；"
+                     "之后才发的帖子不在这些页里，不算（每个词哪天查的见下面「按词」）。")
     if not answer["3天内的帖子"]:
         lines.append("第一轮里还没有「发布 3 天内」的帖子有结果——要么第一轮还没跑，"
                      "要么这几张表的帖子都超过 3 天了（看下面按帖龄的表）。")
+    elif answer["没查全的"] == answer["3天内的帖子"]:
+        lines.append(f"发布 3 天内的帖子 {answer['3天内的帖子']} 篇，这次都没查全：它们那张表的词有页"
+                     "没拿到，这一次回答不了。等没拿到的页补上再看（见下面「失败的页」）。")
     else:
         unknown = answer["没查全的"]
         lines.append(
@@ -1763,8 +1857,11 @@ def render_report(report: dict[str, Any]) -> str:
                           else ("查全了" if row["查全了"]
                                 else ("第 1 页没给翻页用的值，后面的页翻不了" if row.get("只看了第 1 页")
                                       else "没查全，有页没拿到")))
+            when = f"；{row['查的时刻']}查的" if row.get("查的时刻") else ""
+            if row.get("查之后才发的"):
+                when += f"，之后才发的 {row['查之后才发的']} 篇不在这几页里，没对"
             lines += [f"- {row['词']}：这个词翻了 {row['拿到几页']} 页，里面一共 {row['看了前几位']} 篇"
-                      f"笔记（广告不算；{state_text}）", *detail]
+                      f"笔记（广告不算；{state_text}）{when}", *detail]
         if block["条目类型"] or block["条目键名"]:
             lines += ["", "（给技术看）结果条目的类型：" + ("、".join(
                 f"{k} {v}" for k, v in block["条目类型"].items()) or "（没有）"),
@@ -1782,16 +1879,18 @@ def render_report(report: dict[str, Any]) -> str:
                   f"{TITLE_MATCH_MIN_CHARS} 个字）就算对得上；对得上的有好几篇，先说表里的那篇。词要是照着表里"
                   "哪篇帖子的标题抄的，看这里就知道它在不在 TikHub 第 1 页的结果里（更靠后的页没对标题）。"]
         compared = report.get("第 1 页对了几篇") or {}
+        taken = report.get("第 1 页是哪一刻拿的") or {}
         for k, verdict in report["标题对得上的笔记"].items():
+            when = (f"；这一页是 {taken[k]}拿的，之后才发的帖子不在里面" if taken.get(k) else "")
             if isinstance(verdict, dict):
                 where = ("它就是表里的帖子" if verdict.get("在表里")
                          else "它不在表里的帖子中（表里没有这篇，或者那一行的链接指向的是别的笔记）")
-                lines.append(f"- {k}：第 1 页第 {verdict.get('名次')} 位有一篇标题和这个词对得上的笔记，{where}")
+                lines.append(f"- {k}：第 1 页第 {verdict.get('名次')} 位有一篇标题和这个词对得上的笔记，{where}{when}")
             elif verdict == "没有":
                 lines.append(f"- {k}：第 1 页留下的 {compared.get(k, 0)} 篇有标题的笔记里，没有标题和这个词"
-                             "对得上的（只对了第 1 页，更靠后的没对过）")
+                             f"对得上的（只对了第 1 页，更靠后的没对过）{when}")
             else:
-                lines.append(f"- {k}：第 1 页没拿到标题，对不了")
+                lines.append(f"- {k}：第 1 页没拿到标题，对不了{when}")
     if report["名次稳不稳"]:
         lines += ["", "## 名次稳不稳（和第一轮比；一篇帖子在一个词下面算一次）", ""]
         for name, tally in report["名次稳不稳"].items():
@@ -1799,6 +1898,11 @@ def render_report(report: dict[str, Any]) -> str:
     if report["失败的页"]:
         lines += ["", "## 失败的页", ""]
         lines += [f"- {tag}：{count} 次" for tag, count in report["失败的页"].items()]
+        http400 = sum(count for tag, count in report["失败的页"].items() if "HTTP 400" in tag)
+        if http400:
+            lines.append(f"其中 {http400} 次是 TikHub 回的 HTTP 400：多半是它的搜索当时不通（同一时间日检也拿不到页），"
+                         "不是词或表的问题。隔一个小时以上再补；补之前可以先看策略面板「搜索可见（每天一次）」"
+                         "那一块今天拿没拿到页。")
     if report["余额对账"]:
         lines += ["", "## 余额对账（看失败的页收没收钱）", "",
                   "同一时间巡查与外部语料抓取也在共用同一个余额，所以这个差只能当参考。"]

@@ -2021,7 +2021,7 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
                  "一个词都没写，要么写了词的表里没有一篇对得了的帖子"
                  f"（小红书、没失效、拿得到笔记 ID、填了「{settings.fields.publish_time}」）。"
                  "一分钱没花")
-    refusal = state.register(info.keywords)
+    refusal = state.register(info.keywords, live_only=True)
     if refusal:
         sys.exit(refusal + "。一分钱没花")
     keywords = sorted(((state.number(visibility.keyword_hash(word)) or 0,
