@@ -1,8 +1,8 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
-* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一句
-  「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（`paste_note`，飞轮更新第 9 步）：策略页块③那一份里
-  起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
+* 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一两行
+  「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」「之后要补：…」（`paste_note`，飞轮更新第 9 步）：
+  策略页块③那一份里起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
 * 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
   共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
   「以后在运营面板上填」（`NOTES_OPS`，只写字、不带链接：三个面板不互相跳），别的照旧。按钮「建「项目要事」表」走
@@ -338,23 +338,32 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
 
 # ---------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）----------
 
-PASTE = "监控投流：{items}"
+# 今天（含早过了的）该补的用提示样式（.note），以后才该补的一行普通灰字（2026-12-13 拆成两行：
+# 原来挤在一句里、同一个颜色，分不出哪个今天就要补）。
+PASTE_TODAY = "今天该补：{items}"
+PASTE_LATER = "之后要补：{items}"
 PASTE_ITEM = "{code} {due} 中午后补贴 {start}～{end} 的指数"
 
 
 def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
-    """「搜索指数（每周一贴）」标题下面那一句：「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」。
+    """「搜索指数（每周一贴）」标题下面那一两行：该补的那天是今天或已经过了的，用现有的提示样式（`.note`）
+    「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」；以后才该补的另起一行普通灰字（`.mn-line`）
+    「之后要补：…」。只有一种就只出那一行。
     `result` 是策略页块③那一份（after_burst.build），要补的是 after_burst.paste_due 挑出来的（起量组 a～a+2 里
-    还有没贴的日子；补上了就不在里面）。用现有的提示样式（`.note`），字都转义。没有要补的、`result` 是 None、
-    出任何错都是空串（这一块照旧）。"""
+    还有没贴的日子；补上了就不在里面）。字都转义。没有要补的、`result` 是 None、出任何错都是空串（这一块照旧）。"""
     try:
         due = after_burst.paste_due(result, today)
         if not due:
             return ""
         mmdd = period_check.mmdd
-        items = "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
-                         for code, start, end, when in due)
-        return _note(_e(PASTE.format(items=items)))
+
+        def items(rows):
+            return "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
+                            for code, start, end, when in rows)
+        now = [row for row in due if row[3] <= today]
+        later = [row for row in due if row[3] > today]
+        return ((_note(_e(PASTE_TODAY.format(items=items(now)))) if now else "")
+                + (_line(_e(PASTE_LATER.format(items=items(later)))) if later else ""))
     except Exception:                                           # noqa: BLE001
         return ""
 

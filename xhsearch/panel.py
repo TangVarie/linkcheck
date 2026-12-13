@@ -3634,7 +3634,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _manual_section(self, overview, paste: str = "") -> dict:
         """「搜索指数（每周一贴）」那一块：只拿 Feed 内存里那一份（不等飞书）。没接登记表也摆出来，
-        说一句没开。概览还没读出来（骨架页）就不摆。`paste`：标题下面那一句「监控投流：… 补贴 … 的指数」
+        说一句没开。概览还没读出来（骨架页）就不摆。`paste`：标题下面那一两行「今天该补：… 补贴 … 的指数」「之后要补：…」
         （`_paste_reminder` 拼好的 HTML，没有是空串）。"""
         if overview is None:
             return {}
@@ -3663,7 +3663,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _paste_reminder(self) -> str:
         """监控面板「搜索指数（每周一贴）」标题下面那一句（飞轮更新第 9 步）：有搜索指数的项目出现起量组、组的
-        起点 a 到 a+2 有哪天还没贴，就说「监控投流：DEMO 12-14 中午后补贴 12-11～12-13 的指数」；补上了就不再提。
+        起点 a 到 a+2 有哪天还没贴，就说「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」（以后才该补的写「之后要补：…」）；补上了就不再提。
         数照策略页块③那一路算（_strategy_board → _this_period → _by_direction → _after_burst）：同一份面板缓存、
         Feed 内存里同一份搜索指数表和执行期，不另读飞书、不加新的读。没接登记表、概览还没读出来、块②块③算不出来
         都是空串；出错只记类名。策略页不放这一句（三个面板各管各的）。"""
@@ -4307,7 +4307,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if resolutions is None or not resolutions.enabled:
             projects = self.deps.projects
             why = projects.why_disabled() if projects else NOT_LINKED
-            return self._send_json(400, {"error": f"「已解决」要记在面板设置那张飞书表里，现在记不了：{why}"})
+            return self._send_json(400, {"error": f"「已处理」要记在面板设置那张飞书表里，现在记不了：{why}"})
         body = self._read_body()
         if body is None:
             return None
@@ -4847,17 +4847,20 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
+        todos = overview.todos() if overview else []
         payload = {
             "error": error,
             "fetched_at": fetched_at,
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
-            "todos": [_todo_json(t) for t in (overview.todos() if overview else [])],
+            "todos": [_todo_json(t) for t in todos],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
             "archived_todos": [_todo_json(t) for t in (overview.archived_todos() if overview else [])],
             "work_stats": self._work_stats(),
             "revision": self.deps.resolutions._version if self.deps.resolutions else 0,
             "todos_hidden": (overview.todos_dropped + overview.todos_dropped_by()
                               if overview else 0),
+            # 「最急」那一格带不带「+」：没列出来的行里还可能有红档（见 panel_view.worst_more）。
+            "worst_more": panel_view.worst_more(overview, todos) if overview else False,
             # 详情抽屉里给不给「继续查这一篇 / 停止继续查」（见 panel_view.keep_usable）。
             "keep_on": panel_view.keep_usable(
                 overview, bool(self.deps.keeping and self.deps.keeping.enabled)),

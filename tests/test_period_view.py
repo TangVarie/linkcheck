@@ -423,18 +423,22 @@ class TestOnThePage(unittest.TestCase):
         block, count = section(snap(rows=week() + [r("2026-12-02", "很多")]))
         html = self.page(manual_html=block, manual_count=count)
         nav = self.nav(html)
-        self.assertRegex(nav, r"<a href='#s-index' data-sec='s-index'>.*?<span>搜索指数</span>"
+        self.assertRegex(nav, r"<a href='#s-index' data-sec='s-index'>.*?<span>搜索指数·周一</span>"
                               r"<span class=cnt>1</span></a>")
-        self.assertLess(nav.index("s-manage"), nav.index("s-index"))
-        self.assertLess(nav.index("s-index"), nav.index("s-trial"))
+        # 侧栏按多久用一次分组（2026-12-13）：每周一贴的搜索指数单独一组「每周」，不藏在配置里。
+        self.assertRegex(nav, r"<div class=grp>每周</div><a href='#s-index'")
+        self.assertLess(nav.index("s-runs"), nav.index("s-index"))
+        self.assertLess(nav.index("s-index"), nav.index("s-manage"))
+        self.assertLess(nav.index("s-manage"), nav.index("s-trial"))
         self.assertLess(html.index("<h2 id=s-index>"), html.index("id=s-trial"))
         self.assertNotIn("href='/strategy'", html)
 
     def test_no_count_when_nothing_to_fix_and_no_item_without_the_block(self):
         block, count = section(snap(rows=week()))
         nav = self.nav(self.page(manual_html=block, manual_count=count))
-        self.assertRegex(nav, r"<span>搜索指数</span></a>")
+        self.assertRegex(nav, r"<span>搜索指数·周一</span></a>")
         self.assertNotIn("s-index", self.nav(self.page()))
+        self.assertNotIn("<div class=grp>每周</div>", self.nav(self.page()), "没有这一块就没有「每周」这一组")
 
 
 class TestImports(unittest.TestCase):

@@ -320,7 +320,10 @@ class TestRoute(unittest.TestCase):
 
 # ---------------------------------------------------------------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）
 
-PASTE_TEXT = "监控投流：DEMO 12-15 中午后补贴 12-12～12-14 的指数；ZETA 12-06 中午后补贴 12-03～12-05 的指数"
+# 今天 12-14：ZETA 该补的那天（12-06）已经过了 → 「今天该补」那一行（提示样式）；DEMO 12-15 才该补 →
+# 「之后要补」那一行（普通灰字）。原来两件挤在一句「监控投流：…」里、同一个颜色（2026-12-13 拆开）。
+PASTE_NOW = "今天该补：ZETA 12-06 中午后补贴 12-03～12-05 的指数"
+PASTE_LATER = "之后要补：DEMO 12-15 中午后补贴 12-12～12-14 的指数"
 
 
 def due_result(label="DEMO_phase2", *, unpasted=True):
@@ -336,9 +339,12 @@ def due_result(label="DEMO_phase2", *, unpasted=True):
 class TestPasteNote(unittest.TestCase):
     def test_the_words_in_the_existing_note_style(self):
         html = period_view.paste_note(due_result(), at.TODAY)
-        self.assertEqual(html, f"<div class='note'>{panel_view._icon('alert-triangle')}<span>{e(PASTE_TEXT)}</span></div>")
+        self.assertEqual(html, f"<div class='note'>{panel_view._icon('alert-triangle')}<span>{e(PASTE_NOW)}</span></div>"
+                               f"<p class='mn-line'>{e(PASTE_LATER)}</p>")
+        self.assertNotIn("监控投流：", html)
         css = re.sub(r"/\*.*?\*/", "", panel_view._STYLE, flags=re.S)
         self.assertRegex(css, r"\.note(?![\w-])", "现有的提示样式，不加新样式类")
+        self.assertRegex(css, r"\.mn-line(?![\w-])", "之后要补那一行也用现有的样式")
         text = re.sub(r"<[^>]+>", "", html)
         for word in at.FORBIDDEN:
             self.assertNotIn(word, text, word)
@@ -347,6 +353,17 @@ class TestPasteNote(unittest.TestCase):
         html = period_view.paste_note(due_result(label="D<i>&'x_phase2"), at.TODAY)
         self.assertNotIn("<i>", html)
         self.assertIn("D&lt;I&gt;&amp;&#x27;X 12-15 中午后补贴", html)
+
+    def test_only_one_kind_only_one_line(self):
+        """只有以后才该补的：没有提示框，只有一行灰字；该补的那天就是今天：算「今天该补」。"""
+        later = period_view.paste_note(due_result(), at.day(12, 5))
+        self.assertNotIn("class='note'", later)
+        self.assertNotIn("今天该补", later)
+        self.assertTrue(later.startswith("<p class='mn-line'>之后要补：DEMO 12-15 中午后补贴"), later)
+        self.assertIn("；ZETA 12-06 中午后补贴", later)
+        today = period_view.paste_note(due_result(), at.day(12, 15))
+        self.assertIn("今天该补：DEMO 12-15 中午后补贴 12-12～12-14 的指数；ZETA 12-06", today)
+        self.assertNotIn("之后要补", today)
 
     def test_nothing_to_say_is_empty(self):
         for found in (None, ab.Result(no_index=True), due_result(unpasted=False), result_of(at.golden()[0])):
@@ -392,7 +409,7 @@ class TestPasteRoute(unittest.TestCase):
         before = list(self.table.method_calls)
         monitor = self._get("/monitor")
         want = f"<div class='note'>{panel_view._icon('alert-triangle')}<span>" \
-               f"{e('监控投流：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
+               f"{e('今天该补：DEMO 12-03 中午后补贴 11-30～12-02 的指数')}</span></div>"
         self.assertIn(want, monitor)
         self.assertEqual(monitor.count("中午后补贴"), 1)
         self.assertLess(monitor.index(period_view.HEAD), monitor.index(want))
