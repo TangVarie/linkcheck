@@ -1018,18 +1018,44 @@ class TestPage(unittest.TestCase):
         self.assertNotIn("base", body)
 
     def test_table_not_created_and_the_search_index_table_is_not_there_yet(self):
-        """搜索指数表还没建：卡里三句（要什么表、为什么还不能建、谁去哪建），按钮灰着，旁边一句什么时候能点。"""
+        """搜索指数表还没建（12-13 夜，UI-36）：卡里说两张一起建，填色按钮「两张表一起建」（这一屏唯一的填色按钮），
+        旁边一句点了会怎样：照监控面板建「搜索指数」表的实际行为（开权限、群里一条通知），「项目要事」不另开、不另发。"""
         body = content(page((), state="missing", base=False))
         self.assertIn(f"<div class=tip><p>{ops_view.NO_TABLE_WHAT}{ops_view.NO_TABLE_NEED}</p>"
-                      "<p class=why><button type=button class=sm disabled>建「项目要事」表</button>"
-                      f"<span>{ops_view.NO_TABLE_NEED_WHY}</span></p></div>", body)
+                      "<p class=why><button type=button class='sm primary' data-notes-create=both "
+                      "data-out=opsTableOut>两张表一起建</button>"
+                      f"<span>{ops_view.NO_TABLE_NEED_WHY}</span></p>"
+                      "<div class=out id='opsTableOut' role=status aria-live=polite></div></div>", body)
         self.assertEqual(ops_view.NO_TABLE_WHAT + ops_view.NO_TABLE_NEED,
                          "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
-                         "它要和「搜索指数」表放在一起，而那张表还没建。"
-                         "请监控投流在监控面板「搜索指数」那一节建好，建好以后回到这里点下面的按钮。")
-        self.assertEqual(primaries(body), [], "点不了的不填色")
-        self.assertNotIn("data-notes-create", body)
+                         "它要和「搜索指数」表放在一起，而那张表还没建：点下面的按钮两张一起建。")
+        self.assertEqual(ops_view.NO_TABLE_NEED_WHY,
+                         "点了先建「搜索指数」表，按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），"
+                         "再在它旁边建这张，不另开权限、不另发通知。")
+        self.assertEqual(len(primaries(body)), 1, "这一屏只有这一个填色按钮")
         self.assertNotIn("base", body)
+
+    def test_both_tables_button_posts_to_its_own_route_and_says_what_happens(self):
+        """「两张表一起建」走 POST /api/ops/tables_create；确认框说清建哪两张、在哪、给谁开权限、群里会不会收到通知
+        （和监控面板「建「搜索指数」表」的确认框同一个说法）。别的建表按钮照旧走 /api/projects/notes_table。"""
+        html = page((), state="missing", base=False)
+        self.assertIn('var url = mode === "both" ? "/api/ops/tables_create" : "/api/projects/notes_table";', html)
+        self.assertIn('"both": ' + json.dumps(ops_view.BOTH_ASK, ensure_ascii=False), html)
+        self.assertNotIn("__BOTH_ASK__", html)
+        self.assertEqual(ops_view.BOTH_ASK,
+                         "建「搜索指数」「项目要事」两张表？\n\n"
+                         "会在应用自己的空间里建一个多维表格「linkcheck · 人工填的数」，两张表都在里面。"
+                         "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），只开这一次；"
+                         "「项目要事」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
+        same = "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知）"
+        self.assertIn(same, ops_view.BOTH_ASK)
+        self.assertIn(same, panel_view._SCRIPT, "监控面板建「搜索指数」表的确认框也是这么说的")
+
+    def test_both_tables_reply_names_permissions_that_did_not_open(self):
+        self.assertEqual(ops_view.tables_said({"share_failures": []}), "两张表建好了。")
+        self.assertEqual(ops_view.tables_said({}), "两张表建好了。")
+        self.assertEqual(ops_view.tables_said({"share_failures": ["群 A：应用不在群里", " "]}),
+                         "两张表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加：群 A：应用不在群里")
 
     def test_table_not_created_while_the_search_index_table_is_unread_or_broken(self):
         feed = FakeFeed(snap((), state="missing"))

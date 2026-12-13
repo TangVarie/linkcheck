@@ -160,6 +160,48 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertIn("表建好了，还没填", block)
         self.assertNotIn("data-notes-create", block)
 
+    def _post_ops(self, action, headers):
+        return self._call(f"/api/ops/{action}", data=b"{}", headers=headers, method="POST")
+
+    def test_ops_builds_both_tables_with_one_button(self):
+        """运营面板「两张表一起建」（12-13 夜，UI-36）：POST /api/ops/tables_create 先照监控面板建「搜索指数」表、
+        按「新建的表给谁开权限」开一次权限，再在同一个多维表格里建「项目要事」，不再开权限；再点一次什么都不多建。"""
+        self.assertEqual(self._post_ops("tables_create", {})[0], 401)
+        headers = self._login()
+        no_csrf = {k: v for k, v in headers.items() if k != panel.CSRF_HEADER}
+        self.assertEqual(self._post_ops("tables_create", no_csrf)[0], 403)
+        self.assertEqual(self.workspace.events, [])
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertEqual(result["message"], "两张表建好了。")
+        self.assertIs(result["stay"], False)
+        self.assertEqual((result["index"]["state"], result["notes"]["state"]), ("created", "created"))
+        self.assertNotIn("location", result["index"], "app_token 不进浏览器")
+        self.assertNotIn("location", result["notes"])
+        self.assertEqual(len(self.workspace.bases), 1)
+        app = self.workspace.bases[0]
+        self.assertEqual([t["name"] for t in self.workspace.tables[app]], ["数据表", "搜索指数", "项目要事"])
+        self.assertEqual(self.workspace.members, [(app, "openchat", CHAT, "edit")], "只按设置开了一次")
+        status, body = self._post_ops("tables_create", headers)
+        result = json.loads(body)
+        self.assertEqual((status, result["index"]["state"], result["notes"]["state"]), (200, "exists", "exists"))
+        self.assertEqual(len(self.workspace.bases), 1)
+        self.assertEqual(len(self.workspace.tables[app]), 3)
+        self.assertEqual(len(self.workspace.members), 1, "再点不再开权限、不再发通知")
+
+    def test_ops_both_tables_reply_names_permissions_that_did_not_open(self):
+        self.workspace.fail_members = {CHAT}
+        headers = self._login()
+        status, body = self._post_ops("tables_create", headers)
+        self.assertEqual(status, 200, body)
+        message = json.loads(body)["message"]
+        self.assertIs(json.loads(body)["stay"], True, "没开成的那句不淡出")
+        self.assertTrue(message.startswith("两张表建好了。这几处权限没开成，去飞书这个多维表格的「分享」里手动加："),
+                        message)
+        names = [t["name"] for t in self.workspace.tables[self.workspace.bases[0]]]
+        self.assertEqual(names, ["数据表", "搜索指数", "项目要事"], "权限没开成也照样建「项目要事」")
+
     def test_the_monitor_page_names_rows_to_fix(self):
         headers = self._login()
         self._post("manual_table", headers)

@@ -3193,6 +3193,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None
         if path.startswith("/api/projects/"):
             return self._project_action(path.rsplit("/", 1)[-1])
+        if path == "/api/ops/tables_create":
+            # 运营面板「两张表一起建」（12-13 夜）：建表走项目页写路径那一套（同样的校验、同样的出错翻译）。
+            return self._project_action("tables_create")
         if path.startswith("/api/ops/"):
             return self._ops_action(path.rsplit("/", 1)[-1])
         if path == "/api/report-ai":
@@ -4164,7 +4167,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         return None
 
     def _ops_action(self, action: str):
-        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many）。
+        """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many；
+        `tables_create`「两张表一起建」不走这里，do_POST 交给 `_project_action`）。
         登录和 CSRF 在 do_POST 里已经过了。表单不对 400，飞书没成 502，都带一句中文；只有上传这一个路由的请求体上限放宽到 15 MB。
         `draft`（AI 找节点和指标）AI 那边没成也是 200 + `{status, message}`，从不 500；`add_many` 有几条不对时 400 的回包
         另带每一条的结果（`results`）。"""
@@ -4796,6 +4800,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             if self.deps.manual is not None:
                 self.deps.manual.notes_created(result)
             return {key: value for key, value in result.items() if key != "location"}
+        if action == "tables_create":
+            # 运营面板「两张表一起建」（POST /api/ops/tables_create，12-13 夜）：先走上面 manual_table 那一套
+            # （建多维表格和「搜索指数」表、按「新建的表给谁开权限」开权限，选了群的群里收到一条飞书通知），
+            # 再走 notes_table 那一套（同一个多维表格里建「项目要事」，不另开权限、不发通知）。已经有的那张不再建；
+            # 第二步没成时第一步建好的留着，页面刷新出来就是「建「项目要事」表」那个按钮。
+            index = self._run_action("manual_table", payload)
+            notes = self._run_action("notes_table", payload)
+            # 有没开成的权限：那句话不淡出（stay），留到下一次点按钮。
+            return {"index": index, "notes": notes, "message": ops_view.tables_said(index),
+                    "stay": bool(index.get("share_failures"))}
         if action == "enable":
             projects.set_enabled(text("record_id"), bool(payload.get("enabled")))
             self.deps.cache.refresh()

@@ -7,7 +7,9 @@
 「写作台代号」），紧跟着背景卡一句话（整理好了没有、写作台说还缺什么 +「传文件」，从写作台读的，ops_desk）、
 ① 节点 ② 指标 ③ 方向和知识文件 ④ 发现（折起来）。
 表还没建 → 只有一张浅青提示卡（三句话）和「建「项目要事」表」按钮（走 POST /api/projects/notes_table）：
-搜索指数表还没有时按钮灰着、旁边写为什么；能建时按钮填色（这一屏唯一的填色按钮）、旁边写建了会怎样。
+能建时按钮填色（这一屏唯一的填色按钮）、旁边写建了会怎样；搜索指数表还没有时（12-13 夜起）换成填色的
+「两张表一起建」（走 POST /api/ops/tables_create：先照监控面板建「搜索指数」表、开权限，再建这张）；
+还没读到、位置读不懂时按钮灰着、旁边写为什么。
 
 样式尽量借现成的（样式表几个页面共用，加一条别的页面的字节就变了）：借流量看板那几页的版式（`.bd-page`、顶栏；
 顶栏只有「工作台」一个链接，`TOP_LINKS`）、
@@ -51,9 +53,19 @@ LEDE_FAILED = "{names} 的背景卡没整理成"
 LEDE_TEXT_MAX = 16
 # 表没建那一屏（12-12 界面小改，排期第 5 行）：一张浅青提示卡，按钮在卡里，按钮旁一句为什么点不了 / 点了会怎样。
 NO_TABLE_WHAT = "这一页要先有一张「项目要事」表，节点、指标、文件都记在里面。"
-NO_TABLE_NEED = ("它要和「搜索指数」表放在一起，而那张表还没建。"
-                 "请监控投流在监控面板「搜索指数」那一节建好，建好以后回到这里点下面的按钮。")
-NO_TABLE_NEED_WHY = "「搜索指数」表建好以后才能点。"
+NO_TABLE_NEED = "它要和「搜索指数」表放在一起，而那张表还没建：点下面的按钮两张一起建。"
+# 搜索指数表还没建时的按钮（12-13 夜，UI-36）：先走监控面板「建「搜索指数」表」那一套（manual_numbers.create：
+# 建多维表格、按「新建的表给谁开权限」开权限，选了群的群里收到一条飞书通知），再在同一个多维表格里建「项目要事」
+# （manual_numbers.create_notes：不另开权限、不发通知）。按钮旁和确认框照这个实际行为写。
+BOTH_BUTTON = "两张表一起建"
+NO_TABLE_NEED_WHY = ("点了先建「搜索指数」表，按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），"
+                     "再在它旁边建这张，不另开权限、不另发通知。")
+BOTH_ASK = (f"建「{manual_numbers.TABLE_NAME}」「{manual_numbers.NOTES_TABLE}」两张表？\n\n"
+            f"会在应用自己的空间里建一个多维表格「{manual_numbers.BASE_NAME}」，两张表都在里面。"
+            "按「新建的表给谁开权限」开给同样的人和群（群里会收到一条飞书通知），只开这一次；"
+            f"「{manual_numbers.NOTES_TABLE}」跟着这个多维表格，不另开权限、不另发通知。已经建过的那张不会再建。")
+BOTH_DONE = "两张表建好了。"
+BOTH_SHARE_FAILED = "这几处权限没开成，去飞书这个多维表格的「分享」里手动加：{failures}"
 NO_TABLE_WAIT = "它要和「搜索指数」表放在一起，面板这次还没读到那张表，读到才知道能不能建。过 1 分钟刷新这一页再看。"
 NO_TABLE_WAIT_WHY = "读到「搜索指数」表以后才能点。"
 NO_TABLE_BROKEN = "它要和「搜索指数」表放在一起，可面板记的那张表的位置读不懂（可能被人手改过），这一页先建不了：找技术看一下。"
@@ -769,7 +781,8 @@ def _table_state(notes, manual) -> Optional[str]:
     """表不能用的时候整页只说这一句（加按钮）；能用回 None。
 
     表还没建：一张提示卡。搜索指数表已经有了 → 卡里的按钮填色（这一屏唯一的填色按钮），旁边说点了会怎样；
-    还没有 → 按钮灰着，旁边说为什么、什么时候能点（还没读到、位置读不懂、真没建，各说各的）。"""
+    真没建 → 填色的「两张表一起建」（12-13 夜），旁边说点了会怎样（开权限、群里一条通知）；
+    还没读到、位置读不懂 → 按钮灰着，旁边说为什么、什么时候能点。"""
     if notes is None:
         return _empty(_e(NO_REGISTRY))
     state = notes.state
@@ -783,7 +796,8 @@ def _table_state(notes, manual) -> Optional[str]:
         elif manual is None or manual.state in ("loading", "error"):
             text, why = NO_TABLE_WAIT, NO_TABLE_WAIT_WHY
         else:
-            text, why = NO_TABLE_NEED, NO_TABLE_NEED_WHY
+            return _tip(_e(NO_TABLE_WHAT + NO_TABLE_NEED),
+                        _create_button("both", label=BOTH_BUTTON, primary=True, why=NO_TABLE_NEED_WHY))
         return _tip(_e(NO_TABLE_WHAT + text), _create_button(enabled=False, why=why))
     if state == "broken":
         return _note(_e(NOTES_BROKEN), icon="alert-circle", cls="problem")
@@ -798,6 +812,14 @@ def _table_state(notes, manual) -> Optional[str]:
         return "".join(_note(_e(MISSING_COLUMN.format(column=c)), icon="alert-circle", cls="problem")
                        for c in notes.missing)
     return None
+
+
+def tables_said(index: dict) -> str:
+    """「两张表一起建」成功后那句话：建好了；搜索指数那一步有没开成的权限就点名（照监控面板的回执，不打链接）。"""
+    failures = [str(f) for f in (index or {}).get("share_failures") or [] if str(f).strip()]
+    if not failures:
+        return BOTH_DONE
+    return BOTH_DONE + BOTH_SHARE_FAILED.format(failures="；".join(failures))
 
 
 def unlinked(codes, links: Optional[dict], desk_codes: Optional[list], *, desk_on: bool) -> list:
@@ -1220,14 +1242,17 @@ _OPS_SCRIPT = r"""
   });
   var notesAsk = {
     "": "建「项目要事」表？\n\n建在「搜索指数」表旁边：能看那张表的人就能看这张，不另开权限，群里不会收到通知。",
-    "again": "再建一张空的「项目要事」表？\n\n建在「搜索指数」表旁边，之前记的要重记；不另开权限，群里不会收到通知。"
+    "again": "再建一张空的「项目要事」表？\n\n建在「搜索指数」表旁边，之前记的要重记；不另开权限，群里不会收到通知。",
+    "both": __BOTH_ASK__
   };
   Array.prototype.forEach.call(document.querySelectorAll("button[data-notes-create]"), function(b){
     b.addEventListener("click", function(){
       var mode = b.getAttribute("data-notes-create") || "";
       if (!confirm(notesAsk[mode] || notesAsk[""])) return;
       // 建好了这张提示卡就没了：那句话写到页面顶上（结果位置找不到时就是那里）。
-      post("/api/projects/notes_table", {}, outOf(b), b, "opsSay");
+      // 「两张表一起建」（12-13 夜）走 /api/ops/tables_create：先建「搜索指数」表、开权限，再建这张。
+      var url = mode === "both" ? "/api/ops/tables_create" : "/api/projects/notes_table";
+      post(url, {}, outOf(b), b, "opsSay");
     });
   });
 
@@ -1393,4 +1418,5 @@ _OPS_SCRIPT = r"""
     });
   });
 })();
-""".replace("__DRAFT_TEXT__", _DRAFT_TEXT).replace("__NAME_TEXT__", _NAME_TEXT)
+""".replace("__DRAFT_TEXT__", _DRAFT_TEXT).replace("__NAME_TEXT__", _NAME_TEXT).replace(
+    "__BOTH_ASK__", json.dumps(BOTH_ASK, ensure_ascii=False).replace("<", "\\u003c"))
