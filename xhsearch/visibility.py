@@ -896,12 +896,16 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
               log: Callable[[str], None] = print,
               timeout: float = 30.0, pace: Optional[float] = None,
               guard: Optional[Callable[[], str]] = None,
-              budget: Optional[int] = None, refresh_stale: bool = False) -> RunResult:
+              budget: Optional[int] = None, refresh_stale: bool = False,
+              stale_at: Optional[float] = None) -> RunResult:
     """跑一轮。`keywords` 是按编号排好的 [(词的原文, 哈希)]。
 
     `refresh_stale`（试跑传 True）：第 1 页放久了、后面还有页要补的词（`stale_first`），
     先重拿第 1 页；拿到了就扔掉后面已经拿到的旧页，用新给的翻页值从第 2 页起重新翻。
     重拿第 1 页没成功的话，旧的那几页照样留着（它们是同一次搜索的，拼得起来）。
+    `stale_at` 是拿哪一刻判断「放久了」：试跑传开跑前算 `budget` 的那一刻（`plan(now=...)` 用的同一个），
+    跑到一半才放久的词这一次不重拿——重拿的次数不在 `budget` 里，发满了就停，后面的词一个都没查。
+    不给就用开跑这一刻。
 
     `budget` 是这一次最多发几个请求（开跑前告诉人的那个「最多 N 次」）。失败重试、
     限流重试的那一次也是一个进账的请求，也算在里面：发满了就停，差的页下次再补。
@@ -933,7 +937,8 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
             f"表里另外 {len(left)} 个词这一轮不查")
     try:
         _run_round(round_, keywords, chosen, state, api_key, provider, price, out,
-                   send, sleep, clock, log, timeout, pace, guard, budget, refresh_stale)
+                   send, sleep, clock, log, timeout, pace, guard, budget,
+                   (clock() if stale_at is None else stale_at) if refresh_stale else None)
     except StateError as exc:
         # 发完请求之后账本存不上：这一次的钱在发之前就记上、存好了，只是这一页没留住。
         # 不接着发——接着发的每一页都留不住，全是白花。
@@ -947,8 +952,9 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                send: Send, sleep: Callable[[float], None], clock: Callable[[], float],
                log: Callable[[str], None], timeout: float, pace: float,
                guard: Optional[Callable[[], str]], budget: Optional[int] = None,
-               refresh_stale: bool = False) -> None:
-    """`run_round` 的正文：一个词一个词、一页一页地拿。停下来的原因写在 `out.stopped`。"""
+               stale_at: Optional[float] = None) -> None:
+    """`run_round` 的正文：一个词一个词、一页一页地拿。停下来的原因写在 `out.stopped`。
+    `stale_at` 是 None 就不重拿放久了的第 1 页（没传 `refresh_stale`）。"""
     last_sent = [0.0]
     free = [False]                # 最近那一次：TikHub 写明不扣费（`not_charged`），钱没记
 
@@ -1042,7 +1048,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
 
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
-            if page == 1 and refresh_stale and stale_first(round_, digest, state, clock()):
+            if page == 1 and stale_first(round_, digest, state, stale_at):
                 hours = (clock() - float(record["at"])) / 3600
                 log(f"  K{number:02d} 第 1 页是 {hours:.1f} 小时前拿的，后面还有页没拿到：翻页用的会话值多半"
                     "过期了，先重拿第 1 页，后面已经拿到的页也跟着重拿（同一次搜索的页才拼得到一起）")
@@ -1294,6 +1300,16 @@ def _comment_group(comments: Optional[int], floor: int) -> str:
     return f"评论数到 {floor} 条" if comments >= floor else f"评论数不到 {floor} 条"
 
 
+def _before_first(state: State, failure: dict[str, Any]) -> bool:
+    """这条失败记的是第 2 页起，而且比这个词现在的第 1 页还早（第 1 页后来重拿过）。"""
+    try:
+        page = int(failure.get("page") or 0)
+        first = state.page(str(failure.get("round")), str(failure.get("kw")), 1)
+        return page > 1 and first is not None and float(failure.get("at") or 0) < float(first.get("at") or 0)
+    except (TypeError, ValueError):
+        return False
+
+
 def build_report(state: State, posts: list[Post], *, tz: timezone,
                  comment_floor: int = 20, now: Optional[float] = None,
                  intake_info: Optional[Intake] = None,
@@ -1534,6 +1550,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
 
     failures: dict[str, int] = {}
     # 读不懂的页：只数**现在还没拿到**的（改好代码重新拿到之后，这个警告就该没了）。
+    # 第 2 页起的、比现在的第 1 页还早的也不数：第 1 页后来重拿过（`State.drop_later`），那是上一次搜索的页，
+    # 后来读懂过也被一起扔了，不能再拿出来说「要先改代码」。
     unread = {"页数": 0, "条目类型": {}, "条目键名": set()}
     unread_seen: set[tuple] = set()
     for item in state.data["failures"]:
@@ -1544,7 +1562,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         where = (item.get("round"), item.get("kw"), item.get("page"))
         if kind != UNREADABLE or where in unread_seen \
                 or not all(isinstance(v, (str, int)) for v in where) \
-                or state.page(str(where[0]), str(where[1]), int(where[2] or 0)) is not None:
+                or state.page(str(where[0]), str(where[1]), int(where[2] or 0)) is not None \
+                or _before_first(state, item):
             continue
         unread_seen.add(where)
         unread["页数"] += 1
@@ -1978,10 +1997,12 @@ def check_state_dir(directory: Path, repo_root: Path) -> str:
 
 
 def dry_run_lines(round_: Round, info: Intake, state: State, price: float,
-                  digests: list[str]) -> list[str]:
-    """--dry-run 打印的那几行：会做什么、要花多少。不发任何付费请求。"""
+                  digests: list[str], now: Optional[float] = None) -> list[str]:
+    """--dry-run 打印的那几行：会做什么、要花多少。不发任何付费请求。
+    `now`：面板的空跑传和黄框同一个（见 `plan`），两边的数才对得上；命令行不传。"""
     selection, digests, left = select(round_, digests, state)
-    need, have = plan(round_, digests, state)
+    need, have = plan(round_, digests, state, now=now)
+    stale = sum(1 for digest in digests if stale_first(round_, digest, state, now))
     upper = ""
     if info.short_links:
         upper = (f"（另有 {info.short_links} 行是短链，真跑时先免费展开，展开了也算帖子；"
@@ -2001,6 +2022,9 @@ def dry_run_lines(round_: Round, info: Intake, state: State, price: float,
         f"上限 {MAX_CALLS} 次 / ¥{MAX_YUAN:.0f}，还剩 {room_calls} 次 / ¥{room_yuan:.2f}",
     ]
     affordable = min(room_calls, int((room_yuan + 1e-9) // price) if price > 0 else room_calls)
+    if stale:
+        lines.insert(4, f"  其中 {stale} 个词的第 1 页拿了超过半小时、后面还有页没拿到：翻页用的值多半过期了，"
+                        "从第 1 页起整个重拿，它们手上的页不算「已经拿到」")
     if left:
         lines.insert(4, f"  这一轮最多 {round_.keywords} 个词，已经定了 {len(selection)} 个"
                         f"（以前跑这一轮时定的不换）；表里另外 {len(left)} 个词这一轮不查")

@@ -3967,7 +3967,7 @@ _SCRIPT = r"""
         : job.error ? "<span class='chip r'>出错了</span> " + esc(job.error)
         : "<span class='chip g'>" + (job.kind === "run" ? "这一轮跑完了" : "报告出好了") + "</span>" +
           (job.run ? " 发了 " + job.run.requests + " 次请求，" + money(job.run.yuan) +
-            (job.run.todo ? "；<b>还差 " + job.run.todo + " 页</b>，再点一次同一个按钮只补这几页" : "") : ""));
+            (job.run.todo ? "；<b>还差 " + job.run.todo + " 页</b>，再点一次同一个按钮接着补（隔了半小时以上，没拿全的词从第 1 页起整个重拿，次数看黄框）" : "") : ""));
     box.innerHTML = "<div>" + head + "</div>" +
       (job.lines && job.lines.length ? "<div class=muted style='margin-top:8px'>" + job.lines.map(esc).join("\n") + "</div>" : "");
   }
@@ -4141,7 +4141,7 @@ _SCRIPT = r"""
         confirmBox.innerHTML = "<div class=note>「" + esc(r.button) + "」这一轮最多发 <b>" + r.max_calls + "</b> 次请求，最多花 <b>" + money(r.max_yuan) +
           "</b>（一次 ¥" + L.price + "）。" +
           "账本上已经 " + led.calls + " 次 / " + money(led.yuan) + "；整个试跑的上限是 " + L.calls + " 次 / " + money(L.yuan) + "，到了会自己停。" +
-          "已经拿到的页不会再付钱。开始之后不能撤回。</div>" +
+          "已经拿到的页不会再付钱（第 1 页拿了超过半小时、还没拿全的词除外：从第 1 页起整个重拿，已经算在上面的次数里）。开始之后不能撤回。</div>" +
           "<button type=button data-trial=go data-round='" + attr(r.name) + "' data-calls='" + Number(r.max_calls) + "'>确认，开始跑（最多 " +
           r.max_calls + " 次 / " + money(r.max_yuan) + "）</button> <button type=button class=sm data-trial=cancel>先不跑</button>";
         return;
