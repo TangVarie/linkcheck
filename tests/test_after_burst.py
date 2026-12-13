@@ -412,7 +412,7 @@ class TestSentence(unittest.TestCase):
         result, _ = scene(table([post(day(12, 2), A, hot=True, surge=day(12, 3))]), daily={})
         self.assertEqual((result.no_index, result.projects), (True, []))
         self.assertEqual(ab.build(None, None, None).no_index, True)
-        self.assertEqual(ab.NO_INDEX, "先在②接上搜索指数才有这一块。")
+        self.assertEqual(ab.NO_INDEX, "上面「这一期做出来没有」那一块有了搜索指数，这里才有数。")
 
     def test_a_project_without_an_index_line_is_left_out(self):
         zeta = table([post(day(12, 2), A, hot=True, surge=day(12, 3))], label="ZETA", table_id="tblZ")
@@ -495,10 +495,10 @@ class TestAgreesWithBlockFour(unittest.TestCase):
         project, dproject = golden()
         lines = [cl.main for card in d.cards(dproject, ab.products_by_table(SimpleNamespace(projects=[project]))
                                              .get("tblP2")) if card.title == d.CARD_PRODUCT for cl in card.lines]
-        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆帖起量后 2 天内的 4 篇（和块③同一批）"])
+        self.assertEqual(lines[:2], ["产品 4 篇", "发在爆帖起量后 2 天内的 4 篇（和「爆帖之后搜索动没动」同一批）"])
         without = [cl.main for card in d.cards(dproject) for cl in card.lines]
         self.assertFalse(any("起量后" in text for text in without), "块③算不出来不写，也不写 0")
-        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆帖起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和块③同一批）")
+        self.assertEqual(d.AFTER_BURST.format(k=1), f"发在爆帖起量后 {ab.AFTER_DAYS - 1} 天内的 1 篇（和「爆帖之后搜索动没动」同一批）")
 
     def test_no_line_when_block_three_cannot_count(self):
         for posts, kw in (([post(day(12, 2), A, hot=True), post(day(12, 3), B)], {}),

@@ -13,6 +13,7 @@
 """
 
 import json
+import re
 import threading
 import unittest
 import urllib.error
@@ -48,7 +49,8 @@ def new_section(html: str) -> str:
 
 def self_section(html: str) -> str:
     start = html.index("<h2 id=s-self>")
-    return html[start:html.index("</ul>", start) + len("</ul>")]
+    end = html.index("</p>", html.index("<p class=strat-self>", start))
+    return html[start:end + len("</p>")]
 
 
 def demo(**kw):
@@ -195,30 +197,47 @@ class TestSelfQueries(unittest.TestCase):
 # ---------------------------------------------------------------- 自己查：页面
 
 class TestSelfSection(unittest.TestCase):
-    def test_one_line_per_project_with_and_without_a_period(self):
-        html = self_section(page(build(demo(), zeta()), periods={"tblDEMO": PERIOD}))
+    def test_one_select_and_one_row_of_links(self):
+        """12-13 交接前：一个下拉框选项目 + 一排四个链接（原来一个项目一行，项目多就是一大片）。
+        每个项目的四条链接、「没设执行期」那句灰字在 <option> 的 data- 上；默认是项目条第一个项目的。"""
+        page_html = page(build(demo(), zeta()), periods={"tblDEMO": PERIOD})
+        html = self_section(page_html)
         self.assertIn("<h2 id=s-self>自己查（数据大库）</h2>", html)
-        lines = html.split("<li>")[1:]
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].startswith("<b>DEMO</b>："))
-        self.assertTrue(lines[1].startswith("<b>ZETA</b>："))
-        first = visible_text(lines[0])
-        self.assertIn("本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的", first)
-        self.assertNotIn("没设执行期", first)
-        # 每个链接末尾带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
-        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop"
-                      "&amp;via=strategy'>本期掉了的</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cmin=29"
-                      "&amp;cmax=50&amp;via=strategy'>差一点到线的</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblDEMO&amp;days=7&amp;sort=direction&amp;via=strategy'>近 7 天按方向</a>",
-                      lines[0])
+        self.assertNotIn("<li>", html)
+        options = re.findall(r"<option value=(\d+)([^>]*)>(.*?)</option>", html)
+        self.assertEqual([(v, name) for v, _attrs, name in options], [("0", "DEMO"), ("1", "ZETA")])
+        self.assertIn("<label for=selfPick>项目</label><select id=selfPick>", html)
+        # 四个链接只摆一排，字只出现一次。
+        text = visible_text(html)
+        self.assertEqual(text.count("本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的"), 1)
+        # 默认的链接是第一个项目（DEMO，设了执行期）的。
+        self.assertIn("<a data-self=3 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop&amp;via=strategy'>"
+                      "本期掉了的</a>", html)
+        self.assertIn("<a data-self=1 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cmin=29"
+                      "&amp;cmax=50&amp;via=strategy'>差一点到线的</a>", html)
+        self.assertIn("<a data-self=2 href='/data?t=tblDEMO&amp;days=7&amp;sort=direction&amp;via=strategy'>近 7 天按方向</a>", html)
         hot = urlencode([("t", "tblDEMO"), ("from", "2026-12-01"), ("to", "2026-12-20"),
                          ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"),
                          ("via", "strategy")]).replace("&", "&amp;")
-        self.assertIn(f"<a href='/data?{hot}'>本期爆帖按方向</a>", lines[0])
-        self.assertIn("<a href='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'>本期掉了的</a>",
-                      lines[1])
-        self.assertIn("<span class=muted>没设执行期，按最近 30 天</span>", lines[1])
+        self.assertIn(f"<a data-self=0 href='/data?{hot}'>本期爆帖按方向</a>", html)
+        self.assertIn("<span class=muted id=selfNote></span>", html)
+        # 每个项目的四条链接都在它那个 <option> 上（脚本按选中的换）。
+        demo_attrs, zeta_attrs = options[0][1], options[1][1]
+        self.assertIn(f" data-href0='/data?{hot}'", demo_attrs)
+        self.assertIn(" data-note=''", demo_attrs)
+        self.assertIn(" data-href3='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'", zeta_attrs)
+        self.assertIn(" data-href2='/data?t=tblZETA&amp;days=7&amp;sort=direction&amp;via=strategy'", zeta_attrs)
+        self.assertIn(" data-note='没设执行期，按最近 30 天'", zeta_attrs)
+        # 换链接的脚本在这一页上：认 #selfPick、a[data-self]、data-href0～3、data-note。
+        script = panel_view._STRATEGY_SCRIPT
+        for piece in ('getElementById("selfPick")', 'querySelectorAll("a[data-self]")',
+                      '"data-href" + a.getAttribute("data-self")', 'getAttribute("data-note")'):
+            self.assertIn(piece, script)
+
+    def test_the_default_note_follows_the_first_project(self):
+        html = self_section(page(build(zeta(), demo()), periods={"tblDEMO": PERIOD}))
+        self.assertIn("<span class=muted id=selfNote>没设执行期，按最近 30 天</span>", html)
+        self.assertIn("<a data-self=3 href='/data?t=tblZETA&amp;days=30&amp;cat=drop&amp;via=strategy'>本期掉了的</a>", html)
 
     def test_periods_not_read_yet(self):
         html = self_section(page(build(demo())))
@@ -250,7 +269,8 @@ class TestSelfSection(unittest.TestCase):
     def test_project_name_escaped(self):
         project = snap([rec("a", xhs(1), days=1)], label="<b>ZETA</b>", table_id="tblZETA")
         html = self_section(page(build(project), periods={}))
-        self.assertIn("<b>&lt;b&gt;ZETA&lt;/b&gt;</b>：", html)
+        self.assertIn(">&lt;b&gt;ZETA&lt;/b&gt;</option>", html)
+        self.assertNotIn("<b>ZETA", html)
 
     def test_units_spaced(self):
         import re

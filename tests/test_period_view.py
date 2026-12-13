@@ -756,7 +756,7 @@ class TestMarks(unittest.TestCase):
         both = pv.section(this, surges=ab.surges_by_table(after))
         self.assertEqual(both.count(LEGEND), 1)
         self.assertIn("</svg>" + LEGEND, both, "图例紧跟在图下面")
-        self.assertEqual(pv.MARKS_LEGEND, "竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组")
+        self.assertEqual(pv.MARKS_LEGEND, "竖虚线 = 表里的投流记录；顶上的小三角 = 「爆帖之后搜索动没动」里的爆帖起量组")
         quiet, _ = marks_scene()
         self.assertNotIn(LEGEND, pv.section(quiet))
         self.assertNotIn("pc-boost", pv.section(quiet))
@@ -807,8 +807,19 @@ class TestMoreLinks(unittest.TestCase):
         fold = self.fold(pv.section(pcs.golden()))
         self.assertIn("<a href='/strategy?vs=tblP2%3A2026-10-11%3A2026-11-09%3A%E5%BC%80%E5%A7%8B%E5%89%8D+30"
                       "+%E5%A4%A9#s-period'>加：开始前 30 天</a>", fold)
-        self.assertIn(e("别的段：把网址改成 /strategy?vs=tblP2:2026-09-01:2026-10-31:第一期"), fold)
+        # 「别的段：把网址改成…」那句教手改网址的话不再上页（常量 MORE_HINT 留着），只留「加的段不存」那一句。
+        self.assertNotIn("别的段", fold)
+        self.assertNotIn("/strategy?vs=tblP2:", fold)
+        self.assertIn(f"<p class=fold-why>{e(pv.MORE_WHY)}</p>", fold)
         self.assertNotIn("回到没加对照段的样子", fold)
+
+    def test_the_handbook_does_not_teach_editing_the_address_either(self):
+        # 12-13 复核：页面不教改网址以后，运营手册还写着「或者照它说的改网址（/strategy?vs=…）」，照着找找不到。
+        docs = pathlib.Path(pv.__file__).resolve().parent.parent / "docs"
+        handbook = (docs / "运营手册.md").read_text(encoding="utf-8")
+        self.assertIn("点开那一块的「再比一段」，用现成的链接；只在这个网址里，不存。", handbook)
+        self.assertNotIn("照它说的改网址", handbook)
+        self.assertNotIn("/strategy?vs=", handbook)
 
     def test_an_existing_entry_is_kept_with_amp(self):
         rows = pcs.series_rows(date(2026, 11, 1), [100] * 9) + pcs.series_rows(

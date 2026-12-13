@@ -290,9 +290,11 @@ class TestCells(unittest.TestCase):
         html = self.row_html(full("r", xhs(1), comments=88, tags=["爆贴"], persona="S-1001"))
         text = visible_text(html)
         for piece in ("S-1001", "写手甲", "第 1 天", "88（12:00）上次 40 · 增量 +48", "04:00",
-                      "爆贴", "已过线", "显示评论", "无负面", "600", "起量",
-                      "策略定：投流 / 加评论 / 不动"):
+                      "爆贴", "已过线", "显示评论", "无负面", "600", "起量"):
             self.assertIn(piece, text)
+        # 「下一步」那一列每行都一样，12-13 删了：行里不再有那一格（表上面那句说一次）。
+        self.assertNotIn("策略定：投流 / 加评论 / 不动", text)
+        self.assertNotIn("c-next", html)
         self.assertIn(f"href='{xhs(1)}'", html)
         self.assertIn("&amp;record=r", html)
 
@@ -375,21 +377,24 @@ class TestCells(unittest.TestCase):
 
     def test_header_and_fixed_sentences(self):
         html = section(page(build(snap([full("r", xhs(1))]))))
-        # 「为什么在这」紧跟在帖子后面：笔记本屏幕上表比框宽时，横滑才看得到的只剩固定的「下一步」。
+        # 「下一步」那一列 12-13 删了（每行都是「策略定：投流 / 加评论 / 不动」），表上面那句说一次。
         self.assertIn("<th>项目</th><th>素人编号</th><th>撰稿人</th><th>帖子</th><th>为什么在这</th>"
                       "<th>方向</th><th>发布第几天</th><th>评论数、上次评论数、增量（几点查的）</th><th>起量时间</th>"
                       "<th>档位</th><th>离爆贴线还差几条</th><th>评论显示了没有</th><th>负面</th>"
-                      "<th>曝光</th><th>下一步</th>", html)
-        self.assertIn("<td class=c-next><b>策略定：投流 / 加评论 / 不动</b></td>", html)
-        # 两句固定的话不用 .sub（那个上边距是负的，会压到表的下边框）。
-        self.assertIn("<p class=strat-fixed><b>评论数里有我们铺的，进这张表不等于会爆。</b></p>"
-                      "<p class=strat-fixed>要更新的数：", html)
+                      "<th>曝光</th></tr>", html)
+        self.assertNotIn("<th>下一步</th>", html)
+        self.assertNotIn("<td class=c-next>", html)
+        # 表上面那句只说一次、不加粗（整句不加粗，只留判词和数字）。
+        self.assertEqual(html.count("下一步由策略定：投流 / 加评论 / 不动。"), 1)
+        self.assertIn("<p class=sub>下一步由策略定：投流 / 加评论 / 不动。", html)
+        # 固定的话不用 .sub（那个上边距是负的，会压到表的下边框）；整句不加粗。
+        self.assertIn("<p class=strat-fixed>评论数里有我们铺的，进这张表不等于会爆。</p>", html)
         text = visible_text(html)
         self.assertIn("近 72 小时的新帖（投流、加评论用）", text)
         self.assertIn("评论数里有我们铺的，进这张表不等于会爆。", text)
-        # 刷新那一句和这一页别处同一个说法：去飞书那一行勾，每行约 ¥0.07 起。
-        self.assertIn("要更新的数：用电脑点那一行的「表里这一行」，在飞书里勾上「排队刷新」，"
-                      "一般 5～10 分钟内查完，每行约 ¥0.07 起。", text)
+        # 「要更新的数：…勾排队刷新，每行约 ¥… 起」那句 12-13 删了：不教策略去飞书勾、不报价。
+        self.assertNotIn("要更新的数", text)
+        self.assertNotIn("<p class=strat-fixed>要更新的数", html)
         self.assertNotIn("至少约", text)
         self.assertNotIn("监控面板勾排队刷新", text)
 
@@ -403,19 +408,20 @@ class TestCells(unittest.TestCase):
         style = panel_view._STYLE
         phone = style[style.index(".tablewrap.strat-wrap{overflow-x:visible}"):]
         phone = phone[:phone.index("@media print")]
-        for rule in (".strat-new td.c-next{order:80}", ".strat-new td.c-proj .todo-meta{display:none}",
+        self.assertNotIn(".strat-new td.c-next", phone)     # 「下一步」那一列删了，手机卡片上也没有
+        for rule in (".strat-new td.c-proj .todo-meta{display:none}",
                      ".strat-new td.c-count::before", '.strat-new td.c-tier::before{content:"· 档位 "',
                      '.strat-new td.c-line::before{content:"· 离爆贴线 "',
                      '.strat-new td.c-why::before{content:"为什么在这 "'):
             self.assertIn(rule, phone)
 
     def test_laptop_width(self):
-        """列多：表头可以折行、项目那一格不占 190px，素人编号和撰稿人不拆行，「下一步」不缩成一个字宽。"""
+        """列多：表头可以折行、项目那一格不占 190px，素人编号和撰稿人不拆行。「下一步」那一列 12-13 删了。"""
         desktop = panel_view._STYLE[:panel_view._STYLE.index(".tablewrap.strat-wrap{overflow-x:visible}")]
         for rule in (".strat-new th{white-space:normal}", ".strat-new td.which{min-width:0}",
-                     ".strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}",
-                     ".strat-new td.c-next{min-width:8.5em}"):
+                     ".strat-new td.c-persona,.strat-new td.c-writer{white-space:nowrap}"):
             self.assertIn(rule, desktop)
+        self.assertNotIn(".strat-new td.c-next", desktop)
 
     def test_no_jump_line_under_the_title(self):
         # 页头那句「要交给执行的：… 近 72 小时新帖 N 篇 ↓」删了（12-14 前界面小改）：篇数在清单②自己的标题上。

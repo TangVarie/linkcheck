@@ -126,7 +126,7 @@ class TestSummaryText(unittest.TestCase):
             "策略面板小结（内部，勿外发）· 面板 14:00 读的飞书 · 搜索指数填到 12-13",
             "今天要你定的：近 72 小时的新帖里 1 篇离线不到 20 条，投流 / 加评论 / 不动",
             "近 3 天有没有冒头的帖？",
-            "DEMO_phase2：近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+            "DEMO_phase2：近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
             "这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。（1 篇新帖还没有评论数）",
             "DEMO：近 3 天 1 篇新帖，没有冒头的。（1 篇新帖还没有评论数；数是旧的）",
             "这一期做出来没有",
@@ -139,8 +139,10 @@ class TestSummaryText(unittest.TestCase):
             "产品 1 篇是承接帖，不按爆算。",
         ])
         text = "\n".join(copied(html))
-        # 页面上有、但不是答案的都不进来：名单（素人编号、链接、表里这一行）、卡片、搜索可见、「↓」链接。
-        for bad in ("<", "http", "xiaohongshu", "S-1001", "S-1002", "rec", "tbl", "↓", "表里这一行", "打开",
+        # 页面上有、但不是答案的都不进来：名单（链接、表里这一行）、卡片、搜索可见、「↓」链接。
+        # 在冒头那一篇的素人编号在块①那一句里（12-13 交接前加：发到群里执行才知道是哪篇），别的编号不进来。
+        self.assertEqual(text.count("S-1001"), 1)
+        for bad in ("<", "http", "xiaohongshu", "S-1002", "rec", "tbl", "↓", "表里这一行", "打开",
                     "搜索可见", "要交给执行的", "在冒头的帖（", "每组搜索指数", "&lt;", "&amp;"):
             self.assertNotIn(bad, text)
         # 每一行都是页面上的字：小标那一行、第一句、各块的问题和那几句。
@@ -200,6 +202,12 @@ class TestMissingAndFailed(unittest.TestCase):
                                      "DEMO_phase2：" + at.GOLDEN_SENTENCE])
         self.assertNotIn(rv.title(), lines)
         self.assertNotIn(dv.BLOCK_TITLE, lines)
+
+    def test_the_same_sentence_in_every_project_is_one_line(self):
+        # 块③④各项目那一句都一样时，summary_lines 给 [("", 「N 个项目一样：…」)]：小结里那一行不带项目名、不带「：」。
+        quiet, _ = at.one([])
+        lines = copied(page([(av.BLOCK_TITLE, av.summary_lines(ab.Result(projects=[quiet, quiet])))]))
+        self.assertEqual(lines[2:], ["爆帖之后搜索动没动？", "2 个项目一样：" + quiet.sentence])
 
     def test_no_blocks_still_gives_the_two_lines(self):
         self.assertEqual(len(copied(page())), 2)

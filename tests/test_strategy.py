@@ -747,7 +747,9 @@ class TestPageText(unittest.TestCase):
         self.assertIn("「无置顶」是说机器在评论第一页没见过置顶评论。它分不出是没去置顶、置顶没成功，"
                       "还是第一次检查之前就掉了", text)
         self.assertIn("默认发布 0～2 天的 8 小时内，3～7 天的 24 小时内，8 天到归档的 72 小时内", text)
-        self.assertIn("每行约 ¥0.07 起", text)
+        # 不报每行单价（12-13 交接前，方案 30「不教策略去花钱」）。
+        self.assertNotIn("每行约", text)
+        self.assertNotIn("¥", text)
         self.assertNotIn("至少约", text)
         self.assertIn("过了归档线的不会自己更新", text)
 
@@ -770,26 +772,27 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("看名单", text)
 
     def test_says_who_acts(self):
-        """第一屏那句：谁动手、这一页不花钱、想马上刷新去哪里勾、多少钱；手机上没有那个链接。"""
-        text = visible_text(self._page())
-        self.assertIn("下面名单里的帖子交给执行去补置顶；这一页只看不改、不花钱。"
-                      "想马上看某一篇的新状态：用电脑点名单那一行的「表里这一行」，在飞书里勾上"
-                      "「排队刷新」，每行约 ¥0.07 起（手机上没有这个链接，办法见名单下面的小字）。", text)
-        self.assertIn("下一步交给执行：安排置顶 / 补置顶。", text)
+        """「交给执行的」开头那句：谁动手、这一页只看不改。12-13 交接前起不再教策略去飞书勾「排队刷新」、
+        不报每行单价（方案 30：那是监控面板的事）。"""
+        html = self._page()
+        lede = re.search(r"<p class=lede>(.*?)</p>", html).group(1)
+        self.assertEqual(visible_text(lede), "下面名单里的帖子交给执行去补置顶；这一页只看不改。")
+        self.assertNotIn("想马上看某一篇的新状态", visible_text(html))
+        self.assertIn("下一步交给执行：安排置顶 / 补置顶。", visible_text(html))
+        # 整句不加粗（只留判词和数字加粗）。
+        self.assertIn("<p class=sub>下一步交给执行：安排置顶 / 补置顶。", html)
 
     def test_lede_does_not_point_at_rows_that_are_not_there(self):
         """名单两块都空：第一屏那句不指着不存在的行和链接说话。只有已归档的：指到那一块。"""
         empty = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="置顶成功")]))
         lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=empty, error="", fetched_at=NOW.timestamp())).group(1)
-        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改、不花钱。")
+        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改。")
         only_old = build(snap([rec("a", xhs(1), tags=["爆贴"], pin="无置顶", days=40)]))
         lede = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=only_old, error="", fetched_at=NOW.timestamp())).group(1)
-        self.assertEqual(visible_text(lede),
-                         "名单空着；这一页只看不改、不花钱。想马上看某一篇的新状态：用电脑点"
-                         "已归档那一块里它那一行的「表里这一行」，在飞书里勾上「排队刷新」，每行约 ¥0.07 起"
-                         "（手机上没有这个链接，办法见名单下面的小字）。")
+        # 只有已归档的：也不再指到飞书去勾「排队刷新」、不报价（12-13 交接前）。
+        self.assertEqual(visible_text(lede), "名单空着；这一页只看不改。")
         first = re.search(r"<p class=lede>(.*?)</p>", panel_view.strategy_page(
             board=None, error="", fetched_at=0)).group(1)
         self.assertEqual(first, "这一页只看不改、不花钱。")
@@ -845,14 +848,14 @@ class TestPageText(unittest.TestCase):
         self.assertNotIn("/api/keep", html)
 
 
-# ---------------------------------------------------------------- 想马上确认：去哪里勾「排队刷新」
+# ---------------------------------------------------------------- 想马上确认：找监控投流
 
 class TestRefreshAdvice(unittest.TestCase):
-    """Codex P2：以前这一页只说「去监控面板勾『排队刷新』」。可监控面板的勾选框只长在「要人管的行」上，
-    「无置顶」不算要人管的事（summary._todo_reasons 里没有它），这种行在那边找不到可勾的地方。
-    这一页照旧只读（不加按钮、不发请求）：指到名单每行已有的「表里这一行」，在飞书里勾那一列。
-    飞书里手勾的这一列 cron 的 queue 那一步照收（runner.load_rows only_queued：不看「是否巡查」、
-    不看归档线），查完勾自动消失。"""
+    """想马上确认某一篇、已归档的想再看：这一页只说找监控投流（12-13 交接前，方案 30「不教策略去花钱」）。
+    以前（Codex P2 以后）这里教去飞书那一行勾「排队刷新」、手机上去监控面板勾、报每行单价和「老帖继续查」每次
+    多少钱——刷新要花钱，是监控面板的活，监控投流知道「无置顶」的行在监控面板上没有勾选框、要去飞书勾
+    （下面 test_main_panel_has_a_checkbox_only_for_pin_lost_rows 照旧钉着监控面板那一头）。
+    这一页照旧只读：不加按钮、不发请求、不放去监控面板的链接。"""
 
     def _project(self):
         return snap([rec("never", xhs(1), tags=["爆贴"], pin="无置顶", days=3),
@@ -881,64 +884,54 @@ class TestRefreshAdvice(unittest.TestCase):
         picks = {re.search(r"data-rec='([^']*)'", tr).group(1) for tr in rows if "todoPick" in tr}
         self.assertEqual(picks, {"lost", "old"})
 
-    def test_points_to_the_feishu_row_for_every_listed_post(self):
+    def test_says_ask_the_monitor_person_instead_of_teaching_the_queue(self):
         html = self._page()
         text = visible_text(html)
-        # 名单（线内两行 + 已归档两行）每一行都带着「表里这一行」。
+        # 名单（线内两行 + 已归档两行）每一行照旧带着「表里这一行」（给要看原表的人，不再是「去那儿勾」）。
         self.assertEqual(html.count(">表里这一行</a>"), 4)
-        self.assertNotIn("去监控面板排队刷新", text)
-        self.assertNotIn("去监控面板勾「排队刷新」", text)
-        self.assertIn("想马上确认某一篇：用电脑点它那一行的「表里这一行」（手机卡片里没有这个链接），"
-                      "在飞书里勾上「排队刷新」。机器一般 5～10 分钟内查完，勾会自己消失，"
-                      "再过一分钟刷新这一页就是新状态；每行约 ¥0.07 起。已归档的也能这样查一次，"
-                      "之后照旧不自动查。这一页本身不排队、不花钱。", text)
-        # 手机上的那条路：监控面板「要人管的行」（「置顶掉了」有勾选框，「无置顶」一般没有）。
-        self.assertIn("手机上也能刷「置顶掉了」的行：去监控面板「要人管的行」，切到那个项目，"
-                      "勾上这一行，再点上面的「排队刷新（N）」按钮（已归档的在列表里带「老帖·不自动查」，"
-                      "或在那个项目最下面「还有 N 行老帖也有异常」里；有人点过「已处理」的、"
-                      "超过条数上限的不在）。「无置顶」的行一般不在那张清单里，没有勾选框，"
-                      "只能在飞书表里勾。", text)
-        # 只写在哪儿做，不带链接：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）。
+        self.assertIn("想马上确认某一篇：把素人编号和帖子链接发给监控投流（「复制这几条」能一次复制），"
+                      "请他刷新一次。这一页本身不排队、不花钱。", text)
+        self.assertIn("过了归档线的不会自己更新。想再看一次，或者想让机器接着查（监控面板「老帖继续查」），"
+                      "也找监控投流。", text)
+        self.assertIn("补了、改了、负面处理了以后，这一行按自己的间隔再查才会变；急的话找监控投流刷新一次。", text)
+        # 不教去飞书勾、不教去监控面板勾、不报单价（以前三处「¥0.07」、四处「排队刷新」）。
+        for gone in ("排队刷新", "¥", "每行约", "每次每篇", "一直花到", "手机上也能刷", "在飞书里勾"):
+            self.assertNotIn(gone, text)
+        # 只写人和页面的名字，不带链接：三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）。
         self.assertNotIn("href='/#s-todo'", html)
         self.assertNotIn("href='/monitor", html)
-        self.assertNotIn("不算要人管的事", text)
-        # 「老帖继续查」：在哪里点、每次都花钱、花到什么时候。
-        self.assertIn("过了归档线的不会自己更新。只想看一次，就照上面在飞书里勾「排队刷新」；"
-                      "想让机器接着查，去监控面板「老帖继续查」那一栏把链接贴进去（全部项目加起来最多 "
-                      "20 篇，每 3 天查一次，每次每篇约 ¥0.07 起，一直花到有人在那一栏点「停止」）。",
-                      text)
         self.assertNotIn("href='/#s-keep'", html)
+        self.assertNotIn("不算要人管的事", text)
 
     def test_main_panel_labels_named_on_this_page_exist(self):
-        """小字里点名的监控面板上的字（按钮、标记、折叠区、两个锚点）真的在监控面板上。"""
+        """小字里点名的监控面板上的那一栏（「老帖继续查」）真的在监控面板上；监控投流刷新用的按钮也还在。"""
         project = self._project()
         cfg = panel.PanelConfig.from_env({"PANEL_PASSWORD": "a-long-enough-password"})
         html = panel_view.overview_page(
             overview=summary.Overview(projects=[project], generated_at=NOW), error="",
             fetched_at=NOW.timestamp(), config=cfg, runs=[])
-        for label in ("id=s-todo", "id=s-keep", "排队刷新（<span id=pickN>0</span>）",
-                      "行老帖也有异常（不再自动查）", ">老帖·不自动查</span>"):
+        self.assertIn("「老帖继续查」", visible_text(self._page()))
+        for label in ("id=s-keep", "<h2 id=s-keep>老帖继续查", "排队刷新（<span id=pickN>0</span>）"):
             self.assertIn(label, html)
 
-    def test_keep_note_when_nothing_is_checked_automatically(self):
-        settings = Settings()
-        settings.refresh.tiers = []
-        text = visible_text(self._page(settings))
-        self.assertIn("（全部项目加起来最多 20 篇；眼下的默认参数不自动查，放进去也不会查）", text)
-        self.assertNotIn("一直花到", text)
+    def test_keep_note_is_the_same_whatever_the_refresh_settings(self):
+        # 「老帖继续查」怎么收钱、查多勤不在这一页说了（12-13 交接前）：默认参数自动查不查，这一句都一样、都不带钱。
+        quiet = Settings()
+        quiet.refresh.tiers = []
+        for settings in (None, quiet):
+            text = visible_text(self._page(settings))
+            self.assertIn("想让机器接着查（监控面板「老帖继续查」），也找监控投流。", text)
+            for gone in ("放进去也不会查", "一直花到", "最多 20 篇", "¥"):
+                self.assertNotIn(gone, text)
 
-    def test_column_and_status_names_follow_settings(self):
-        """飞书那一列的名字跟着设置走；监控面板那个按钮的字是写死的「排队刷新（N）」，照写。"""
+    def test_the_queue_column_is_not_named_whatever_it_is_called(self):
+        """以前小字点名飞书那一列（跟着设置走）让策略去勾；12-13 交接前起不教了，改了列名也不出现。"""
         settings = Settings()
         settings.fields.queued = "马上刷新"
-        settings.pin_status.pinned_lost = "置顶丢了"
-        settings.pin_status.never_pinned = "没置顶"
         text = visible_text(self._page(settings))
-        self.assertIn("在飞书里勾上「马上刷新」", text)
-        self.assertIn("就照上面在飞书里勾「马上刷新」", text)
-        self.assertIn("手机上也能刷「置顶丢了」的行", text)
-        self.assertIn("「没置顶」的行一般不在那张清单里", text)
-        self.assertNotIn("排队刷新", text.replace("「排队刷新（N）」按钮", ""))
+        self.assertNotIn("马上刷新", text)
+        self.assertNotIn("排队刷新", text)
+        self.assertIn("找监控投流", text)
 
 
 # ---------------------------------------------------------------- 数据不全时不下「没有」的结论

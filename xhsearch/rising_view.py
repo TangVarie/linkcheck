@@ -21,8 +21,9 @@ from .panel_view import _e, _post_cell, _record_link, _safe_href
 
 # 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
 FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。"
+# 页面上不露「清单②」这类编号代称，用标题原名（12-13 交接前）；「不等于实际投没投」只在这里说一次（rising.BOOST_NOTE）。
 SUB = ("在冒头 = 机器在这一篇上记了起量时间；快到线 = 还没爆、离这张表的爆贴线不到 {line} 条。"
-       "判法和页首那一句、清单②「为什么在这」同一个；投不投由策略定。")
+       "判法和页首那一句、「近 {hours} 小时的新帖」里的「为什么在这」同一个；投不投由策略定。" + rising.BOOST_NOTE)
 RECORD = "表里这一行"
 
 
@@ -99,6 +100,6 @@ def summary_lines(result: Optional["rising.Result"]) -> list:
 def _section(result: Optional["rising.Result"]) -> str:
     if result is None or not result.projects:
         return ""
-    parts = [head(), f"<p class=sub>{_e(SUB.format(line=strategy.NEAR_LINE))}</p>"]
+    parts = [head(), f"<p class=sub>{_e(SUB.format(line=strategy.NEAR_LINE, hours=strategy.NEW_POST_HOURS))}</p>"]
     parts += [_project(project, result.now_ms) for project in result.projects]
     return "".join(parts)

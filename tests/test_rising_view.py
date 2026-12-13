@@ -59,7 +59,7 @@ class TestBlock(unittest.TestCase):
         self.assertTrue(html.startswith(HEAD + "<p class=sub>在冒头 = "), html[:200])
         self.assertTrue(html.endswith("</div></div></div>"), html[-200:])
         marks = [HEAD, "<div class=pc><p class=pc-h><b>DEMO_phase2</b></p>",
-                 "<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+                 "<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                  "这个方向第二期已出 2 篇爆（共 9 篇）。另 1 篇快到线。<span class=muted>（1 篇新帖还没有评论数）</span></p>",
                  f"<p class=pc-do>{e(rising.SUGGESTION)}</p>",
                  "<div class=pc-cards><div class=pc-card><p class=pc-ct>在冒头的帖（近 3 天 3 篇新帖里 1 篇）</p>",
@@ -166,7 +166,7 @@ class TestBoostCard(unittest.TestCase):
 
     def test_the_card_on_the_page(self):
         html = rv.section(result_of(rt.one(rt.surging(), the_line=rt.boosted())))
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论。"
                       "本项目最近一次投流记录：12-05。</p>", html)
         self.assertIn("<div class=pc-card><p class=pc-ct>投流记录</p><ul>"
                       "<li><span class=pc-m>近 30 天 6 次 · 最近一次 12-05 · 其中「没投上」2 次</span></li>"
@@ -174,8 +174,10 @@ class TestBoostCard(unittest.TestCase):
                       f"<a href='{e(rt.TABLE_URL)}&amp;record=recB07' target=_blank rel='noopener noreferrer'>"
                       "表里这一行</a></span></li>", html)
         self.assertIn("<li><span class=pc-s>另 2 格写了字但认不出日子</span></li>"
-                      "<li><span class=pc-s>表里的投流记录，不等于实际投没投；投了请填开投时间、投流平台、投流结果。</span></li>"
                       "</ul></div></div>", html)
+        # 「不等于实际投没投」只在这一块的说明里写一次，卡里不再每个项目各写一遍。
+        self.assertNotIn("不等于实际投没投", html[html.index("<div class=pc>"):])
+        self.assertEqual(html.count(rising.BOOST_NOTE), 1)
 
     def test_only_http_row_links(self):
         bad = rt.one(rt.surging(record_url="", post_url=""),
@@ -329,7 +331,7 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(spy.call_count, 1, "块④只算一次，块①用同一份")
         block = self.block(html)
         self.assertIn("<p class=pc-h><b>DEMO</b></p>", block)
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                       "这个方向本期已出 1 篇爆（共 2 篇）。另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("<p class=pc-ct>这个方向本期</p>", block)
         self.assertIn("<p class=pc-ct>投流记录</p><ul><li><span class=pc-m>近 30 天 1 次 · 最近一次 11-29 · "
@@ -381,7 +383,7 @@ class TestRoute(unittest.TestCase):
             html = self._get("/strategy")
             payload = json.loads(self._get("/api/strategy"))
         block = self.block(html)
-        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：「流量-话题甲」，第 1 天 85 条评论（比上次 +30）。"
+        self.assertIn("<p class=pc-say>近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天 85 条评论（比上次 +30）。"
                       "另 1 篇快到线。本项目最近一次投流记录：11-29。</p>", block)
         self.assertIn("各方向本期的数这一趟没算出来", block)
         self.assertIsNone(payload["by_direction"])

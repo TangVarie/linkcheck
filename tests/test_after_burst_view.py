@@ -77,7 +77,8 @@ class TestBlock(unittest.TestCase):
         for result in (None, ab.Result(no_index=True)):
             html = av.section(result)
             self.assertTrue(html.startswith(want))
-            self.assertIn("先在②接上搜索指数才有这一块。", html)
+            self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", html)
+            self.assertIsNone(re.search("[①-⑥]", html), "不写「②」这种编号代称（12-13 复核）")
             self.assertNotIn("怎么算的", html)
 
     def test_the_how_to(self):
@@ -99,6 +100,26 @@ class TestBlock(unittest.TestCase):
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
         self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
         self.assertEqual(av.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+
+
+class TestSameSentence(unittest.TestCase):
+    """各项目那一句都一样（12-13 交接前，和块④同一套 directions_view.same_block）：只说一次，逐项目那几段收进折叠。"""
+
+    def test_the_same_sentence_is_said_once(self):
+        quiet, _ = at.one([])
+        html = av.section(result_of(quiet, quiet))
+        self.assertIn(f"<p class=pc-say>2 个项目一样：{e(quiet.sentence)}</p>"
+                      f"<details class=pc-same><summary>展开看各项目</summary>{av._project(quiet)}{av._project(quiet)}"
+                      "</details>", html)
+        self.assertEqual(av.summary_lines(result_of(quiet, quiet)), [("", "2 个项目一样：" + quiet.sentence)])
+
+    def test_different_sentences_stay_one_paragraph_each(self):
+        quiet, _ = at.one([])
+        grouped, _ = at.golden()
+        html = av.section(result_of(quiet, grouped))
+        self.assertNotIn("pc-same", html)
+        self.assertEqual(av.summary_lines(result_of(quiet, grouped)),
+                         [(quiet.label, quiet.sentence), (grouped.label, grouped.sentence)])
 
 
 class TestEscaping(unittest.TestCase):
@@ -159,7 +180,7 @@ class TestBlockFourLine(unittest.TestCase):
         project, dproject = at.golden()
         found = d.Result(now_ms=at.NOW, today=at.TODAY, projects=[dproject])
         html = dv.section(found, ab.products_by_table(result_of(project)))
-        self.assertIn("<li><span class=pc-m>发在爆帖起量后 2 天内的 4 篇（和块③同一批）</span></li>", html)
+        self.assertIn("<li><span class=pc-m>发在爆帖起量后 2 天内的 4 篇（和「爆帖之后搜索动没动」同一批）</span></li>", html)
         self.assertNotIn("起量后", dv.section(found))
         self.assertNotIn("起量后", dv.section(found, {}))
 
@@ -256,7 +277,7 @@ class TestRoute(unittest.TestCase):
         self.assertIn("<p class=pc-say>本期 2 篇爆帖按起量日分 1 组，起量后 3 天比前 7 天：11-30 组 +50。"
                       "1 组前后表里都没有投流记录。另 1 篇表里没有起量时间，没分组。数在这，拉没拉动，策略判。</p>", block)
         direction = html[html.index("<h2 id=s-direction>"):html.index("<h2 id=s-self>")]
-        self.assertIn("发在爆帖起量后 2 天内的 1 篇（和块③同一批）", direction)
+        self.assertIn("发在爆帖起量后 2 天内的 1 篇（和「爆帖之后搜索动没动」同一批）", direction)
         payload = json.loads(self._get("/api/strategy"))
         (item,) = payload["after_burst"]
         self.assertEqual(set(item), at.TestJson.KEYS)
@@ -282,7 +303,7 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(block.count("<line class=pc-boost "), 1)
         self.assertIn("<title>11-30 组爆帖起量（1 篇）</title></polygon>", block)
         self.assertEqual(block.count("<polygon class=pc-surge "), 1)
-        self.assertIn("</svg><p class=foot-note>竖虚线 = 表里的投流记录（不等于实际投没投）；顶上的小三角 = 块③的爆帖起量组</p>",
+        self.assertIn("</svg><p class=foot-note>竖虚线 = 表里的投流记录；顶上的小三角 = 「爆帖之后搜索动没动」里的爆帖起量组</p>",
                       block)
         (project,) = json.loads(self._get("/api/strategy"))["this_period"]["projects"]
         self.assertEqual(project["boost_days"], [{"day": "2026-12-05", "k": 1}])
@@ -302,7 +323,7 @@ class TestRoute(unittest.TestCase):
     def test_without_the_feed_one_line(self):
         self.use(None)
         block = self.block(self._get("/strategy"))
-        self.assertIn("先在②接上搜索指数才有这一块。", block)
+        self.assertIn("上面「这一期做出来没有」那一块有了搜索指数，这里才有数。", block)
         self.assertEqual(json.loads(self._get("/api/strategy"))["after_burst"], [])
 
     def test_a_crash_only_costs_this_block(self):
