@@ -114,8 +114,10 @@ STORE_NAME = f"登记表 base 的「{panel_settings.TABLE_NAME}」表"
 
 # 后面几轮都要第一轮先跑过：它们是拿来和第一轮比的。
 PREREQUISITE = {"latest": "first", "repeat1": "first", "repeat2": "first", "depth": "first"}
-# 页面上「还要发几次」往后多看这么久：第 1 页快放久了的词（见 `visibility.stale_first`）先算上重拿那一次。
+# 页面上「还要发几次」往后多看这么久：第 1 页快放久了的词（见 `visibility.stale_first`）先按从第 1 页起整个重拿算上。
 PLAN_MARGIN_SECONDS = 10 * 60
+# 叫人「再点一次」时跟着说的：隔得久了再点，没拿全的词连手上的页一起重拿（见 `visibility.stale_first`），不只是补没拿到的。
+AGAIN_NOTE = "（半小时内再点只补没拿到的；隔了半小时以上，没拿全的词从第 1 页起整个重拿，要发几次看黄框）"
 # 面板按钮上的字。
 BUTTONS = {
     "first": "第一轮",
@@ -712,7 +714,8 @@ def outage_words(result: visibility.RunResult) -> str:
             else "")
     if result.fetched:
         return (f"没拿到的 {result.failed} 页都是 TikHub 回的 HTTP 400{free}：它的搜索这会儿时好时坏，"
-                "不是词或表的问题。过一个小时再点一次同一个按钮（只补没拿到的）")
+                "不是词或表的问题。过一个小时再点一次同一个按钮接着补（隔了这么久，没拿全的词从第 1 页起整个重拿，"
+                "要发几次看黄框）")
     return (f"这次没拿到的 {result.failed} 页 TikHub 全回了 HTTP 400{free}，一页都没拿到：多半是它的搜索"
             "这会儿整段不通（同一时间日检也会拿不到），不是词或表的问题，现在再点也是一样。"
             "等至少一个小时再点；想先确认好没好，看这一栏上面「今天的日检拿没拿到页」那一句")
@@ -848,7 +851,7 @@ class Trial:
         """这一轮现在最多还要发几次、花多少。按「每个词都翻满」算，是上界。"""
         state = survey.preview
         _all, now, left = visibility.select(round_, [d for _w, d in survey.ordered], state)
-        # 第 1 页放久了要重拿的也算进去。往后多看 10 分钟：看完这个数再点「跑」的这段时间里
+        # 第 1 页放久了要重拿的（连同后面已经拿到的页）也算进去。往后多看 10 分钟：看完这个数再点「跑」的这段时间里
         # 刚好放久了的，跑的时候也不会比这个数多（多了会被当成「表里的词变了」拒跑）。
         need, have = visibility.plan(round_, now, state, now=self._clock() + PLAN_MARGIN_SECONDS)
         price = search_price()
@@ -953,8 +956,10 @@ class Trial:
         problem = self._cannot_run(survey)
         if problem:
             return {"ok": False, "lines": [problem + "。一分钱没花"]}
+        # 和黄框（`_round_plan`）按同一刻算：放久了要整个重拿的词，两边都算进去。
         lines = visibility.dry_run_lines(round_, survey.info, survey.preview, search_price(),
-                                         [d for _w, d in survey.ordered])
+                                         [d for _w, d in survey.ordered],
+                                         now=self._clock() + PLAN_MARGIN_SECONDS)
         if not self.api_key:
             lines.append("  ⚠ 面板还没配 TIKHUB_API_KEY，真跑之前要配上")
         lines.append("  这是空跑：一个付费请求都没发，账本也没动。")
@@ -1012,7 +1017,7 @@ class Trial:
         try:
             self._run_locked(job, round_, confirm_calls, lease)
         except Exception as exc:                                # noqa: BLE001
-            job.error = f"中途出错了（{type(exc).__name__}）。已经记的账和拿到的页都在，再点一次只补没拿到的"
+            job.error = f"中途出错了（{type(exc).__name__}）。已经记的账和拿到的页都在，再点一次接着补" + AGAIN_NOTE
         finally:
             lease.release()
             job.finished_at = self._clock()
@@ -1056,7 +1061,9 @@ class Trial:
             (state.number(visibility.keyword_hash(w)) or 0, w, visibility.keyword_hash(w))
             for w in survey.info.keywords)]
         _all, now, _left = visibility.select(round_, [d for _w, d in ordered], state)
-        need, _have = visibility.plan(round_, now, state, now=self._clock())
+        # 预算按这一刻算；跑的时候「第 1 页放久了」也按这一刻判断（`stale_at`），跑到一半才放久的词不重拿。
+        checked = self._clock()
+        need, _have = visibility.plan(round_, now, state, now=checked)
         price = search_price()
         problem = lease.check()                  # 读表、展开短链可能拖了很久
         if problem:
@@ -1079,7 +1086,8 @@ class Trial:
         before = self._read_balance() if need else None
         result = visibility.run_round(round_, ordered, state, self.api_key, send=self._send,
                                       sleep=self._sleep, clock=self._clock, log=job.say,
-                                      guard=lease.check, budget=need, refresh_stale=True)
+                                      guard=lease.check, budget=need, refresh_stale=True,
+                                      stale_at=checked)
         job.run = {"fetched": result.fetched, "reused": result.reused, "failed": result.failed,
                    "requests": result.requests, "yuan": round(result.yuan, 2),
                    "free": result.free, "todo": result.todo, "stopped": result.stopped,
@@ -1112,9 +1120,9 @@ class Trial:
         outage = outage_words(result)
         if result.stopped:
             job.say(f"⏹ 中途停了：{result.stopped}。还差 {result.todo} 页；拿到的页都留着，"
-                    + (outage or "再点一次同一个按钮只补没拿到的"))
+                    + (outage or "再点一次同一个按钮接着补" + AGAIN_NOTE))
         elif result.todo:
-            job.say(f"  还差 {result.todo} 页没拿到。" + (outage or "再点一次同一个按钮只补这几页"))
+            job.say(f"  还差 {result.todo} 页没拿到。" + (outage or "再点一次同一个按钮接着补" + AGAIN_NOTE))
         self._publish(job, state, survey)
 
     def _read_balance(self) -> Optional[float]:

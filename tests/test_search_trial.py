@@ -2967,7 +2967,8 @@ class TestAfterTrial1213(unittest.TestCase):
         first_round = visibility.ROUNDS["first"]
         self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), BAD_400]))   # 第 2 页 400
         self.assertEqual(visibility.plan(first_round, [digest], self.state), (2, 1))
-        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT), (3, 1))
+        # 放久了：从第 1 页起整个重拿，手上那一页不算「已经拿到」。
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT), (3, 0))
         self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT - 7000), (2, 1))
         # 重拿也 400：旧的第 1 页留着，后面的页不翻。
         sender = Sender([BAD_400])
@@ -2983,6 +2984,119 @@ class TestAfterTrial1213(unittest.TestCase):
         self.assertEqual((result.fetched, result.todo), (3, 0))
         self.assertEqual(self.state.page("first", digest, 1)["at"], int(AT))
         self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT + 86400), (0, 3))
+
+    def test_pages_from_the_old_search_are_fetched_again_with_the_new_first_page(self):
+        # Codex 补审 linkcheck#170：第 1、2 页拿到、第 3 页失败，半小时后补——以前只重拿第 1 页、
+        # 用新会话补第 3 页，第 2 页还是旧会话的，拼在一起算「查全了」，名次可能是错的。
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        first_round = visibility.ROUNDS["first"]
+        self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), ok(page_of(200)), BAD_400]))
+        self.assertEqual(visibility.plan(first_round, [digest], self.state), (1, 2))
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT), (3, 0))
+        sender = Sender(default=by_page)
+        result, logs = self.run_at(AT, pair, sender, refresh_stale=True, budget=3)
+        self.assertEqual([("page=1" in r.url, "search_id" in r.url) for r in sender.requests],
+                         [(True, False), (False, True), (False, True)])
+        self.assertEqual((result.fetched, result.reused, result.todo, result.stopped),
+                         (3, 0, 0, ""))
+        self.assertEqual([self.state.page("first", digest, p)["at"] for p in (1, 2, 3)],
+                         [int(AT)] * 3)
+        self.assertIn("后面 1 页是上一次搜索翻的，扔掉", "\n".join(logs))
+        listing = visibility.listing(first_round, digest, self.state)
+        self.assertEqual((listing.pages, listing.complete), (3, True))
+
+    def test_when_the_new_session_fails_the_old_pages_are_not_used_to_fill_in(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        first_round = visibility.ROUNDS["first"]
+        self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), ok(page_of(200)), BAD_400]))
+        # 第 1 页重拿到了，用新会话翻第 2 页 400：旧的第 2 页已经扔了，这个词是「没查全」。
+        sender = Sender([ok(page_of(100)), BAD_400])
+        result, _logs = self.run_at(AT, pair, sender, refresh_stale=True)
+        self.assertEqual((len(sender.requests), result.fetched, result.failed), (2, 1, 1))
+        self.assertIsNone(self.state.page("first", digest, 2))
+        listing = visibility.listing(first_round, digest, self.state)
+        self.assertEqual((listing.pages, listing.complete), (1, False))
+        # 第 1 页这次是新的，不再放久了：下次按普通补页算（第 2、3 页）。
+        self.assertEqual(visibility.plan(first_round, [digest], self.state, now=AT + 60), (2, 1))
+
+    def test_a_failed_refetch_or_a_stop_keeps_the_old_pages_together(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), ok(page_of(200)), BAD_400]))
+        # 重拿第 1 页就 400：旧的第 1、2 页都还在（它们是同一次搜索的）。
+        result, _logs = self.run_at(AT, pair, Sender([BAD_400]), refresh_stale=True)
+        self.assertEqual(result.failed, 1)
+        self.assertEqual([self.state.page("first", digest, p)["at"] for p in (1, 2)],
+                         [int(AT - 7200)] * 2)
+        # 发满了，第 1 页一次都没发：也一样都在。
+        sender = Sender(default=by_page)
+        result, _logs = self.run_at(AT, pair, sender, refresh_stale=True, budget=0)
+        self.assertEqual((len(sender.requests), bool(result.stopped)), (0, True))
+        self.assertEqual([self.state.page("first", digest, p)["at"] for p in (1, 2)],
+                         [int(AT - 7200)] * 2)
+
+    def test_a_refetched_first_page_without_a_session_drops_the_old_later_pages(self):
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        first_round = visibility.ROUNDS["first"]
+        self.run_at(AT - 7200, pair, Sender([ok(page_of(100)), ok(page_of(200)), BAD_400]))
+        sender = Sender([ok(page_of(100), session=False)])
+        result, _logs = self.run_at(AT, pair, sender, refresh_stale=True)
+        self.assertEqual((len(sender.requests), result.no_session), (1, 1))
+        self.assertIsNone(self.state.page("first", digest, 2))
+        listing = visibility.listing(first_round, digest, self.state)
+        self.assertEqual((listing.pages, listing.first_only), (1, True))
+
+    def test_a_word_that_goes_stale_during_the_run_is_left_for_the_next_run(self):
+        """独立复核 linkcheck#173：「放久了」按开跑那一刻判断（试跑传算预算的那一刻，见 trial.py），
+        不按跑到这个词时的钟——中途才放久的词整个重拿，次数不在预算里。"""
+        words = [("某某品牌", visibility.keyword_hash("某某品牌")),
+                 ("另一个词", visibility.keyword_hash("另一个词"))]
+        self.state.register([w for w, _d in words])
+        three = [ok(page_of(100)), ok(page_of(200)), BAD_400]
+        self.run_at(AT - visibility.SESSION_FRESH_SECONDS + 60, words, Sender(three * 2))
+        now = [AT]
+
+        def slow(request):
+            now[0] += 120                 # 这一次拿了两分钟：轮到第二个词时，它的第 1 页已经放了半小时多
+            return by_page(request)
+        sender = Sender(default=slow)
+        result = visibility.run_round(visibility.ROUNDS["first"], words, self.state, KEY, send=sender,
+                                      sleep=lambda _s: None, clock=lambda: now[0], log=lambda _l: None,
+                                      refresh_stale=True, budget=2)
+        self.assertEqual([("page=3" in r.url) for r in sender.requests], [True, True])
+        self.assertEqual((result.fetched, result.reused, result.todo, result.stopped), (2, 4, 0, ""))
+
+    def test_an_unreadable_page_from_the_old_search_does_not_come_back(self):
+        """独立复核 linkcheck#173：第 2 页读不懂过一次、后来读懂了；第 1 页重拿以后旧页扔掉，
+        新会话的第 2 页没拿到——报告不能把那次旧的「读不懂」翻出来说「要先改代码」。"""
+        word = "某某品牌"
+        digest = visibility.keyword_hash(word)
+        pair = [(word, digest)]
+        self.state.register([word])
+        weird = ok([{"model_type": "weird", "x": 1}])
+        self.run_at(AT - 9000, pair, Sender([ok(page_of(100)), weird]))
+        self.run_at(AT - 8000, pair, Sender([ok(page_of(200)), BAD_400]))
+        self.assertEqual(visibility.build_report(self.state, [], tz=BJ, now=AT)["读不懂的页"]["页数"], 0)
+        self.run_at(AT, pair, Sender([ok(page_of(100)), BAD_400]), refresh_stale=True)
+        self.assertIsNone(self.state.page("first", digest, 2))
+        report = visibility.build_report(self.state, [], tz=BJ, now=AT)
+        self.assertEqual(report["读不懂的页"]["页数"], 0)
+        self.assertNotIn("认不出来", visibility.render_report(report))
+        # 重拿以后又读不懂：照样报（同一趟里刚重拿完第 1 页、同一秒读不懂的第 2 页也算）。
+        self.run_at(AT + 7200, pair, Sender([ok(page_of(100)), weird]), refresh_stale=True)
+        self.assertEqual(self.state.page("first", digest, 1)["at"], int(AT + 7200))
+        self.assertEqual(visibility.build_report(self.state, [], tz=BJ, now=AT)["读不懂的页"]["页数"], 1)
 
     def test_without_refresh_the_old_session_is_reused_as_before(self):
         word = "某某品牌"

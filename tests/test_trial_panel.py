@@ -1699,7 +1699,7 @@ class TestAfterTrial1213(unittest.TestCase):
         said = "\n".join(job["lines"])
         self.assertIn("这次没拿到的 2 页 TikHub 全回了 HTTP 400，TikHub 写明不扣费、没记钱，一页都没拿到", said)
         self.assertIn("等至少一个小时再点", said)
-        self.assertNotIn("再点一次同一个按钮只补这几页", said)
+        self.assertNotIn(trial.AGAIN_NOTE, said)
 
     def test_some_400_says_try_later(self):
         count = [0]
@@ -1711,12 +1711,12 @@ class TestAfterTrial1213(unittest.TestCase):
         job = make_trial(self.table, self.tables, Sender(default=second_word_fails)).start("first", 6)
         said = "\n".join(job["lines"])
         self.assertIn("没拿到的 1 页都是 TikHub 回的 HTTP 400：它的搜索这会儿时好时坏", said)
-        self.assertNotIn("再点一次同一个按钮只补这几页", said)
+        self.assertNotIn(trial.AGAIN_NOTE, said)
 
     def test_other_failures_keep_the_old_sentence(self):
         broken = transport.Response(502, "text/plain", "bad gateway")
         job = make_trial(self.table, self.tables, Sender(default=lambda _r: broken)).start("first", 6)
-        self.assertIn("再点一次同一个按钮只补", "\n".join(job["lines"]))
+        self.assertIn("再点一次同一个按钮接着补" + trial.AGAIN_NOTE, "\n".join(job["lines"]))
 
     def test_only_words_in_the_table_count_toward_the_fifteen(self):
         make_trial(self.table, self.tables, Sender(default=by_page)).start("first", 6)
@@ -1730,6 +1730,54 @@ class TestAfterTrial1213(unittest.TestCase):
         refused = make_trial(self.table, [("甲表", sixteen)], Sender())
         self.assertTrue(refused.status()["keywords"]["over"])
         self.assertIn("表里现在有 16 个", "\n".join(refused.dry_run("first")["lines"]))
+
+    def test_a_page_that_goes_stale_mid_run_is_not_refetched_outside_the_budget(self):
+        """独立复核 linkcheck#173：预算按开跑前那一刻算，跑的时候「放久了」也按那一刻判断。
+        以前按跑到这个词时的钟判断：中途刚好过了半小时的词整个重拿，预算里没有这几次，发满了停下，
+        它手上的旧页已经扔了，后面的词一个都没查。"""
+        clock = Clock()
+        three = [ok(page_of(100)), ok(page_of(200)), transport.Response(400, "application/json", "{}")]
+        first = make_trial(self.table, self.tables, Sender(three * 2), clock=clock)
+        first.start("first", 6)                           # 两个词都是：第 1、2 页拿到，第 3 页 400
+        clock.at += trial.visibility.SESSION_FRESH_SECONDS - 60      # 还差一分钟才算放久了
+
+        def slow_balance():
+            clock.at += 120                               # 开跑前读余额拖了两分钟：开始发请求时已经过了半小时
+            return 1.0
+        sender = Sender(default=by_page)
+        made = trial.Trial(lambda: list(self.tables), trial_store(self.table, clock), Settings(), KEY,
+                           send=sender, sleep=lambda _s: None, clock=clock,
+                           resolver=lambda: (lambda _url: None), balance=slow_balance,
+                           spawn=lambda work: work(), log=lambda *_a: None)
+        # 黄框往后多看 10 分钟，两个词都按整个重拿算（6 次）；开跑那一刻都还没放久，预算是 2 次。
+        self.assertEqual(made.status()["rounds"][0]["max_calls"], 6)
+        job = made.start("first", 6)
+        self.assertEqual([("page=3" in r.url) for r in sender.requests], [True, True])
+        self.assertEqual((job["run"]["requests"], job["run"]["todo"], job["run"]["stopped"]),
+                         (2, 0, ""))
+
+    def test_dry_run_and_the_confirm_box_count_a_stale_word_the_same_way(self):
+        """独立复核 linkcheck#173：空跑以前不按「放久了要整个重拿」算，和黄框的数对不上（文档叫人对一下）。"""
+        clock = Clock()
+        three = [ok(page_of(100)), ok(page_of(200)), transport.Response(400, "application/json", "{}")]
+        make_trial(self.table, self.tables, Sender(three, default=by_page),
+                   clock=clock).start("first", 6)        # 甲词第 3 页 400，乙词三页都拿到
+        made = make_trial(self.table, self.tables, Sender(), clock=clock)      # 发了就炸
+        fresh = made.dry_run("first")
+        self.assertIn("已经拿到 5 页，还要发最多 1 次", "\n".join(fresh["lines"]))
+        clock.at += trial.visibility.SESSION_FRESH_SECONDS - 60      # 黄框往后多看 10 分钟：已经算重拿
+        box = made.status()["rounds"][0]
+        dry = made.dry_run("first")
+        text = "\n".join(dry["lines"])
+        self.assertEqual((box["max_calls"], box["have"]), (3, 3))
+        self.assertEqual((dry["need"], dry["have"]), (3, 3))
+        self.assertIn("已经拿到 3 页，还要发最多 3 次", text)
+        self.assertIn("其中 1 个词的第 1 页拿了超过半小时", text)
+        self.assertNotIn(WORD_A, text)
+
+    def test_the_confirm_box_says_a_stale_word_is_fetched_again(self):
+        self.assertIn("第 1 页拿了超过半小时、还没拿全的词除外", panel_view._SCRIPT)
+        self.assertNotIn("再点一次同一个按钮只补这几页", panel_view._SCRIPT)
 
     def test_the_page_no_longer_says_deleted_words_take_a_slot(self):
         self.assertNotIn("照样占名额", panel_view._SCRIPT)
