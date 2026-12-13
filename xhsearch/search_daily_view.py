@@ -254,6 +254,86 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
     return f"{lead}<p class=strat-dy>{text}</p>"
 
 
+# ---------- 监控面板「搜索可见试跑」上面那一小段 ----------
+
+BRIEF_TITLE = "今天的日检拿没拿到页"
+
+
+def monitor_brief(view: Optional[dict], offset_hours: float = 8.0) -> str:
+    """监控面板「搜索可见试跑」标题下面那一小段（2026-12-13 搜索可见测试方要的）：每天一次的日检
+    今天拿没拿到页。试跑和日检用的是同一个 TikHub 搜索接口：日检一页都没拿到的时候，试跑点了多半
+    也拿不到，先看这一段再点，不用跑到策略面板去看。数和策略面板那一块是同一份（`search_daily.view`）。
+    **只看**：没有按钮、表单、链接，不发请求。None = 面板没接登记表，不摆。出错只说一句。"""
+    if view is None:
+        return ""
+    try:
+        return _monitor_brief(view, offset_hours)
+    except Exception:                                           # noqa: BLE001
+        return f"<p class=strat-dy><b>{BRIEF_TITLE}</b>：{_e(search_daily.BROKEN)}。</p>"
+
+
+def _word_pages(tables: list) -> tuple[int, int, int]:
+    """今天这一份里的词（按 K 编号去重：同一个词在几张表里，页是同一份）→ (都拿到了, 拿到一部分, 一页没拿到)。
+    「都拿到了」= 该翻的都翻了（翻满了，或者翻到底了）；第 1 页没给翻页的值、只有第 1 页的算一部分。"""
+    seen: dict[str, tuple[int, bool]] = {}
+    for t in tables:
+        if not isinstance(t, dict):
+            continue
+        for word in _items(t.get("words")):
+            if not isinstance(word, dict):
+                continue
+            key = str(word.get("k") or "") or f"#{len(seen)}"
+            seen.setdefault(key, (_int(word.get("pages")), bool(word.get("complete"))))
+    full = sum(1 for pages, complete in seen.values() if complete)
+    none = sum(1 for pages, complete in seen.values() if not complete and pages <= 0)
+    return full, len(seen) - full - none, none
+
+
+def _monitor_brief(view: dict, offset_hours: float) -> str:
+    title = f"<b>{BRIEF_TITLE}</b>（每天一次，北京时间 11:00 以后巡查顺手查；和下面的试跑是同一个搜索接口）："
+    result = view.get("result") if isinstance(view.get("result"), dict) else None
+    if not view.get("enabled") or view.get("problem"):
+        return f"<p class=strat-dy>{title}日检没开，这里没有参照；试跑照常能点。</p>"
+    if result is None:
+        if view.get("loading") or view.get("refreshing"):
+            return f"<p class=strat-dy>{title}还在读，几秒钟后刷新这一页。</p>"
+        return f"<p class=strat-dy>{title}还没有日检结果：11:00 以后第一轮巡查查完一遍才有。</p>"
+    today = result.get("today") if isinstance(result.get("today"), dict) else {}
+    day = str(today.get("day") or "")
+    now_day = str(view.get("day") or "")
+    if _capped(result, view):
+        return f"<p class=strat-dy>{title}本月上限到了，这个月不再查；试跑另记一本账，照常能点。</p>"
+    if day != now_day:
+        if view.get("refreshing"):
+            return f"<p class=strat-dy>{title}后台正在重读，几秒钟后刷新这一页。</p>"
+        if int(view.get("hour") or 0) < int(view.get("start_hour") or search_daily.START_HOUR):
+            return f"<p class=strat-dy>{title}今天（{_e(now_day[5:])}）的还没开始，11:00 以后第一轮巡查查。</p>"
+        return (f"<div class=note>{title}今天（{_e(now_day[5:])}）的还没写出来：11:00 以后的巡查会查；"
+                "过了中午还这样，截图告诉技术。</div>")
+    full, part, none = _word_pages(_items(today.get("tables")))
+    total = full + part + none
+    started = _ms(today.get("started_at"))
+    when = f"{_e(_stamp(started, offset_hours)[6:])} 开始查，" if started else ""
+    state = "查完了" if today.get("done") else "还没查完，没拿到的页下一轮巡查会自己补"
+    free = _int(today.get("free_today"))
+    free_text = (f"今天有 <span class=num>{free}</span> 次 TikHub 回了「这次不扣费」的 400"
+                 "（就是搜索那边那会儿不通）。") if free else ""
+    if not total:
+        return (f"<p class=strat-dy>{title}{when}{state}。今天没有要查的词"
+                "（没有表勾「搜索检查」，或者表里「搜索关键词」是空的）。</p>")
+    counts = (f"<span class=num>{total}</span> 个词：<span class=num>{full}</span> 个前 3 页都拿到了"
+              + (f"，<span class=num>{part}</span> 个只拿到一部分" if part else "")
+              + (f"，<span class=num>{none}</span> 个一页没拿到" if none else "") + "。")
+    head = f"{title}{when}{state}。{counts}{free_text}"
+    if none == total:
+        return (f"<div class='note bad'>{head}<b>一页都没拿到：TikHub 搜索这会儿多半不通，"
+                "下面试跑点了也拿不到。</b>等至少一个小时，再刷新这一页看这里。</div>")
+    if part or none:
+        return (f"<div class=note>{head}有没拿到的页：多半是搜索那边时通时不通。"
+                "等日检补完（这里变成都拿到了）再点试跑，成功的机会大。</div>")
+    return f"<p class=strat-dy>{head}搜索那边是通的，可以按下面第 1 步做。</p>"
+
+
 def _head() -> str:
     return f"<h2 id=s-search>搜索可见（每天一次）</h2><p class=sub>{SUB}</p>"
 

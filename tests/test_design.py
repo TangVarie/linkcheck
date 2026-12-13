@@ -65,10 +65,18 @@ def render() -> str:
     # 「巡查卡住了」那条（2026-12-11 加）也进来，守同样几条。
     trouble = channels.Trouble(cause=channels.CAUSE_QUOTA, channel="tikhub", platforms=("xhs",),
                                detail="[quota/402] 余额不足", runs=3, since=1756200000.0, rows=12)
+    # 「搜索可见试跑」上面那一小段「今天的日检拿没拿到页」（2026-12-13 加）也进来：整段 400 那种红的，
+    # 带不扣费的次数，守同样几条。
+    from xhsearch import search_daily, search_daily_view
+    daily = search_daily_view.monitor_brief(search_daily.view(
+        '{"v": 1, "at": 1756209600, "month": {"month": "2025-08"}, "today": {"day": "2025-08-26", '
+        '"started_at": 1756209000, "free_today": 3, "tables": [{"words": ['
+        '{"k": "K01", "pages": 0}, {"k": "K02", "pages": 0}]}]}}',
+        cap=100.0, problem="", feishu_base="https://x.feishu.cn", now=1756209600.0))
     return panel_view.overview_page(
         overview=ov, error="", fetched_at=1756209600.0, config=cfg,
         balances=bal, runway=rw, runs=[FakeRun()], standby=switch, streak=streak,
-        trouble=trouble)
+        trouble=trouble, search_daily_html=daily)
 
 
 # tokens/palette.json v5.1 的 screen 节（light + dark）+ brand 节 + 中性值。
