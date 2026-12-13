@@ -56,11 +56,17 @@ MODE_NONE = "none"                          # 6 其余
 # 句子（`sentence`）。{days} = 近几天（window_days），{line} = strategy.NEAR_LINE，{column} = 「起量时间」那一列的名字。
 UNREAD = "这一趟没读全，答不了。"
 NO_NEW = "近 {days} 天没有新帖。"
-# {who} = 那一篇的素人编号（空着写 WHO_BLANK）：「复制小结」发到群里，执行看编号才知道是哪篇（12-13 交接前加）。
+# {who} = 那一篇的素人编号：「复制小结」发到群里，执行看编号才知道是哪篇（12-13 交接前加）。
 ONE = "近 {days} 天 1 篇在冒头：{who}（{direction}），{what}。"
 ONE_NO_COLUMN = "近 {days} 天 1 篇在冒头：{who}，{what}。"
 SEVERAL = "近 {days} 天 {s} 篇在冒头，评论最多的是 {who}（{direction}那篇）：{what}。"
 SEVERAL_NO_COLUMN = "近 {days} 天 {s} 篇在冒头，评论最多的是 {who}：{what}。"
+# 编号空着：「没填素人编号」不当成名字塞进「是 ___」里（读成「评论最多的是 没填素人编号」不通），
+# 和方向一起放进括号（12-13 夜改）。
+ONE_BLANK = "近 {days} 天 1 篇在冒头（{blank}，{direction}），{what}。"
+ONE_BLANK_NO_COLUMN = "近 {days} 天 1 篇在冒头（{blank}），{what}。"
+SEVERAL_BLANK = "近 {days} 天 {s} 篇在冒头，评论最多的那篇（{blank}，{direction}）：{what}。"
+SEVERAL_BLANK_NO_COLUMN = "近 {days} 天 {s} 篇在冒头，评论最多的那篇（{blank}）：{what}。"
 NEAR_TAIL = "另 {m} 篇快到线。"
 NO_SURGE_COLUMN = "近 {days} 天 {n} 篇新帖；这张表没有「{column}」这一列，在冒头判不出。"
 NEAR_AFTER = "{m} 篇快到线（离爆贴线不到 {line} 条）。"
@@ -93,7 +99,7 @@ DIRECTIONS_FAILED = "各方向{period}的数这一趟没算出来"
 DIRECTION_LINE = "「{name}」{period} {n} 篇 {h} 爆"
 SEVERAL_DIRECTIONS = "（{k} 个方向）"
 NO_PERSONA = "（没填素人编号）"
-# 句子里的 {who} 空着时：和卡片同一个说法，不带括号（后面还要跟「（方向）」，两层括号不好读）。
+# 句子里编号空着时（*_BLANK 的 {blank}）：和卡片同一个说法，不带括号（句子自己给它套括号）。
 WHO_BLANK = NO_PERSONA.strip("（）")
 CARD_DELTA = "比上次 {x}"
 SURGE_AT = "起量 {at}（北京时间）"
@@ -266,14 +272,17 @@ def _this_direction(row: strategy.NewRow, tallies: dict, period: str) -> str:
 
 def _rising_sentence(project: ProjectRising, tallies: dict, now_ms: int) -> str:
     days, top, s = window_days(), project.rising[0], len(project.rising)
-    what, direction, who = _what(top, now_ms), direction_text(top), top.persona or WHO_BLANK
-    if s == 1:
-        text = (ONE.format(days=days, who=who, direction=direction, what=what) if direction
-                else ONE_NO_COLUMN.format(days=days, who=who, what=what))
-    elif direction:
-        text = SEVERAL.format(days=days, s=s, who=who, direction=direction, what=what)
+    what, direction, who = _what(top, now_ms), direction_text(top), top.persona
+    if who:
+        one, one_bare, several, several_bare = ONE, ONE_NO_COLUMN, SEVERAL, SEVERAL_NO_COLUMN
     else:
-        text = SEVERAL_NO_COLUMN.format(days=days, s=s, who=who, what=what)
+        one, one_bare = ONE_BLANK, ONE_BLANK_NO_COLUMN
+        several, several_bare = SEVERAL_BLANK, SEVERAL_BLANK_NO_COLUMN
+    fill = dict(days=days, s=s, who=who, blank=WHO_BLANK, direction=direction, what=what)
+    if s == 1:
+        text = (one if direction else one_bare).format(**fill)
+    else:
+        text = (several if direction else several_bare).format(**fill)
     text += _this_direction(top, tallies, project.period)
     return text + (NEAR_TAIL.format(m=len(project.near)) if project.near else "")
 

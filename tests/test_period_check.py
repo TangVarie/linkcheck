@@ -721,8 +721,9 @@ class TestGates(unittest.TestCase):
             with self.subTest(periods=periods):
                 line = only(scene(rows, periods))
                 self.assertEqual(line.gate, "G2")
-                self.assertEqual(line.sentence, "执行期没设开始日期，判不了：在流量看板最下面「设置各项目执行期」"
-                                                 "里填。搜索指数填到 12-13。")
+                # 12-13 夜（按建议）：执行期由监控投流填，策略这边只说告诉谁。
+                self.assertEqual(line.sentence, "执行期没设开始日期，判不了：告诉监控投流去流量看板填。"
+                                                 "搜索指数填到 12-13。")
                 self.assertEqual(pc.chart_span(line), (date(2026, 12, 1), date(2026, 12, 13)))
 
     def test_g3_baseline_short(self):
@@ -1222,7 +1223,7 @@ class TestStates(unittest.TestCase):
     def test_no_feed_is_none(self):
         self.assertIsNone(pc.build(None, Settings(), [], None, now_ms=NOW))
         self.assertIsNone(pc.as_json(None))
-        self.assertEqual(pc.NOTICES["none"], "没开：面板还没接上飞书里的登记表，找技术配。")
+        self.assertEqual(pc.NOTICES["none"], "没开：面板还没接上飞书里的登记表，截图发 owner。")
 
     def test_each_state_is_one_sentence(self):
         expected = {

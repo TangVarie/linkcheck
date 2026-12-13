@@ -317,8 +317,9 @@ class TestNotesTableOverHttp(unittest.TestCase):
         (_, before_html), (_, before_body) = self._before_notes(cookie)
         self.assertEqual(status, 200)
         # 「复制小结」：「今天要你定的」后面紧跟两句（这一刻是北京时间 12-08）。
-        summary_text = "\n14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
-        head = "<p class=strat-answer>14 天内要到的：DEMO · 12-20 · 示例节点一 · 剩 12 天</p>"
+        summary_text = "\n14 天内要到的：12-20 · DEMO · 示例节点一 · 剩 12 天\n本周方向：DEMO 示例方向甲"
+        head = ("<div class=strat-answer>14 天内要到的：<ul class=strat-due><li>12-20 · DEMO · 示例节点一 · 剩 12 天"
+                "</li></ul></div>")
         # 项目条 DEMO_phase1 那一行下面多一格：进度（假的登记表里没设执行期，只说一句、不写 0），再起一行方向、知识。
         progress = ("<tr><td colspan=8>下个节点 12-20 示例节点一（剩 12 天） · 没设执行期，进度算不了"
                     "<br>方向 今天 · <span class=bad>知识 没写过</span></td></tr>")
@@ -369,8 +370,12 @@ class TestNotesTableOverHttp(unittest.TestCase):
         self.assertEqual(out["notes_head"], {"state": "empty", "days": 14, "items": []})
         self.assertEqual((out["notes_directions"], out["notes_recent"]), ([], {"days": 14, "items": []}))
         self.assertIn("<p class=sub>项目要事表还空着</p><div class='tablewrap strat-wrap'>", html, "项目条正上面")
-        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", ""),
-                         before_html)
+        # 12-13 夜复核：表建好了、一行没填（第一次用）时块④下面多一行灰字说新发现记在哪（没有折叠）。
+        where = ("<p class=foot-note>最近 14 天的发现和知识：还没有。有新发现：发给运营，在运营面板这个项目的"
+                 "「策略记的发现」里加；加完过一两分钟刷新这一页就能看到。</p>")
+        self.assertEqual(html.count(where), 1)
+        self.assertEqual(html.replace("<p class=sub>项目要事表还空着</p>", "").replace("\n项目要事表还空着", "")
+                         .replace(where, ""), before_html)
 
     def test_a_read_error_is_one_grey_line(self):
         headers = self._login()

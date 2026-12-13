@@ -269,12 +269,12 @@ class TestOnTheChart(unittest.TestCase):
         spiky = scene(demo_values(m12_10=180))
         html = pv.section(spiky)
         self.assertEqual(html.count(LEGEND), 1)
-        self.assertIn("</svg>" + LEGEND, html, "只有圈：图例只有新的那一行")
+        self.assertIn("</svg></div>" + LEGEND, html, "只有圈：图例只有新的那一行")
         self.assertNotIn(OLD_LEGEND, html)
         html = pv.section(spiky, surges={"tblP2": [(date(2026, 12, 9), "12-09", 1)]})
-        self.assertIn("</svg>" + OLD_LEGEND + LEGEND, html, "原来那一行一字不变，新的一行跟在后面")
+        self.assertIn("</svg></div>" + OLD_LEGEND + LEGEND, html, "原来那一行一字不变，新的一行跟在后面")
         dropping = scene(demo_values(**{f"m12_{d}": 60 for d in range(9, 16)}))
-        self.assertIn("</svg>" + LEGEND, pv.section(dropping), "只有横线也写")
+        self.assertIn("</svg></div>" + LEGEND, pv.section(dropping), "只有横线也写")
 
     def test_a_crash_in_the_marks_costs_nothing_on_block_two(self):
         result = scene(demo_values(m12_10=180))

@@ -270,19 +270,24 @@ class TestRisingSentence(unittest.TestCase):
 
     def test_the_persona_is_named_so_the_copied_summary_says_which_post(self):
         """12-13 交接前：句子里带那一篇的素人编号（「复制小结」发到群里，执行看编号才知道是哪篇）；
-        编号空着写「没填素人编号」，不留空括号、不套两层括号。"""
+        编号空着写「没填素人编号」，不留空括号、不套两层括号。
+        12-13 夜：空着时不当名字塞进「是 ___」（「评论最多的是 没填素人编号」读不通），和方向一起放进括号。"""
         self.assertEqual(one(surging(persona="S-2001")).sentence,
                          "近 3 天 1 篇在冒头：S-2001（「流量-话题甲」），第 1 天 85 条评论。")
         blank = one(surging(persona=""))
-        self.assertEqual(blank.sentence, "近 3 天 1 篇在冒头：没填素人编号（「流量-话题甲」），第 1 天 85 条评论。")
+        self.assertEqual(blank.sentence, "近 3 天 1 篇在冒头（没填素人编号，「流量-话题甲」），第 1 天 85 条评论。")
         self.assertNotIn("（）", blank.sentence)
         self.assertNotIn("（（", blank.sentence)
         self.assertEqual(rising.WHO_BLANK, "没填素人编号")
-        self.assertEqual(one(surging(persona="", comments=90), surging(persona="S-2002")).sentence,
-                         "近 3 天 2 篇在冒头，评论最多的是 没填素人编号（「流量-话题甲」那篇）：第 1 天 90 条评论。")
+        several = one(surging(persona="", comments=90), surging(persona="S-2002")).sentence
+        self.assertEqual(several, "近 3 天 2 篇在冒头，评论最多的那篇（没填素人编号，「流量-话题甲」）：第 1 天 90 条评论。")
+        self.assertNotIn("评论最多的是 没填素人编号", several)
         gone = frozenset({DIRECTION})
         self.assertEqual(one(surging(persona="", dirs=(), missing=gone)).sentence,
-                         "近 3 天 1 篇在冒头：没填素人编号，第 1 天 85 条评论。")
+                         "近 3 天 1 篇在冒头（没填素人编号），第 1 天 85 条评论。")
+        self.assertEqual(one(surging(persona="", comments=90, dirs=(), missing=gone),
+                             surging(persona="S-2002", dirs=(), missing=gone)).sentence,
+                         "近 3 天 2 篇在冒头，评论最多的那篇（没填素人编号）：第 1 天 90 条评论。")
 
     def test_no_comment_count_yet(self):
         self.assertEqual(one(surging(comments=None)).sentence, "近 3 天 1 篇在冒头：S-1001（「流量-话题甲」），第 1 天，评论数还没有。")

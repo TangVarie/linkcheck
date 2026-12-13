@@ -233,15 +233,51 @@ class TestCommentCells(unittest.TestCase):
         """本周方向等策略版本页做出来再显示：12-10 改版删掉了占位的那一句，也不放输入框、不编一个来源。"""
         html = section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt")
         self.assertNotIn("本周方向", html)
-        for tag in ("<input", "<textarea", "<form", "<button"):
+        for tag in ("<input", "<form"):
             self.assertNotIn(tag, html)
+        # 12-13 夜（S-3 按建议）：唯一的按钮和 textarea 是「复制要转交的」（只读、藏着，复制素人编号和链接）。
+        self.assertEqual(re.findall(r"<button\b[^>]*>", html), ["<button type=button class=sm data-copy=copyComments>"])
+        self.assertEqual(re.findall(r"<textarea\b[^>]*>", html),
+                         ["<textarea id=copyComments class=daily-text readonly hidden>"])
 
     def test_says_what_the_next_steps_mean(self):
         text = visible_text(section(page(build(snap([rec("r", xhs(1), **NEG)]))), "s-cmt"))
         self.assertIn("下一步：有负面的转交评论区，我们铺的评论没显示的补评或改评，两样都有的两样都写；"
                       "已失效的不动评论区。", text)
         self.assertIn("这一页不读转交记录：已经转交过、还在等评论区处理的照样列着", text)
-        self.assertIn("「转交评论区」就是监控面板上那个转交", text)
+        # 12-13 夜（S-3 按建议）：转交归监控投流，策略把要转交的行复制发给他；不再教策略去监控面板点。
+        # 复核后：按钮叫「复制要转交的」、只复制要转交的行；说法只在小标里说一次，说明里不重复。
+        self.assertIn("「转交评论区」由监控投流在监控面板上转交。「补评或改评」", text)
+        self.assertIn("要转交的行：点「复制要转交的」发给监控投流。", text)
+        self.assertEqual(text.count("发给监控投流"), 2, "小标一次 + 刷新那句一次")
+        self.assertNotIn("复制这几条", text)
+        self.assertNotIn("拼好转交单", text)
+
+    def test_copy_takes_only_the_rows_to_hand_off(self):
+        """12-13 夜复核：「复制要转交的」只复制有负面、没失效的行（下一步里有「转交评论区」）；只补评或改评的、
+        已失效的不进，免得监控投流把它们也当成要转交的。按钮旁边写明复制几条。"""
+        board = build(snap([rec("neg", xhs(1), days=1, persona="S-1041", **NEG),
+                            rec("both", xhs(2), days=2, persona="S-1042", **NEG, **HIDDEN),
+                            rec("hid", xhs(3), days=3, persona="S-1043", **HIDDEN),
+                            rec("dead", xhs(4), days=4, persona="S-1044", tags=["链接失效"], **NEG)]))
+        self.assertEqual(len(board.comments), 4)
+        self.assertEqual([r.record_id for r in strategy.handoff_rows(board.comments)], ["neg", "both"])
+        html = section(page(board), "s-cmt")
+        copied = re.search(r"<textarea id=copyComments[^>]*>(.*?)</textarea>", html, re.S).group(1)
+        self.assertEqual(copied, f"S-1041 {xhs(1)}\nS-1042 {xhs(2)}")
+        for persona in ("S-1043", "S-1044"):
+            self.assertNotIn(persona, copied)
+        self.assertIn("<button type=button class=sm data-copy=copyComments>复制要转交的</button>", html)
+        self.assertIn("只复制要转交评论区的 2 条（有负面、没失效）", visible_text(html))
+
+    def test_no_copy_button_when_nothing_to_hand_off(self):
+        """名单里只有补评或改评的、已失效的：没有要转交的，不放按钮、不说「要转交的行」。"""
+        board = build(snap([rec("hid", xhs(3), days=3, **HIDDEN),
+                            rec("dead", xhs(4), days=4, tags=["链接失效"], **NEG)]))
+        html = section(page(board), "s-cmt")
+        self.assertNotIn("data-copy=copyComments", html)
+        self.assertNotIn("<textarea", html)
+        self.assertNotIn("要转交的行", visible_text(html))
 
     def test_escaped(self):
         html = section(page(build(snap([rec("r", xhs(1), persona="<b>S</b>", **NEG,
@@ -647,9 +683,10 @@ class TestRoute(unittest.TestCase):
         self.assertEqual([r["record_id"] for r in payload["dropped_archived"]], ["d2"])
         self.assertEqual(self.table.method_calls, before, "清单③④不该另读或写飞书")
         self.assertIsNone(re.search(r"<input\b", html))
-        # 唯一的 textarea 是页头「复制小结」藏着的那段字（PR-5b，只读、藏着，和「复制这几条」一样）。
+        # textarea 只有两段藏着的字：页头「复制小结」（PR-5b）、清单③「复制这几条」（12-13 夜），都只读。
         self.assertEqual(re.findall(r"<textarea\b[^>]*>", html),
-                         ["<textarea id=copySummary class=daily-text readonly hidden>"])
+                         ["<textarea id=copySummary class=daily-text readonly hidden>",
+                          "<textarea id=copyComments class=daily-text readonly hidden>"])
 
 
 if __name__ == "__main__":

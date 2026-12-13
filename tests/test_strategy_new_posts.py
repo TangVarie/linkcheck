@@ -393,8 +393,9 @@ class TestCells(unittest.TestCase):
         self.assertIn("近 72 小时的新帖（投流、加评论用）", text)
         self.assertIn("评论数里有我们铺的，进这张表不等于会爆。", text)
         # 「要更新的数：…勾排队刷新，每行约 ¥… 起」那句 12-13 删了：不教策略去飞书勾、不报价。
-        self.assertNotIn("要更新的数", text)
+        # 12-13 夜（S-3 按建议）起，清单①下面那句说「要更新的数：点「复制这几条」发给监控投流」，不在这张表上面。
         self.assertNotIn("<p class=strat-fixed>要更新的数", html)
+        self.assertNotIn("勾排队刷新", text)
         self.assertNotIn("至少约", text)
         self.assertNotIn("监控面板勾排队刷新", text)
 

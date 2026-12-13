@@ -127,6 +127,8 @@ class TestBrief(unittest.TestCase):
         self.assertNotIn("个词", early, "不拿昨天的数冒充今天的")
         late = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13)))
         self.assertIn("今天（12-09）的还没写出来", late)
+        self.assertIn("过了中午还这样，截图发 owner。", late)
+        self.assertNotIn("技术", late)
         self.assertIn("<div class=note>", late)
         busy = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13), refreshing=True))
         self.assertIn("后台正在重读", busy)
@@ -157,8 +159,9 @@ class TestBrief(unittest.TestCase):
                          r"；其中 <span class=num>2</span> 次 TikHub 写明不扣费，没记钱）。</p>")
         self.assertIn("本月（2026-12）日检发了 <span class=num>3</span> 次请求", html)
         self.assertRegex(html, r"/ 上限 <span class=num>¥\d+\.\d\d</span>")
-        self.assertTrue(html.endswith("<p class=foot-note>下面的「搜索可见试跑」另记一本账、另有自己的上限，"
+        self.assertTrue(html.endswith("<p class=foot-note>试跑另记一本账、另有自己的上限，"
                                       "不算在日检这个每月上限里。</p>"), html[-120:])
+        self.assertNotIn("下面的「搜索可见试跑」", html)
         strategy = search_daily_view.section(view)
         for money in ("¥", "上限", "不扣费", "另记一本账"):
             self.assertNotIn(money, strategy)

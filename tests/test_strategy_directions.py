@@ -6,7 +6,7 @@
 钉的几件事：
 * 清单②「方向」一格：原值照列，几个值用「、」连；空着写「—」；表里没有这一列的也写「—」、title 说明，
   并记在这一行的 missing 里（和「撰稿人」一个做法：这几行的表都没有时整列不显示）；/api/strategy 每行带 directions；
-* 「自己查（数据大库）」：项目条上每个项目一行四个链接（本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 ·
+* 「自己查（数据大库）」：项目条上每个项目一行四个链接（本期爆贴按方向 · 差一点到线的 · 近 7 天按方向 ·
   本期掉了的），「本期」= 流量看板存着的这张表的执行期，没设的按最近 30 天并小字说一句；执行期还没读到也说；
 * 链接点过去，数据大库读回来的条件就是那几样，没有看不懂的；
 * 放在「这一期做出来没有」后面（PR-5a 起在搜索可见下面、项目条上面）、默认展开；只是普通链接：不多读飞书、不多按钮表单。
@@ -127,7 +127,7 @@ class TestSelfQueries(unittest.TestCase):
     def test_with_a_period(self):
         got = strategy.self_queries("tblDEMO", PERIOD, Settings())
         self.assertEqual([name for name, _ in got],
-                         ["本期爆帖按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
+                         ["本期爆贴按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
         span = [("from", "2026-12-01"), ("to", "2026-12-20")]
         # 末尾都带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
         via = ("via", "strategy")
@@ -156,8 +156,8 @@ class TestSelfQueries(unittest.TestCase):
         settings = Settings()
         settings.tags.hot, settings.tags.super_hot = "小爆", "特大爆"
         got = dict(strategy.self_queries("tblDEMO", PERIOD, settings))
-        self.assertIn(("tag", "小爆"), got["本期爆帖按方向"])
-        self.assertIn(("tag", "特大爆"), got["本期爆帖按方向"])
+        self.assertIn(("tag", "小爆"), got["本期爆贴按方向"])
+        self.assertIn(("tag", "特大爆"), got["本期爆贴按方向"])
 
     def test_the_data_library_reads_them_back_exactly(self):
         for period in (PERIOD, None):
@@ -170,7 +170,7 @@ class TestSelfQueries(unittest.TestCase):
                 self.assertEqual(query.tables, ("tblDEMO",))
 
     def test_they_find_the_right_posts(self):
-        """点过去筛出来的就是那几篇：本期爆帖、30～49 条、近 7 天、掉了的（失效类或风控中）。"""
+        """点过去筛出来的就是那几篇：本期爆贴、30～49 条、近 7 天、掉了的（失效类或风控中）。"""
         project = snap([
             rec("hot", xhs(1), days=3, comments=80, tags=["爆贴"], **{DIRECTION: TOPIC_A}),
             rec("top", xhs(2), days=4, comments=300, tags=["大爆"], **{DIRECTION: KIND}),
@@ -187,7 +187,7 @@ class TestSelfQueries(unittest.TestCase):
         for name, params in strategy.self_queries("tblDEMO", period, Settings()):
             query, _ = parsed(params)
             found[name] = [p.record_id for p in board.search(ov, Settings(), query, now_ms=NOW_MS).posts]
-        self.assertEqual(found["本期爆帖按方向"], ["hot", "top"])      # 按第一个方向值的字面排
+        self.assertEqual(found["本期爆贴按方向"], ["hot", "top"])      # 按第一个方向值的字面排
         self.assertEqual(sorted(found["差一点到线的"]), ["near", "near2"])
         self.assertNotIn("old", found["近 7 天按方向"])
         self.assertEqual(len(found["近 7 天按方向"]), 7)
@@ -209,7 +209,12 @@ class TestSelfSection(unittest.TestCase):
         self.assertIn("<label for=selfPick>项目</label><select id=selfPick>", html)
         # 四个链接只摆一排，字只出现一次。
         text = visible_text(html)
-        self.assertEqual(text.count("本期爆帖按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的"), 1)
+        self.assertEqual(text.count("本期爆贴按方向 · 差一点到线的 · 近 7 天按方向 · 本期掉了的"), 1)
+        # 12-13 夜：页面字统一写「爆贴」（标签名照设置，不改）。复核后：「爆贴 = 爆贴、大爆」等号两边同一个词，
+        # 改成说流量状态是哪两个值。
+        self.assertIn("爆贴 = 流量状态是「爆贴」或「大爆」；", text)
+        self.assertNotIn("爆贴 = 爆贴", text)
+        self.assertNotIn("爆帖", text)
         # 默认的链接是第一个项目（DEMO，设了执行期）的。
         self.assertIn("<a data-self=3 href='/data?t=tblDEMO&amp;from=2026-12-01&amp;to=2026-12-20&amp;cat=drop&amp;via=strategy'>"
                       "本期掉了的</a>", html)
@@ -219,7 +224,7 @@ class TestSelfSection(unittest.TestCase):
         hot = urlencode([("t", "tblDEMO"), ("from", "2026-12-01"), ("to", "2026-12-20"),
                          ("tag", "爆贴"), ("tag", "大爆"), ("sort", "direction"),
                          ("via", "strategy")]).replace("&", "&amp;")
-        self.assertIn(f"<a data-self=0 href='/data?{hot}'>本期爆帖按方向</a>", html)
+        self.assertIn(f"<a data-self=0 href='/data?{hot}'>本期爆贴按方向</a>", html)
         self.assertIn("<span class=muted id=selfNote></span>", html)
         # 每个项目的四条链接都在它那个 <option> 上（脚本按选中的换）。
         demo_attrs, zeta_attrs = options[0][1], options[1][1]

@@ -104,9 +104,12 @@ class TestHead(unittest.TestCase):
         result = build([row(1, 日期=day(9))], [DEMO, DEMO2], {"tblE": ("2026-12-01", day(5))})
         self.assertIn(("DEMO2", day(5), ms.PERIOD_END, 5, False), head_items(result))
         html = mv.head(result)
-        self.assertIn("DEMO2 · 12-16 · 执行期结束 · 剩 5 天", html)
-        self.assertIn("DEMO · 12-20 · 示例节点一 · 剩 9 天", html)
-        self.assertTrue(html.startswith("<p class=strat-answer>14 天内要到的："))
+        # 12-13 夜：一项一行，日期 · 项目 · 节点 / 指标（日期打头）。
+        self.assertEqual(html, "<div class=strat-answer>14 天内要到的：<ul class=strat-due>"
+                               "<li>12-16 · DEMO2 · 执行期结束 · 剩 5 天</li>"
+                               "<li>12-20 · DEMO · 示例节点一 · 剩 9 天</li></ul></div>")
+        self.assertEqual(mv.head_text(result),
+                         "14 天内要到的：12-16 · DEMO2 · 执行期结束 · 剩 5 天；12-20 · DEMO · 示例节点一 · 剩 9 天")
         self.assertNotIn("tblE", mv.progress_rows(result), "DEMO2 一行没写：项目条上不摆进度")
 
     def test_three_and_fourteen_day_edges(self):
@@ -121,9 +124,10 @@ class TestHead(unittest.TestCase):
             ("DEMO", day(14), ms.NODE, 14, False),
         ])
         html = mv.head(result)
-        self.assertIn("<span class=bad>DEMO · 12-11 · 示例节点0 · 今天</span>", html)
-        self.assertIn("<span class=bad>DEMO · 12-14 · 示例节点3 · 剩 3 天</span>", html)
-        self.assertIn("；DEMO · 12-15 · 示例节点4 · 剩 4 天；", html, "第 4 天不标红")
+        self.assertIn("<li><span class=bad>12-11 · DEMO · 示例节点0 · 今天</span></li>", html)
+        self.assertIn("<li><span class=bad>12-14 · DEMO · 示例节点3 · 剩 3 天</span></li>", html)
+        self.assertIn("<li>12-15 · DEMO · 示例节点4 · 剩 4 天</li>", html, "第 4 天不标红")
+        self.assertEqual(html.count("<li>"), 5, "一项一行")
         self.assertNotIn("示例节点-1", html, "节点过了那天就不列了")
         self.assertNotIn("示例节点15", html)
 
@@ -136,7 +140,7 @@ class TestHead(unittest.TestCase):
                 html = mv.head(result)
                 if listed:
                     self.assertEqual(head_items(result), [("DEMO", day(offset), ms.METRIC, offset, True)])
-                    self.assertIn(f"<span class=bad>DEMO · {day(offset)[5:]} · 篇数截止 2/10 · 过了 {-offset} 天"
+                    self.assertIn(f"<span class=bad>{day(offset)[5:]} · DEMO · 篇数截止 2/10 · 过了 {-offset} 天"
                                   "</span>", html)
                 else:
                     self.assertEqual(html, "<p class=strat-answer>14 天内要到的：没有</p>")
@@ -156,7 +160,7 @@ class TestHead(unittest.TestCase):
                 if listed:
                     self.assertEqual(head_items(result), [("DEMO", day(offset), ms.METRIC, offset, False)])
                     # 目标照人写的原话摆（12-11 晚起）：写的是「1.2万」就摆「1.2万」。
-                    self.assertIn(f"DEMO · {day(offset)[5:]} · 曝光量截止 目标 1.2万 · 过了 {-offset} 天 · 自己核",
+                    self.assertIn(f"{day(offset)[5:]} · DEMO · 曝光量截止 目标 1.2万 · 过了 {-offset} 天 · 自己核",
                                   html)
                     self.assertNotIn("class=bad", html)
                 else:
@@ -191,11 +195,12 @@ class TestHead(unittest.TestCase):
         tables = [table("DEMO_phase1", "tblP1"), table("DEMO_phase2", "tblP2")]
         result = build([row(1, 日期=day(20))], tables, {"tblP1": ("2026-11-01", day(2)),
                                                        "tblP2": (day(3), "2027-01-31")})
-        self.assertIn("DEMO · 12-13 · 执行期结束（DEMO_phase1） · 剩 2 天", mv.head(result))
+        self.assertIn("12-13 · DEMO · 执行期结束（DEMO_phase1） · 剩 2 天", mv.head(result))
 
     def test_nothing_to_list(self):
         result = build([row(1, 类别="方向", 内容="示例方向甲", 日期=day(-2))], [DEMO])
         self.assertEqual(mv.head(result), "<p class=strat-answer>14 天内要到的：没有</p>")
+        self.assertEqual(mv.head_text(result), "14 天内要到的：没有")
 
     def test_rows_of_a_closed_code_are_left_out(self):
         overview = summary.Overview(projects=[DEMO], disabled_tables=["OLDDEMO_phase1"])
@@ -362,7 +367,7 @@ class TestProgress(unittest.TestCase):
         result = build([row(1, 日期="12-20")], [DEMO, table("DEMO2", "tblE", posts(2, date(2026, 12, 2)))],
                        {"tblE": ("2026-12-01", day(4))})
         self.assertEqual(list(mv.progress_rows(result)), ["tblD"])
-        self.assertIn("DEMO2 · 12-15 · 执行期结束 · 剩 4 天", mv.head(result))
+        self.assertIn("12-15 · DEMO2 · 执行期结束 · 剩 4 天", mv.head(result))
 
     def test_rows_of_any_kind_give_a_line(self):
         result = build([row(1, 类别="方向", 内容="示例方向甲", 日期="12-08")], golden_tables(), GOLDEN_SPANS)
@@ -526,10 +531,10 @@ class TestPage(unittest.TestCase):
         html = page(notes_head=mv.head(result), notes_note=mv.strip_note(result),
                     notes_rows=mv.progress_rows(result))
         decide = html.index("<p class=strat-decide>")
-        head = html.index("<p class=strat-answer>14 天内要到的：")
+        head = html.index("<div class=strat-answer>14 天内要到的：<ul class=strat-due><li>")
         self.assertLess(decide, head)
         # 「要交给执行的：…」那句不在页头了（12-14 前界面小改）：「14 天内要到的」后面不再跟第二个 strat-answer。
-        self.assertEqual(html.count("<p class=strat-answer>"), 1)
+        self.assertEqual(html.count("class=strat-answer>"), 1)
         row_d = html.index("<td class=which><b>DEMO_phase2</b>")
         progress = html.index("<tr><td colspan=8>下个节点 12-20")
         row_e = html.index("<td class=which><b>DEMO2</b>")
@@ -554,7 +559,7 @@ class TestPage(unittest.TestCase):
         self.assertEqual(before.count("<h2"), after.count("<h2"))
         self.assertEqual(re.search(r"<style>.*?</style>", before, re.S).group(0),
                          re.search(r"<style>.*?</style>", after, re.S).group(0))
-        for cls in ("strat-answer", "muted", "sub", "bad", "chip a"):
+        for cls in ("strat-answer", "strat-due", "muted", "sub", "bad", "chip a"):
             with self.subTest(cls=cls):
                 self.assertIn(cls.split()[-1], panel_view._STYLE)
 

@@ -75,14 +75,15 @@ BOOSTS_KNOWN = "known"
 BOOSTS_UNKNOWN = "unknown"
 BOOSTS_NO_COLUMNS = "no_columns"
 
+# 页面字里统一写「爆贴」（12-13 夜，和标签名、全站一个写法；以前写「爆帖」）。
 # 句子（`sentence`）。{period} 是本期的名字（period_check.period_name：「第二期」「本期」，和块②、块④一致）。
 # 不写「②」这种编号代称（12-13 交接前，方案 30）：写那一块的标题。谁去哪里贴，那一块自己说。
 NO_INDEX = "上面「这一期做出来没有」那一块有了搜索指数，这里才有数。"
 UNREAD = "帖子没读全，这一块先不算。"
-NO_BURSTS = "{period}还没有爆帖。"
-NO_SURGE = "{period} {n} 篇爆帖，表里都没有起量时间，分不了组。"
-NO_SURGE_COLUMN = "{period} {n} 篇爆帖，表里没有「{column}」这一列，分不了组。"
-HEAD = f"{{period}} {{n}} 篇爆帖按起量日分 {{g}} 组，起量后 {AFTER_DAYS} 天比前 {BEFORE_DAYS} 天：{{groups}}。"
+NO_BURSTS = "{period}还没有爆贴。"
+NO_SURGE = "{period} {n} 篇爆贴，表里都没有起量时间，分不了组。"
+NO_SURGE_COLUMN = "{period} {n} 篇爆贴，表里没有「{column}」这一列，分不了组。"
+HEAD = f"{{period}} {{n}} 篇爆贴按起量日分 {{g}} 组，起量后 {AFTER_DAYS} 天比前 {BEFORE_DAYS} 天：{{groups}}。"
 TOKEN = "{label} 组 {lift}"
 TOKEN_WAIT = "{label} 组" + LABEL_WAIT
 TOKEN_MIXED = "{label} 组" + LABEL_MIXED + "（前后有 {k} 次投流记录）"
@@ -93,13 +94,13 @@ UNGROUPED = "另 {k} 篇表里没有起量时间，没分组。"
 TAIL = LABEL_PLAIN + "，拉没拉动，策略判。"
 TAIL_WAIT = "等搜索指数填上再看。"
 # 整块句子下面那一句（策略面板改版定的原话），一块一次。
-SUGGESTION = "策略定：这类爆帖下次起量，要不要在 1～2 天里同步发产品帖或投聚光搜索（花钱）。"
+SUGGESTION = "策略定：这类爆贴下次起量，要不要在 1～2 天里同步发产品帖或投聚光搜索（花钱）。"
 
 # 卡片（`cards`）。
 CARD_INDEX = "每组搜索指数"
 CARD_PRODUCTS = f"起量当天到第 {AFTER_DAYS - 1} 天的产品帖"
 CARD_BOOSTS = f"起量前 {BOOST_BEFORE} 天到后 {AFTER_DAYS - 1} 天的投流记录"
-GROUPS_LINE = "{n} 篇爆帖分 {g} 组"
+GROUPS_LINE = "{n} 篇爆贴分 {g} 组"
 GROUPS_HOW = f"每组：起量后 {AFTER_DAYS} 天的均值减前 {BEFORE_DAYS} 天的中位数"
 UNGROUPED_SMALL = "另 {k} 篇表里没有起量时间，没分组"
 INDEX_LINE = f"{{label}}：起量后 {AFTER_DAYS} 天均 {{after}}，前 {BEFORE_DAYS} 天中位 {{before}}，{{lift}}"
@@ -114,7 +115,7 @@ OUTSIDE_RANK = "起量日不在{period}能算的日子里，不排"
 PRODUCT_LINE = "{label}：{k} 篇"
 NO_KINDS = "这个项目分不出产品帖"
 BOOST_LINE = "{label}：{k} 次"
-OWN = "，其中这组爆帖自己的 {j} 次"
+OWN = "，其中这组爆贴自己的 {j} 次"
 
 
 def beijing_day(ms: int) -> date:

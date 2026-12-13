@@ -4,7 +4,7 @@
 tests/test_strategy_directions.py 的写法（NOW = 北京时间 12-08 14:00）。
 
 钉的几件事：
-* 整块的顺序：标题（带「随面板刷新」）→ 一句说明 → 每个项目（哪张表、数的哪一段 → 一句 → 建议 → 卡片 →
+* 整块的顺序：标题（带「每轮巡查后更新」）→ 一句说明 → 每个项目（哪张表、数的哪一段 → 一句 → 建议 → 卡片 →
   折起来的明细）→「怎么算的」三条（带规则版本）；
 * 放在「这一期做出来没有」后面、「自己查（数据大库）」前面；
 * 表里来的字（项目名、方向名）一律转义；链接只有去数据大库的 `/data?`，读回来就是这张表、本期、这个方向；
@@ -34,7 +34,7 @@ from tests.test_panel import GOOD_PASSWORD
 from tests.test_strategy import NOW, FrozenDatetime, SpyTable, build, rec, snap, xhs
 from tests.test_strategy_directions import DIRECTION, KIND, TOPIC_A, TOPIC_B
 
-HEAD = "<h2 id=s-direction>各方向这一期怎么样？ <span class=n>随面板刷新</span></h2>"
+HEAD = "<h2 id=s-direction>各方向这一期怎么样？ <span class=n>每轮巡查后更新</span></h2>"
 
 
 def e(text: str) -> str:
@@ -153,8 +153,8 @@ class TestBlock(unittest.TestCase):
         with mock.patch.object(dv.directions, "cards", side_effect=KeyError("secret 3,420")):
             html = dv.section(result_of(compared()))
         # 类名不上页面字，只在悬停提示里（12-14 前界面小改）。
-        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
-        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就告诉工程。</p>")
+        self.assertEqual(html, HEAD + "<p class=strat-flag title='KeyError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
+        self.assertEqual(dv.failed("ValueError"), HEAD + "<p class=strat-flag title='ValueError'>这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
 
 
 class TestSameSentence(unittest.TestCase):
