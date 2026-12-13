@@ -26,11 +26,12 @@ def brief(day: Day, **kwargs) -> str:
 
 
 def words(*items, day="2026-12-08", done=True, free=0) -> str:
-    """手写一份结果：items 是 (K 编号, 拿到几页, 翻全了没有, 哪张表)。"""
+    """手写一份结果：items 是 (K 编号, 拿到几页, 翻全了没有, 哪张表[, 只给了第 1 页])。"""
     tables: dict[str, list] = {}
-    for k, pages, complete, table in items:
+    for k, pages, complete, table, *only in items:
         tables.setdefault(table, []).append({"k": k, "word": "占位", "pages": pages,
-                                             "complete": complete, "ours": 0})
+                                             "complete": complete, "ours": 0,
+                                             **({"first_only": True} if only and only[0] else {})})
     return json.dumps({
         "v": 1, "at": NOON, "cap": 100.0, "price": 0.07,
         "month": {"month": "2026-12", "calls": 3, "yuan": 0.2},
@@ -71,7 +72,39 @@ class TestBrief(unittest.TestCase):
         html = brief(day)
         self.assertIn("<div class=note>", html)
         self.assertIn("<span class=num>1</span> 个只拿到一部分", html)
-        self.assertIn("等日检补完", html)
+        self.assertIn("日检今天还会再试（每个词一天最多 6 次、跑满 2 遍就停）", html)
+        self.assertIn("等这里变成都拿到了、或者写着「查完了」再点试跑", html)
+
+    def test_once_the_day_is_done_it_does_not_promise_more(self):
+        # Codex 审 linkcheck#172：日检收工了（跑满两遍 / 每个词的次数用完），没拿到的页今天不会再补，
+        # 不能再叫人「等日检补完」。
+        part = search_daily_view.monitor_brief(view_of(words(
+            ("K01", 3, True, "甲"), ("K02", 1, False, "甲"), done=True)))
+        self.assertIn("查完了（今天不再补）", part)
+        self.assertIn("今天的日检已经收工，这几页今天不再补", part)
+        self.assertIn("这里不会再变成都拿到了", part)
+        self.assertNotIn("日检今天还会再试", part)
+        self.assertIn("<div class=note>", part)
+        dead = search_daily_view.monitor_brief(view_of(words(("K01", 0, False, "甲"), done=True)))
+        self.assertIn("<div class='note bad'>", dead)
+        self.assertIn("今天的日检收工了，到最后也一页都没拿到", dead)
+        self.assertIn("这里今天不会再变了", dead)
+        self.assertNotIn("再刷新这一页看这里", dead)
+
+    def test_a_first_page_without_paging_values_is_its_own_count(self):
+        # 第 1 页有笔记、没给翻页的值：日检不会再为它发请求，不是不通、也不会「补完」。
+        html = search_daily_view.monitor_brief(view_of(words(
+            ("K01", 3, True, "甲"), ("K02", 1, False, "甲", True), done=False)))
+        self.assertIn("<span class=num>2</span> 个词：<span class=num>1</span> 个前 3 页都拿到了"
+                      "，<span class=num>1</span> 个只给了第 1 页。", html)
+        self.assertNotIn("只拿到一部分", html)
+        self.assertIn("不是不通，也不会再补", html)
+        self.assertIn("搜索那边是通的，可以按下面第 1 步做", html)
+        self.assertNotIn("class=note", html)
+        mixed = search_daily_view.monitor_brief(view_of(words(
+            ("K01", 1, False, "甲", True), ("K02", 0, False, "甲"), done=False)))
+        self.assertIn("<span class=num>1</span> 个只给了第 1 页，<span class=num>1</span> 个一页没拿到", mixed)
+        self.assertIn("<div class=note>", mixed, "有一个拿到了第 1 页：不是整段不通")
 
     def test_a_word_in_two_tables_counts_once(self):
         html = search_daily_view.monitor_brief(view_of(words(
@@ -111,6 +144,41 @@ class TestBrief(unittest.TestCase):
             view_of(json.dumps(capped, ensure_ascii=False))))
         empty = search_daily_view.monitor_brief(view_of(words()))
         self.assertIn("今天没有要查的词", empty)
+
+    def test_a_failed_read_is_not_called_no_result_or_current(self):
+        # Codex 审 linkcheck#172：读飞书那一格没读成——手里没有就不说「还没有日检结果」，
+        # 手里有上一份就说清楚是几点读的、不当成现在的。
+        nothing = search_daily_view.monitor_brief(view_of(None, read_error="读不到日检结果（X），下面是上一次读到的"))
+        self.assertIn("这一次没读到日检结果", nothing)
+        self.assertNotIn("还没有日检结果", nothing)
+        self.assertNotIn("下面是上一次读到的", nothing, "手里没有上一份，不照抄那句")
+        broken = search_daily_view.monitor_brief(view_of(None, read_error=search_daily.BROKEN))
+        self.assertIn(search_daily.BROKEN, broken)
+        good = words(("K01", 3, True, "甲"))
+        kept = search_daily_view.monitor_brief(view_of(good, read_error="读不到", read_at=NOON + 60))
+        self.assertIn("下面是面板", kept)
+        self.assertIn("读到的那一份，这一次没读到最新的", kept)
+        self.assertIn("那时候搜索那边是通的；刷新确认一下", kept)
+        self.assertNotIn("可以按下面第 1 步做", kept)
+        old = search_daily_view.monitor_brief(view_of(words(("K01", 3, True, "甲"), day="2026-12-07"),
+                                                      read_error="读不到"))
+        self.assertIn("手里只有 12-07 的，不能当今天的参照", old)
+        self.assertNotIn("还没写出来", old)
+        busy = search_daily_view.monitor_brief(view_of(good, refreshing=True, read_at=NOON + 60))
+        self.assertIn("读到的那一份，后台正在重读", busy)
+
+    def test_the_feed_passes_a_failed_first_read_through(self):
+        class Store:
+            def read_one(self, key):
+                raise OSError("飞书那边断了")
+        feed = search_daily.Feed(lambda: Store(), feishu_base=BASE,
+                                 environ={search_daily.ENV: "100"},
+                                 spawn=lambda work: work(), log=lambda _m: None,
+                                 wall=lambda: NOON + 600)
+        feed.view()                       # 第一次：后台（这里是同步）去读，读不成
+        html = search_daily_view.monitor_brief(feed.view())
+        self.assertIn("这一次没读到日检结果", html)
+        self.assertNotIn("还没有日检结果", html)
 
     def test_a_broken_cell_only_says_one_line(self):
         # 「面板设置」那一格被人手改坏了（钟点写成了字）：只这一段说一句，不让监控面板出错。
