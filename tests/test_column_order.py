@@ -495,10 +495,11 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         self.assertIn("scnNEW", text)
         self.assertIn("「甲」", text)
         self.assertIn("可能", text)
-        # base 这时还没给任何人开权限（表建好才开）：别叫人自己去看，交给工程。
+        # base 这时还没给任何人开权限（表建好才开）：别叫人自己去看，截图发 owner（团队里没有工程，12-13 夜）。
         self.assertNotIn("看一眼", text)
         self.assertIn("开权限", text)
-        self.assertIn("工程", text)
+        self.assertIn("截图发 owner", text)
+        self.assertNotIn("工程", text)
 
     def test_any_table_besides_the_default_one_is_not_built_again(self):
         """base 是刚建的：除了飞书自带的那张默认表，别的表不管叫什么都可能是第一次建上的

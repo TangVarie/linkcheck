@@ -1913,14 +1913,14 @@ def render_report(report: dict[str, Any]) -> str:
             lines += [f"- {row['词']}：这个词翻了 {row['拿到几页']} 页，里面一共 {row['看了前几位']} 篇"
                       f"笔记（广告不算；{state_text}）{when}", *detail]
         if block["条目类型"] or block["条目键名"]:
-            lines += ["", "（给技术看）结果条目的类型：" + ("、".join(
+            lines += ["", "（给 owner 看）结果条目的类型：" + ("、".join(
                 f"{k} {v}" for k, v in block["条目类型"].items()) or "（没有）"),
-                      "（给技术看）结果条目里出现过的键名：" + ("、".join(block["条目键名"]) or "（没有）")]
+                      "（给 owner 看）结果条目里出现过的键名：" + ("、".join(block["条目键名"]) or "（没有）")]
         if block.get("翻页的值在哪一层找到的"):
-            lines.append("（给技术看）翻页用的值是在 " + "、".join(
+            lines.append("（给 owner 看）翻页用的值是在 " + "、".join(
                 where or "最外层" for where in block["翻页的值在哪一层找到的"]) + " 那一层找到的。")
         if block.get("第 1 页没给翻页的值时的样子") is not None:
-            lines.append("（给技术看）第 1 页没给翻页用的值时，返回长这样（只有键名）："
+            lines.append("（给 owner 看）第 1 页没给翻页用的值时，返回长这样（只有键名）："
                          + json.dumps(block["第 1 页没给翻页的值时的样子"], ensure_ascii=False))
     if report.get("标题对得上的笔记"):
         lines += ["", "## 标题对得上的笔记（不花钱的自查）", "",

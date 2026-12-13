@@ -298,7 +298,7 @@ class TestOneNameForTheSection(unittest.TestCase):
     def test_h2_and_member_line(self):
         html = panel_view._projects_section(_config())
         self.assertTrue(html.startswith("<h2 id=s-manage>加表 / 改配置"
-                                        "<span class=h2-who>（负责人用；成员只点「启用」）</span></h2>"))
+                                        "<span class=h2-who>（owner 用；成员只点「启用」）</span></h2>"))
         self.assertIn("加表 / 改配置", panel_fonts.DISPLAY_TEXT)
         chars = (ROOT / "xhsearch" / "fonts" / "display.chars.txt").read_text(encoding="utf-8")
         for ch in "加表改配置":
@@ -312,7 +312,7 @@ class TestOneNameForTheSection(unittest.TestCase):
         for marker in ("id=btnCreate", "id=addLabel", "id=projectsOwner", "id=share", "id=colOrder"):
             self.assertNotIn(marker, outside)
             self.assertIn(marker, html[fold:])
-        self.assertIn("<summary>负责人用的设置</summary>", html)
+        self.assertIn("<summary>owner 用的设置</summary>", html)
         self.assertIn("id=projects>", outside)
         self.assertNotIn("FEISHU", html)
         self.assertNotIn("PANEL_", html)
@@ -321,7 +321,7 @@ class TestOneNameForTheSection(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")
     def test_member_list_only_offers_enable(self):
         """真跑一遍画清单的两个函数：外面成员那份只有「启用」（而且只给停用的表），没有补列 / 参数 /
-        移除，也不露飞书表的链接；折叠里负责人那份才有这些。"""
+        移除，也不露飞书表的链接；折叠里 owner 那份才有这些。"""
         funcs = "".join(keep_tests.script_function(name)
                         for name in ("projChip", "memberRow", "ownerRow"))
         program = (
@@ -374,7 +374,7 @@ class TestOneNameForTheSection(unittest.TestCase):
         page = some_off
         source = pathlib.Path(schema.__file__).read_text(encoding="utf-8")
         self.assertNotIn("在面板「项目」里", source)
-        self.assertIn("在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的", source)
+        self.assertIn("在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的", source)
         nav = _nav(page)
         self.assertIn("加表 / 改配置", nav)
 

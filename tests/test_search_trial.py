@@ -1181,7 +1181,7 @@ class TestRunRound(unittest.TestCase):
         self.assertNotIn("sat", self.state.page("first", digest, 2), "原来那两层找到的不记")
         report = visibility.build_report(self.state, [], tz=BJ, now=AT)
         self.assertEqual(report["各轮"]["first"]["翻页的值在哪一层找到的"], ["data.data.meta.paging"])
-        self.assertIn("（给技术看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
+        self.assertIn("（给 owner 看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
                       visibility.render_report(report))
 
     def test_a_session_under_a_key_named_after_the_word_is_reported_without_the_word(self):
@@ -2486,7 +2486,7 @@ class TestCommand(unittest.TestCase):
         self.assertIn("1 个词的第 1 页没给翻页用的会话值：只看了前 20 位，后面的页翻不了。", out)
         self.assertIn("- K01：这个词翻了 1 页，里面一共 20 篇笔记（广告不算；第 1 页没给翻页用的值，"
                       "后面的页翻不了）", out)
-        self.assertIn("（给技术看）第 1 页没给翻页用的值时，返回长这样（只有键名）：", out)
+        self.assertIn("（给 owner 看）第 1 页没给翻页用的值时，返回长这样（只有键名）：", out)
         for forbidden in ("某某品牌", "第二个词", nid(100), "sid-1"):
             self.assertNotIn(forbidden, out)
         with mock.patch.object(visibility, "_send_once", Sender()):      # 再发就炸

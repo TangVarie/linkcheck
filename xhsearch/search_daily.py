@@ -1267,10 +1267,10 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
             pass                               # 手里这一份是旧的、正在重读：不拿它报警
         elif cap is not None and age > STALE_HOURS * 3600 and not capped_now:
             stale = (f"日检超过 {STALE_HOURS} 小时没写新结果：可能没在跑，或者一直没查成。"
-                     "截图告诉技术")
+                     "截图发 owner")
         elif cap is None and not problem and age <= STALE_HOURS * 3600:
             stale = (f"面板这边没看到每月上限，可是 {STALE_HOURS} 小时内机器还写过结果：两边的设置可能对不上，"
-                     "找技术核对")
+                     "截图发 owner")
     return {"enabled": cap is not None, "cap": cap, "problem": bool(problem), "store": store,
             "loading": loading, "read_error": read_error, "refreshing": refreshing,
             "read_at": int(read_at) if read_at else None, "now": int(now), "day": day,

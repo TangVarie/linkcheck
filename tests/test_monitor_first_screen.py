@@ -1,7 +1,7 @@
 """监控面板（/monitor）第一屏和侧栏的几处收拾（2026-12-13，交接前给第一次用的人）。
 
 钉住的是新的样子：数字卡第二格是「最急」，下一轮预计花费挪进「余额」；侧栏按多久用一次分五组、
-高亮按页面上的位置算；侧栏底下只留版本号；「搜索可见试跑」写明负责人用、排在最底下；
+高亮按页面上的位置算；侧栏底下只留版本号；「搜索可见试跑」写明 owner 用、排在最底下；
 项目卡上不影响巡查的体检收成一行灰字；「待办」不再叫「待办工作台」。
 """
 
@@ -212,13 +212,13 @@ class TestSidebar(unittest.TestCase):
         nav = _nav(_page([_snap()], manual_html="<h2 id=s-index>搜索指数（每周一贴）</h2>",
                          manual_count=""))
         groups = re.findall(r"<div class=grp>([^<]+)</div>", nav)
-        self.assertEqual(groups, ["每天", "每周", "设置", "查数", "负责人用"])
+        self.assertEqual(groups, ["每天", "每周", "设置", "查数", "owner 用"])
         anchors = re.findall(r"href='#(s-[\w-]+)'", nav)
         self.assertEqual(anchors, ["s-work", "s-daily", "s-todo", "s-keep", "s-balance", "s-runs",
                                    "s-index", "s-proj", "s-manage", "s-trial"])
-        owner = nav[nav.index("<div class=grp>负责人用</div>"):]
+        owner = nav[nav.index("<div class=grp>owner 用</div>"):]
         self.assertIn("<span>搜索可见试跑</span>", owner)
-        lookup = nav[nav.index("<div class=grp>查数</div>"):nav.index("<div class=grp>负责人用</div>")]
+        lookup = nav[nav.index("<div class=grp>查数</div>"):nav.index("<div class=grp>owner 用</div>")]
         for path in ("/board", "/data", "/people"):
             self.assertIn(f"href='{path}'", lookup)
         self.assertIn("<span>待办</span>", nav)
@@ -255,10 +255,10 @@ class TestTrialAtTheBottom(unittest.TestCase):
         html = _page([_snap()])
         self.assertLess(html.index("<h2 id=s-balance>"), html.index("<h2 id=s-runs>"))
         self.assertLess(html.index("<h2 id=s-runs>"), html.index("<h2 id=s-trial>"))
-        self.assertIn("<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>", html)
+        self.assertIn("<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>", html)
         css = panel_view._STYLE
         rule = re.search(r"h2 \.h2-who\{([^}]+)\}", css).group(1)
-        self.assertIn("font-family:var(--f-sans)", rule, "「负责用」不在显示字体子集里，单走正文字体")
+        self.assertIn("font-family:var(--f-sans)", rule, "「（owner 用）」不走显示字体（子集只收了标题字），单走正文字体")
 
 
 class TestNames(unittest.TestCase):
@@ -308,12 +308,12 @@ class TestProjectCardCheck(unittest.TestCase):
                       _snap(label="DEMO2_phase1", table_id="tbl3")])
         head = html[html.index("<h2 id=s-proj>"):html.index("<div class=grid>", html.index("<h2 id=s-proj>"))]
         self.assertIn("2 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
-                      "多数在下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能补上。",
+                      "多数在下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能补上。",
                       head)
         # 那一节的标题和侧栏一样叫「加表 / 改配置」（2026-12-13 第二轮），体检原文、停用那句也这么叫：
         # 不再出「项目」这第二个名字。
         self.assertNotIn("「项目」", head)
-        self.assertIn("<h2 id=s-manage>加表 / 改配置<span class=h2-who>（负责人用；成员只点「启用」）</span></h2>",
+        self.assertIn("<h2 id=s-manage>加表 / 改配置<span class=h2-who>（owner 用；成员只点「启用」）</span></h2>",
                       html)
         clean = _page([_snap()])
         self.assertNotIn("个项目的表有几处要补", clean)

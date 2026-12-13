@@ -155,7 +155,7 @@ class TestRead(unittest.TestCase):
         business = meta_for(("反馈链接", "流量状态", "是否巡查"))
         with self.assertRaises(registry.RegistryError) as ctx:
             registry.read(FakeTable([], meta=business))
-        self.assertIn("不像注册表", str(ctx.exception))
+        self.assertIn("不像登记表", str(ctx.exception))
 
 
 class TestWrites(unittest.TestCase):
