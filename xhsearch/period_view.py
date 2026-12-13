@@ -1,7 +1,7 @@
 """「搜索指数（每周一贴）」在两个面板上的 HTML（2026-12 加；数据见 manual_numbers.Feed、period_check）。
 
 * 监控面板那一块（`monitor_section`）：表在哪、项目代号怎么写、填到哪天、哪几行要改。标题下面一两行
-  「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」「之后要补：…」（`paste_note`，飞轮更新第 9 步）：
+  「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数」「早该补：…（已过期 N 天）」「之后要补：…」（`paste_note`，飞轮更新第 9 步）：
   策略页块③那一份里起量组 a～a+2 还有没贴的日子才有，补上了就没有；策略页不放这一句。
 * 监控面板那一块下面的「项目要事」（`notes_section`，2026-12-11 加，飞轮更新第 1 步）：那张表建了没有、
   共几行、哪几行读不懂（按第几行、哪天点名，从不照抄「内容」）。12-11 起运营在运营面板（/ops）上填，这一小块多一句
@@ -89,7 +89,7 @@ OVERDUE = "该贴到 {expected}，现在填到 {filled}"
 NOT_YET = "表里还没有这几个项目的数：{codes}（只有要看搜索指数的项目才贴；一天都没贴过的不算晚）"
 MONDAY = "今天周一，"
 ROW_WARN = ("表里 {n} 行，快到飞书单表上限（套餐默认 2,000 行）：请飞书管理员调高上限，"
-            "或者告诉工程。")
+            "或者截图发 owner。")
 PROBLEMS = "有 {n} 处要改"
 FAILED = "这一块出错了，先不显示（{name}）"
 COLUMNS = ("项目代号", "指标", "填到", "缺的日子", "截图读数")
@@ -338,17 +338,21 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
 
 # ---------- 监控面板：起量后补贴哪几天的指数（飞轮更新第 9 步）----------
 
-# 今天（含早过了的）该补的用提示样式（.note），以后才该补的一行普通灰字（2026-12-13 拆成两行：
-# 原来挤在一句里、同一个颜色，分不出哪个今天就要补）。
+# 今天该补的和早过了的用提示样式（.note），以后才该补的一行普通灰字（2026-12-13 拆成两行：
+# 原来挤在一句里、同一个颜色，分不出哪个今天就要补）。早过了的单独一行「早该补」、每件后面写过了几天
+# （第二轮：原来也写「今天该补」，一件 12-06 的到 12-14 还说今天）。
+PASTE_LATE = "早该补：{items}"
 PASTE_TODAY = "今天该补：{items}"
 PASTE_LATER = "之后要补：{items}"
 PASTE_ITEM = "{code} {due} 中午后补贴 {start}～{end} 的指数"
+PASTE_OVERDUE = "（已过期 {days} 天）"
 
 
 def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
     """「搜索指数（每周一贴）」标题下面那一两行：该补的那天是今天或已经过了的，用现有的提示样式（`.note`）
-    「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」；以后才该补的另起一行普通灰字（`.mn-line`）
-    「之后要补：…」。只有一种就只出那一行。
+    该补的那天就是今天：「今天该补：DEMO 12-14 中午后补贴 12-11～12-13 的指数；DEMO2 …」；早过了的另起一个提示框
+    「早该补：DEMO 12-06 中午后补贴 12-03～12-05 的指数（已过期 8 天）」，排在今天的前面；以后才该补的另起一行
+    普通灰字（`.mn-line`）「之后要补：…」。没有的那种就不出。
     `result` 是策略页块③那一份（after_burst.build），要补的是 after_burst.paste_due 挑出来的（起量组 a～a+2 里
     还有没贴的日子；补上了就不在里面）。字都转义。没有要补的、`result` 是 None、出任何错都是空串（这一块照旧）。"""
     try:
@@ -359,10 +363,13 @@ def paste_note(result: Optional["after_burst.Result"], today: date) -> str:
 
         def items(rows):
             return "；".join(PASTE_ITEM.format(code=code, due=mmdd(when), start=mmdd(start), end=mmdd(end))
+                            + (PASTE_OVERDUE.format(days=(today - when).days) if when < today else "")
                             for code, start, end, when in rows)
-        now = [row for row in due if row[3] <= today]
+        late = [row for row in due if row[3] < today]
+        now = [row for row in due if row[3] == today]
         later = [row for row in due if row[3] > today]
-        return ((_note(_e(PASTE_TODAY.format(items=items(now)))) if now else "")
+        return ((_note(_e(PASTE_LATE.format(items=items(late)))) if late else "")
+                + (_note(_e(PASTE_TODAY.format(items=items(now)))) if now else "")
                 + (_line(_e(PASTE_LATER.format(items=items(later)))) if later else ""))
     except Exception:                                           # noqa: BLE001
         return ""

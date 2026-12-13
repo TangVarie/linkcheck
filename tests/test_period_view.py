@@ -278,7 +278,7 @@ class TestReady(unittest.TestCase):
         self.assertNotIn("快到飞书单表上限", html)
         html, _ = section(snap(rows=week(), row_count=1600), sheet=sheet)
         self.assertIn(e("表里 1600 行，快到飞书单表上限（套餐默认 2,000 行）：请飞书管理员调高上限，"
-                        "或者告诉工程。"), html)
+                        "或者截图发 owner。"), html)
 
 
 class TestCreatedReceipt(unittest.TestCase):

@@ -520,6 +520,33 @@ def failing_streak(runs: Any) -> Optional[FailingStreak]:
     return streaks[0] if streaks else None
 
 
+def outage_marks(streaks: Any) -> list[dict]:
+    """通道整片报错的平台，给页面改标待办（「刷新失败 · 通道故障」）、不算进「最急」用。
+
+    只收确是数据通道的事（channel_fault）：链接认不出这类没发出去的失败也会连着几轮全挂，
+    那些行正要人去改链接。since_ms = 0：说不准从几点起，这个平台的都算。
+    /api/overview 的 outages 和首屏服务端算「最急」用的是这同一份（2026-12-13 起两边一个口径）。
+    `streaks` 可以是一串，也可以是单独一个 FailingStreak（页面那边两种都收），None = 没有。"""
+    if isinstance(streaks, FailingStreak):
+        streaks = [streaks]
+    return [{"platform": s.platform or "*",
+             "since_ms": 0 if (s.open_ended or not s.since) else int(s.since * 1000),
+             "who": s.who or "数据通道"} for s in (streaks or []) if s.channel_fault]
+
+
+def outage_hit(marks: Any, *, post_key: str, checked_at_ms: Any, diagnosis: str) -> bool:
+    """这一行的「刷新失败」是不是赶上了通道整片报错（和页面脚本 outageFor 一样）：
+    链接本身的问题不算；按平台找，找不到用「*」；最近检查早于出事那一刻的不算。"""
+    if not marks or link_problem(diagnosis):
+        return False
+    by_platform = {m.get("platform"): m for m in marks}
+    hit = by_platform.get(str(post_key or "").split(":")[0]) or by_platform.get("*")
+    if not hit:
+        return False
+    since = hit.get("since_ms") or 0
+    return not (since and checked_at_ms and int(checked_at_ms) < int(since))
+
+
 # ---------------------------------------------------------------- 一轮卡在哪（2026-12-11）
 #
 # 那天 TikHub 余额不足：每一轮小红书一行都没刷，程序退出码 1，Railway 每一轮发一封「崩溃」邮件，
@@ -540,7 +567,9 @@ CAUSE_ERROR = "error"               # 程序自己出错（读写飞书失败之
 CAUSE_EXIT = "exit"                 # 退出码不是 0，结构化日志里没写为什么
 # 数据通道那几类：开备用通道可能有用；另外几类开了也没用。
 CHANNEL_CAUSES = frozenset({CAUSE_QUOTA, CAUSE_AUTH, CAUSE_RATE, CAUSE_TRANSPORT, CAUSE_CHANNEL})
-_TOP_UP = {providers.TIKHUB: "https://user.tikhub.io/users/add_credit"}
+# 钱和钥匙的事页面上怎么说（advice 用；2026-12-13 起不出充值链接、不叫人找技术）。
+QUOTA_ASK = "余额用完了：截图发 owner 充值"
+AUTH_ASK = "钥匙失效或没配：截图发 owner"
 _DEFERRED = "留待下一轮"          # runner.STATUS_DEFERRED
 # 真问到了数据通道、拿到了回答的行（rows.STATUS_OK / STATUS_SUSPECT / STATUS_GONE）。
 # 冷却跳过、留待下一轮、跳过、同篇未刷到都没碰通道，刷新失败是没问成：这几样都证明不了通道好了。
@@ -588,10 +617,10 @@ class Trouble:
 
     def _head(self, who: str) -> str:
         if self.cause == CAUSE_AUTH and not self.channel:
-            return "没有能用的数据通道（这个平台的 Key 没配，或都失效了）"
+            return "没有能用的数据通道（这个平台的钥匙没配，或都失效了）"
         return {
             CAUSE_QUOTA: f"{who} 余额不足",
-            CAUSE_AUTH: f"{who} 的 Key 失效或没配",
+            CAUSE_AUTH: f"{who} 的钥匙失效或没配",
             CAUSE_RATE: f"{who}{' ' if self.channel else ''}在限流",
             CAUSE_TRANSPORT: f"连不上 {who}（超时、断线，或对方服务出错）",
             CAUSE_CHANNEL: f"{who} 用不了了",
@@ -630,30 +659,28 @@ class Trouble:
 
     @property
     def advice(self) -> str:
-        """该做什么（纯文本）。备用通道那一步由调用方按开关状态另说。"""
+        """该做什么（纯文本）。备用通道那一句由调用方按开关状态另说。
+
+        2026-12-13：团队里没有技术，钱和钥匙的事一律「截图发 owner」，不出充值链接；
+        备用通道开不开由 owner 定（12-12），这里不再叫人「先开备用通道顶上」。"""
         who = self.channel_label
         if self.covered:
-            fix = (f"去 {who} 充值{f'（{_TOP_UP[self.channel]}）' if self.channel in _TOP_UP else ''}"
-                   if self.cause == CAUSE_QUOTA else
-                   f"找技术检查 {who} 的钥匙"
-                   if self.cause == CAUSE_AUTH else f"等 {who} 恢复")
-            return f"巡查没停，只是在花 {self.other_label} 的钱。{fix}；好了以后把备用通道关掉。"
+            fix = (QUOTA_ASK if self.cause == CAUSE_QUOTA else
+                   AUTH_ASK if self.cause == CAUSE_AUTH else f"等 {who} 恢复，先截图发 owner")
+            return f"巡查没停，只是在花 {self.other_label} 的钱。{fix}；{who} 好了以后，备用通道由 owner 关掉。"
         if self.cause == CAUSE_QUOTA:
-            link = _TOP_UP.get(self.channel)
-            return f"去 {who} 充值{f'（{link}）' if link else ''}，到账后下一轮自己接着刷。"
-        if self.cause == CAUSE_AUTH and not self.channel:
-            return "找技术配取数通道的钥匙：这个平台能走的那一家要有钥匙。"
+            return f"{QUOTA_ASK}，到账后下一轮自己接着刷。"
         if self.cause == CAUSE_AUTH:
-            return f"找技术检查 {who} 的钥匙是不是过期、填错或被删了。"
+            return f"{AUTH_ASK}。"
         if self.cause == CAUSE_RATE:
-            return "多半等一会儿就好，不用开备用通道。"
+            return "多半等一会儿就好，下一轮刷成了这条提示自己消失。"
         if self.cause == CAUSE_TRANSPORT:
-            return "多半是对方临时故障，通常过几轮自己会好；连着一个多小时都这样，再考虑开备用通道。"
+            return "多半是对方临时故障，通常过几轮自己会好；连着一个多小时都这样，截图发 owner。"
         if self.cause == CAUSE_CHANNEL:
-            return "看下面的原话；拿不准就先开备用通道顶上，再去对方后台查。"
+            return "看下面的原话，截图发 owner。"
         if self.cause == CAUSE_ERROR:
-            return "开备用通道没用。看下面的原话；读写飞书失败一般下一轮自己就好，连着好几轮再查飞书那边。"
-        return "开备用通道没用。截图给技术，让他查这一轮的运行记录。"
+            return "看下面的原话；读写飞书失败一般下一轮自己就好，连着好几轮截图发 owner。"
+        return "截图发 owner（要查这一轮的运行记录）。"
 
 
 _KIND = re.compile(r"\[([a-z_]+)/([^\]]*)\]")

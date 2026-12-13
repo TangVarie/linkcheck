@@ -211,8 +211,10 @@ class TestRunCause(unittest.TestCase):
                          (channels.CAUSE_QUOTA, "tikhub", ("xhs",), 20))
         self.assertEqual(trouble.title, "TikHub 余额不足")
         self.assertEqual(trouble.where, "小红书")
-        self.assertIn("充值", trouble.advice)
-        self.assertIn("user.tikhub.io", trouble.advice)
+        # 2026-12-13：不出充值链接，钱的事截图发 owner。
+        self.assertEqual(trouble.advice, "余额用完了：截图发 owner 充值，到账后下一轮自己接着刷。")
+        self.assertNotIn("user.tikhub.io", trouble.advice)
+        self.assertNotIn("去 TikHub 充值", trouble.advice)
         self.assertTrue(trouble.standby_helps)
         self.assertIn("402", trouble.detail)
 
@@ -227,8 +229,8 @@ class TestRunCause(unittest.TestCase):
         other = trouble.also[0]
         self.assertEqual((other.cause, other.channel, other.platforms),
                          (channels.CAUSE_AUTH, "", ("douyin",)))
-        self.assertEqual(other.label, "没有能用的数据通道（这个平台的 Key 没配，或都失效了）（抖音）")
-        self.assertIn("找技术配取数通道的钥匙", other.advice)
+        self.assertEqual(other.label, "没有能用的数据通道（这个平台的钥匙没配，或都失效了）（抖音）")
+        self.assertEqual(other.advice, "钥匙失效或没配：截图发 owner。")
         self.assertNotIn("_API_KEY", other.advice)
         alone = channels.run_cause(_run(_table({"xhs": NO_CHANNEL}, {"tikhub": "[auth/401] 无效"}),
                                         exit_code=1))
@@ -250,7 +252,8 @@ class TestRunCause(unittest.TestCase):
         trouble = channels.run_cause(_run(error="FeishuError", exit_code=1))
         self.assertEqual(trouble.cause, channels.CAUSE_ERROR)
         self.assertFalse(trouble.standby_helps)
-        self.assertIn("开备用通道没用", trouble.advice)
+        self.assertIn("读写飞书失败一般下一轮自己就好，连着好几轮截图发 owner", trouble.advice)
+        self.assertNotIn("备用通道", trouble.advice)
 
     def test_just_an_exit_code(self):
         trouble = channels.run_cause(_run(exit_code=1))
@@ -262,7 +265,8 @@ class TestRunCause(unittest.TestCase):
     def test_rate_limited_and_nothing_answered(self):
         trouble = channels.run_cause(_run(_table(counts={"留待下一轮": 5}, limited=5)))
         self.assertEqual((trouble.cause, trouble.channel, trouble.rows), (channels.CAUSE_RATE, "", 5))
-        self.assertIn("不用开备用通道", trouble.advice)
+        self.assertIn("多半等一会儿就好", trouble.advice)
+        self.assertNotIn("备用通道", trouble.advice)
 
     def test_some_rate_limits_while_other_rows_went_through_is_fine(self):
         self.assertIsNone(channels.run_cause(_run(
@@ -298,23 +302,24 @@ class TestRunCause(unittest.TestCase):
         self.assertEqual((other.cause, other.channel, other.platforms),
                          (channels.CAUSE_AUTH, "socialdatax", ("douyin",)))
         self.assertEqual(trouble.summary,
-                         "TikHub 余额不足（小红书）；SocialDataX 的 Key 失效或没配（抖音）")
+                         "TikHub 余额不足（小红书）；SocialDataX 的钥匙失效或没配（抖音）")
         self.assertTrue(trouble.any_standby_helps)
         # 页面、历史、日志三处都两样都说
         page = panel_view._trouble_note(trouble, standby=_view(enabled=False))
         self.assertIn("TikHub 余额不足", page)
-        self.assertIn("另外：<b>SocialDataX 的 Key 失效或没配（抖音）</b>", page)
-        self.assertIn("找技术检查 SocialDataX 的钥匙", page)
+        self.assertIn("另外：<b>SocialDataX 的钥匙失效或没配（抖音）</b>", page)
+        self.assertIn("钥匙失效或没配：截图发 owner", page)
+        self.assertNotIn("找技术", page)
         self.assertNotIn("Railway", page)
         self.assertIn("1401", page)
         chip = panel_view._run_row(run, 8.0)
-        self.assertIn("TikHub 余额不足（小红书）；SocialDataX 的 Key 失效或没配（抖音）", chip)
+        self.assertIn("TikHub 余额不足（小红书）；SocialDataX 的钥匙失效或没配（抖音）", chip)
         report = runner.RunReport()
         report.dead_platforms = {"xhs": tikhub, "douyin": sdx}
         report.disabled_channels = {"tikhub": tikhub, "socialdatax": sdx}
         line = cli._stuck_line([report], None)
         self.assertIn("TikHub 余额不足", line)
-        self.assertIn("另外：SocialDataX 的 Key 失效或没配（抖音）", line)
+        self.assertIn("另外：SocialDataX 的钥匙失效或没配（抖音）", line)
 
     def test_same_house_same_reason_is_one_group(self):
         both = channels.run_cause(_run(_table({"xhs": QUOTA_402, "douyin": QUOTA_402},
@@ -429,8 +434,8 @@ class TestRunTrouble(unittest.TestCase):
         self.assertTrue(trouble.covered)
         self.assertEqual((trouble.cause, trouble.channel, trouble.runs), (channels.CAUSE_QUOTA, "tikhub", 1))
         self.assertEqual(trouble.title, "TikHub 余额不足，这一轮由 SocialDataX 顶上")
-        self.assertIn("充值", trouble.advice)
-        self.assertIn("把备用通道关掉", trouble.advice)
+        self.assertIn("截图发 owner 充值", trouble.advice)
+        self.assertIn("备用通道由 owner 关掉", trouble.advice)
         self.assertFalse(trouble.any_standby_helps)
         # TikHub 充上了：不再停用，小红书刷成了 → 没事了
         fine = _run(_table(counts={"正常": 2}, answered={"xhs": 2}), started=400.0)
@@ -472,8 +477,12 @@ class TestBanner(unittest.TestCase):
         self.assertIn("自 12-11 17:07 起", html)
         self.assertIn("连着 2 轮", html)
         self.assertIn("40 行没刷", html)
-        self.assertIn("去 TikHub 充值", html)
-        self.assertIn("data-standby=on", html)
+        self.assertIn("截图发 owner 充值", html)
+        self.assertNotIn("去 TikHub 充值", html)
+        # 告警带不放备用通道按钮（2026-12-13）：开不开由 owner 定。
+        self.assertIn(panel_view.STANDBY_ASK, html)
+        self.assertNotIn("data-standby", html)
+        self.assertNotIn("先打开它", html)
         self.assertIn("原话：[quota/402]", html)
 
     def test_standby_already_on(self):
@@ -481,16 +490,17 @@ class TestBanner(unittest.TestCase):
         self.assertIn("已经开着", html)
         self.assertNotIn("data-standby", html)
 
-    def test_locked_standby_says_why(self):
+    def test_locked_standby_still_just_asks_the_owner(self):
+        """面板改不了开关时也一样只说找 owner；为什么改不了留在余额区那张开关卡上说。"""
         html = panel_view._trouble_note(self.trouble(), [], _view(False, writable=False))
-        self.assertIn("钉在环境变量里了", html)
+        self.assertIn(panel_view.STANDBY_ASK, html)
         self.assertNotIn("data-standby", html)
 
     def test_no_switch_for_a_program_error(self):
         trouble = channels.run_trouble([_run(error="FeishuError", exit_code=1)])
         html = panel_view._trouble_note(trouble, [], _view(False))
         self.assertIn("巡查程序自己出错了", html)
-        self.assertIn("开备用通道没用", html)
+        self.assertNotIn("备用通道", html)
         self.assertNotIn("data-standby", html)
 
     def test_not_said_twice_when_the_balance_note_already_says_it(self):
@@ -498,15 +508,15 @@ class TestBanner(unittest.TestCase):
                                  platforms=["小红书"])
         self.assertEqual(panel_view._trouble_note(self.trouble(), [outage], _view(False)), "")
 
-    def test_covered_is_a_yellow_note_with_a_close_button(self):
+    def test_covered_is_a_yellow_note_without_a_switch(self):
         trouble = channels.Trouble(cause=channels.CAUSE_QUOTA, channel="tikhub", detail=QUOTA_402,
                                    covered=True, since=1796980020.0, runs=3)
         page = panel_view._trouble_note(trouble, standby=_view(enabled=True))
         self.assertTrue(page.startswith("<div class=note>"))
         self.assertNotIn("巡查卡住了", page)
         self.assertIn("TikHub 余额不足，这一轮由 SocialDataX 顶上", page)
-        self.assertIn("data-standby=off", page)
-        self.assertNotIn("data-standby=on", page)
+        self.assertIn("备用通道由 owner 关掉", page)
+        self.assertNotIn("data-standby", page)
         run = _run(_table(disabled={"tikhub": QUOTA_402}, counts={"正常": 1}, answered={"xhs": 1},
                           served={"socialdatax": 2}))
         self.assertIn("chip a", panel_view._run_row(run, 8.0))
@@ -558,7 +568,7 @@ class TestLogLine(unittest.TestCase):
         line = cli._stuck_line([self.report({"xhs": QUOTA_402}, {"tikhub": QUOTA_402})],
                                standby.State(enabled=False))
         self.assertTrue(line.startswith("❌ 本轮卡住了：TikHub 余额不足（小红书，3 行没刷、留到下一轮）。"))
-        self.assertIn("去 TikHub 充值", line)
+        self.assertIn("余额用完了：截图发 owner 充值", line)
         self.assertIn("打开 SocialDataX 备用通道", line)
 
     def test_no_standby_hint_when_it_is_on_or_not_a_standby(self):

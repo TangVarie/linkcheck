@@ -888,8 +888,8 @@ def _call(
                 protocol.Failure.UNKNOWN, "unsupported_link",
                 f"当前可用通道（{'、'.join(usable)}）不支持这种链接形态："
                 f"无法从链接中提取{call.platform}作品 ID。"
-                "请在表里贴含数字 ID 的完整链接，或配置 SOCIALDATAX_API_KEY 并在面板"
-                "「余额」那一栏打开 SocialDataX 备用通道（它直接吃短链和分享文案）",
+                # 这句会进「诊断信息」：不写变量名、不叫人开备用通道（2026-12-13，开不开由 owner 定）。
+                "请在表里贴含数字 ID 的完整链接；贴不出来就截图发 owner",
             )
         cause = _earlier_cause(disabled, settings.channels, call.platform, keys)
         if cause is not None:

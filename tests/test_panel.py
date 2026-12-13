@@ -1469,7 +1469,8 @@ class TestRunHistoryRendering(unittest.TestCase):
 
     def test_no_runs_explains_what_is_needed(self):
         page = self._page([])
-        self.assertIn("找技术配", page)
+        self.assertIn("截图发 owner", page)
+        self.assertNotIn("找技术配", page)
         self.assertNotIn("RUN_LOG_JSON", page)
 
     def test_a_normal_run_reads_as_normal(self):
@@ -1482,7 +1483,7 @@ class TestRunHistoryRendering(unittest.TestCase):
         page = self._page([self._run(ended_at=None, exit_code=None)])
         self.assertIn("没跑完", page)
         self.assertIn("服务中途重启", page)
-        self.assertIn("连着两轮这样截图给技术", page)
+        self.assertIn("连着两轮这样截图发 owner", page)
         self.assertNotIn("OOM", page)
 
     def test_a_tripped_breaker_is_shown(self):
