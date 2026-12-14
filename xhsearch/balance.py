@@ -772,4 +772,3 @@ def reconcile_shared_balance(
         note=note,
     )
     return base_out
-
