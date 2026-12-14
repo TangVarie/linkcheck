@@ -529,6 +529,31 @@ class TestUnifiedFreshnessSurfaces(unittest.TestCase):
         self.assertTrue(api3["freshness"]["fresh"])
         self.assertTrue(api3["freshness"]["can_judge"])
 
+    def test_legacy_suspect_status_with_fresh_comment_observation_is_not_failed(self):
+        """老表退回 巡查状态=疑似受限 时：若本轮评论页已读到（observed_ms == checked_ms == now），不误判为评论刷新失败；若评论观测未推进则判失败。"""
+        # 1) 评论已在本轮成功观测（仅详情可见性存疑退回旧版 STATUS_SUSPECT）
+        legacy_ok = snap([
+            rec("s_ok", xhs(1), days=1, comments=42, checked_hours=0,
+                **{F.count_observed_at: NOW_MS, F.refresh_status: "疑似受限", F.previous_comment_count: 35})
+        ], label="老表项目", table_id="tblLEG")
+        _p1, h1, r1, c1, api1 = _render_strategy([legacy_ok])
+        self.assertIn("1 篇离线不到 20 条", h1)
+        for surface in (h1, r1, c1):
+            self.assertIsNone(WARNING_RE.search(surface), surface)
+        self.assertEqual(api1["freshness"]["status"], "fresh")
+        self.assertTrue(api1["freshness"]["fresh"])
+        self.assertEqual(api1["new_posts"][0]["count_status"], "fresh")
+
+        # 2) 对照：老表 STATUS_SUSPECT 且评论页本轮没读到（observed_ms 仍停在 20 小时前）-> 准确判为 failed
+        legacy_fail = snap([
+            rec("s_fail", xhs(2), days=1, comments=42, checked_hours=0,
+                **{F.count_observed_at: ago(20), F.refresh_status: "疑似受限", F.previous_comment_count: 35})
+        ], label="老表项目", table_id="tblLEG")
+        _p2, h2, _r2, _c2, api2 = _render_strategy([legacy_fail])
+        self.assertIn("评论刷新失败", h2)
+        self.assertEqual(api2["freshness"]["status"], "failed")
+        self.assertEqual(api2["new_posts"][0]["count_status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

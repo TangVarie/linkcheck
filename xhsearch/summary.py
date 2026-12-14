@@ -866,8 +866,10 @@ def _report_row(row: rows_mod.Row, cells: dict, settings: Settings, *,
     )
     failure_text = feishu.read_text(cells.get(f.failure_reason))
     comment_refresh_failed = (
-        refresh_status in (runner.STATUS_FAILED, runner.STATUS_SUSPECT)
-        or (is_suspect and not comments_observed and row.last_updated_ms is not None)
+        refresh_status == runner.STATUS_FAILED
+        or (is_suspect and not comments_observed and (
+            row.last_updated_ms is not None or refresh_status == runner.STATUS_SUSPECT
+        ))
     )
     detail_failed = (
         "详情接口" in failure_text

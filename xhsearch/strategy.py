@@ -592,16 +592,22 @@ def comment_freshness(row: Any, now_ms: int, *, archived: bool = False, dead: bo
     if archived or dead:
         return COUNT_FRESH
     refresh_status = getattr(row, "refresh_status", "") or ""
+    interval = getattr(row, "interval_hours", None)
+    observed = getattr(row, "observed_ms", None)
+    checked = getattr(row, "last_checked_ms", getattr(row, "checked_ms", None))
+    comments_observed = (
+        observed is not None
+        and checked is not None
+        and observed == checked
+    )
     failed = bool(
         getattr(row, "comment_refresh_failed", False)
-        or refresh_status in (STATUS_FAILED, STATUS_SUSPECT)
+        or refresh_status == STATUS_FAILED
+        or (refresh_status == STATUS_SUSPECT and not comments_observed)
     )
     count = getattr(row, "comment_count", None)
     if failed:
         return COUNT_UNKNOWN if count is None else COUNT_FAILED
-    interval = getattr(row, "interval_hours", None)
-    observed = getattr(row, "observed_ms", None)
-    checked = getattr(row, "last_checked_ms", getattr(row, "checked_ms", None))
     if interval is not None:
         eff_observed = observed if observed is not None else checked
         if eff_observed is not None:
