@@ -3709,10 +3709,11 @@ class PanelHandler(BaseHTTPRequestHandler):
             board, _error, _fetched_at, overview = self._strategy_board()
             if board is None:
                 return ""
-            result, failed = self._this_period(board, overview)
+            post_cache = {}
+            result, failed = self._this_period(board, overview, post_cache)
             if failed or result is None:
                 return ""
-            by_direction, _ = self._by_direction(board, overview, self._read_periods(result))
+            by_direction, _ = self._by_direction(board, overview, self._read_periods(result), post_cache)
             after, failed = self._after_burst(board, overview, result, by_direction)
             if failed:
                 return ""
@@ -3757,7 +3758,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                    last_close=last)
         return board, error, fetched_at, overview
 
-    def _this_period(self, board, overview):
+    def _this_period(self, board, overview, post_cache=None):
         """「这一期做出来没有」：(period_check.Result 或 None, 出错时的类名)。只拿 Feed 内存里那一份
         （manual_numbers.Feed.view()：执行期、表里的行都是后台读的，打开页面不等飞书），网址里的 `vs`
         照页面那样解析（加了不存）。没接登记表 = (None, "")；出错只记类名，不带值。"""
@@ -3767,7 +3768,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         try:
             vs = parse_qs(urlparse(self.path).query)
             result = period_check.build(overview, self.deps.settings or Settings(), board.projects,
-                                        feed.view(), vs, now_ms=board.as_of_ms)
+                                        feed.view(), vs, now_ms=board.as_of_ms, post_cache=post_cache)
             return result, ""
         except Exception as exc:                                # noqa: BLE001
             name = type(exc).__name__
@@ -3782,14 +3783,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             return result.periods
         return None
 
-    def _by_direction(self, board, overview, periods):
+    def _by_direction(self, board, overview, periods, post_cache=None):
         """块④「各方向这一期怎么样？」：(directions.Result 或 None, 出错时的类名)。就是策略面板那份缓存
         （overview）现算，执行期用和「自己查」同一份（periods，None = 还没读到），不另读飞书。出错只记类名。"""
         if board is None:
             return None, ""
         try:
             return directions.build(overview, self.deps.settings or Settings(), board.projects, periods,
-                                    now_ms=board.as_of_ms), ""
+                                    now_ms=board.as_of_ms, post_cache=post_cache), ""
         except Exception as exc:                                # noqa: BLE001
             name = type(exc).__name__
             self.log_message("「各方向这一期怎么样」算不出来：%s", name)
@@ -3868,7 +3869,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         notes_fold, notes_comment, notes_summary = "", "", []
         index_head = ""
         if board is not None:
-            result, period_failed = self._this_period(board, overview)
+            post_cache = {}
+            result, period_failed = self._this_period(board, overview, post_cache)
             if not period_failed:
                 period_head = period_view.head_bit(result)
             periods = self._read_periods(result)
@@ -3878,7 +3880,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                                                         board.as_of_ms, tables=overview.projects)
                 except Exception as exc:                        # noqa: BLE001
                     self.log_message("执行期刚结束的项目算不出来：%s", type(exc).__name__)
-            by_direction, direction_failed = self._by_direction(board, overview, periods)
+            by_direction, direction_failed = self._by_direction(board, overview, periods, post_cache)
             after, after_failed = self._after_burst(board, overview, result, by_direction)
             # 「项目要事」（飞轮更新第 2、3 步）：块④上面的方向要它，所以在块④之前算。表没建，下面几样都是空的。
             notes, steer, notes_failed = self._milestones(board, overview, periods)
@@ -3940,9 +3942,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 先日检、再「这一期」（两样都可能在后台排一趟读，顺序照旧）；块④用「这一期」那一份执行期，不另算一遍；
         # 块①用块④算好的那一份（只算一次，两处都用它）。
         search_daily = self._search_daily_view()
-        period = self._this_period(board, overview)
+        post_cache = {}
+        period = self._this_period(board, overview, post_cache)
         periods = self._read_periods(period[0])
-        by_direction = self._by_direction(board, overview, periods)
+        by_direction = self._by_direction(board, overview, periods, post_cache)
         out = {"error": error, "fetched_at": fetched_at, **payload,
                "freshness": strategy_mod.freshness_json(board, self.deps.settings or Settings()),
                "search_daily": search_daily,

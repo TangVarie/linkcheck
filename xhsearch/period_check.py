@@ -1267,7 +1267,7 @@ def _tail(table_id: str, code: str, start: date, everyone: list, periods: dict) 
 
 
 def _posts(overview: Any, settings: Optional[Settings], table_ids: list, periods: dict,
-           now_ms: int) -> dict:
+           now_ms: int, post_cache: Optional[dict] = None) -> dict:
     """流量看板这一期那一格：{table_id: (发帖, 爆帖, 按自己的执行期数的)}。
 
     就是 `board.build(overview, settings, BoardQuery(per_project=True), periods=…)` 那几格（只是把要的表
@@ -1277,7 +1277,8 @@ def _posts(overview: Any, settings: Optional[Settings], table_ids: list, periods
     if overview is None or not table_ids:
         return {}
     query = board.BoardQuery(per_project=True, tables=tuple(table_ids))
-    built = board.build(overview, settings or Settings(), query, now_ms=now_ms, periods=periods)
+    built = board.build(overview, settings or Settings(), query, now_ms=now_ms, periods=periods,
+                        post_cache=post_cache)
     out: dict = {}
     for col in built.columns:
         hot, top = _count(col, board.CAT_HOT), _count(col, board.CAT_SUPER)
@@ -1426,7 +1427,7 @@ def _notice(state: str, snapshot: Any) -> str:
 
 
 def build(overview: Any, settings: Optional[Settings], board_projects, snapshot: Any,
-          vs: Any = None, *, now_ms: int) -> Optional[Result]:
+          vs: Any = None, *, now_ms: int, post_cache: Optional[dict] = None) -> Optional[Result]:
     """策略面板「这一期做出来没有」整块要的东西。**纯函数：不读飞书、不看钟**（今天由 now_ms 给）。
 
     * overview：面板缓存里那份 summary.Overview（策略面板本来就用的那份）。发帖、爆帖数在这里面现算：
@@ -1468,7 +1469,7 @@ def build(overview: Any, settings: Optional[Settings], board_projects, snapshot:
     chosen = _chosen(projects, board_projects, periods, the_sheet, today)
     by_table, result.vs_problems = parse_vs(vs, [t for t, _ in chosen], periods)
     result.vs = sorted((e for entries in by_table.values() for e in entries), key=lambda e: e.index)
-    posts = _posts(overview, settings, [t for t, _ in chosen], periods, now_ms)
+    posts = _posts(overview, settings, [t for t, _ in chosen], periods, now_ms, post_cache)
     boost_counts = _boosts(overview, [t for t, _ in chosen], periods, today)
     everyone = [(p.table_id, p.label) for p in projects]
     for table_id, label in chosen:
