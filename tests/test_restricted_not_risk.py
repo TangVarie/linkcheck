@@ -31,7 +31,8 @@ from xhsearch.protocol import Failure
 from tests.test_failover import tikhub_err, tikhub_hidden_detail, tikhub_ok_detail, xhs_row
 from tests.test_hidden_note import HiddenTest, tikhub_count_but_no_comments
 from tests.test_visibility_check import (
-    TIKHUB_XHS, VisibilityTest, suspect, tikhub_no_comments_yet, tikhub_one_author_comment,
+    TIKHUB_XHS, VisibilityTest, suspect, tikhub_deleted_or_hidden_detail, tikhub_no_comments_yet,
+    tikhub_one_author_comment,
 )
 from tests.test_web_detail import WebDetailTest, web_code, web_ok
 
@@ -199,13 +200,16 @@ class TestPanelTodo(VisibilityTest):
         self.assertNotIn(providers.RESTRICTED_MARK, self.reason(outcome))
         self.assertEqual(self.reasons_for(row, outcome.fields), [])
 
-    def test_only_on_rows_that_refreshed(self):
-        """刷新失败时诊断是失败原因、有自己那一条；只看这一轮刷成了的行。"""
+    def test_read_from_the_diagnosis_whatever_the_status(self):
+        """刷新失败的行 runner 也会接着写那句（STILL_BLIND）：照样出。巡查状态读成空的
+        （原行重发、新帖还没查过）：诊断是旧帖的，不出。"""
         row = xhs_row(age_days=37)
-        diagnosis = "详情接口只回「x」" + providers.RESTRICTED_TAIL
+        diagnosis = "评论接口超时；" + runner.STILL_BLIND
         reasons = summary._todo_reasons(row, self.settings, refresh_status=runner.STATUS_FAILED,
                                         negative_status="", stale=False, diagnosis=diagnosis)
-        self.assertNotIn(summary.CHANNEL_BLIND, reasons)
+        self.assertEqual(reasons, [runner.STATUS_FAILED, summary.CHANNEL_BLIND])
+        self.assertEqual(summary._todo_reasons(row, self.settings, refresh_status="",
+                                               negative_status="", stale=False, diagnosis=diagnosis), [])
         self.assertNotIn(summary.CHANNEL_BLIND, summary._todo_reasons(
             row, self.settings, refresh_status=runner.STATUS_OK, negative_status="", stale=False))
 
@@ -237,6 +241,116 @@ class TestPanelTodo(VisibilityTest):
         for step in ("没登录的浏览器", "打得开就不是风控", "在飞书摘掉", "手动打「风控中」"):
             self.assertIn(step, title)
         self.assertTrue(title.endswith("做完：点「已处理」；通道又看得到了自己收起"), title)
+
+
+class TestBlindUntilAnswered(VisibilityTest):
+    """点过「已处理」的那一条，中间一轮没查成不能消（2026-12-14 Codex 复核）：上一轮是「数据通道看不到」、
+    这一轮可见性没回答（详情接口出错、整行刷新失败、熔断作废），runner 照上一轮接着写；
+    详情接口真回答了（看得到 / 查不到）才消。"""
+
+    def blind(self, row=None):
+        row = row or xhs_row(age_days=37)
+        return replace(row, channel_blind_before=True)
+
+    def reasons_for(self, row, outcome):
+        f = self.settings.fields
+        return summary._todo_reasons(
+            row, self.settings, refresh_status=outcome.fields.get(f.refresh_status, runner.STATUS_OK),
+            negative_status="", stale=False, diagnosis=outcome.fields.get(f.failure_reason, ""))
+
+    def test_detail_error_keeps_it(self):
+        row = self.blind()
+        [outcome] = self.run_vis(tikhub_one_author_comment,
+                                 lambda: tikhub_err(400, "请求失败，请重试"), row=row).outcomes
+        reason = self.reason(outcome)
+        self.assertEqual(outcome.status, runner.STATUS_OK)
+        self.assertTrue(reason.startswith(runner.STILL_BLIND), reason)
+        self.assertIn("没查成（transport/", reason)
+        self.assertNotIn(self.settings.tags.risk, self.tags(outcome))
+        self.assertEqual(self.reasons_for(row, outcome), [summary.CHANNEL_BLIND])
+
+    def test_a_failed_refresh_keeps_it_after_the_failure(self):
+        row = self.blind()
+        [outcome] = self.run_vis(lambda: tikhub_err(500, "服务器开小差" * 200),
+                                 lambda: self.fail("评论页没取到，不该查 detail"), row=row).outcomes
+        reason = self.reason(outcome)
+        self.assertEqual(outcome.status, runner.STATUS_FAILED)
+        self.assertFalse(reason.startswith(runner.STILL_BLIND), "失败原因排前面，面板摘要看的是它")
+        self.assertTrue(reason.endswith(runner.STILL_BLIND), reason)
+        self.assertLessEqual(len(reason), runner.DIAGNOSIS_LIMIT)
+        self.assertEqual(self.reasons_for(row, outcome), [runner.STATUS_FAILED, summary.CHANNEL_BLIND])
+
+    def test_a_visible_answer_clears_it(self):
+        row = self.blind()
+        [outcome] = self.run_vis(tikhub_one_author_comment, tikhub_ok_detail, row=row).outcomes
+        self.assertNotIn(providers.RESTRICTED_MARK, self.reason(outcome))
+        self.assertEqual(self.reasons_for(row, outcome), [])
+
+    def test_a_not_found_answer_clears_it(self):
+        """查不到也是回答：走疑似受限那一条，不再说看不到。"""
+        row = self.blind()
+        [outcome] = self.run_vis(tikhub_one_author_comment, tikhub_deleted_or_hidden_detail,
+                                 row=row).outcomes
+        self.assertNotIn(providers.RESTRICTED_MARK, self.reason(outcome))
+        self.assertNotIn(summary.CHANNEL_BLIND, self.reasons_for(row, outcome))
+
+    def test_restricted_again_says_it_once(self):
+        row = self.blind()
+        [outcome] = self.run_vis(tikhub_one_author_comment, tikhub_restricted_detail, row=row).outcomes
+        reason = self.reason(outcome)
+        self.assertEqual(reason.count(providers.RESTRICTED_MARK), 1, reason)
+        self.assertNotIn(runner.STILL_BLIND, reason)
+
+    def test_a_reposted_row_does_not_inherit_it(self):
+        row = replace(self.blind(), old_post_measured=True)
+        self.assertFalse(runner._still_blind(row))
+
+    def test_the_marker_survives_a_full_diagnosis(self):
+        self.assertEqual(runner._keep_blind_note(""), runner.STILL_BLIND)
+        long = runner._keep_blind_note("长" * 600)
+        self.assertEqual(len(long), runner.DIAGNOSIS_LIMIT)
+        self.assertTrue(long.endswith(runner.STILL_BLIND))
+        said = "详情接口只回「x」" + providers.RESTRICTED_TAIL
+        self.assertEqual(runner._keep_blind_note(said), said)
+
+    def test_a_voided_not_found_keeps_it(self):
+        """熔断把整批的失效判定作废：等于这一轮可见性没回答，照上一轮接着说。"""
+        f = self.settings.fields
+
+        def gone(blind):
+            outcome = runner.Outcome("rec1", runner.STATUS_GONE, {f.failure_reason: "评论接口回了空壳"},
+                                     platform="xhs")
+            outcome.blind_before = blind
+            return outcome
+
+        report = runner.RunReport(outcomes=[gone(True), gone(False)])
+        runner._void_gone_writes(report, self.settings, 2, 2)
+        blind, other = (o.fields[f.failure_reason] for o in report.outcomes)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_FAILED)
+        self.assertTrue(blind.endswith(runner.STILL_BLIND), blind)
+        self.assertNotIn(providers.RESTRICTED_MARK, other)
+
+    def test_the_cron_reads_the_diagnosis_column(self):
+        f = self.settings.fields
+        record = {"record_id": "rec1", "fields": {f.failure_reason: "x；" + runner.STILL_BLIND}}
+        self.assertTrue(runner.row_from_record(record, self.settings).channel_blind_before)
+        self.assertFalse(runner.row_from_record({"record_id": "rec1", "fields": {}},
+                                                self.settings).channel_blind_before)
+
+    def test_load_rows_asks_for_the_column_only_when_the_table_has_it(self):
+        f = self.settings.fields
+        asked = []
+
+        class Table:
+            def search(self, fields, filter_spec=None, max_records=None):
+                asked.append(list(fields))
+                return []
+
+        runner.load_rows(Table(), self.settings, known_fields=set(f.must_read()) | {f.failure_reason})
+        runner.load_rows(Table(), self.settings, known_fields=set(f.must_read()))
+        self.assertEqual(len(asked), 2, asked)
+        self.assertIn(f.failure_reason, asked[0])
+        self.assertNotIn(f.failure_reason, asked[1])
 
 
 class TestHiddenCommentsPath(HiddenTest):

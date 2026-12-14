@@ -1093,8 +1093,8 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
     """这一行为什么需要人看一眼。空 = 不需要。
 
     只报**机器已经下过结论**的事和「机器没在干活」这一件事，外加一件「机器确认不了」：
-    诊断里写着数据通道看不到这篇（CHANNEL_BLIND）——这一轮刷新成了，只是可见性没查成，
-    得人点开看一眼才知道是不是真被藏了。
+    诊断里写着数据通道看不到这篇（CHANNEL_BLIND）——可见性没查成，得人点开看一眼才知道
+    是不是真被藏了。
     不在这里自己重新判一遍热度或掉量——那是 `analyze` 的活，
     面板再判一次就会出现「面板说是爆贴、表里写着评估中」这种谁都不信的局面。
     """
@@ -1126,9 +1126,10 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
     # 和「置顶掉了」一样是「要补一个动作」，不是出事了。
     if row.collation_status == settings.collation_status.stale:
         reasons.append(settings.collation_status.stale)
-    # 只看这一轮刷成了的行（巡查状态=正常）：刷新失败时诊断写的是失败原因，不是这一句。
-    if (refresh_status == runner.STATUS_OK and diagnosis
-            and providers.RESTRICTED_MARK in diagnosis):
+    # 认诊断里机器写的那句。可见性没回答的轮次（刷新失败、详情接口超时……）runner 会接着写
+    # （runner.STILL_BLIND），所以刷新失败的行也可能带着它：上一次知道的就是看不到。
+    # 巡查状态读成空的（原行重发后、新帖还没查过，_refresh_status）：诊断是旧帖的，不算。
+    if refresh_status and diagnosis and providers.RESTRICTED_MARK in diagnosis:
         reasons.append(CHANNEL_BLIND)
     if stale:
         reasons.append("卡住了")
@@ -1402,8 +1403,10 @@ def sticky_reasons(settings: Settings) -> set[str]:
     """刷新不会自己消掉的问题。见上面那段。
 
     「数据通道看不到」也算：数据通道那边一直看不到，每一轮都原样再说一遍，不是新发现——
-    运营点开确认过打得开、点了「已处理」，下一轮又冒出来，按钮就白点了。通道又看得到了，
-    这一条从记录里划掉（trim_resolutions），以后再看不到就重新显示。"""
+    运营点开确认过打得开、点了「已处理」，下一轮又冒出来，按钮就白点了。中间哪一轮没查成
+    （刷新失败、详情接口超时）runner 照上一轮接着写这句（runner.STILL_BLIND），不会中途消掉；
+    详情接口真回答了（看得到 / 查不到）才消，这一条从记录里划掉（trim_resolutions），
+    以后再看不到就重新显示。"""
     return {r for r in (*settings.tags.sticky(), settings.pin_status.pinned_lost,
                         settings.collation_status.stale, CHANNEL_BLIND) if r}
 
