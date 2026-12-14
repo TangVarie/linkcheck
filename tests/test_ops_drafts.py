@@ -107,6 +107,16 @@ class TestStructuredReceiptsAndResume(unittest.TestCase):
     def act_partial(self, action, payload, labels=LABELS):
         return self.ops.act(action, payload, labels=labels, closed=[], now_ms=NOW_MS, partial=True)
 
+    def test_revision_scope_is_stable_until_server_restart(self):
+        first = self.ops._render_regions(labels=LABELS)
+        second = self.ops._render_regions(labels=LABELS)
+        restarted = ops.Ops(self.feed, lambda: FakeWorkspace(self.table), self.desk, log=lambda *_: None)
+        third = restarted._render_regions(labels=LABELS)
+        self.assertTrue(first["instance"])
+        self.assertEqual(first["instance"], second["instance"])
+        self.assertNotEqual(second["instance"], third["instance"])
+        self.assertGreater(second["revision"], third["revision"])
+
     def test_add_edit_delete_return_only_target_section_html(self):
         added = self.act_partial("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "新增节点甲"})
         self.assertTrue(added["ok"])
@@ -613,6 +623,23 @@ class TestOpsDraftPreservationScript(unittest.TestCase):
         self.assertIn("改后节点一", got["afterStaleRev"])
         self.assertNotIn("过期旧快照", got["afterStaleRev"], "低 revision 旧快照绝不能回盖高 revision 新快照")
         self.assertIn("新增节点三", got["afterFreshRev"])
+
+    def test_revision_resets_on_restart_and_advances(self):
+        steps = """
+        var box = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        var form = qa("form[data-ops=add]", box)[0];
+        report.history = [];
+        for (var i = 0; i < 3; i++) {
+          q("[name=text]", form).value = "新节点" + i;
+          form.fire("submit");
+          await tick(); await tick();
+          report.history.push(q("[data-ops-rows=node]", box).innerHTML);
+        }
+        """
+        replies = [{"ok": True, "j": {"ok": True, "message": "记下了", "regions": {
+            "code": "DEMO", "instance": server, "revision": revision, "rows": {"node": value}}}}
+            for server, revision, value in [("a", 92, "重启前"), ("b", 1, "重启后"), ("b", 2, "第二次")]]
+        self.assertEqual(self.run_dom(steps, replies)["history"], ["重启前", "重启后", "第二次"])
 
     def test_upload_pending_receipt_retained_when_edit_is_undone(self):
         steps = """

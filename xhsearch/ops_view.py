@@ -1301,8 +1301,16 @@ _OPS_SCRIPT = r"""
     keys.forEach(function(k){ sectionQueues[k] = settled; });
     return next;
   }
-  function canApplySlot(target, rev, seq){
+  function canApplySlot(target, rev, seq, instance){
     if (!target) return false;
+    // 同一实例按快照版本排序。跨重启或滚动部署时只比较浏览器请求序号，
+    // 避免旧实例迟到的响应把已接受的新实例快照覆盖掉。旧版响应无实例号。
+    instance = instance || "";
+    if ((target._opsInstance || "") !== instance) {
+      if (typeof target._opsSeq === "number" && !(seq > target._opsSeq)) return false;
+      target._opsInstance = instance;
+      target._opsRev = undefined;
+    }
     if (typeof rev === "number") {
       if (typeof target._opsRev === "number" && rev < target._opsRev) return false;
       target._opsRev = rev;
@@ -1522,7 +1530,7 @@ _OPS_SCRIPT = r"""
       }
     }
     box._headSlot = box._headSlot || {};
-    if (!canApplySlot(box._headSlot, rev, reqSeq)) {
+    if (!canApplySlot(box._headSlot, rev, reqSeq, regions.instance)) {
       return false;
     }
     if (meta.action === "desk_code") {
@@ -1552,7 +1560,7 @@ _OPS_SCRIPT = r"""
     }
     if (typeof regions.unlinked_tip === "string") {
       var ut = byId("opsUnlinked");
-      if (ut && "innerHTML" in ut && canApplySlot(ut, rev, reqSeq)) {
+      if (ut && "innerHTML" in ut && canApplySlot(ut, rev, reqSeq, regions.instance)) {
         ut.innerHTML = regions.unlinked_tip;
         bindRoot(ut);
         applied = true;
@@ -1564,7 +1572,7 @@ _OPS_SCRIPT = r"""
       ["node", "metric", "files", "finding"].forEach(function(sec){
         if (typeof regions.rows[sec] !== "string") return;
         var holder = box.querySelector ? box.querySelector("[data-ops-rows=" + sec + "]") : null;
-        if (holder && "innerHTML" in holder && canApplySlot(holder, rev, reqSeq)) {
+        if (holder && "innerHTML" in holder && canApplySlot(holder, rev, reqSeq, regions.instance)) {
           var editSaved = snapshotEditStates(holder, sourceForm);
           holder.innerHTML = regions.rows[sec];
           bindRoot(holder);

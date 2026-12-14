@@ -40,6 +40,7 @@ import base64
 import binascii
 import concurrent.futures
 import re
+import secrets
 import threading
 import urllib.parse
 from dataclasses import dataclass
@@ -466,6 +467,7 @@ class Ops:
         self._log = log
         self._field_ids: dict = {}
         self._rev_lock = threading.Lock()
+        self._region_instance = secrets.token_hex(16)
         self._region_rev = 0
 
     # —— 读 ——
@@ -536,6 +538,7 @@ class Ops:
             out["files_column_ready"] = True
         with self._rev_lock:
             self._region_rev += 1
+            out["instance"] = self._region_instance
             out["revision"] = self._region_rev
             if not (sections or head or unlinked_tip):
                 return out
