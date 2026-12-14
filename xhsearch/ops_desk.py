@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -41,6 +42,7 @@ SUBMIT_TIMEOUT = 30.0
 STATUS_TIMEOUT = 5.0
 CACHE_SECONDS = 60.0
 MAX_REQUEST_BYTES = 15 * 1024 * 1024
+DEFAULT_READ_SLOTS = 1           # 写作台 /ops/* 共 2 个并发槽：状态/代号读最多占 1 槽，始终留 1 槽给上传与抽字
 PATH = "/ops/context"
 CODES_PATH = "/ops/codes"
 CODES_SECONDS = 300.0            # 代号表读成了记 5 分钟
@@ -108,12 +110,14 @@ class DeskProject:
 
 @dataclass(frozen=True)
 class DeskStatus:
-    """读写作台的结果。`ok=False` 就是这次没读到（没接上不走这里，`Ops` 那头直接判）。"""
+    """读写作台的结果。`ok=False` 就是这次没读到（没接上不走这里，`Ops` 那头直接判）；
+    `stale=True` 表示回包世代已过期或服务端版本低于已知版本，已被拦下（绝不写回缓存或覆盖新版界面）。"""
 
     ok: bool
     in_brief: bool = False
     projects: tuple = ()
     http: int = 0                # 没读到时写作台回的 HTTP 状态（0 = 没连上）
+    stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -138,54 +142,347 @@ class Extracted:
     http: int = 0
 
 
+class _Flight:
+    """同一（授权主体、项目代号、输入版本）在途读取的合并凭证。"""
+
+    __slots__ = ("done", "result")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: Any = None
+
+
+def _freeze_version(value: Any) -> Any:
+    """把调用方传入的 input_version 规范成可哈希键，保证 status / codes 永远不因入参形态抛 TypeError。"""
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze_version(v)) for k, v in value.items()))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = (_freeze_version(v) for v in value)
+        return tuple(sorted(items, key=repr)) if isinstance(value, (set, frozenset)) else tuple(items)
+    return repr(value)
+
+
+def project_max_version(project: DeskProject) -> Optional[int]:
+    """从单个写作台项目的 card / newer_failed / history 提取已观测到的最高整数版本号；均无版本号时回 None。"""
+    versions = [
+        v for v in (
+            project.card.version,
+            project.card.newer_failed[0] if project.card.newer_failed else None,
+            *(item[0] for item in project.history if isinstance(item, tuple) and item),
+        )
+        if isinstance(v, int)
+    ]
+    return max(versions) if versions else None
+
+
+def status_versions(status: Optional[DeskStatus]) -> dict[str, int]:
+    """提取 DeskStatus 中各项目的最高版本号映射 {项目名: 版本号}（供多实例版本单调核对与前端防回退使用）。"""
+    if status is None or not status.ok:
+        return {}
+    out: dict[str, int] = {}
+    for proj in status.projects:
+        if not proj.name:
+            continue
+        mv = project_max_version(proj)
+        if mv is not None:
+            out[proj.name] = max(out.get(proj.name, 0), mv)
+    return out
+
+
+def correlate_upload(submitted_projects: tuple, status: Optional[DeskStatus] = None) -> dict[str, Any]:
+    """核对上传回执（Submitted.projects）与写作台当前卡片状态（DeskStatus）的版本对应关系。
+
+    规则（对齐 autowriter/deskcore/opsdoc.py 与 store.py 契约）：
+    - 仅当上传回执带明确整数版本号且每个入队项目都能在当前状态中定位该版本时，`correlated=True`；
+    - 仅当 `correlated=True` 且本次入队的目标版本在全部目标项目上都已变为 `ready`（`card.status=="ready"`
+      且 `card.version == target_version`）时，`this_file_ready=True`；
+    - 一旦回执未带版本号、项目列表变化、历史截断、处于 `duplicate` 复用旧版或服务端尚未追上版本，
+      一律标记 `correlated=False`、`this_file_ready=False`、`mode="project_latest"`（只展示项目当前最新状态，
+      绝不声称“本文件已整理完成”）。"""
+    entries = [item for item in (submitted_projects or ()) if isinstance(item, (tuple, list)) and len(item) >= 3]
+    if not entries:
+        return {"correlated": False, "this_file_ready": False, "mode": "project_latest", "projects": []}
+    by_name = {p.name: p for p in (status.projects if status is not None and status.ok else ()) if p.name}
+    details = []
+    all_correlated = True
+    any_queued = False
+    all_queued_ready = True
+    for raw_name, res_kind, target_ver in entries:
+        name = _str(raw_name)
+        proj = by_name.get(name) if name else None
+        obs_ver = project_max_version(proj) if proj is not None else None
+        if res_kind == DUPLICATE and isinstance(target_ver, int):
+            # 重复文件未触发新整理：版本号只代表既有版本，不能作为“本次新上传刚整理好”认领
+            item_corr = proj is not None and obs_ver is not None and obs_ver >= target_ver
+            if not item_corr:
+                all_correlated = False
+            details.append({
+                "name": name, "submit_result": res_kind, "submitted_version": target_ver,
+                "observed_version": obs_ver, "correlated": item_corr,
+                "state": "duplicate_existing" if item_corr else "project_latest",
+                "this_file_ready": False,
+            })
+            continue
+        if res_kind != QUEUED or not isinstance(target_ver, int) or target_ver <= 0:
+            all_correlated = False
+            all_queued_ready = False
+            details.append({
+                "name": name, "submit_result": res_kind, "submitted_version": target_ver,
+                "observed_version": obs_ver, "correlated": False,
+                "state": "not_stored" if res_kind == "not_stored" else "project_latest",
+                "this_file_ready": False,
+            })
+            continue
+        any_queued = True
+        if proj is None:
+            # 尚未拉取 status 或该项目不在近 30 天活跃集内：只记目标版本，不能声称已整理完成
+            if status is not None:
+                all_correlated = False
+            all_queued_ready = False
+            details.append({
+                "name": name, "submit_result": res_kind, "submitted_version": target_ver,
+                "observed_version": None, "correlated": status is None,
+                "state": "queued" if status is None else "project_latest",
+                "this_file_ready": False,
+            })
+            continue
+        hist_map = {v: st for v, st, _at in proj.history if isinstance(v, int)}
+        card = proj.card
+        item_corr = True
+        item_ready = False
+        if card.status == "ready" and card.version == target_ver:
+            state = "ready"
+            item_ready = True
+        elif (card.newer_failed and card.newer_failed[0] == target_ver) or hist_map.get(target_ver) in ("failed", "invalid") or (
+            card.status in ("failed", "invalid") and card.version == target_ver
+        ):
+            state = "failed"
+        elif hist_map.get(target_ver) in OPEN_STATES or (
+            card.version is None and card.status in OPEN_STATES and (not hist_map or max(hist_map) == target_ver)
+        ) or (
+            isinstance(card.version, int) and card.version < target_ver and card.open in OPEN_STATES
+        ):
+            state = "organizing"
+        elif isinstance(card.version, int) and card.version > target_ver and target_ver in hist_map:
+            state = "superseded"
+        else:
+            item_corr = False
+            state = "project_latest"
+        if not item_corr:
+            all_correlated = False
+        if not item_ready:
+            all_queued_ready = False
+        details.append({
+            "name": name, "submit_result": res_kind, "submitted_version": target_ver,
+            "observed_version": obs_ver, "correlated": item_corr,
+            "state": state, "this_file_ready": item_ready,
+        })
+    correlated = bool(details) and all_correlated and (any_queued or all(
+        d["state"] == "duplicate_existing" for d in details
+    ))
+    this_file_ready = bool(correlated and any_queued and all_queued_ready)
+    return {
+        "correlated": correlated,
+        "this_file_ready": this_file_ready,
+        "mode": "correlated_version" if correlated else "project_latest",
+        "projects": details,
+    }
+
+
 class Desk:
     """写作台客户端。`send` 默认是 transport.request（永远不抛，回 Response），测试注入假的。"""
 
     def __init__(self, url: str, token: str, *, send: Callable[..., Any] = transport.request,
                  clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = print,
-                 allow_http: bool = False):
+                 allow_http: bool = False, auth_subject: str = "",
+                 read_slots: int = DEFAULT_READ_SLOTS, wait_timeout: Optional[float] = None):
         self.base = check_url(url, allow_http=allow_http)
         if not token:
             raise ValueError("OPS_DESK_TOKEN 是空的")
+        if read_slots < 1:
+            raise ValueError("read_slots 至少为 1")
         self._token = token
+        self._auth_subject = auth_subject
+        self._default_subject = self._subject("")
         self._send = send
         self._clock = clock
         self._log = log
-        self._cache: dict[str, tuple[float, DeskStatus]] = {}
+        self._read_slots = int(read_slots)
+        self._wait_timeout = float(STATUS_TIMEOUT if wait_timeout is None else max(0.01, wait_timeout))
+        # 状态缓存 key: (subject_digest, code, input_version) -> (clock_ts, epoch, DeskStatus)
+        self._cache: dict[tuple[str, str, Any], tuple[float, int, DeskStatus]] = {}
+        # 代号表缓存 key: (subject_digest, input_version) -> (clock_ts, codes_epoch, Optional[tuple])
+        self._codes_cache: dict[tuple[str, Any], tuple[float, int, Optional[tuple]]] = {}
         self._codes: Optional[tuple[float, Optional[tuple]]] = None
+        # 单调世代与服务端已知最高版本：上传/失效推进 epoch，多实例读取比对 _min_versions
+        self._epochs: dict[tuple[str, str], int] = {}
+        self._codes_epochs: dict[str, int] = {}
+        self._min_versions: dict[tuple[str, str], dict[str, int]] = {}
+        self._submit_versions: dict[tuple[str, str], tuple[int, dict[str, int]]] = {}
+        self._inflight: dict[tuple, _Flight] = {}
         self._lock = threading.Lock()
-        self.denied = False          # 最近一次写作台回的是 401 / 404（回 200 就清掉）
+        self._slot_cond = threading.Condition(self._lock)
+        self._active_reads = 0
+        self._oldest_read_started = 0.0
+        self._active_read_starts: list[float] = []
+        self._denied_by_subject: dict[str, bool] = {}
+        self.denied = False          # 默认授权主体最近一次写作台回的是 401 / 404（回 200 就清掉）
 
-    def _seen(self, status: int) -> None:
-        if status in DENIED_HTTP:
-            self.denied = True
-        elif status == 200:
-            self.denied = False
+    def _subject(self, auth_subject: str = "", token: Optional[str] = None) -> str:
+        eff_token = self._token if token is None else token
+        eff_sub = auth_subject if auth_subject else self._auth_subject
+        raw = f"{self.base}\0{eff_token}\0{eff_sub}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token}",
+    def is_denied(self, *, auth_subject: str = "") -> bool:
+        subject = self._subject(auth_subject)
+        with self._lock:
+            if subject == self._default_subject:
+                return self.denied
+            return self._denied_by_subject.get(subject, False)
+
+    def _seen(self, status: int, *, subject: Optional[str] = None) -> None:
+        sub = self._default_subject if subject is None else subject
+        with self._lock:
+            if status in DENIED_HTTP:
+                self._denied_by_subject[sub] = True
+                if sub == self._default_subject:
+                    self.denied = True
+            elif status == 200:
+                self._denied_by_subject[sub] = False
+                if sub == self._default_subject:
+                    self.denied = False
+
+    def _headers(self, *, token: Optional[str] = None) -> dict[str, str]:
+        bearer = self._token if token is None else token
+        return {"Authorization": f"Bearer {bearer}",
                 "Content-Type": "application/json; charset=utf-8",
                 "Accept": "application/json"}
 
+    def _acquire_read_slot(self) -> Optional[float]:
+        """获取只读出站槽（默认最多 1 槽，给上传/抽字留足第 2 槽）。
+        若前序健康读取逐个推进则顺次放行；一旦在途读卡死达到 `_wait_timeout`，当场释放排队者，绝不连环积压。"""
+        with self._slot_cond:
+            while self._active_reads >= self._read_slots:
+                now_mono = time.monotonic()
+                oldest = self._active_read_starts[0] if self._active_read_starts else now_mono
+                held = now_mono - oldest
+                if held >= self._wait_timeout:
+                    return None
+                self._slot_cond.wait(timeout=max(0.001, self._wait_timeout - held))
+            stamp = time.monotonic()
+            self._active_reads += 1
+            self._active_read_starts.append(stamp)
+            self._oldest_read_started = self._active_read_starts[0]
+            return stamp
+
+    def _release_read_slot(self, stamp: Optional[float]) -> None:
+        if stamp is None:
+            return
+        with self._slot_cond:
+            self._active_reads = max(0, self._active_reads - 1)
+            try:
+                self._active_read_starts.remove(stamp)
+            except ValueError:
+                if self._active_read_starts:
+                    self._active_read_starts.pop(0)
+            self._oldest_read_started = self._active_read_starts[0] if self._active_read_starts else 0.0
+            self._slot_cond.notify_all()
+
+    def _is_version_stale(self, subject: str, code: str, result: DeskStatus,
+                          input_version: Any = None) -> bool:
+        """核对回包各项目版本是否落后于本地已确认的服务端版本（或调用方指定的 input_version）。"""
+        if not result.ok:
+            return False
+        known = self._min_versions.get((subject, code)) or {}
+        req_ver = input_version if isinstance(input_version, int) and not isinstance(input_version, bool) and input_version > 0 else None
+        if not known and req_ver is None:
+            return False
+        if not result.projects:
+            if req_ver is not None:
+                return True
+            cur_epoch = self._epochs.get((subject, code), 0)
+            sub_info = self._submit_versions.get((subject, code))
+            return bool(sub_info and sub_info[0] == cur_epoch and sub_info[1])
+        for proj in result.projects:
+            floor = known.get(proj.name)
+            if req_ver is not None:
+                floor = req_ver if floor is None else max(floor, req_ver)
+            if floor is None or floor <= 0:
+                continue
+            obs = project_max_version(proj)
+            if obs is None:
+                if proj.card.status in OPEN_STATES or proj.card.open in OPEN_STATES or proj.card.status == "unavailable":
+                    continue
+                return True
+            if obs < floor:
+                # 兼容 autowriter history 偶发读取为空但 card 已标明 ready=floor-1 且 open=pending/building 的合法中间态
+                if not proj.history and proj.card.open in OPEN_STATES and obs == floor - 1:
+                    continue
+                return True
+        return False
+
+    def _record_observed_versions(self, subject: str, code: str, result: DeskStatus) -> None:
+        observed = status_versions(result)
+        if not observed:
+            return
+        cur = self._min_versions.setdefault((subject, code), {})
+        for name, ver in observed.items():
+            if ver > cur.get(name, 0):
+                cur[name] = ver
+
+    def _invalidate_code_locked(self, subject: str, code: str, projects: tuple = ()) -> int:
+        new_epoch = self._epochs.get((subject, code), 0) + 1
+        self._epochs[(subject, code)] = new_epoch
+        stale_keys = [k for k in self._cache if k[0] == subject and k[1] == code]
+        for k in stale_keys:
+            self._cache.pop(k, None)
+        submitted_ver_map: dict[str, int] = {}
+        if projects:
+            cur = self._min_versions.setdefault((subject, code), {})
+            for item in projects:
+                if not isinstance(item, (tuple, list)) or len(item) < 3:
+                    continue
+                name, res_kind, ver = item[0], item[1], item[2]
+                if name and res_kind in (QUEUED, DUPLICATE) and isinstance(ver, int):
+                    submitted_ver_map[name] = max(submitted_ver_map.get(name, 0), ver)
+                    if ver > cur.get(name, 0):
+                        cur[name] = ver
+        self._submit_versions[(subject, code)] = (new_epoch, submitted_ver_map)
+        return new_epoch
+
+    def epoch_of(self, code: str, *, auth_subject: str = "") -> int:
+        subject = self._subject(auth_subject)
+        with self._lock:
+            return self._epochs.get((subject, code), 0)
+
     def submit(self, code: str, kind: str, day: str, note: str, filename: str,
-               data_bytes: bytes) -> Submitted:
+               data_bytes: bytes, *, auth_subject: str = "", token: Optional[str] = None) -> Submitted:
         """POST 一个文件。永远不抛：结果在 `Submitted.outcome` 里。"""
+        subject = self._subject(auth_subject, token=token)
         body = json.dumps({"code": code, "kind": kind, "day": day, "note": note, "filename": filename,
                            "content_b64": base64.b64encode(data_bytes).decode("ascii")},
                           ensure_ascii=False)
         if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
             self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节，超过请求上限，没发")
             return Submitted(FAILED)
-        resp = self._send("POST", self.base + PATH, self._headers(), body, timeout=SUBMIT_TIMEOUT)
-        status = int(getattr(resp, "status", 0) or 0)
-        self._seen(status)
-        payload = _json(resp)
+        try:
+            resp = self._send("POST", self.base + PATH, self._headers(token=token), body, timeout=SUBMIT_TIMEOUT)
+            status = int(getattr(resp, "status", 0) or 0)
+        except Exception:                                       # noqa: BLE001 —— 永远不抛
+            status = 0
+            resp = None
+        self._seen(status, subject=subject)
+        payload = _json(resp) if resp is not None else None
         message = _str(payload.get("message")) if isinstance(payload, dict) else ""
         if status == 200 and isinstance(payload, dict) and payload.get("status") in ANSWERED:
             outcome = payload["status"]
             projects = tuple((_str(p.get("name")), _str(p.get("result")), _int(p.get("version")))
                              for p in payload.get("projects") or () if isinstance(p, dict))
-            self.forget(code)
+            with self._lock:
+                self._invalidate_code_locked(subject, code, projects)
             self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → {outcome}，{len(projects)} 个项目")
             return Submitted(outcome, message, status, _int(payload.get("chars")) or 0, projects)
         if status in DENIED_HTTP:
@@ -197,55 +494,185 @@ class Desk:
         self._log(f"[运营面板] 交给写作台：{code} {len(data_bytes)} 字节 → 没成功（HTTP {status}）")
         return Submitted(FAILED, message if status >= 500 else "", status)
 
-    def status(self, code: str) -> DeskStatus:
-        """GET 这个代号的整理结果。60 秒内同一个代号只问一次；永远不抛。"""
-        now = self._clock()
+    def status(self, code: str, *, auth_subject: str = "", input_version: Any = None,
+               token: Optional[str] = None) -> DeskStatus:
+        """GET 这个代号的整理结果。按（授权主体、项目代号、输入版本）合并同一时刻在途读取；
+        上传推进世代或服务端版本回退时阻断旧回包写回缓存；超时释放等待者；永远不抛。"""
+        subject = self._subject(auth_subject, token=token)
+        norm_ver = _freeze_version(input_version)
+        wait_deadline = time.monotonic() + self._wait_timeout
+        cache_key = (subject, code, norm_ver)
         with self._lock:
-            hit = self._cache.get(code)
-            if hit and now - hit[0] < CACHE_SECONDS:
-                return hit[1]
-        url = self.base + PATH + "?" + urllib.parse.urlencode({"code": code})
-        resp = self._send("GET", url, self._headers(), "", timeout=STATUS_TIMEOUT)
-        status = int(getattr(resp, "status", 0) or 0)
-        self._seen(status)
-        result = parse_status(_json(resp)) if status == 200 else None
-        if result is None:
-            self._log(f"[运营面板] 读写作台：{code} → 没读到（HTTP {status}）")
-            result = DeskStatus(ok=False, http=status)
-        with self._lock:
-            self._cache[code] = (now, result)
-        return result
+            now = self._clock()
+            epoch = self._epochs.get((subject, code), 0)
+            hit = self._cache.get(cache_key)
+            if hit is not None and hit[1] == epoch and now - hit[0] < CACHE_SECONDS:
+                if not self._is_version_stale(subject, code, hit[2], norm_ver):
+                    return hit[2]
+                self._cache.pop(cache_key, None)
+            ver_sig = tuple(sorted((self._min_versions.get((subject, code)) or {}).items()))
+            flight_key = ("status", subject, code, epoch, ver_sig, norm_ver)
+            flight = self._inflight.get(flight_key)
+            leader = flight is None
+            if leader:
+                flight = _Flight()
+                self._inflight[flight_key] = flight
 
-    def codes(self, *, fresh: bool = False) -> Optional[list]:
-        """GET 写作台的代号表 → [DeskCode, …]（写作台给的先后）；没读到是 None。读成了 5 分钟内、读挂了 60 秒内
-        不再问（`fresh` 不看缓存，现读一遍再记上）。永远不抛；日志一行，只打个数或 HTTP 状态。"""
-        now = self._clock()
-        with self._lock:
-            hit = self._codes
-            if hit is not None and not fresh:
-                ttl = CODES_SECONDS if hit[1] is not None else CODES_FAIL_SECONDS
-                if now - hit[0] < ttl:
-                    return None if hit[1] is None else list(hit[1])
-        status = 0
-        found: Optional[tuple] = None
+        if not leader:
+            remaining = max(0.0, wait_deadline - time.monotonic())
+            if not flight.done.wait(timeout=remaining):
+                return DeskStatus(ok=False, http=0)
+            with self._lock:
+                cur_epoch = self._epochs.get((subject, code), 0)
+                if cur_epoch != epoch:
+                    newer = self._cache.get(cache_key)
+                    if newer is not None and newer[1] == cur_epoch and self._clock() - newer[0] < CACHE_SECONDS:
+                        return newer[2]
+                    return DeskStatus(ok=False, http=200, stale=True)
+            return flight.result if isinstance(flight.result, DeskStatus) else DeskStatus(ok=False, http=0)
+
+        slot_stamp: Optional[float] = None
         try:
-            resp = self._send("GET", self.base + CODES_PATH, self._headers(), "", timeout=STATUS_TIMEOUT)
-            status = int(getattr(resp, "status", 0) or 0)
-            self._seen(status)
-            parsed = parse_codes(_json(resp)) if status == 200 else None
-            found = None if parsed is None else tuple(parsed)
-        except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读到
-            found = None
-        if found is None:
-            self._log(f"[运营面板] 读写作台代号表 → 没读到（HTTP {status}）")
-        else:
-            self._log(f"[运营面板] 读写作台代号表 → {len(found)} 个代号")
-        with self._lock:
-            self._codes = (now, found)
-        return None if found is None else list(found)
+            slot_stamp = self._acquire_read_slot()
+            if slot_stamp is None:
+                flight.result = DeskStatus(ok=False, http=0)
+                return flight.result
+            with self._lock:
+                send_epoch = self._epochs.get((subject, code), 0)
+                now2 = self._clock()
+                hit2 = self._cache.get(cache_key)
+                if hit2 is not None and hit2[1] == send_epoch and now2 - hit2[0] < CACHE_SECONDS:
+                    if not self._is_version_stale(subject, code, hit2[2], norm_ver):
+                        flight.result = hit2[2]
+                        return hit2[2]
+            url = self.base + PATH + "?" + urllib.parse.urlencode({"code": code})
+            status_code = 0
+            resp = None
+            try:
+                resp = self._send("GET", url, self._headers(token=token), "", timeout=STATUS_TIMEOUT)
+                status_code = int(getattr(resp, "status", 0) or 0)
+            except Exception:                                   # noqa: BLE001 —— 永远不抛，释放合并等待者
+                status_code = 0
+            self._seen(status_code, subject=subject)
+            parsed = parse_status(_json(resp)) if status_code == 200 and resp is not None else None
+            if parsed is None:
+                self._log(f"[运营面板] 读写作台：{code} → 没读到（HTTP {status_code}）")
+                result = DeskStatus(ok=False, http=status_code)
+            else:
+                result = parsed
+            with self._lock:
+                done_now = self._clock()
+                cur_epoch = self._epochs.get((subject, code), 0)
+                if cur_epoch != send_epoch:
+                    # 在途期间发生了新上传/失效：严禁旧响应反写回 60 秒缓存或覆盖新版结果
+                    newer = self._cache.get(cache_key)
+                    if newer is not None and newer[1] == cur_epoch and done_now - newer[0] < CACHE_SECONDS:
+                        flight.result = newer[2]
+                    else:
+                        flight.result = DeskStatus(ok=False, http=status_code, stale=True)
+                    return flight.result
+                if result.ok and self._is_version_stale(subject, code, result, norm_ver):
+                    self._log(f"[运营面板] 读写作台：{code} → 拦下旧版回包")
+                    flight.result = DeskStatus(ok=False, http=status_code, stale=True)
+                    return flight.result
+                if result.ok:
+                    self._record_observed_versions(subject, code, result)
+                self._cache[cache_key] = (done_now, cur_epoch, result)
+                flight.result = result
+                return result
+        finally:
+            self._release_read_slot(slot_stamp)
+            with self._lock:
+                if self._inflight.get(flight_key) is flight:
+                    self._inflight.pop(flight_key, None)
+            flight.done.set()
 
-    def extract(self, filename: str, data_bytes: bytes) -> Extracted:
+    def codes(self, *, fresh: bool = False, auth_subject: str = "", input_version: Any = None,
+              token: Optional[str] = None) -> Optional[list]:
+        """GET 写作台的代号表 → [DeskCode, …]（写作台给的先后）；没读到是 None。读成了 5 分钟内、读挂了 60 秒内
+        不再问（`fresh` 不看缓存，现读一遍再记上）。同权限并发冷开自动合并在途请求；永远不抛。"""
+        subject = self._subject(auth_subject, token=token)
+        norm_ver = _freeze_version(input_version)
+        wait_deadline = time.monotonic() + self._wait_timeout
+        cache_key = (subject, norm_ver)
+        with self._lock:
+            now = self._clock()
+            if fresh:
+                codes_epoch = self._codes_epochs.get(subject, 0) + 1
+                self._codes_epochs[subject] = codes_epoch
+                for k in [k for k in self._codes_cache if k[0] == subject]:
+                    self._codes_cache.pop(k, None)
+                if subject == self._default_subject:
+                    self._codes = None
+            else:
+                codes_epoch = self._codes_epochs.get(subject, 0)
+                hit = self._codes_cache.get(cache_key)
+                if hit is not None and hit[1] == codes_epoch:
+                    ttl = CODES_SECONDS if hit[2] is not None else CODES_FAIL_SECONDS
+                    if now - hit[0] < ttl:
+                        return None if hit[2] is None else list(hit[2])
+            flight_key = ("codes", subject, codes_epoch, input_version)
+            flight = self._inflight.get(flight_key)
+            leader = flight is None
+            if leader:
+                flight = _Flight()
+                self._inflight[flight_key] = flight
+
+        if not leader:
+            remaining = max(0.0, wait_deadline - time.monotonic())
+            if not flight.done.wait(timeout=remaining):
+                return None
+            return None if flight.result is None else list(flight.result)
+
+        slot_stamp: Optional[float] = None
+        try:
+            slot_stamp = self._acquire_read_slot()
+            if slot_stamp is None:
+                flight.result = None
+                return None
+            if not fresh:
+                with self._lock:
+                    cur_ce = self._codes_epochs.get(subject, 0)
+                    hit2 = self._codes_cache.get(cache_key)
+                    if hit2 is not None and hit2[1] == cur_ce:
+                        ttl2 = CODES_SECONDS if hit2[2] is not None else CODES_FAIL_SECONDS
+                        if self._clock() - hit2[0] < ttl2:
+                            flight.result = hit2[2]
+                            return None if hit2[2] is None else list(hit2[2])
+            status = 0
+            found: Optional[tuple] = None
+            try:
+                resp = self._send("GET", self.base + CODES_PATH, self._headers(token=token), "", timeout=STATUS_TIMEOUT)
+                status = int(getattr(resp, "status", 0) or 0)
+                self._seen(status, subject=subject)
+                parsed = parse_codes(_json(resp)) if status == 200 else None
+                found = None if parsed is None else tuple(parsed)
+            except Exception:                                   # noqa: BLE001 —— 永远不抛，算这次没读到
+                found = None
+            if found is None:
+                self._log(f"[运营面板] 读写作台代号表 → 没读到（HTTP {status}）")
+            else:
+                self._log(f"[运营面板] 读写作台代号表 → {len(found)} 个代号")
+            with self._lock:
+                done_now = self._clock()
+                cur_ce = self._codes_epochs.get(subject, 0)
+                if cur_ce == codes_epoch:
+                    self._codes_cache[cache_key] = (done_now, codes_epoch, found)
+                    if subject == self._default_subject and input_version is None:
+                        self._codes = (done_now, found)
+                flight.result = found
+            return None if found is None else list(found)
+        finally:
+            self._release_read_slot(slot_stamp)
+            with self._lock:
+                if self._inflight.get(flight_key) is flight:
+                    self._inflight.pop(flight_key, None)
+            flight.done.set()
+
+    def extract(self, filename: str, data_bytes: bytes, *, auth_subject: str = "",
+                token: Optional[str] = None) -> Extracted:
         """POST 一个文件让写作台读成字（不缓存、写作台那边也不存）。永远不抛；日志一行，只打字节数、字数、HTTP 状态。"""
+        subject = self._subject(auth_subject, token=token)
         body = json.dumps({"filename": filename, "content_b64": base64.b64encode(data_bytes).decode("ascii")},
                           ensure_ascii=False)
         if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
@@ -254,9 +681,10 @@ class Desk:
         status = 0
         payload: Any = None
         try:
-            resp = self._send("POST", self.base + EXTRACT_PATH, self._headers(), body, timeout=EXTRACT_TIMEOUT)
+            resp = self._send("POST", self.base + EXTRACT_PATH, self._headers(token=token), body,
+                              timeout=EXTRACT_TIMEOUT)
             status = int(getattr(resp, "status", 0) or 0)
-            self._seen(status)
+            self._seen(status, subject=subject)
             payload = _json(resp)
         except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没读成
             status = 0
@@ -273,10 +701,11 @@ class Desk:
         self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节 → 没读成（HTTP {status}）")
         return Extracted(FAILED, http=status)
 
-    def forget(self, code: str) -> None:
-        """清掉这个代号的缓存（上传、重新交成功以后）。"""
+    def forget(self, code: str, *, auth_subject: str = "", token: Optional[str] = None) -> None:
+        """推进这个代号的失效世代并清掉缓存（上传、重新交成功以后）。"""
+        subject = self._subject(auth_subject, token=token)
         with self._lock:
-            self._cache.pop(code, None)
+            self._invalidate_code_locked(subject, code)
 
 
 def check_url(url: str, *, allow_http: bool = False) -> str:

@@ -71,6 +71,8 @@ DESK_UNREAD = "背景卡：这次没读到写作台，暂时看不到（传文�
 DESK_DENIED = ("写作台不认运营面板的钥匙（或者还没开这个接口）：交文件、看背景卡、选代号现在都用不了，"
                "文件照样存进表里。重交没用，找技术核对两边的设置。")
 CARD_DENIED = "背景卡：写作台不认运营面板的钥匙（或者还没开这个接口），看不到：找技术核对两边的设置。"
+CARD_STALE_BLOCKED = "背景卡：刚提交了新资料，写作台还在同步最新状态（已拦下旧版结果），过一会儿刷新再看。"
+CARD_UNCORRELATED = "本次上传未返回对应版本号，上面展示的是项目当前最新状态，暂不能确认本文件已整理完成。"
 IN_BRIEF_ON = "写手写稿时已经能看到这张卡。"
 IN_BRIEF_OFF = "写手写稿时还看不到这张卡：owner 看过第一批以后再打开。"
 NO_DESK_PROJECT = "背景卡：写作台上这个代号还没有在写的项目，所以还没有卡。"
@@ -528,18 +530,23 @@ def _card_line(code: str, project: "ops_desk.DeskProject", *, now_ms: Optional[i
 
 
 def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool, now_ms: Optional[int] = None,
-          has_files: bool = False) -> str:
+          has_files: bool = False, uncorrelated_upload: bool = False) -> str:
     """代号那一行下面的背景卡（写作台接上了才有）：没对上、没读到写作台（写作台不认钥匙的单说）、写作台上没在写的
     项目各说一句；有卡的每个写作台项目一句状态，最后一句写手写稿时能不能看到。"""
     if not linked:
         return _line(_e(NOT_LINKED_RESULT))
     if status is None or not status.ok:
+        if status is not None and getattr(status, "stale", False):
+            return _line(_e(CARD_STALE_BLOCKED))
         denied = status is not None and status.http in ops_desk.DENIED_HTTP
         return _line(_e(CARD_DENIED if denied else DESK_UNREAD))
     if not status.projects:
         return _line(_e(NO_DESK_PROJECT))
     lines = "".join(_card_line(code, project, now_ms=now_ms, has_files=has_files) for project in status.projects)
-    return lines + _line(_e(IN_BRIEF_ON if status.in_brief else IN_BRIEF_OFF))
+    tail = _line(_e(IN_BRIEF_ON if status.in_brief else IN_BRIEF_OFF))
+    if uncorrelated_upload and any(p.card.status == "ready" and not p.card.open for p in status.projects):
+        tail += _line(_e(CARD_UNCORRELATED), "mn-line muted")
+    return lines + tail
 
 
 def _findings_rows(code: str, notes) -> tuple[str, int]:
@@ -584,12 +591,14 @@ def rows_html(code: str, section: str, notes, today, *, ai_on: bool = False) -> 
 
 def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Link"] = None,
                       desk_codes: Optional[list] = None, status: Optional["ops_desk.DeskStatus"] = None,
-                      help_line: bool = False, now_ms: Optional[int] = None) -> str:
+                      help_line: bool = False, now_ms: Optional[int] = None,
+                      uncorrelated_upload: bool = False) -> str:
     """单个项目顶上的写作台代号 + 背景卡那一块 HTML（不含 #say-<code> 和下面的节点表单）。"""
     link = link if link is not None else ops.link_of(code, {})
     top = _link_block(code, labels, link, desk_codes, help_line=help_line)
     has_files = any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
-    card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files)
+    card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files,
+                 uncorrelated_upload=uncorrelated_upload)
     return top + card
 
 
@@ -601,8 +610,10 @@ def _project(code: str, labels: list, notes, today, desk_on: bool,
     head = (project_head_html(code, labels, notes, link=link, desk_codes=desk_codes,
                               status=status, help_line=help_line, now_ms=now_ms)
             if desk_on else "")
+    versions = ops_desk.status_versions(status) if desk_on else {}
+    ver_attr = f" data-desk-versions='{_e(json.dumps(versions, ensure_ascii=False))}'" if versions else ""
     return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2><p class=sub>{_e(names)}</p>"
-            f"<div class=addbox data-code='{_e(code)}'>{_out(_say_id(code))}{head}"
+            f"<div class=addbox data-code='{_e(code)}'{ver_attr}>{_out(_say_id(code))}{head}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
             f"{_files(code, notes, today, desk_on=desk_on, ai_on=ai_on)}"
             f"{_findings(code, notes, today)}</div>")
@@ -1203,7 +1214,57 @@ _OPS_SCRIPT = r"""
       }
     }
   }
-  function applyRegions(regions, sourceForm, reqSeq){
+  function boxVersions(box){
+    if (!box) return {};
+    if (!box._deskVersions) {
+      var raw = box.getAttribute ? (box.getAttribute("data-desk-versions") || "") : "";
+      var parsed = {};
+      if (raw) {
+        try { parsed = JSON.parse(raw) || {}; } catch (e) { parsed = {}; }
+      }
+      box._deskVersions = (parsed && typeof parsed === "object") ? parsed : {};
+    }
+    return box._deskVersions;
+  }
+  function canApplyHead(box, regions, rev, reqSeq, meta){
+    if (!box) return false;
+    meta = meta || {};
+    var curEpoch = box._headEpoch || 0;
+    if (typeof meta.startEpoch === "number" && meta.startEpoch < curEpoch && !meta.isUploadAdvance) {
+      return false;
+    }
+    var current = boxVersions(box);
+    var incoming = (regions.desk_versions && typeof regions.desk_versions === "object") ? regions.desk_versions : null;
+    if (incoming && meta.action !== "desk_code") {
+      for (var name in incoming) {
+        var ver = incoming[name];
+        if (typeof ver === "number" && typeof current[name] === "number" && ver < current[name]) {
+          return false;
+        }
+      }
+    }
+    box._headSlot = box._headSlot || {};
+    if (!canApplySlot(box._headSlot, rev, reqSeq)) {
+      return false;
+    }
+    if (meta.action === "desk_code") {
+      box._deskVersions = {};
+      current = box._deskVersions;
+    }
+    if (incoming) {
+      for (var k in incoming) {
+        var v = incoming[k];
+        if (typeof v === "number" && (typeof current[k] !== "number" || v > current[k])) {
+          current[k] = v;
+        }
+      }
+      if (box.setAttribute) {
+        try { box.setAttribute("data-desk-versions", JSON.stringify(current)); } catch (e) {}
+      }
+    }
+    return true;
+  }
+  function applyRegions(regions, sourceForm, reqSeq, meta){
     if (!regions || typeof regions !== "object") return false;
     var rev = typeof regions.revision === "number" ? regions.revision : undefined;
     var applied = false;
@@ -1239,27 +1300,24 @@ _OPS_SCRIPT = r"""
         if (ft) ft.textContent = "发现（策略的） · " + regions.rows.finding_count + " 条";
       }
     }
-    if (box && typeof regions.head === "string" && document.createElement) {
-      box._headSlot = box._headSlot || {};
-      if (canApplySlot(box._headSlot, rev, reqSeq)) {
-        var sayNode = byId("say-" + regions.code);
-        var firstShare = box.querySelector ? box.querySelector("div.share") : null;
-        if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
-          var cur = sayNode.nextSibling;
-          while (cur && cur !== firstShare) {
-            var nxt = cur.nextSibling;
-            box.removeChild(cur);
-            cur = nxt;
+    if (box && typeof regions.head === "string" && document.createElement && canApplyHead(box, regions, rev, reqSeq, meta)) {
+      var sayNode = byId("say-" + regions.code);
+      var firstShare = box.querySelector ? box.querySelector("div.share") : null;
+      if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
+        var cur = sayNode.nextSibling;
+        while (cur && cur !== firstShare) {
+          var nxt = cur.nextSibling;
+          box.removeChild(cur);
+          cur = nxt;
+        }
+        var tmp = document.createElement("div");
+        if ("innerHTML" in tmp) {
+          tmp.innerHTML = regions.head;
+          while (tmp.firstChild) {
+            box.insertBefore(tmp.firstChild, firstShare);
           }
-          var tmp = document.createElement("div");
-          if ("innerHTML" in tmp) {
-            tmp.innerHTML = regions.head;
-            while (tmp.firstChild) {
-              box.insertBefore(tmp.firstChild, firstShare);
-            }
-            bindRoot(box);
-            applied = true;
-          }
+          bindRoot(box);
+          applied = true;
         }
       }
     }
@@ -1311,6 +1369,9 @@ _OPS_SCRIPT = r"""
     var form = ctx.form || null;
     var action = ctx.action || "";
     var code = ctx.code || codeOf(btn) || codeOf(form) || (body && body.code) || "";
+    var targetBox = code ? boxByCode(code) : null;
+    var startEpoch = targetBox ? (targetBox._headEpoch || 0) : 0;
+    var isHeadWrite = (action === "upload" || action === "resend" || action === "desk_code");
     var reqSeq = ++clientReqSeq;
     var keys = lockKeysFor(action, code, body, form || btn);
     var activeBefore = document.activeElement || null;
@@ -1329,10 +1390,21 @@ _OPS_SCRIPT = r"""
       }).then(function(res){
         var j = res.j || {};
         var rc = (j.receipt && typeof j.receipt === "object") ? j.receipt : null;
+        var bizFail = !res.ok || j.ok === false || j.status === "error";
         var activeNow = document.activeElement || null;
         var userMovedFocus = !!(activeNow && activeNow !== document.body && activeNow !== btn && !(form && hasNode(form, activeNow)));
         var anchorTop = (userMovedFocus && activeNow.getBoundingClientRect) ? activeNow.getBoundingClientRect().top : null;
-        if (j.regions) applyRegions(j.regions, form, reqSeq);
+        var committedHeadWrite = isHeadWrite && (!bizFail || !!(rc && (rc.desk_delivered || rc.partial_desk)));
+        var applyEpoch = startEpoch;
+        if (targetBox && committedHeadWrite) {
+          targetBox._headEpoch = (targetBox._headEpoch || 0) + 1;
+          applyEpoch = targetBox._headEpoch;
+        }
+        if (j.regions) applyRegions(j.regions, form, reqSeq, {
+          action: action,
+          startEpoch: applyEpoch,
+          isUploadAdvance: committedHeadWrite
+        });
         var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
         var retryFn = null;
         if (uploadForm && rc && rc.row_saved && rc.record_id) {

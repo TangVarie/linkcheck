@@ -519,7 +519,8 @@ class Ops:
 
     def _render_regions(self, *, labels, closed=(), now_ms: int = 0, code: str = "",
                         sections: tuple = (), head: bool = False, unlinked_tip: bool = False,
-                        files_column_ready: bool = False) -> dict:
+                        files_column_ready: bool = False, submitted_projects: tuple = (),
+                        desk_outcome: str = "", auth_subject: str = "") -> dict:
         """只渲染刚确认落库的那一小块 HTML（与整页 ops_view.page 同源纯函数，绝不触碰其他表单草稿）。"""
         from . import ops_view
         out: dict = {}
@@ -549,15 +550,25 @@ class Ops:
             codes_map = period_check.codes_of(labels)
             mapping = self.desk_links()
             links_map = {c: link_of(c, mapping) for c in codes_map}
-            listed = self._codes()
+            listed = self._codes(auth_subject=auth_subject)
             if unlinked_tip:
                 out["unlinked_tip"] = ops_view.unlinked_tip_html(codes_map, links_map, listed, desk_on=True)
             if head and code and code in codes_map:
                 link_entry = links_map.get(code) or link_of(code, {})
-                desk_status = self._status(link_entry.desk_code) if link_entry.desk_code else None
+                desk_status = self._status(link_entry.desk_code, auth_subject=auth_subject) if link_entry.desk_code else None
+                versions = ops_desk.status_versions(desk_status)
+                for p_name, p_res, p_ver in submitted_projects or ():
+                    if p_name and p_res in (ops_desk.QUEUED, ops_desk.DUPLICATE) and isinstance(p_ver, int):
+                        versions[p_name] = max(versions.get(p_name, 0), p_ver)
+                out["desk_versions"] = versions
+                uncorr = False
+                if desk_outcome in ops_desk.ANSWERED:
+                    corr = ops_desk.correlate_upload(submitted_projects, desk_status)
+                    out["_correlation"] = corr
+                    uncorr = desk_outcome == ops_desk.QUEUED and not corr["correlated"]
                 out["head"] = ops_view.project_head_html(
                     code, codes_map[code], found.notes, link=link_entry, desk_codes=listed,
-                    status=desk_status, now_ms=now_ms,
+                    status=desk_status, now_ms=now_ms, uncorrelated_upload=uncorr,
                 )
         return out
 
@@ -768,6 +779,14 @@ class Ops:
                 unfinished.append("file")
             if self.desk is not None and not delivered:
                 unfinished.append("desk")
+            regions = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=up.code,
+                sections=("files",), head=(self.desk is not None),
+                submitted_projects=sub_projects, desk_outcome=desk_outcome,
+            )
+            correlation = regions.pop("_correlation", None)
+            if correlation is None:
+                correlation = ops_desk.correlate_upload(sub_projects, None)
             result["receipt"] = {
                 "code": up.code,
                 "record_id": rid,
@@ -783,12 +802,10 @@ class Ops:
                     {"name": name, "result": res_kind, "version": ver}
                     for name, res_kind, ver in sub_projects
                 ],
+                "version_correlation": correlation,
                 "unfinished": unfinished,
             }
-            result["regions"] = self._render_regions(
-                labels=labels, closed=closed, now_ms=now_ms, code=up.code,
-                sections=("files",), head=(self.desk is not None),
-            )
+            result["regions"] = regions
         return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
@@ -856,6 +873,13 @@ class Ops:
             result["stay"] = True
         if partial:
             unfinished = [] if delivered else ["desk"]
+            regions = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=note.code, head=True,
+                submitted_projects=sub_projects, desk_outcome=desk_outcome,
+            )
+            correlation = regions.pop("_correlation", None)
+            if correlation is None:
+                correlation = ops_desk.correlate_upload(sub_projects, None)
             result["receipt"] = {
                 "code": note.code,
                 "record_id": rid,
@@ -869,11 +893,10 @@ class Ops:
                     {"name": name, "result": res_kind, "version": ver}
                     for name, res_kind, ver in sub_projects
                 ],
+                "version_correlation": correlation,
                 "unfinished": unfinished,
             }
-            result["regions"] = self._render_regions(
-                labels=labels, closed=closed, now_ms=now_ms, code=note.code, head=True,
-            )
+            result["regions"] = regions
         return result
 
     # —— AI 找节点和指标（12-11 晚加）——
@@ -1087,8 +1110,10 @@ class Ops:
     def _desk_code(self, code: str) -> str:
         return link_of(code, self.desk_links()).desk_code
 
-    def _codes(self, *, fresh: bool = False) -> Optional[list]:
+    def _codes(self, *, fresh: bool = False, auth_subject: str = "") -> Optional[list]:
         try:
+            if auth_subject:
+                return self.desk.codes(fresh=fresh, auth_subject=auth_subject)
             return self.desk.codes(fresh=fresh)
         except Exception:                                       # noqa: BLE001 —— 算这次没读到
             return None
@@ -1144,7 +1169,7 @@ class Ops:
 
     # —— 写作台整理结果 ——
 
-    def desk_view(self, labels) -> Optional[DeskView]:
+    def desk_view(self, labels, *, auth_subject: str = "") -> Optional[DeskView]:
         """运营面板一页要的写作台那一份：每个面板代号对上了谁（「面板设置」那一格只读这一次）、写作台的代号表
         （5 分钟缓存）、整理结果（每个写作台代号 60 秒内只问一次，几个一起问）。写作台没接上回 None。"""
         if self.desk is None:
@@ -1153,12 +1178,17 @@ class Ops:
         mapping = self.desk_links()
         links = {code: link_of(code, mapping) for code in codes}
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            listed = pool.submit(self._codes)
-            statuses = self.desk_statuses(codes, mapping) or {}
+            listed = pool.submit(self._codes, auth_subject=auth_subject)
+            statuses = self.desk_statuses(codes, mapping, auth_subject=auth_subject) or {}
             found = listed.result()
-        return DeskView(links=links, codes=found, statuses=statuses, denied=bool(getattr(self.desk, "denied", False)))
+        is_denied_fn = getattr(self.desk, "is_denied", None)
+        denied = bool(is_denied_fn(auth_subject=auth_subject)) if callable(is_denied_fn) else bool(
+            getattr(self.desk, "denied", False)
+        )
+        return DeskView(links=links, codes=found, statuses=statuses, denied=denied)
 
-    def desk_statuses(self, codes, mapping: Optional[dict] = None) -> Optional[dict]:
+    def desk_statuses(self, codes, mapping: Optional[dict] = None, *,
+                      auth_subject: str = "") -> Optional[dict]:
         """每个面板代号的整理结果 {面板代号: ops_desk.DeskStatus}；没接上回 None。只问写作台代号、一个代号只问一次
         （两个面板代号对上同一个写作台代号也只问一次），再按面板代号摆回去；还没对上的不问、不在里面。
         几个代号一起问（每个最多等 5 秒）。`mapping` 是人对上的那几个（不给就现读「面板设置」那一格）。"""
@@ -1170,11 +1200,13 @@ class Ops:
         if not wanted:
             return {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
-            got = dict(zip(wanted, pool.map(self._status, wanted)))
+            got = dict(zip(wanted, pool.map(lambda d: self._status(d, auth_subject=auth_subject), wanted)))
         return {code: got[d] for code, d in desk_of.items() if d}
 
-    def _status(self, code: str) -> ops_desk.DeskStatus:
+    def _status(self, code: str, *, auth_subject: str = "") -> ops_desk.DeskStatus:
         try:
+            if auth_subject:
+                return self.desk.status(code, auth_subject=auth_subject)
             return self.desk.status(code)
         except Exception:                                       # noqa: BLE001 —— 这一小节说一句，页面照出
             return ops_desk.DeskStatus(ok=False)
