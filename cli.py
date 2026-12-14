@@ -455,10 +455,8 @@ def _env_filtered(targets: list, selected: list[str] | None) -> list:
 
 def _bitables(targets: list, app_id: str, app_secret: str
               ) -> list[tuple[str, feishu.Bitable]]:
-    return [(t.label, feishu.Bitable(app_id=app_id, app_secret=app_secret,
-                                     app_token=t.app_token,
-                                     table_id=t.table_id, route=t.route))
-            for t in targets]
+    workspace = feishu.Workspace(app_id, app_secret)
+    return [(t.label, workspace.table(t.app_token, t.table_id, route=t.route)) for t in targets]
 
 
 def _bool_env(name: str, default: bool) -> bool:
@@ -1325,9 +1323,8 @@ def _search_daily_tables() -> list[tuple[str, feishu.Bitable]]:
     （和面板「搜索可见试跑」一个口径）。不再读一次登记表，不退出进程。"""
     app_id = os.environ.get("FEISHU_APP_ID", "").strip()
     app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
-    return [(e.label or e.table_id,
-             feishu.Bitable(app_id=app_id, app_secret=app_secret, app_token=e.app_token,
-                            table_id=e.table_id, route=e.route))
+    workspace = feishu.Workspace(app_id, app_secret)
+    return [(e.label or e.table_id, workspace.table(e.app_token, e.table_id, route=e.route))
             for e in _REGISTRY_ROWS.values()
             if getattr(e, "usable", False) and getattr(e, "search_check", False)]
 

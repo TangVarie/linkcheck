@@ -385,11 +385,11 @@ class Workspace:
         )
         return str((_check(resp).get("field") or {}).get("field_id") or "")
 
-    def table(self, app_token: str, table_id: str) -> "Bitable":
+    def table(self, app_token: str, table_id: str, *, route: str = "base") -> "Bitable":
         """这个 base 里某一张表的客户端。共用同一份 token，不多取一次。"""
         table = Bitable(app_id=self._auth.app_id, app_secret=self._auth.app_secret,
-                        app_token=app_token, table_id=table_id, timeout=self.timeout)
-        table._token = self._auth._token
+                        app_token=app_token, table_id=table_id, timeout=self.timeout, route=route)
+        table._shared_auth = self._auth
         return table
 
     def create_formula_field(self, app_token: str, table_id: str, column: str,
@@ -567,6 +567,7 @@ class Bitable:
         self.timeout = timeout
         self._token: Optional[_Token] = None
         self._token_lock = threading.Lock()
+        self._shared_auth: Optional["Bitable"] = None
 
     # ---------- 鉴权 ----------
 
@@ -576,6 +577,9 @@ class Bitable:
         飞书对重复请求会返回同一个未过期的 token，所以这里不需要跨进程缓存，
         每次冷启动重新取一次是安全的。
         """
+        # 同一应用内的表共用鉴权锁和续期。Workspace 由这批表创建，进程间、不同批次均隔离。
+        if self._shared_auth is not None:
+            return self._shared_auth.token()
         with self._token_lock:
             now = time.monotonic()
             if self._token and self._token.expires_at > now:
