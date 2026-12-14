@@ -40,6 +40,8 @@ import base64
 import binascii
 import concurrent.futures
 import re
+import secrets
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from datetime import date
@@ -123,12 +125,19 @@ _FOLD_DROP = re.compile(r"[_\-·\s]")
 SUGGEST_MIN = 2
 
 
+RESUME_CODE_MISMATCH = "跨项目的草稿不能混着续传"
+RESUME_NOT_FILE = "只有方向、知识的行能续传"
+
+
 class Invalid(ValueError):
     """表单不对：面板回 400 和这一句。`results`（只有 add_many 带）是每一条的结果，面板照原样放进回包。"""
 
-    def __init__(self, message: str, *, results: Optional[list] = None):
+    def __init__(self, message: str, *, results: Optional[list] = None,
+                 receipt: Optional[dict] = None, regions: Optional[dict] = None):
         super().__init__(message)
         self.results = results
+        self.receipt = receipt
+        self.regions = regions
 
 
 class Failed(RuntimeError):
@@ -457,6 +466,9 @@ class Ops:
         self.ai = ai
         self._log = log
         self._field_ids: dict = {}
+        self._rev_lock = threading.Lock()
+        self._region_instance = secrets.token_hex(16)
+        self._region_rev = 0
 
     # —— 读 ——
 
@@ -487,46 +499,123 @@ class Ops:
 
     # —— 动作 ——
 
-    def act(self, action: str, payload: dict, *, labels, closed, now_ms: int) -> dict:
+    def act(self, action: str, payload: dict, *, labels, closed, now_ms: int,
+            partial: bool = False) -> dict:
         """面板 POST /api/ops/<action> 交过来的。回 {"ok": True, "message": …}（upload / resend 没交上写作台、
-        原文件没存上时多带 "stay": True，页面上那句话不淡出）；表单不对抛 Invalid，飞书没成抛 Failed。"""
+        原文件没存上时多带 "stay": True，页面上那句话不淡出）；`partial=True`（浏览器局部刷新）时另带结构化 `receipt`
+        与本次确认成功的局部 `regions` HTML；表单不对抛 Invalid，飞书没成抛 Failed。"""
         today = period_check.beijing_today(now_ms)
         if action == "add":
-            return self.add(payload, labels, today)
+            return self.add(payload, labels, today, closed=closed, now_ms=now_ms, partial=partial)
         if action == "edit":
-            return self.edit(payload, labels, closed, today)
+            return self.edit(payload, labels, closed, today, now_ms=now_ms, partial=partial)
         if action == "delete":
-            return self.delete(payload)
+            return self.delete(payload, labels=labels, closed=closed, now_ms=now_ms, partial=partial)
         if action == "upload":
-            return self.upload(payload, labels, today)
+            return self.upload(payload, labels, today, closed=closed, now_ms=now_ms, partial=partial)
         if action == "resend":
-            return self.resend(payload, labels, closed, today)
+            return self.resend(payload, labels, closed, today, now_ms=now_ms, partial=partial)
         if action == "files_column":
-            return self.files_column()
+            return self.files_column(partial=partial)
         if action == "desk_code":
-            return self.link(payload, labels)
+            return self.link(payload, labels, closed=closed, now_ms=now_ms, partial=partial)
         if action == "draft":
             return self.draft(payload, labels, closed, today)
         if action == "add_many":
-            return self.add_many(payload, labels, today)
+            return self.add_many(payload, labels, today, closed=closed, now_ms=now_ms, partial=partial)
         raise Invalid("不认识的操作")
 
-    def add(self, payload: dict, labels, today: date) -> dict:
+    def _render_regions(self, *, labels, closed=(), now_ms: int = 0, code: str = "",
+                        sections: tuple = (), head: bool = False, unlinked_tip: bool = False,
+                        files_column_ready: bool = False, submitted_projects: tuple = (),
+                        desk_outcome: str = "", auth_subject: str = "") -> dict:
+        """只渲染刚确认落库的那一小块 HTML（与整页 ops_view.page 同源纯函数，绝不触碰其他表单草稿）。"""
+        from . import ops_view
+        out: dict = {}
+        if code:
+            out["code"] = code
+        if files_column_ready:
+            out["files_column_ready"] = True
+        with self._rev_lock:
+            self._region_rev += 1
+            out["instance"] = self._region_instance
+            out["revision"] = self._region_rev
+            if not (sections or head or unlinked_tip):
+                return out
+            notes_snap = self._snapshot()
+        if notes_snap is None or notes_snap.state != "ready" or notes_snap.missing:
+            return out
+        today = period_check.beijing_today(now_ms)
+        found = pn.sheet(notes_snap.rows, labels, today, closed=closed)
+        ai_on = self.ai is not None
+        if sections and code:
+            rows_map = {}
+            for sec in sections:
+                rows_map[sec] = ops_view.rows_html(code, sec, found.notes, today, ai_on=ai_on, desk_on=self.desk is not None)
+                if sec == "finding":
+                    rows_map["finding_count"] = len(pn.of(found.notes, code, (pn.FINDING,)))
+            out["rows"] = rows_map
+        if (head or unlinked_tip) and self.desk is not None:
+            codes_map = period_check.codes_of(labels)
+            mapping = self.desk_links()
+            links_map = {c: link_of(c, mapping) for c in codes_map}
+            listed = self._codes(auth_subject=auth_subject)
+            if unlinked_tip:
+                out["unlinked_tip"] = ops_view.unlinked_tip_html(codes_map, links_map, listed, desk_on=True)
+            if head and code and code in codes_map:
+                link_entry = links_map.get(code) or link_of(code, {})
+                desk_status = self._status(link_entry.desk_code, auth_subject=auth_subject) if link_entry.desk_code else None
+                versions = ops_desk.status_versions(desk_status)
+                for p_name, p_res, p_ver in submitted_projects or ():
+                    if p_name and p_res in (ops_desk.QUEUED, ops_desk.DUPLICATE) and isinstance(p_ver, int):
+                        versions[p_name] = max(versions.get(p_name, 0), p_ver)
+                out["desk_versions"] = versions
+                uncorr = False
+                if desk_outcome in ops_desk.ANSWERED:
+                    corr = ops_desk.correlate_upload(submitted_projects, desk_status)
+                    out["_correlation"] = corr
+                    uncorr = desk_outcome == ops_desk.QUEUED and not corr["correlated"]
+                out["head"] = ops_view.project_head_html(
+                    code, codes_map[code], found.notes, link=link_entry, desk_codes=listed,
+                    status=desk_status, now_ms=now_ms, uncorrelated_upload=uncorr,
+                    siblings=tuple(c for c, other in links_map.items()
+                                   if c != code and link_entry.desk_code and other.desk_code == link_entry.desk_code),
+                )
+        return out
+
+    @staticmethod
+    def _section_of(kind: str) -> str:
+        if kind in FILE_KINDS:
+            return "files"
+        return {pn.NODE: "node", pn.METRIC: "metric", pn.FINDING: "finding"}.get(kind, "")
+
+    def add(self, payload: dict, labels, today: date, *, closed=(), now_ms: int = 0,
+            partial: bool = False) -> dict:
         codes = codes_on_panel(labels)
         if not codes:
             raise Invalid(NO_PROJECTS)
         fields = parse_add(payload, codes, today)
         table = self._table()
         try:
-            table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
+            created = table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
         except feishu.FeishuError as exc:
             self._log(f"[运营面板] 加一条：{_log_code(fields[pn.COL_CODE])} {fields[pn.COL_KIND]} → 飞书报错 {exc.code}")
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
         self._log(f"[运营面板] 加一条：{_log_code(fields[pn.COL_CODE])} {fields[pn.COL_KIND]} → 记下了")
         self.feed.notes_reload()
-        return {"ok": True, "message": "记下了"}
+        result: dict = {"ok": True, "message": "记下了"}
+        if partial:
+            rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
+            code, kind = fields[pn.COL_CODE], fields[pn.COL_KIND]
+            sec = self._section_of(kind)
+            result["receipt"] = {"code": code, "kind": kind, "record_id": rid, "row_saved": True, "unfinished": []}
+            result["regions"] = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=code, sections=(sec,) if sec else (),
+            )
+        return result
 
-    def edit(self, payload: dict, labels, closed, today: date) -> dict:
+    def edit(self, payload: dict, labels, closed, today: date, *, now_ms: int = 0,
+             partial: bool = False) -> dict:
         rid = record_id(payload)
         snapshot = self._snapshot()
         table = self._table(snapshot)
@@ -542,14 +631,25 @@ class Ops:
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
         self._log(f"[运营面板] 改：{_log_code(note.code)} {note.kind} → 改好了")
         self.feed.notes_reload()
-        return {"ok": True, "message": "改好了"}
+        result: dict = {"ok": True, "message": "改好了"}
+        if partial:
+            sec = self._section_of(note.kind)
+            result["receipt"] = {"code": note.code, "kind": note.kind, "record_id": rid,
+                                 "row_saved": True, "unfinished": []}
+            result["regions"] = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=note.code, sections=(sec,) if sec else (),
+            )
+        return result
 
-    def delete(self, payload: dict) -> dict:
+    def delete(self, payload: dict, *, labels=(), closed=(), now_ms: int = 0,
+               partial: bool = False) -> dict:
         rid = record_id(payload)
         snapshot = self._snapshot()
         table = self._table(snapshot)
         row = self._raw_row(snapshot, rid)
-        code = _log_code(period_check.normalize_code(row.get(pn.COL_CODE)))
+        raw_code = period_check.normalize_code(row.get(pn.COL_CODE))
+        raw_kind = period_check._nfkc(row.get(pn.COL_KIND) if isinstance(row.get(pn.COL_KIND), str) else "").strip()
+        code = _log_code(raw_code)
         try:
             table.delete_record(rid)
         except feishu.FeishuError as exc:
@@ -557,15 +657,27 @@ class Ops:
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
         self._log(f"[运营面板] 删：{code} → 删了")
         self.feed.notes_reload()
-        return {"ok": True, "message": "删了"}
+        result: dict = {"ok": True, "message": "删了"}
+        if partial:
+            sec = self._section_of(raw_kind)
+            result["receipt"] = {"code": raw_code, "kind": raw_kind, "record_id": rid,
+                                 "deleted": True, "unfinished": []}
+            result["regions"] = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=raw_code,
+                sections=(sec,) if sec else (), head=(sec == "files" and self.desk is not None),
+            )
+        return result
 
-    def files_column(self) -> dict:
+    def files_column(self, *, partial: bool = False) -> dict:
         """补上「附件」列（只追加这一列，别的列一个不碰）。已经有了就什么都不做。"""
         table = self._table()
         meta = table.fields_meta()
         if meta is not None and pn.COL_FILES in meta:
             self.feed.notes_reload(files=True)
-            return {"ok": True, "message": "「附件」列已经有了"}
+            result: dict = {"ok": True, "message": "「附件」列已经有了"}
+            if partial:
+                result["regions"] = {"files_column_ready": True}
+            return result
         try:
             table.create_field(dict(pn.FILES_FIELD))
         except feishu.FeishuError as exc:
@@ -573,76 +685,176 @@ class Ops:
             raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
         self._log("[运营面板] 补「附件」列 → 补上了")
         self.feed.notes_reload(files=True)
-        return {"ok": True, "message": "补上了"}
+        result = {"ok": True, "message": "补上了"}
+        if partial:
+            result["regions"] = {"files_column_ready": True}
+        return result
 
-    def upload(self, payload: dict, labels, today: date) -> dict:
+    def upload(self, payload: dict, labels, today: date, *, closed=(), now_ms: int = 0,
+               partial: bool = False) -> dict:
         codes = codes_on_panel(labels)
         if not codes:
             raise Invalid(NO_PROJECTS)
         up = parse_upload(payload, codes, today)                # ① 核文件
+        raw_resume = payload.get("resume_record_id")
+        resume_rid = record_id({"record_id": raw_resume}) if raw_resume is not None and raw_resume != "" else ""
+        skip_desk = payload.get("skip_desk") is True
         snapshot = self._snapshot()
         table = self._table(snapshot)
         notes = []
         token = ""
-        if snapshot.files_missing:
-            notes.append(NO_FILES_COLUMN)
+        rid = ""
+        if resume_rid:
+            try:
+                existing = self._raw_row(snapshot, resume_rid)
+            except Invalid:
+                if not snapshot.error:
+                    raise
+                self.feed.notes_reload()
+                snapshot = self._snapshot()
+                existing = self._raw_row(snapshot, resume_rid)
+            row_code = period_check.normalize_code(existing.get(pn.COL_CODE))
+            row_kind = period_check._nfkc(
+                existing.get(pn.COL_KIND) if isinstance(existing.get(pn.COL_KIND), str) else ""
+            ).strip()
+            if row_code != up.code:
+                raise Invalid(RESUME_CODE_MISMATCH)
+            if row_kind not in FILE_KINDS:
+                raise Invalid(RESUME_NOT_FILE)
+            existing_files = pn.attachments(existing.get(pn.COL_FILES))
+            if existing_files:
+                token = existing_files[0].token
+            elif snapshot.files_missing:
+                notes.append(NO_FILES_COLUMN)
+            else:
+                try:
+                    token = table.upload_media(up.filename, up.data)
+                except Exception as exc:                        # noqa: BLE001 —— 不挡后面，只记类名
+                    self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 附件没存上"
+                              f"（{type(exc).__name__}）")
+                    notes.append(FILE_NOT_STORED)
+                if token:
+                    update_fields = {pn.COL_DATE: up.day.isoformat(), pn.COL_KIND: up.kind,
+                                     pn.COL_TEXT: up.note or up.filename,
+                                     pn.COL_FILES: [{"file_token": token}]}
+                    try:
+                        table.batch_update([{"record_id": resume_rid, "fields": update_fields}])
+                    except feishu.FeishuError as exc:
+                        self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 行没补上"
+                                  f"（飞书报错 {exc.code}）")
+                        raise Failed(WRITE_FAILED.format(code=exc.code)) from exc
+                    self.feed.notes_reload()
+            rid = resume_rid
         else:
-            try:                                                # ② 原文件传进飞书（失败不挡）
-                token = table.upload_media(up.filename, up.data)
-            except Exception as exc:                            # noqa: BLE001 —— 不挡后面，只记类名
-                self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 附件没存上"
-                          f"（{type(exc).__name__}）")
-                notes.append(FILE_NOT_STORED)
-        fields = {pn.COL_DATE: up.day.isoformat(), pn.COL_CODE: up.code, pn.COL_KIND: up.kind,
-                  pn.COL_TEXT: up.note or up.filename}
-        if token:
-            fields[pn.COL_FILES] = [{"file_token": token}]
-        try:                                                    # ③ 表里建一行（失败就整个算失败）
-            created = table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
-        except feishu.FeishuError as exc:
-            self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 行没建上（飞书报错 {exc.code}）")
-            raise Failed(ROW_FAILED.format(code=exc.code)) from exc
-        self.feed.notes_reload()
+            if snapshot.files_missing:
+                notes.append(NO_FILES_COLUMN)
+            else:
+                try:                                            # ② 原文件传进飞书（失败不挡）
+                    token = table.upload_media(up.filename, up.data)
+                except Exception as exc:                        # noqa: BLE001 —— 不挡后面，只记类名
+                    self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 附件没存上"
+                              f"（{type(exc).__name__}）")
+                    notes.append(FILE_NOT_STORED)
+            fields = {pn.COL_DATE: up.day.isoformat(), pn.COL_CODE: up.code, pn.COL_KIND: up.kind,
+                      pn.COL_TEXT: up.note or up.filename}
+            if token:
+                fields[pn.COL_FILES] = [{"file_token": token}]
+            try:                                                # ③ 表里建一行（失败就整个算失败）
+                created = table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
+            except feishu.FeishuError as exc:
+                self._log(f"[运营面板] 上传：{_log_code(up.code)} {len(up.data)} 字节 → 行没建上（飞书报错 {exc.code}）")
+                raise Failed(ROW_FAILED.format(code=exc.code)) from exc
+            self.feed.notes_reload()
+            rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
         desk_code = self._desk_code(up.code) if self.desk is not None else ""
-        message, delivered = self._submit(desk_code, up.kind, up.day, up.note, up.filename, up.data,
-                                          stored=bool(token))
-        self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → 行已建，"
-                  f"附件{'存上了' if token else '没存'}")
+        if skip_desk and resume_rid:
+            delivered = True
+            desk_outcome = ops_desk.QUEUED if self.desk is not None else "off"
+            sub_projects: tuple = ()
+            message = DESK_DONE if self.desk is not None else DESK_OFF
+        else:
+            message, delivered, desk_outcome, sub_projects = self._submit_detail(
+                desk_code, up.kind, up.day, up.note, up.filename, up.data, stored=bool(token)
+            )
+        self._log(f"[运营面板] 上传：{_log_code(up.code)} {up.kind} {len(up.data)} 字节 → "
+                  f"{'行已续作' if resume_rid else '行已建'}，附件{'存上了' if token else '没存'}")
         result = {"ok": True, "message": "；".join([*notes, message])}
         if notes or not delivered:
             result["stay"] = True
-        rid = created[0] if isinstance(created, (list, tuple)) and created and isinstance(created[0], str) else ""
         if self.ai is not None and token and rid:
             # 传完那句话后面直接给「AI 找节点和指标」（原文件存进飞书了才给：AI 读的是飞书里那一份）。
             result["draft"] = {"record": rid, "i": 0}
+        if partial:
+            unfinished = []
+            if not token and not snapshot.files_missing:
+                unfinished.append("file")
+            if self.desk is not None and not delivered:
+                unfinished.append("desk")
+            regions = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=up.code,
+                sections=("files",), head=(self.desk is not None),
+                submitted_projects=sub_projects, desk_outcome=desk_outcome,
+            )
+            correlation = regions.pop("_correlation", None)
+            if correlation is None:
+                correlation = ops_desk.correlate_upload(sub_projects, None)
+            result["receipt"] = {
+                "code": up.code,
+                "record_id": rid,
+                "row_saved": True,
+                "resumed": bool(resume_rid),
+                "file_stored": bool(token),
+                "files_missing": bool(snapshot.files_missing),
+                "desk_outcome": desk_outcome,
+                "desk_delivered": bool(delivered),
+                "duplicate_file": desk_outcome == ops_desk.DUPLICATE,
+                "partial_desk": desk_outcome == ops_desk.PARTIAL,
+                "projects": [
+                    {"name": name, "result": res_kind, "version": ver}
+                    for name, res_kind, ver in sub_projects
+                ],
+                "version_correlation": correlation,
+                "unfinished": unfinished,
+            }
+            result["regions"] = regions
         return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
                 stored: bool) -> tuple[str, bool]:
-        """④⑤ 按写作台代号交给写作台，回（页面上那句话, 交上了没有）。写作台没接上、这个项目还没对上写作台代号：
-        不交，说一句。写作台回「交上了」（queued）或「这份之前传过」（duplicate，上一次其实交成了）才算交上了；
-        别的（没接上、没对上、只存上一部分、写作台不收、没交成）回给页面时带 `stay`，那句话留着不淡出，
-        等人看见、照着做。"""
+        message, delivered, _, _ = self._submit_detail(
+            desk_code, kind, day, note, filename, data, stored=stored
+        )
+        return message, delivered
+
+    def _submit_detail(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
+                       stored: bool) -> tuple[str, bool, str, tuple]:
+        """④⑤ 按写作台代号交给写作台，回（页面上那句话, 交上了没有, 细分状态, 逐项目回执）。
+        写作台没接上、这个项目还没对上写作台代号：不交，说一句。写作台回「交上了」（queued）或「这份之前传过」
+        （duplicate，上一次其实交成了）才算交上了；别的回给页面时带 `stay`，那句话留着不淡出。"""
         if self.desk is None:
-            return DESK_OFF, False
+            return DESK_OFF, False, "off", ()
         if not desk_code:
-            return (NOT_LINKED if stored else NOT_LINKED_NO_FILE), False
+            return (NOT_LINKED if stored else NOT_LINKED_NO_FILE), False, "unlinked", ()
         sub = self.desk.submit(desk_code, kind, day.isoformat(), note, filename, data)
+        projects = getattr(sub, "projects", ()) or ()
         if sub.outcome in ops_desk.ANSWERED:
-            return _no_reupload(desk_words(sub.message), stored) or DESK_DONE, sub.outcome in DELIVERED
+            return (_no_reupload(desk_words(sub.message), stored) or DESK_DONE,
+                    sub.outcome in DELIVERED, sub.outcome, projects)
         if sub.outcome == ops_desk.REJECTED:
-            return desk_words(sub.message), False
+            return desk_words(sub.message), False, sub.outcome, projects
         if sub.outcome == ops_desk.DENIED:
-            return (DESK_DENIED if stored else DESK_DENIED_NO_FILE), False
+            return (DESK_DENIED if stored else DESK_DENIED_NO_FILE), False, sub.outcome, projects
         if sub.message:
             said = desk_words(sub.message)
             if not stored:
-                return DESK_SAID_NO_FILE.format(said=said), False
+                return DESK_SAID_NO_FILE.format(said=said), False, sub.outcome, projects
             said = _no_reupload(said, True)
-            return DESK_SAID.format(said=said) + ("" if RESEND_HINT in said else DESK_SAID_TAIL), False
-        return (DESK_FAILED if stored else DESK_FAILED_NO_FILE), False
+            return (DESK_SAID.format(said=said) + ("" if RESEND_HINT in said else DESK_SAID_TAIL),
+                    False, sub.outcome, projects)
+        return (DESK_FAILED if stored else DESK_FAILED_NO_FILE), False, sub.outcome, projects
 
-    def resend(self, payload: dict, labels, closed, today: date) -> dict:
+    def resend(self, payload: dict, labels, closed, today: date, *, now_ms: int = 0,
+               partial: bool = False) -> dict:
         """「重新交给写作台」：把这一行的原文件从飞书取回来，再交一次写作台。"""
         rid = record_id(payload)
         snapshot = self._snapshot()
@@ -664,11 +876,38 @@ class Ops:
             self._log(f"[运营面板] 重新交给后台：{desk_code} → 原文件没取回来（飞书报错 {exc.code}）")
             raise Failed(DOWNLOAD_FAILED.format(code=exc.code)) from exc
         text = "" if att.name and note.text == att.name else note.text
-        message, delivered = self._submit(desk_code, note.kind, note.day, text, att.name or paste_name(note.day),
-                                          data, stored=True)
-        result = {"ok": True, "message": message}
+        message, delivered, desk_outcome, sub_projects = self._submit_detail(
+            desk_code, note.kind, note.day, text, att.name or paste_name(note.day), data, stored=True
+        )
+        result: dict = {"ok": True, "message": message}
         if not delivered:
             result["stay"] = True
+        if partial:
+            unfinished = [] if delivered else ["desk"]
+            regions = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=note.code, head=True,
+                submitted_projects=sub_projects, desk_outcome=desk_outcome,
+            )
+            correlation = regions.pop("_correlation", None)
+            if correlation is None:
+                correlation = ops_desk.correlate_upload(sub_projects, None)
+            result["receipt"] = {
+                "code": note.code,
+                "record_id": rid,
+                "row_saved": True,
+                "file_stored": True,
+                "desk_outcome": desk_outcome,
+                "desk_delivered": bool(delivered),
+                "duplicate_file": desk_outcome == ops_desk.DUPLICATE,
+                "partial_desk": desk_outcome == ops_desk.PARTIAL,
+                "projects": [
+                    {"name": name, "result": res_kind, "version": ver}
+                    for name, res_kind, ver in sub_projects
+                ],
+                "version_correlation": correlation,
+                "unfinished": unfinished,
+            }
+            result["regions"] = regions
         return result
 
     # —— AI 找节点和指标（12-11 晚加）——
@@ -733,7 +972,8 @@ class Ops:
         self._log(f"[运营面板] AI 找节点和指标：{where} {chars} 字 → {status}{counts}")
         return result
 
-    def add_many(self, payload: dict, labels, today: date) -> dict:
+    def add_many(self, payload: dict, labels, today: date, *, closed=(), now_ms: int = 0,
+                 partial: bool = False) -> dict:
         """`POST /api/ops/add_many` `{code, items: [{kind, day, text, target?}]}`：AI 草稿里勾上的那几条（最多 30 条）。
         每条照「加一条」的规矩核（`parse_add`；指标截止日空着不收）。有一条不对：抛 Invalid（带每一条的结果），
         一条都不写。都对：一条条写（和「加一条」一样，一行一个幂等键），飞书报错就停下，后面的标「先没存」；
@@ -770,6 +1010,7 @@ class Ops:
             raise Invalid(BATCH_BAD.format(n=bad), results=results)
         table = self._table()
         saved, error_code = 0, None
+        saved_sections = []
         for index, fields in enumerate(rows):
             try:
                 table.batch_create([{"fields": fields}], client_token=feishu.idempotency_key())
@@ -781,6 +1022,9 @@ class Ops:
                 break
             results[index] = {"saved": True}
             saved += 1
+            sec = self._section_of(fields[pn.COL_KIND])
+            if sec and sec not in saved_sections:
+                saved_sections.append(sec)
         if saved:
             self.feed.notes_reload()
         failed = len(rows) - saved
@@ -795,7 +1039,19 @@ class Ops:
             message = BATCH_PARTIAL.format(saved=saved, failed=failed)
         else:
             message = BATCH_NONE.format(code=error_code)
-        return {"ok": not failed, "saved": saved, "results": results, "message": message}
+        out: dict = {"ok": not failed, "saved": saved, "results": results, "message": message}
+        if partial:
+            out["receipt"] = {
+                "code": code,
+                "saved": saved,
+                "failed": failed,
+                "unfinished_indices": [i for i, r in enumerate(results) if not r.get("saved")],
+            }
+            if saved_sections:
+                out["regions"] = self._render_regions(
+                    labels=labels, closed=closed, now_ms=now_ms, code=code, sections=tuple(saved_sections),
+                )
+        return out
 
     # —— 附件 ——
 
@@ -865,13 +1121,16 @@ class Ops:
     def _desk_code(self, code: str) -> str:
         return link_of(code, self.desk_links()).desk_code
 
-    def _codes(self, *, fresh: bool = False) -> Optional[list]:
+    def _codes(self, *, fresh: bool = False, auth_subject: str = "") -> Optional[list]:
         try:
+            if auth_subject:
+                return self.desk.codes(fresh=fresh, auth_subject=auth_subject)
             return self.desk.codes(fresh=fresh)
         except Exception:                                       # noqa: BLE001 —— 算这次没读到
             return None
 
-    def link(self, payload: dict, labels) -> dict:
+    def link(self, payload: dict, labels, *, closed=(), now_ms: int = 0,
+             partial: bool = False) -> dict:
         """`POST /api/ops/desk_code` `{code, desk_code}`：把面板代号对上写作台代号（`desk_code` 空 = 解除）。
         对上的那个要在写作台这一刻的代号表里（现读一遍，不看缓存）。日志只打写作台代号和 linked / unlinked。"""
         codes = codes_on_panel(labels)
@@ -907,14 +1166,21 @@ class Ops:
             raise Failed(LINK_FAILED.format(code=exc.code)) from exc
         if wanted:
             self._log(f"[运营面板] 写作台代号：{wanted} → linked")
-            return {"ok": True, "message": LINKED.format(code=wanted)}
-        old = before[-1] if before and isinstance(before[-1], str) and DESK_CODE.fullmatch(before[-1]) else "-"
-        self._log(f"[运营面板] 写作台代号：{old} → unlinked")
-        return {"ok": True, "message": UNLINKED}
+            result: dict = {"ok": True, "message": LINKED.format(code=wanted)}
+        else:
+            old = before[-1] if before and isinstance(before[-1], str) and DESK_CODE.fullmatch(before[-1]) else "-"
+            self._log(f"[运营面板] 写作台代号：{old} → unlinked")
+            result = {"ok": True, "message": UNLINKED}
+        if partial:
+            result["receipt"] = {"code": code, "desk_code": wanted, "unfinished": []}
+            result["regions"] = self._render_regions(
+                labels=labels, closed=closed, now_ms=now_ms, code=code, head=True, unlinked_tip=True,
+            )
+        return result
 
     # —— 写作台整理结果 ——
 
-    def desk_view(self, labels) -> Optional[DeskView]:
+    def desk_view(self, labels, *, auth_subject: str = "") -> Optional[DeskView]:
         """运营面板一页要的写作台那一份：每个面板代号对上了谁（「面板设置」那一格只读这一次）、写作台的代号表
         （5 分钟缓存）、整理结果（每个写作台代号 60 秒内只问一次，几个一起问）。写作台没接上回 None。"""
         if self.desk is None:
@@ -923,12 +1189,17 @@ class Ops:
         mapping = self.desk_links()
         links = {code: link_of(code, mapping) for code in codes}
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            listed = pool.submit(self._codes)
-            statuses = self.desk_statuses(codes, mapping) or {}
+            listed = pool.submit(self._codes, auth_subject=auth_subject)
+            statuses = self.desk_statuses(codes, mapping, auth_subject=auth_subject) or {}
             found = listed.result()
-        return DeskView(links=links, codes=found, statuses=statuses, denied=bool(getattr(self.desk, "denied", False)))
+        is_denied_fn = getattr(self.desk, "is_denied", None)
+        denied = bool(is_denied_fn(auth_subject=auth_subject)) if callable(is_denied_fn) else bool(
+            getattr(self.desk, "denied", False)
+        )
+        return DeskView(links=links, codes=found, statuses=statuses, denied=denied)
 
-    def desk_statuses(self, codes, mapping: Optional[dict] = None) -> Optional[dict]:
+    def desk_statuses(self, codes, mapping: Optional[dict] = None, *,
+                      auth_subject: str = "") -> Optional[dict]:
         """每个面板代号的整理结果 {面板代号: ops_desk.DeskStatus}；没接上回 None。只问写作台代号、一个代号只问一次
         （两个面板代号对上同一个写作台代号也只问一次），再按面板代号摆回去；还没对上的不问、不在里面。
         几个代号一起问（每个最多等 5 秒）。`mapping` 是人对上的那几个（不给就现读「面板设置」那一格）。"""
@@ -940,11 +1211,13 @@ class Ops:
         if not wanted:
             return {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
-            got = dict(zip(wanted, pool.map(self._status, wanted)))
+            got = dict(zip(wanted, pool.map(lambda d: self._status(d, auth_subject=auth_subject), wanted)))
         return {code: got[d] for code, d in desk_of.items() if d}
 
-    def _status(self, code: str) -> ops_desk.DeskStatus:
+    def _status(self, code: str, *, auth_subject: str = "") -> ops_desk.DeskStatus:
         try:
+            if auth_subject:
+                return self.desk.status(code, auth_subject=auth_subject)
             return self.desk.status(code)
         except Exception:                                       # noqa: BLE001 —— 这一小节说一句，页面照出
             return ops_desk.DeskStatus(ok=False)

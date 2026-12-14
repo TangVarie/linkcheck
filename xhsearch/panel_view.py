@@ -1358,6 +1358,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .dl-cond>summary{cursor:pointer;font-size:var(--sm);font-weight:600;color:var(--t1)}
 .dl-cond[open]>summary{margin-bottom:12px}
 .dl-picks{display:flex;flex-wrap:wrap;gap:4px 16px}
+.dl-picks label[hidden]{display:none}
+.pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.pick-tools input{width:14em;max-width:100%;min-width:0;flex:0 1 auto}
+.pick-tools button[aria-pressed=true]{background:var(--deep);color:var(--on-deep)}
+.pick-tools span{font-size:var(--sm);color:var(--t2)}
 /* 长项目名、长标签：允许折行，不把手机页面撑宽（12-14 前界面小改；原来 nowrap，390 宽撑到 479px） */
 .dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
   max-width:100%;overflow-wrap:anywhere}
@@ -1389,12 +1394,60 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   /* 顶栏五个页面的链接在手机上排不下：字小一号，再排不下就横着滑（从左边开始，不把第一个挤出去）。 */
   .bd-page .top .tools{flex:1 1 auto;min-width:0;justify-content:flex-start;overflow-x:auto;gap:4px}
   .bd-page .top .tools>a{font-size:var(--mi)}
+  .bd-page .top:has(.when.where){display:grid;grid-template-columns:minmax(0,1fr);gap:0;height:auto;padding:8px 12px}
+  .bd-page .top .where+.tools{width:100%;gap:8px;min-height:40px}
+  .bd-page .top .where+.tools .theme-btn{margin-left:auto}
   .bd-shot{display:block;padding:12px}
   .bd tbody th{min-width:7em;white-space:normal}
   .dl-form{grid-template-columns:minmax(0,1fr)}
   .dl-form .two-col{grid-column:auto}
 }
-@media print{.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
+/* 页内导航沿用面板的墨绿、白底、细分隔线，移动端保留完整触控区域。 */
+.page-jump{position:sticky;top:var(--hd);z-index:25;display:flex;align-items:center;gap:16px;
+  margin:24px 0 16px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius-container);scroll-margin-top:calc(var(--hd) + 8px)}
+.page-jump[hidden],.jump-links[hidden],.ops-project[hidden]{display:none}
+.page-jump label{display:flex;align-items:center;gap:12px;min-width:0;font-size:var(--sm);white-space:nowrap;color:var(--t2)}
+.page-jump select{max-width:18em;min-width:0;font-weight:700}
+.jump-links{display:flex;gap:4px;overflow:auto;min-width:0;overscroll-behavior-x:contain}
+.jump-links a,.jump-links button{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+  min-height:38px;padding:6px 14px;font-size:var(--sm);font-weight:600;color:var(--t2);text-decoration:none;
+  border:0;border-radius:var(--radius-container);background:transparent;white-space:nowrap}
+.jump-links :is(a,button):is(:hover,:focus-visible,[aria-pressed=true],[aria-current]){color:var(--primary);background:var(--tint-primary)}
+.jump-links :focus-visible{outline-offset:-3px}
+#opsCount{font:600 var(--sm) var(--f-num);color:var(--t3);margin-left:auto;white-space:nowrap}
+.ops-project>h2{font-size:var(--d3);line-height:1.3;margin:24px 0 8px}
+.ops-project :is(h2[id],.share,details,form),.strat-page .content h2[id]{scroll-margin-top:144px}
+.ops-project>.sub{margin-top:4px}
+#workClear{color:var(--primary);background:var(--tint-primary)}
+#trialFold{margin-top:12px}
+.todo-jump{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+.todo-jump a{display:inline-flex;align-items:center;min-height:40px;padding:8px 12px;
+  font-size:var(--sm);font-weight:600;text-decoration:none;color:var(--primary);background:var(--tint-primary);
+  border-radius:var(--radius-container)}
+.todo-jump a:first-child{color:var(--on-deep);background:var(--deep)}
+.todo-jump a:hover{text-decoration:underline}
+#todoList,#s-work{scroll-margin-top:72px}
+.monitor-help summary{cursor:pointer;color:var(--primary);font-weight:600;padding:8px 0}
+@media(max-width:700px){
+  .kpi>*{padding:12px 16px}
+  .kpi .n{margin-top:8px}
+  .kpi .s{padding-top:8px}
+  .todo-jump a{padding:8px 10px}
+}
+@media(max-width:900px){
+  #opsJump{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:8px}
+  #opsJump[hidden]{display:none}
+  #opsJump .jump-links{grid-column:1/-1;grid-row:2}
+  #opsJump select{width:100%}
+  #opsJump button{flex:1;padding:4px;min-height:40px}
+  .ops-project :is(h2[id],.share,details,form){scroll-margin-top:184px}
+  .strat-page .page-jump{padding:6px}
+  #strategyJump .jump-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
+  #strategyJump a{padding:4px 0}
+  .strat-page .content h2[id]{scroll-margin-top:168px}
+}
+@media print{.page-jump,.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 """
 
 # ⚠️ 这段脚本会**原样进到页面里**，所以连注释都不放 emoji——
@@ -2173,6 +2226,8 @@ _SCRIPT = r"""
   }
   function applyWorkFilter(){
     var terms = searchTerms(box ? box.value : "");
+    var clear = document.getElementById("workClear");
+    if (clear) clear.hidden = !(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all");
     document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
       var state = tr.dataset.workState || "pending";
       var hit = rowMatches(tr, terms);
@@ -2603,9 +2658,10 @@ _SCRIPT = r"""
       setText("ebWhen", chinaTime(j.fetched_at * 1000, true));
     var projects = j.projects || [], total = 0, queued = 0, due = 0, dueRows = 0, stale = 0, blocked = 0;
     projects.forEach(function(p){
+      var bad = !!(p.estimate_blocked || p.incomplete || p.error);
       total += Number(p.total_rows || 0); queued += Number(p.queued_rows || 0);
-      due += Number(p.due_yuan || 0); dueRows += Number(p.due_rows || 0);
-      stale += Number(p.stale_rows || 0); if (p.estimate_blocked) blocked++;
+      if (!bad) { due += Number(p.due_yuan || 0); dueRows += Number(p.due_rows || 0); }
+      stale += Number(p.stale_rows || 0); if (bad) blocked++;
     });
     setText("totalRows", total); setText("projectCount", projects.length); setText("queuedRows", queued);
     // 「余额」那一节里那一行（服务端 _due_line）。
@@ -3052,6 +3108,15 @@ _SCRIPT = r"""
       if (!reportLoaded) setText("workSummary", "本期统计暂不可用，请稍后重试。");
     });
   }
+  var help = document.querySelector("details.monitor-help");
+  if (help) {
+    try { if (sessionStorage.getItem("lc.help") === "closed" && location.hash !== "#s-todo") help.open = false; } catch(e) {}
+    var explain = document.querySelector(".todo-jump a[href='#s-todo']");
+    if (explain) explain.addEventListener("click", function(){ help.open = true; });
+    help.addEventListener("toggle", function(){
+      try { sessionStorage.setItem("lc.help", help.open ? "open" : "closed"); } catch(e) {}
+    });
+  }
   if (workbench) {
     reportDate.value = dayInShanghai();
     try { var initialReports = JSON.parse(workbench.dataset.reports || "[]");
@@ -3062,6 +3127,19 @@ _SCRIPT = r"""
       if (!label && activeTab()) showTab(activeTab().dataset.tab, false);
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) showTab(p.dataset.tab, false); });
       loadNotes(); renderWorkStats(); applyWorkFilter(); loadReports();
+    });
+    var clear = document.getElementById("workClear");
+    if (clear) clear.addEventListener("click", function(){
+      if (box) box.value = "";
+      if (reasonFilter) reasonFilter.value = "all";
+      if (flowFilter) flowFilter.selectedIndex = 0;
+      var all = workbench.querySelector("button[data-work-filter=all]");
+      if (all) all.click();
+      if (workProject.value) {
+        workProject.value = "";
+        workProject.dispatchEvent(new Event("change"));
+      }
+      if (box) box.focus();
     });
     if (reasonFilter) reasonFilter.addEventListener("change", applyWorkFilter);
     if (flowFilter) flowFilter.addEventListener("change", applyWorkFilter);
@@ -3349,7 +3427,7 @@ _SCRIPT = r"""
             if (j.created_columns && j.created_columns.length)
               lines.push("登记表里新建了这一列：" + j.created_columns.map(esc).join("、"));
             schkOut.innerHTML = lines.join("\n"); b.disabled = false;
-            loadTrial();
+            if (trialFold && trialFold.open) loadTrial(); else trialState = null;
           })
           .catch(function(err){ schkOut.textContent = errText(err); b.disabled = false; });
         return;
@@ -4324,19 +4402,33 @@ _SCRIPT = r"""
       }).catch(function(){ /* 面板在重启：下一次再拉 */ });
     }, 3000);
   }
+  var trialFold = document.getElementById("trialFold"), trialSeq = 0;
   function loadTrial(done){
     if (!trialBox) return;
+    var seq = ++trialSeq;
     getJson("/api/trial").then(function(j){
+      if (seq !== trialSeq) return;
       trialState = j; renderTrial();
       if (typeof done === "function") done();
       if (j.job && j.job.running) pollTrial();
     }).catch(function(err){
+      if (seq !== trialSeq) return;
+      trialState = null;
       var box = trialPart("trialStatus");
-      if (box) box.innerHTML = "<div class=problem>" + esc(errText(err)) + "</div>";
+      if (box) box.innerHTML = "<div class=problem>" + esc(errText(err)) +
+        " <button type=button class=sm data-trial=reload>重新读一遍</button></div>";
     });
   }
   if (trialBox) {
-    loadTrial();
+    if (trialFold) {
+      trialFold.addEventListener("toggle", function(){
+        if (trialFold.open && !trialState) loadTrial();
+      });
+      // 只查内存里的运行状态，保留正在运行的任务提示。
+      getJson("/api/trial?job=1", true).then(function(j){
+        if (j.job && j.job.running && !trialFold.open && !trialSeq) trialFold.open = true;
+      }).catch(function(){});
+    } else loadTrial();
     trialBox.addEventListener("click", function(ev){
       var b = ev.target.closest ? ev.target.closest("button[data-trial]") : null;
       if (!b) return;
@@ -5502,7 +5594,7 @@ def _check_note(projects) -> str:
 
 
 def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
-    if p.error:
+    if p.error and not p.retained_snapshot:
         return (f"<div class='card bad'><h3>{_e(p.label)}</h3>"
                 f"<div class=problem>{_icon('alert-circle')}"
                 f"<span>{_e(p.error)}</span></div>"
@@ -5510,7 +5602,13 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
                 "rel='noopener noreferrer' class=enter>打开这张表</a></div></div></div>")
 
     problems = list(p.health)
-    if p.estimate_blocked:
+    if p.retained_snapshot:
+        when = _stamp(p.snapshot_at_ms, offset_hours)
+        problems.insert(
+            0,
+            f"本次读取未完成（{p.error or p.incomplete_reason}）；以下只读保留 {when} 的上次完整快照，暂不提供全表预计花费",
+        )
+    elif p.estimate_blocked:
         problems.insert(0, p.estimate_blocked)
     # 体检分两种（2026-12-13）：原来每张卡一个红框「体检发现 N 个问题」，六张卡说的多半是同一件
     # 不要紧的事（投流 / 封面文案那几列没建）。自己写明「巡查不受影响」的那几种收成一行灰字、
@@ -5529,7 +5627,7 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
                    f"<ul>{items}</ul></details>")
 
     due_text = (f"<span class=num>{p.due_rows} 行 ≈ ¥{p.due_yuan:.2f}</span>"
-                if not p.estimate_blocked
+                if not (p.estimate_blocked or p.incomplete or p.error)
                 else "<b style='color:var(--danger-deep)'>无法估算</b>")
     # 有就说，没有就一个字都不占。这一行不是覆盖度（「还没配」），
     # 是「这些行停着没人查」：帖龄算不出来的行不自动巡查，补上发布时间才开始。
@@ -5682,6 +5780,8 @@ def _keep_state_text(post, archive_days: dict) -> str:
     if post.state == summary.KEEP_OFF:
         where = "、".join(post.off_projects)
         return "没勾「是否巡查」· 不查" + (f"（{where}）" if where else "")
+    if post.state == summary.KEEP_UNKNOWN:
+        return "有表未完整读回 · 暂不确认是否仍在表内"
     if post.state == summary.KEEP_MISSING:
         return "在管的表里找不到了 · 不查"
     return "超出上限 · 不查"
@@ -5847,20 +5947,22 @@ def _trial_section(daily_html: str = "") -> str:
     「owner」几个字母和「用」字都不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
     return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>
+<p class=sub>日常监控可跳过。需要试跑时，展开设置，从上往下按第 1 步到第 4 步做。</p>
+""" + daily_html + """
+<details id=trialFold class=fold><summary><span class=fold-t>查看试跑设置和报告</span></summary>
 <p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
 搜索结果的前几页里<b>看不看得见</b>。它<b>不会自己跑</b>：只有你在这里点了才查。
 会花钱的只有「跑…」那几个按钮，点了先告诉你最多花多少，你再点一次确认才开始；
-其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」那一节的「owner 用的设置」里点要试的表的
+其余按钮都不花钱。开始之前，先在上面「加表 / 改配置」那一节的「owner 用的设置」里点要试的表的
 「参数」勾上「搜索检查」，再让运营把要查的词填进那张飞书表的「搜索关键词」列（一个标签一个词，
 几张表加起来最多 15 个）。</p>
-""" + daily_html + """
 <div class='addbox share' id=trial>
   <div id=trialStatus><div class=sk style='margin:16px 0;width:70%'></div><div class=sk style='margin:16px 0;width:55%'></div></div>
   <div id=trialActs></div>
   <div id=trialOut class=out></div>
   <div id=trialJob class=out></div>
   <div id=trialReport></div>
-</div>"""
+</div></details>"""
 
 
 _PLATFORM_LABELS = {"xhs": "小红书", "douyin": "抖音"}
@@ -6257,6 +6359,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
       <select id=flowFilter title='这一行「流量状态」里有选中的那一样；和左边的「问题」一起用，比如「有负面」+「爆贴或大爆」'>
         {_flow_options(todos)}
       </select></label>
+    <button type=button class=sm id=workClear hidden>清空筛选</button>
     <span class=work-source id=workSource>正在读取</span>
     <span class=work-live id=workLive role=status aria-live=polite>正在同步处理进度…</span>
   </div>
@@ -6429,6 +6532,10 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     stale_note = ""
     if error:
         stale_note = _read_failed_note(error)
+    coverage_note = ""
+    if overview.coverage_note:
+        coverage_note = (f"<div class=note>{_icon('alert-triangle')}"
+                         f"<span>{_e(overview.coverage_note)}</span></div>")
     domain_note = ""
     if config.feishu_base.rstrip("/") == "https://feishu.cn":
         domain_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
@@ -6510,9 +6617,12 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       <p class=eb>内部，勿外发 · 飞书 <span id=ebWhen>{_e(when)}</span> 读的</p>
       <h1>监控面板</h1>
       <p class=lede>{lede}</p>
+      <nav class=todo-jump aria-label='待办快捷入口'>
+        <a href='#todoList'>处理待办 ↓</a><a href='#s-work'>找帖子与筛选</a><a href='#s-todo'>处理说明</a>
+      </nav>
       <p class=lede-cost>{_e(COST_LINE)}</p>
     </header>
-    <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{domain_note}
+    <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{coverage_note}{domain_note}
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,
@@ -6525,7 +6635,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       点「去飞书这一行」直接落到飞书表里那一行——面板负责发现，具体处理在飞书里做{resolve_hint}。
       发布超过设定天数（默认 30 天）、机器不再自动查的老帖，收在各自项目那一页的底下——
       不再自动查不等于处理完了，上面的问题还要人管。{hidden_note}</p></details>
-    <div class=todo-panel data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
+    <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
                  resolvable=resolvable, keep=keep_on if keep_enabled else None,
@@ -6784,6 +6894,53 @@ _STRATEGY_SCRIPT = r"""
     for (var d = el; d; d = d.parentElement) { if (d.tagName === "DETAILS") d.open = true; }
     return el;
   }
+  // 只给本页实际渲染的块加入口。折叠里的标题交给 reveal() 展开。
+  var header = document.querySelector(".strat-page .content header");
+  if (header) {
+    var jump = document.createElement("nav");
+    jump.className = "page-jump";
+    jump.id = "strategyJump";
+    jump.setAttribute("aria-label", "策略章节");
+    jump.innerHTML = "<div class=jump-links></div>";
+    header.after(jump);
+    var links = jump.querySelector(".jump-links"), chapters = [];
+    var labels = {rising:"新帖", period:"执行期", after:"爆贴后", direction:"方向",
+                  search:"搜索", self:"自查", proj:"项目", pin:"交给执行"};
+    Object.keys(labels).forEach(function(key){
+      var target = document.getElementById("s-" + key);
+      if (!target) return;
+      var a = document.createElement("a");
+      a.href = "#" + target.id;
+      a.textContent = labels[key];
+      links.appendChild(a);
+      chapters.push({target:target, link:a});
+    });
+    jump.hidden = chapters.length < 2;
+    var current, waiting = false;
+    function highlight(){
+      waiting = false;
+      var next, edge = jump.getBoundingClientRect().bottom + 50;
+      chapters.forEach(function(c){
+        if (c.target.getClientRects().length && c.target.getBoundingClientRect().top <= edge) next = c.link;
+      });
+      if (next === current) return;
+      if (current) current.removeAttribute("aria-current");
+      current = next;
+      if (current) {
+        current.setAttribute("aria-current", "location");
+        var linkBox = current.getBoundingClientRect(), bar = links.getBoundingClientRect();
+        if (linkBox.left < bar.left || linkBox.right > bar.right) links.scrollLeft += linkBox.left - bar.left;
+      }
+    }
+    function update(){
+      if (!waiting) window.requestAnimationFrame(highlight);
+      waiting = true;
+    }
+    window.addEventListener("scroll", update, {passive:true});
+    window.addEventListener("resize", update);
+    document.addEventListener("toggle", update, true);
+    update();
+  }
   Array.prototype.forEach.call(document.querySelectorAll("a[href^='#']"), function(a){
     a.addEventListener("click", function(){ reveal(a.getAttribute("href").slice(1)); });
   });
@@ -6895,6 +7052,11 @@ def _strat_line(p: "strategy_mod.ProjectLine", now_ms: int, offset_hours: float,
     notes = []
     if p.error:
         notes.append(f"<span class=strat-flag>读不到这张表，下面的数待核实：{_e(p.error)}</span>")
+    elif getattr(p, "retained_snapshot", False):
+        snap_when = (_e(_clock(p.snapshot_ms, now_ms, offset_hours))
+                     if getattr(p, "snapshot_ms", None) is not None else "上次")
+        why = f"（{_e(p.incomplete_reason)}）" if getattr(p, "incomplete_reason", "") else ""
+        notes.append(f"<span class=strat-flag>本轮没读全{why}，暂按 {snap_when} 的上一份完整快照显示，先别按最新全量下判断</span>")
     if p.overdue_rows:
         notes.append(f"<span class=strat-flag>{_stale_text(p, offset_hours)}</span>")
     name = f"<td class=which><b>{_e(p.label)}</b>{_strat_meta(p)}{''.join(notes)}</td>"
@@ -7135,16 +7297,26 @@ def _seen_count(r, now_ms: int, offset_hours: float) -> str:
     """评论数 +（那个数是几点量到的）。清单②③④共用（行上要有 comment_count / observed_ms / checked_ms /
     overdue）。「评论数观测时间」空着或表里没有这一列：写最近一次检查的时刻加「或更早」——查失败的轮次
     （已失效那一趟也是）照样推进检查时刻，评论数还是上一次的，不给旧数盖一个新时间。"""
+    c_status = getattr(r, "count_status", "")
     if r.comment_count is None:
+        if c_status == strategy_mod.COUNT_UNKNOWN:
+            return _muted("待核实") + "<span class=bad>（评论刷新失败）</span>"
         return _muted("—") + ("<span class=bad>（该查没查）</span>" if r.overdue else "")
     if r.observed_ms is not None:
         stamp = _e(_clock(r.observed_ms, now_ms, offset_hours))
     elif r.checked_ms is not None:
-        stamp = f"{_e(_clock(r.checked_ms, now_ms, offset_hours))} 或更早"
+        suffix = "前旧值" if c_status == strategy_mod.COUNT_FAILED else "或更早"
+        stamp = f"{_e(_clock(r.checked_ms, now_ms, offset_hours))} {suffix}"
     else:
         stamp = "—"
-    when = (f"<span class=bad>（{stamp}，该查没查）</span>" if r.overdue
-            else f"<span class=muted>（{stamp}）</span>")
+    if r.overdue:
+        when = f"<span class=bad>（{stamp}，该查没查）</span>"
+    elif c_status == strategy_mod.COUNT_FAILED:
+        when = f"<span class=bad>（{stamp}，刷新失败）</span>"
+    elif c_status == strategy_mod.COUNT_STALE:
+        when = f"<span class=bad>（{stamp}，未更新）</span>"
+    else:
+        when = f"<span class=muted>（{stamp}）</span>"
     return f"<span class=num>{r.comment_count}</span>{when}"
 
 
@@ -7235,8 +7407,12 @@ def _new_row(r: "strategy_mod.NewRow", now_ms: int, offset_hours: float, setting
     why = "、".join(f"<span class=chip>{_e(x)}</span>" for x in r.reasons)
     if not why:
         lacking = _new_lacking(r, settings)
-        why = (f"<span class=muted title='这张表缺{_e(lacking)}，判不全'>待核实</span>" if lacking
-               else _muted("—"))
+        if lacking:
+            why = f"<span class=muted title='这张表缺{_e(lacking)}，判不全'>待核实</span>"
+        elif getattr(r, "count_status", "") == strategy_mod.COUNT_UNKNOWN:
+            why = "<span class=bad title='首次评论刷新失败，尚无有效评论观测'>待核实</span>"
+        else:
+            why = _muted("—")
     return (f"<tr>{_record_cell(r)}"
             f"<td class='num c-persona'>{_e(r.persona) or _muted('—')}</td>{writer}"
             f"<td class=c-post>{post}</td><td class=c-why>{why}</td>{direction}"
@@ -7624,26 +7800,34 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
     现在只有一样算得出来：近 NEW_POST_HOURS 小时的新帖里在冒头（起量）、离爆贴线不到 NEAR_LINE 条的
     （清单②「为什么在这」的前两样，判法同一个），定投流 / 加评论 / 不动。一篇两样都有只算在冒头里，
     所以第二个数写「另 N 篇」（清单②的小计两样都算，数会比这里大）。
-    页面字叫「在冒头」，和块①、首页同一个叫法（12-13 夜，原来叫「在起量」）。
-    判不全的不说「没有」，写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；
-    已经算在起量里的不管）、项目没读全、数是旧的。「评论状态」只管「评论没显示」，这一句不用它。"""
+    只对评论观测可靠（未失败、未过期）的有效子集下结论，并列清排除篇数与原因；判不全的不说「没有」，
+    写待核实：表缺「起量时间」（起量判不出）、还没有评论数（离线判不出；已经算在冒头里的不管）、项目没读全、
+    评论刷新失败或数据未更新。「评论状态」只管「评论没显示」，这一句不用它。"""
     hours = strategy_mod.NEW_POST_HOURS
     rows = board.new_posts
-    surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in rows)
+    valid_rows, excluded = strategy_mod.partition_new_posts(rows)
+    surge = sum(strategy_mod.REASON_SURGE in r.reasons for r in valid_rows)
     near = sum(strategy_mod.REASON_NEAR in r.reasons and strategy_mod.REASON_SURGE not in r.reasons
-               for r in rows)
+               for r in valid_rows)
     lines = (*board.projects, *board.others)
-    lacking = sum(settings.fields.surge_time in r.missing for r in rows)
-    nocount = sum(r.to_line is None and strategy_mod.REASON_SURGE not in r.reasons for r in rows)
-    failed = sum(1 for p in lines if p.error)
+    lacking = sum(settings.fields.surge_time in r.missing for r in valid_rows)
+    nocount = sum(r.to_line is None and strategy_mod.REASON_SURGE not in r.reasons for r in valid_rows)
+    failed = sum(1 for p in lines if p.error or getattr(p, "incomplete", False))
     stale = sum(1 for p in lines if p.overdue_rows)
-    caveats = "、".join(x for x in (
-        f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
-        f"{nocount} 篇新帖还没有评论数" if nocount else "",
-        f"{failed} 个项目这一趟没读全" if failed else "",
-        f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
+    non_overdue_excluded = [r for r in excluded if not r.overdue]
+    overdue_excluded = [r for r in excluded if r.overdue]
     lead = f"今天要你定的：{_ended_text(ended)}；" if ended else "今天要你定的："
     if surge or near:
+        excluded_note = (
+            f"另 {_e(strategy_mod.describe_excluded_posts(excluded, board.as_of_ms, full_batch=False))}，未计入结论"
+            if excluded else ""
+        )
+        caveats = "、".join(x for x in (
+            f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
+            f"{nocount} 篇新帖还没有评论数" if nocount else "",
+            excluded_note,
+            f"{failed} 个项目这一趟没读全" if failed else "",
+            f"下面浅红那块里的 {stale} 个项目先别算" if (stale and not (excluded and not non_overdue_excluded)) else "") if x)
         what = "、".join(x for x in (f"<b class=num>{surge}</b> 篇在冒头" if surge else "",
                                      f"{'另 ' if surge else ''}<b class=num>{near}</b> 篇"
                                      f"{strategy_mod.REASON_NEAR}" if near else "")
@@ -7651,9 +7835,32 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
         tail = f"<span class=muted>（{caveats}，可能不止这些）</span>" if caveats else ""
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里 {what}，"
                 f"投流 / 加评论 / 不动{tail} <a href='#s-new'>看是哪几篇 ↓</a></p>")
-    if caveats:
+    if rows and not valid_rows and non_overdue_excluded and not (failed or stale):
+        detail = _e(strategy_mod.describe_excluded_posts(excluded, board.as_of_ms, full_batch=True))
+        return (f"<p class=strat-decide>{lead}近 {hours} 小时 "
+                f"<span class=bad>{detail}。暂不能判断今天是否需要投流或补评。</span></p>")
+    excluded_note = ""
+    if non_overdue_excluded:
+        note = _e(strategy_mod.describe_excluded_posts(
+            non_overdue_excluded, board.as_of_ms, full_batch=not valid_rows))
+        excluded_note = f"{note}，未计入结论"
+    caveats = "、".join(x for x in (
+        f"{lacking} 篇新帖的表缺「{_e(settings.fields.surge_time)}」、起量判不出" if lacking else "",
+        f"{nocount} 篇新帖还没有评论数" if nocount else "",
+        excluded_note,
+        f"{failed} 个项目这一趟没读全" if failed else "",
+        f"下面浅红那块里的 {stale} 个项目先别算" if stale else "") if x)
+    if caveats or overdue_excluded:
+        extra = ""
+        if overdue_excluded and any(r.observed_ms is not None for r in overdue_excluded):
+            note = _e(strategy_mod.describe_excluded_posts(
+                overdue_excluded, board.as_of_ms, full_batch=not valid_rows))
+            extra = f"{note}，暂不能判断今天是否需要投流或补评。"
+        if caveats:
+            return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在冒头或"
+                    f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。{extra}</span></p>")
         return (f"<p class=strat-decide>{lead}近 {hours} 小时的新帖里暂时没查到在冒头或"
-                f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{caveats}。</span></p>")
+                f"{strategy_mod.REASON_NEAR}的，<span class=bad>但这不是结论：{extra}</span></p>")
     if ended:
         return (f"<p class=strat-decide>今天要你定的：{_ended_text(ended)}。近 {hours} 小时 {len(rows)} 篇新帖，"
                 f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
@@ -8001,7 +8208,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     # 清单②是块①的明细（PR-5a）：整块原样收进块①下面一个默认收起的折叠，条上写几篇；块①没放时也在这个位置。
     # 页头那两句的「↓」链接指着里面的标题，_STRATEGY_SCRIPT 的 reveal() 先把它打开再跳。
     # 有项目这一趟没读全时，收起来的条上也说一句（展开后里面那句「这不是结论」照旧），免得只看条上的「0 篇」当成没有。
-    unread = sum(1 for p in (*board.projects, *board.others) if p.error)
+    unread = sum(1 for p in (*board.projects, *board.others) if p.error or getattr(p, "incomplete", False))
     partial = f"<span class=bad>（{unread} 个项目没读全，可能不全）</span>" if unread else ""
     new = _strat_fold(f"明细：近 {strategy_mod.NEW_POST_HOURS} 小时的新帖 <b>{len(board.new_posts)}</b> 篇"
                       f"（投流、加评论用）{partial}",
@@ -8048,6 +8255,43 @@ _BOARD_SCRIPT = r"""
     var next = dark ? "light" : "dark";
     rootEl.dataset.theme = next;
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+  });
+  // 搜索只改变当前可见的选项，已勾选的值仍随 GET 表单完整提交。
+  Array.prototype.forEach.call(document.querySelectorAll(".dl-form .dl-picks"), function(group){
+    var rows = Array.from(group.querySelectorAll("label"));
+    if (rows.length < 6) return;
+    var tools = document.createElement("div");
+    tools.className = "pick-tools";
+    tools.innerHTML = "<input type=search placeholder='搜索选项' autocomplete=off>" +
+      "<button type=button class=sm aria-pressed=false>只看已选</button><span role=status></span>";
+    group.before(tools);
+    var input = tools.querySelector("input"), toggle = tools.querySelector("button");
+    var first = rows[0].querySelector("input");
+    var name = {t:"项目", st:"状态", dir:"方向", tag:"流量状态", g:"分组"}[first.name] || "选项";
+    input.placeholder = "搜索" + name;
+    input.setAttribute("aria-label", input.placeholder);
+    var selectedOnly = false;
+    function update(){
+      var text = input.value.trim().toLowerCase(), checked = 0, shown = 0;
+      rows.forEach(function(row){
+        var selected = row.querySelector("input").checked;
+        if (selected) checked++;
+        row.hidden = (selectedOnly && !selected) || row.textContent.toLowerCase().indexOf(text) < 0;
+        if (!row.hidden) shown++;
+      });
+      toggle.setAttribute("aria-pressed", String(selectedOnly));
+      toggle.textContent = selectedOnly ? "显示全部" : "只看已选";
+      tools.querySelector("span").textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+    }
+    input.addEventListener("input", update);
+    input.addEventListener("keydown", function(e){ if (e.key === "Enter") e.preventDefault(); });
+    group.addEventListener("change", update);
+    toggle.addEventListener("click", function(){
+      selectedOnly = !selectedOnly;
+      input.value = "";
+      update();
+    });
+    update();
   });
   // 「复制数字」：页面上已经拼好的那段制表符分隔的字，粘到表格里一格一个数。不发请求。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){

@@ -634,7 +634,7 @@ def _cell(posts: list, cat: str, known: bool) -> Cell:
 
 
 def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQuery] = None, *,
-          now_ms: int, periods: Optional[dict] = None) -> Board:
+          now_ms: int, periods: Optional[dict] = None, post_cache: Optional[dict] = None) -> Board:
     """一列一个项目。勾了项目就摆勾的那几个；没勾就摆所有这段时间有帖子的（读表失败的也摆，写明），
     一篇都没有的在页面下面点名。periods = 存着的各项目执行期（stored_periods）：按各项目执行期时
     每一列按自己那段算。不管按哪种时间，填了执行期的是「进行中」，没填的是「已结束」、排在右边。"""
@@ -658,7 +658,15 @@ def build(overview: summary.Overview, settings: Settings, query: Optional[BoardQ
             range_text = query.range_text(now_ms)
             time_params = query.time_params()
             limited = query.limited
-        everything = posts_of(project, settings)
+        # 块②、④在同一请求里用同一份快照和设置。只复用分帖，时间窗、列与告警各自算。
+        # 快照持有项目引用。按对象区分同名、同表的不同快照，不把缓存挂在共享 Feed 上。
+        if post_cache is None:
+            everything = posts_of(project, settings)
+        else:
+            key = id(project)
+            if key not in post_cache:
+                post_cache[key] = posts_of(project, settings)
+            everything = post_cache[key]
         posts = [p for p in everything if p.in_window(start_ms, end_ms)]
         no_time = sum(p.publish_ms is None for p in everything) if limited else 0
         # 算不出发布时间的也摆出来（格子是 0，下面说几篇没算），不当成「一篇都没有」藏掉

@@ -48,10 +48,11 @@ WORDS = (WORD_RISING, WORD_NEAR, WORD_NONE)
 # 这个项目属于哪种（`_mode`，第一条满足的生效）。
 MODE_UNREAD = "unread"                      # 1 这个项目这一趟没读全
 MODE_NO_NEW = "no_new"                      # 2 近 3 天 0 篇新帖
-MODE_RISING = "rising"                      # 3 有在冒头的
-MODE_NO_SURGE_COLUMN = "no_surge_column"    # 4 表里没有「起量时间」这一列：在冒头判不出
-MODE_NEAR = "near"                          # 5 没有在冒头的，有快到线的
-MODE_NONE = "none"                          # 6 其余
+MODE_STALE = "stale"                        # 3 近 3 天新帖全部评论刷新失败或有效观测已过期
+MODE_RISING = "rising"                      # 4 有效子集里有在冒头的
+MODE_NO_SURGE_COLUMN = "no_surge_column"    # 5 表里没有「起量时间」这一列：在冒头判不出
+MODE_NEAR = "near"                          # 6 有效子集里没有在冒头的，有快到线的
+MODE_NONE = "none"                          # 7 其余
 
 # 句子（`sentence`）。{days} = 近几天（window_days），{line} = strategy.NEAR_LINE，{column} = 「起量时间」那一列的名字。
 UNREAD = "这一趟没读全，答不了。"
@@ -67,11 +68,14 @@ ONE_BLANK = "近 {days} 天 1 篇在冒头（{blank}，{direction}），{what}�
 ONE_BLANK_NO_COLUMN = "近 {days} 天 1 篇在冒头（{blank}），{what}。"
 SEVERAL_BLANK = "近 {days} 天 {s} 篇在冒头，评论最多的那篇（{blank}，{direction}）：{what}。"
 SEVERAL_BLANK_NO_COLUMN = "近 {days} 天 {s} 篇在冒头，评论最多的那篇（{blank}）：{what}。"
+STALE_FAILED = "近 {days} 天 {n} 篇新帖，评论刷新失败，暂不能判断有没有冒头或快到线的帖。"
+STALE_UNUPDATED = "近 {days} 天 {n} 篇新帖，评论数据未更新，暂不能判断有没有冒头或快到线的帖。"
 NEAR_TAIL = "另 {m} 篇快到线。"
 NO_SURGE_COLUMN = "近 {days} 天 {n} 篇新帖；这张表没有「{column}」这一列，在冒头判不出。"
 NEAR_AFTER = "{m} 篇快到线（离爆贴线不到 {line} 条）。"
 ONLY_NEAR = "近 {days} 天 {n} 篇新帖，没有在冒头的；{m} 篇快到线（离爆贴线不到 {line} 条）。"
 NOTHING = "近 {days} 天 {n} 篇新帖，没有冒头的。"
+PARTIAL_NOTHING = "近 {days} 天 {n} 篇新帖，已有效观测的帖里没有冒头的。"
 # 在冒头那一篇（`_what`）：方向、第几天、评论数、比上次。
 DAY = "第 {d} 天"
 DAYS = "第 {lo}～{hi} 天"
@@ -86,6 +90,7 @@ DIR_SEVERAL = "它填了 {k} 个方向，各方向{period}的数见下面。"
 # 判不全就说出来（接在句子后面，灰字），不说「没有」的结论。
 NO_COUNT_YET = "{n} 篇新帖还没有评论数"
 STALE = "数是旧的"
+RETAINED_CAVEAT = "这一趟没读全，以下为上一份完整快照的数据，暂不能按最新全量下判断"
 # 有在冒头或快到线的才出这一句（策略面板改版定的原话）。
 SUGGESTION = ("策略定：投不投（投了请执行在表里填投流平台、开投时间、投流结果）；"
               "要搜索就同步发产品帖或投聚光搜索（花钱）。")
@@ -220,6 +225,8 @@ class ProjectRising:
     # table_url 是这张表的链接（项目条那一行的），投流记录卡上「表里这一行」照清单②的拼法（strategy._record_url）拼。
     boosts: Any = None
     table_url: str = ""
+    excluded_count: int = 0
+    has_failed_refresh: bool = False
 
 
 @dataclass
@@ -230,16 +237,18 @@ class Result:
     projects: list = field(default_factory=list)
 
 
-def _mode(project: ProjectRising, rows: list, settings: Settings, error: str) -> str:
-    """第一条满足的生效：没读全 → 1 近 3 天 0 篇 → 2 有在冒头的 → 3 表里没有「起量时间」（有一篇就算）→ 4
-    只有快到线的 → 5 其余 → 6。"""
+def _mode(project: ProjectRising, rows: list, valid_rows: list, settings: Settings, error: str) -> str:
+    """第一条满足的生效：没读全 → 1 近 3 天 0 篇 → 2 全部刷新失败或观测过期 → 3 有效子集有在冒头的 → 4
+    表里没有「起量时间」（有一篇就算）→ 5 只有快到线的 → 6 其余 → 7。"""
     if error:
         return MODE_UNREAD
     if not rows:
         return MODE_NO_NEW
+    if not valid_rows:
+        return MODE_STALE
     if project.rising:
         return MODE_RISING
-    if any(settings.fields.surge_time in r.missing for r in rows):
+    if any(settings.fields.surge_time in r.missing for r in valid_rows):
         return MODE_NO_SURGE_COLUMN
     if project.near:
         return MODE_NEAR
@@ -295,6 +304,9 @@ def sentence(project: ProjectRising, tallies: dict, now_ms: int, settings: Setti
         return UNREAD
     if mode == MODE_NO_NEW:
         return NO_NEW.format(days=days)
+    if mode == MODE_STALE:
+        tpl = STALE_FAILED if project.has_failed_refresh else STALE_UNUPDATED
+        return tpl.format(days=days, n=n)
     if mode == MODE_RISING:
         return _rising_sentence(project, tallies, now_ms)
     if mode == MODE_NO_SURGE_COLUMN:
@@ -302,6 +314,8 @@ def sentence(project: ProjectRising, tallies: dict, now_ms: int, settings: Setti
         return text + (NEAR_AFTER.format(m=m, line=line) if m else "")
     if mode == MODE_NEAR:
         return ONLY_NEAR.format(days=days, n=n, m=m, line=line)
+    if project.excluded_count:
+        return PARTIAL_NOTHING.format(days=days, n=n)
     return NOTHING.format(days=days, n=n)
 
 
@@ -311,14 +325,25 @@ def _direction_cards(project: ProjectRising, tallies: dict) -> list:
     return [DirectionCount(name=v, posts=tallies[v].posts, hot=tallies[v].hot) for v in seen if v in tallies]
 
 
-def _caveats(line: strategy.ProjectLine, rows: list) -> list:
-    """判不全的：还没有评论数的新帖（快到线判不出；已经在冒头的不算）、数是旧的。缺「起量时间」那一列第 4 种
-    的句子里已经说了，不重复。"""
+def _caveats(line: strategy.ProjectLine, valid_rows: list, excluded: list,
+             project: ProjectRising, now_ms: int) -> list:
+    """判不全的：还没有评论数的新帖（快到线判不出；已经在冒头的不算）、评论刷新失败或观测过期被排除的帖、
+    保留上一份完整快照、数是旧的。缺「起量时间」那一列第 5 种的句子里已经说了，不重复。"""
     out = []
-    nocount = sum(1 for r in rows if r.to_line is None and not is_rising(r))
+    nocount = sum(1 for r in valid_rows if r.to_line is None and not is_rising(r))
     if nocount:
         out.append(NO_COUNT_YET.format(n=nocount))
-    if line.overdue_rows:
+    if excluded:
+        if not valid_rows:
+            out.append(strategy.describe_excluded_posts(excluded, now_ms, full_batch=True))
+        else:
+            note = strategy.describe_excluded_posts(excluded, now_ms, full_batch=False)
+            tail = "未计入结论" if (project.rising or project.near) else "暂不能对整批下结论"
+            out.append(f"另 {note}，{tail}")
+    if getattr(line, "retained_snapshot", False):
+        out.append(RETAINED_CAVEAT)
+    overdue_new = sum(1 for r in excluded if r.overdue)
+    if line.overdue_rows and line.overdue_rows > overdue_new:
         out.append(STALE)
     return out
 
@@ -327,17 +352,22 @@ def _project(line: strategy.ProjectLine, rows: list, settings: Settings,
              dproject: Optional[directions.Project], failed: bool, now_ms: int) -> ProjectRising:
     project = ProjectRising(label=line.label, table_id=line.table_id, table_url=line.table_url,
                             period=dproject.name if dproject is not None else period_check.period_name(line.label))
+    valid_rows, excluded = strategy.partition_new_posts(rows)
     if not line.error:
         project.new_count = len(rows)
-        project.rising = sorted((r for r in rows if is_rising(r)), key=_order)
-        project.near = sorted((r for r in rows if is_near(r)), key=_order)
-    project.mode = _mode(project, rows, settings, line.error)
+        project.excluded_count = len(excluded)
+        project.has_failed_refresh = any(
+            r.count_status in (strategy.COUNT_FAILED, strategy.COUNT_UNKNOWN) for r in excluded
+        )
+        project.rising = sorted((r for r in valid_rows if is_rising(r)), key=_order)
+        project.near = sorted((r for r in valid_rows if is_near(r)), key=_order)
+    project.mode = _mode(project, rows, valid_rows, settings, line.error)
     tallies = _tallies(dproject)
     if project.mode == MODE_RISING:
         project.direction_cards = _direction_cards(project, tallies)
         project.directions_failed = failed and any(values_of(r) for r in project.rising)
     if project.mode != MODE_UNREAD:
-        project.caveats = _caveats(line, rows)
+        project.caveats = _caveats(line, valid_rows, excluded, project, now_ms)
         project.boosts = line.boosts
     project.sentence = sentence(project, tallies, now_ms, settings) + boost_half(project.boosts)
     project.suggestion = SUGGESTION if project.rising or project.near else ""

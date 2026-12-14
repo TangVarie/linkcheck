@@ -455,10 +455,8 @@ def _env_filtered(targets: list, selected: list[str] | None) -> list:
 
 def _bitables(targets: list, app_id: str, app_secret: str
               ) -> list[tuple[str, feishu.Bitable]]:
-    return [(t.label, feishu.Bitable(app_id=app_id, app_secret=app_secret,
-                                     app_token=t.app_token,
-                                     table_id=t.table_id, route=t.route))
-            for t in targets]
+    workspace = feishu.Workspace(app_id, app_secret)
+    return [(t.label, workspace.table(t.app_token, t.table_id, route=t.route)) for t in targets]
 
 
 def _bool_env(name: str, default: bool) -> bool:
@@ -770,7 +768,7 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
         print("❌ 读不到这张表的字段元数据（权限或网络问题），本轮不跑："
               "没有列清单就无法安全地读写，继续下去会先花钱、再赌写回。"
               "先跑 `python3 cli.py doctor` 看具体原因")
-        return 1, set(), 0, 0.0, None
+        return 1, set(), 0, (None if mode == "estimate" else 0.0), None
     known_fields = set(fields_meta)
     blockers = _scheduling_blockers(settings, fields_meta)
     if blockers and mode in ("sweep", "queue"):
@@ -1325,9 +1323,8 @@ def _search_daily_tables() -> list[tuple[str, feishu.Bitable]]:
     （和面板「搜索可见试跑」一个口径）。不再读一次登记表，不退出进程。"""
     app_id = os.environ.get("FEISHU_APP_ID", "").strip()
     app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
-    return [(e.label or e.table_id,
-             feishu.Bitable(app_id=app_id, app_secret=app_secret, app_token=e.app_token,
-                            table_id=e.table_id, route=e.route))
+    workspace = feishu.Workspace(app_id, app_secret)
+    return [(e.label or e.table_id, workspace.table(e.app_token, e.table_id, route=e.route))
             for e in _REGISTRY_ROWS.values()
             if getattr(e, "usable", False) and getattr(e, "search_check", False)]
 
@@ -1410,9 +1407,10 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     worst = 0
     found_all: set[str] = set()
     total_rows, total_yuan = 0, 0.0
-    # 有几张表压根估不出来（缺「最近检查时间」列）。合计里必须说出来——
+    # 有几张表压根估不出来（缺「最近检查时间」列或读表/分页失败）。合计里必须说出来——
     # 把它们当成 ¥0 加进去，报出来的数字就是个假的下界。
     unknown_cost = 0
+    unread_cost = 0
     # 先把所有表都刷完、攒起来，写回放到跨表熔断之后（见下）。
     pending: list[tuple[str, feishu.Bitable, runner.RunReport,
                        set[str] | None, Settings]] = []
@@ -1479,9 +1477,10 @@ def _run_locked(mode: str, record_ids: list[str] | None,
                     budget=budget, stop=stop, share=share, watch=watch,
                     estimate_seen=estimate_seen, kept=kept, **journal_kwargs)
             except feishu.FeishuError as exc:
-                # 一张表的表级故障（权限被收回、表被删）不该拖垮其余表的巡查。
+                # 一张表的表级故障（权限被收回、表被删、分页残缺）不该拖垮其余表的巡查。
                 print(f"❌ 这张表读写失败（表级错误）：{exc}；继续处理其余表")
                 worst = 1
+                unread_cost += 1
                 continue
             worst = max(worst, code)
             found_all |= found
@@ -1574,8 +1573,14 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     if stuck:
         print("\n" + stuck)
     if mode == "estimate" and multi:
-        tail = (f"，另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列，"
-                "建完之后会全表判到期）" if unknown_cost else "")
+        notes = []
+        if unknown_cost:
+            notes.append(f"另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列或元数据不可读，"
+                         "建完之后会全表判到期）")
+        if unread_cost:
+            notes.append(f"另有 {unread_cost} 张表读取失败或分页残缺、**无法估算**"
+                         "（以上仅为已完整读回表的部分合计）")
+        tail = ("，" + "；".join(notes)) if notes else ""
         print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
     return _finish(worst)
 
@@ -2073,9 +2078,15 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         if result.requests and before is not None:
             after = _tikhub_balance_usd(balance_mod, key)
             if after is not None:
-                state.data["balance"].append({
-                    "round": round_.name, "requests": result.requests,
-                    "drop_usd": round(before - after, 4), "at": int(time.time())})
+                state.data["balance"].append(
+                    visibility.record_balance_reconciliation(
+                        round_.name,
+                        result,
+                        balance_before_usd=before,
+                        balance_after_usd=after,
+                        at=int(time.time()),
+                    )
+                )
         try:
             state.save()
         except visibility.StateError as exc:

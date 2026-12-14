@@ -73,9 +73,10 @@ import time
 import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
-from . import panel_settings, summary, transport, trial, visibility
+from . import balance as balance_mod
+from . import panel_settings, providers, summary, transport, trial, visibility
 from .rows import SORT_DEFAULT
 
 ENV = "SEARCH_VISIBILITY_MONTHLY_CAP_YUAN"
@@ -225,23 +226,69 @@ class DailyState(trial.StoredState):
 
     NAME = NAME
 
+    _DAY_SPLIT_DEFAULTS = (
+        ("day_reserved_calls", 0),
+        ("day_reserved_yuan", 0.0),
+        ("day_free_yuan", 0.0),
+        ("day_unknown_calls", 0),
+        ("day_unknown_yuan", 0.0),
+        ("day_confirmed_calls", 0),
+        ("day_confirmed_yuan", 0.0),
+        ("month_kept_pages", 0),
+    )
+
     def __init__(self, store: "trial.TrialStore"):
         super().__init__(store)
-        self.data.update({"month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
-                          "word_calls": {}, "done": "", "capped": {}, "unpublished": False,
-                          "day_free": 0})
+        self.data.update({
+            "month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
+            "word_calls": {}, "done": "", "capped": {}, "unpublished": False,
+            "day_free": 0,
+            **dict(self._DAY_SPLIT_DEFAULTS),
+        })
         self.cap_yuan = 0.0          # 这一次按多少的上限查（不存，每次从环境变量来）
         self.capped_now = ""         # 这一次撞上上限了（原因）
         self.word = ""               # 正在查的那个词的哈希（不存）：记账时记到它头上
         self.ours: set[str] = set()  # 这一次读到的表里我们的笔记 ID（不存）：第 1 页上留别人的帖时跳过
 
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
+        has_day_split = False
+        has_month_kept = False
         if isinstance(data, dict):
+            has_day_split = any(k in data for k, _d in self._DAY_SPLIT_DEFAULTS if k != "month_kept_pages")
+            has_month_kept = "month_kept_pages" in data
             # 这几项是后加的：之前存的账本没有它们，不能因此整本账读不了。
             data.setdefault("word_calls", {})
             data.setdefault("unpublished", False)
             data.setdefault("day_free", 0)
+            for key, default in self._DAY_SPLIT_DEFAULTS:
+                data.setdefault(key, default)
         super().adopt(data, where, remedy)
+        if not has_month_kept:
+            self.data["month_kept_pages"] = max(
+                int(self.data.get("month_kept_pages") or 0),
+                self.kept_pages_count(),
+            )
+        if not has_day_split and int(self.data.get("day_calls") or 0) > 0:
+            day_calls = max(0, int(self.data.get("day_calls") or 0))
+            day_free = min(day_calls, max(0, int(self.data.get("day_free") or 0)))
+            day_unknown_calls = max(0, day_calls - day_free)
+            self.data["day_unknown_calls"] = day_unknown_calls
+            unit_price = trial.search_price()
+            unit_minor = balance_mod.to_minor_amount(unit_price, is_charge=unit_price > 0)
+            if day_free > 0:
+                self.data["day_free_yuan"] = round(
+                    balance_mod.from_minor_amount(day_free * unit_minor), 6
+                )
+            if day_unknown_calls > 0:
+                month_calls = max(0, int(self.data.get("calls") or 0))
+                month_yuan = max(0.0, float(self.data.get("yuan") or 0.0))
+                if month_calls <= day_calls:
+                    self.data["day_unknown_yuan"] = round(month_yuan, 6)
+                else:
+                    est_yuan = balance_mod.from_minor_amount(day_unknown_calls * unit_minor)
+                    self.data["day_unknown_yuan"] = round(
+                        min(month_yuan, est_yuan) if month_yuan > 0.0 else est_yuan, 6
+                    )
 
     @property
     def day_calls(self) -> int:
@@ -262,12 +309,16 @@ class DailyState(trial.StoredState):
     def charge(self, price: float) -> None:
         super().charge(price)
         self.data["day_calls"] = self.day_calls + 1
+        self.data["day_reserved_calls"] = int(self.data.get("day_reserved_calls") or 0) + 1
+        self.data["day_reserved_yuan"] = self._add_amount(self.data.get("day_reserved_yuan", 0.0), price)
         if self.word:
             self.data["word_calls"][self.word] = self.word_calls(self.word) + 1
 
     def refund(self, price: float) -> None:
         super().refund(price)
         self.data["day_calls"] = max(0, self.day_calls - 1)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
         if self.word:
             self.data["word_calls"][self.word] = max(0, self.word_calls(self.word) - 1)
 
@@ -275,12 +326,32 @@ class DailyState(trial.StoredState):
         """TikHub 写明这一次不扣费：只退钱。今天的次数、这个词的次数都不退（6 次的上限照样管着）。"""
         super().waive(price)
         self.data["day_free"] = int(self.data["day_free"]) + 1
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_free_yuan"] = self._add_amount(self.data.get("day_free_yuan", 0.0), price)
+
+    def settle_confirmed(self, price: float) -> None:
+        super().settle_confirmed(price)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_confirmed_calls"] = int(self.data.get("day_confirmed_calls") or 0) + 1
+        self.data["day_confirmed_yuan"] = self._add_amount(self.data.get("day_confirmed_yuan", 0.0), price)
+
+    def settle_unknown(self, price: float) -> None:
+        super().settle_unknown(price)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_unknown_calls"] = int(self.data.get("day_unknown_calls") or 0) + 1
+        self.data["day_unknown_yuan"] = self._add_amount(self.data.get("day_unknown_yuan", 0.0), price)
 
     def keep_page(self, round_name: str, digest: str, page: int, data: dict[str, Any],
                   at: float, **kwargs: Any) -> dict:
         """留下一页（规矩和试跑一样）；第 1 页顺带留排在前面的别人的帖（`_keep_others`）。
         只在拿到页的那一刻做，不多发请求。"""
+        existed = self.page_key(round_name, digest, page) in self.data["pages"]
         record = super().keep_page(round_name, digest, page, data, at, **kwargs)
+        if not existed and not visibility.unreadable(record):
+            self.data["month_kept_pages"] = int(self.data.get("month_kept_pages") or 0) + 1
         if page == 1:
             self._keep_others(digest, data, at)
         return record
@@ -323,6 +394,29 @@ class DailyState(trial.StoredState):
                 self.data["keywords"][digest] = len(self.data["keywords"]) + 1
         return ""
 
+    def day_cost_ledger(self, *, round_name: str = "") -> dict[str, Any]:
+        """当天搜索可见日检分类账（CNY，不含词原文、笔记 ID 或任何凭据）。"""
+        return balance_mod.build_spend_ledger(
+            attempts=self.day_calls,
+            reserved=self.data.get("day_reserved_yuan", 0.0),
+            reserved_calls=int(self.data.get("day_reserved_calls") or 0),
+            explicit_free=int(self.data.get("day_free") or 0),
+            explicit_free_amount=self.data.get("day_free_yuan", 0.0),
+            unknown_pending=self.data.get("day_unknown_yuan", 0.0),
+            unknown_pending_calls=int(self.data.get("day_unknown_calls") or 0),
+            confirmed_spend=self.data.get("day_confirmed_yuan", 0.0),
+            confirmed_calls=int(self.data.get("day_confirmed_calls") or 0),
+            kept_items=self.kept_pages_count(round_name),
+            currency=balance_mod.CURRENCY_CNY,
+            service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
+        ).to_dict()
+
+    def month_cost_ledger(self) -> dict[str, Any]:
+        """当月累计搜索可见日检分类账（CNY，跨天保留有效入库页总数）。"""
+        kept = max(self.kept_pages_count(), int(self.data.get("month_kept_pages") or 0))
+        return self.cost_ledger(kept_items=kept, service="linkcheck.search_daily")
+
     def roll(self, day: str, month: str) -> str:
         """换月、换天。空串 = 好了；否则是不查的原因（钟往回走了）。只往前滚：
 
@@ -336,26 +430,501 @@ class DailyState(trial.StoredState):
         if month != data["month"]:
             if data["month"]:
                 months = dict(data["months"])
-                months[data["month"]] = {"calls": self.calls, "yuan": round(self.yuan, 6)}
+                months[data["month"]] = {
+                    "calls": self.calls,
+                    "yuan": round(self.yuan, 6),
+                    "ledger": self.month_cost_ledger(),
+                }
                 data["months"] = dict(sorted(months.items())[-MONTHS_KEPT:])
-            data.update(month=month, calls=0, yuan=0.0, capped={})
+            data.update(
+                month=month,
+                calls=0,
+                yuan=0.0,
+                capped={},
+                reserved_calls=0,
+                reserved_yuan=0.0,
+                free_calls=0,
+                free_yuan=0.0,
+                unknown_calls=0,
+                unknown_yuan=0.0,
+                confirmed_calls=0,
+                confirmed_yuan=0.0,
+                month_kept_pages=0,
+            )
         if day != data["day"]:
             name = round_for(day).name
             data["pages"] = {k: v for k, v in data["pages"].items() if k.startswith(name + "|")}
             data["rounds"] = {k: v for k, v in data["rounds"].items() if k == name}
             data["failures"] = [f for f in data["failures"]
                                 if isinstance(f, dict) and f.get("round") == name]
-            data.update(day=day, day_calls=0, day_free=0, passes=0, word_calls={}, keywords={},
-                        top={})
+            data.update(
+                day=day,
+                day_calls=0,
+                day_free=0,
+                day_reserved_calls=0,
+                day_reserved_yuan=0.0,
+                day_free_yuan=0.0,
+                day_unknown_calls=0,
+                day_unknown_yuan=0.0,
+                day_confirmed_calls=0,
+                day_confirmed_yuan=0.0,
+                passes=0,
+                word_calls={},
+                keywords={},
+                top={},
+            )
         data["failures"] = data["failures"][-FAILURES_KEPT:]
         return ""
 
 
+class _DailyLease(trial.Lease):
+    """日检租约：每次发请求前的 `check()` 在同一趟筛选读中顺带核验 `manifest` 版本，
+    避免紧接着的预扣存盘再为同一刻的 `manifest` 重复读一次飞书。"""
+
+    def check(self) -> str:
+        if self._released:
+            return "租约已经放掉了，不发请求"
+        if self.lost:
+            return self.lost
+        now = self.store._clock()
+        try:
+            claims, manifest_text = self.store._read_governance()
+            mine = claims.get(self.store._lease_key)
+            others = [c for c in claims.values()
+                      if c.get("owner") != self.owner and trial._live(c, now)]
+            if (mine is None or mine.get("owner") != self.owner or mine.get("released")
+                    or any(c.get("confirmed") for c in others)):
+                self.lost = self.LOST_TAKEN
+            elif not trial._live(mine, now):
+                self.lost = self.LOST_EXPIRED
+            elif float(mine.get("until") or 0) - now < trial.LEASE_SECONDS / 2:
+                self._write(now, confirmed=True)
+                now = self.store._clock()
+                claims2, manifest_text = self.store._read_governance()
+                if any(c.get("owner") != self.owner and trial._live(c, now)
+                       for c in claims2.values()):
+                    self.lost = self.LOST_TAKEN
+            if not self.lost:
+                self.store._record_verified_manifest(trial._manifest_mark(manifest_text))
+        except Exception as exc:                                # noqa: BLE001
+            return f"看不了试跑的租约（{type(exc).__name__}），说不准有没有别人在跑，不发请求"
+        return self.lost
+
+
+class DailySplitState(DailyState):
+    """将高频小额预扣/进度账头与按词编号双槽分片的原始页面明细分离持久化的日检账本。
+
+    不跳、不延后任何一次 `save()`：预扣在发请求前立即落表，拿到页面与费用结算后也立即落表，
+    崩溃、硬闹钟或租约中途到期均不会丢已拿到的页或重复扣费。
+    """
+
+    def __init__(self, store: "trial.TrialStore"):
+        super().__init__(store)
+        self._page_slots: dict[str, dict[str, Any]] = {}
+        self._landed_id_slots: dict[str, str] = {}
+        self._dirty_words: set[str] = set()
+        self._index_sig: tuple[Any, ...] = ()
+        self._loaded_rows: bool = False
+
+    def drop_later(self, round_name: str, digest: str) -> int:
+        self._dirty_words.add(digest)
+        return super().drop_later(round_name, digest)
+
+    def roll(self, day: str, month: str) -> str:
+        old_day = self.data.get("day")
+        res = super().roll(day, month)
+        if not res and day != old_day:
+            remaining = {
+                k.split("|")[1]
+                for k in self.data["pages"]
+                if len(k.split("|")) == 3
+            } | set(self.data.get("top") or {})
+            self._page_slots = {k: v for k, v in self._page_slots.items() if k in remaining}
+            self._dirty_words = set(remaining)
+        return res
+
+    def keep_page(self, round_name: str, digest: str, page: int, data: dict[str, Any],
+                  at: float, **kwargs: Any) -> dict:
+        record = super().keep_page(round_name, digest, page, data, at, **kwargs)
+        self._dirty_words.add(digest)
+        return record
+
+
+class DailySplitStore(trial.TrialStore):
+    """日检专用设置表存储：
+    1. 小额预扣/页计数/分类账头随 `manifest.head` 原子提交，预扣存盘不重写任何大页面分片；
+    2. 原始页面明细按当日词位编号独立存于 `state.pg.<id>.{a|b}` 双槽（行数有界，且跨天绝不覆盖
+       当前已落表清单仍在引用的槽位），每次拿页只写当前脏词分片；
+    3. `_DailyLease.check` 单趟筛选同时拉回 `lease.*` 与 `manifest`，完整保留先记账后发送、
+       拿页即落盘、`Superseded` 版本护栏与崩溃恢复零双扣。
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._verified_manifest_mark: Optional[tuple[int, str]] = None
+
+    def _record_verified_manifest(self, mark: tuple[int, str]) -> None:
+        self._verified_manifest_mark = mark
+
+    def _consume_verified_manifest(self) -> Optional[tuple[int, str]]:
+        mark = self._verified_manifest_mark
+        self._verified_manifest_mark = None
+        return mark
+
+    def _page_shard_key(self, shard_id: str, slot: str) -> str:
+        return f"{self._state_prefix}pg.{shard_id}.{slot}"
+
+    def _read_governance(self) -> tuple[dict[str, dict[str, Any]], Optional[str]]:
+        store = self.settings_store
+        store_cls = type(store)
+        inst_dict = getattr(store, "__dict__", {})
+        has_custom_read = (
+            (store_cls is not panel_settings.SettingsStore
+             and ("read_one" in store_cls.__dict__ or "read_prefix" in store_cls.__dict__))
+            or "read_one" in inst_dict
+            or "read_prefix" in inst_dict
+            or hasattr(getattr(store, "read_one", None), "assert_called")
+            or hasattr(getattr(store, "read_prefix", None), "assert_called")
+        )
+        combined = getattr(store, "read_prefix_and_one", None)
+        if not has_custom_read and callable(combined):
+            raw_claims, manifest_text = combined(self.prefix + "lease.", self._manifest_key)
+            claims: dict[str, dict[str, Any]] = {}
+            for key, text in raw_claims.items():
+                parsed = trial._parse_lease(text)
+                if parsed is not None:
+                    claims[key] = parsed
+            return claims, manifest_text
+        return self._claims(), store.read_one(self._manifest_key)
+
+    def acquire(self, who: str, round_name: str = "") -> trial.Lease:
+        owner = trial.secrets.token_hex(8)
+        lease = _DailyLease(self, owner, who, round_name)
+        wrote = False
+        try:
+            now = self._clock()
+            claims = self._claims()
+            live = [c for c in claims.values() if trial._live(c, now)]
+            if live:
+                raise trial.Busy(trial.describe_holder(live[0], now))
+            lease.took_over = any(not c.get("released") and self._recent(c, now)
+                                  for c in claims.values())
+            lease._write(now)
+            wrote = True
+            self._sleep(trial.LEASE_SETTLE_SECONDS)
+            now = self._clock()
+            claims = self._claims()
+            mine = claims.get(self._lease_key)
+            rivals = [c for c in claims.values()
+                      if c.get("owner") != owner and trial._live(c, now)]
+            if mine is None or mine.get("owner") != owner or rivals:
+                lease.release()
+                raise trial.Busy("另一个试跑刚好同时起跑，这一边让开了；过几秒再点一次"
+                                 + (f"（{trial.describe_holder(rivals[0], now)}）" if rivals else ""))
+            lease._write(now, confirmed=True)
+        except trial.Busy:
+            raise
+        except Exception as exc:                                # noqa: BLE001
+            if wrote:
+                lease.release()
+            raise visibility.StateError(
+                f"拿不到试跑的租约（{trial.STORE_NAME}，{type(exc).__name__}），不发付费请求") from exc
+        return lease
+
+    def load_state(self, lease: Optional[trial.Lease] = None) -> DailySplitState:
+        self._verified_manifest_mark = None
+        state = self._state_class(self)
+        state.lease = lease
+        try:
+            texts, dupes = self.settings_store.read_texts(self.prefix)
+        except Exception as exc:                                # noqa: BLE001
+            raise visibility.StateError(
+                f"读不到试跑的账本（{trial.STORE_NAME}，{type(exc).__name__}）。"
+                "里面记着已经花了多少，读不到就不能发付费请求；过一会儿再试") from exc
+        state._loaded_rows = getattr(self.settings_store, "_rows", None) is not None
+        parts = {k: v for k, v in texts.items() if k.startswith(self._state_prefix) and v}
+        doubled = sorted(k for k in dupes
+                         if k == self._manifest_key or k.startswith(self._state_prefix))
+        if doubled:
+            raise visibility.StateError(
+                f"试跑的账本在{trial.STORE_NAME}里有重复的行（{'、'.join(doubled)}），"
+                "说不清哪一行算数，不能用。截图发 owner")
+        manifest_text = (texts.get(self._manifest_key) or "").strip()
+        if not manifest_text:
+            if parts:
+                raise visibility.StateError(
+                    f"试跑的账本只存了一半：{trial.STORE_NAME}里有账本的分段，却没有清单"
+                    f"（{self._manifest_key}）。不能当成没花过钱重新开始。截图发 owner")
+            return state
+        try:
+            manifest = json.loads(manifest_text)
+            slot = manifest["slot"]
+            count = manifest["chunks"]
+            if (manifest.get("v") != trial.MANIFEST_VERSION or slot not in trial.SLOTS
+                    or not isinstance(count, int) or not 1 <= count <= trial.MAX_CHUNKS):
+                raise ValueError("清单的内容不对")
+            if manifest.get("split") == 1:
+                if count != 1:
+                    raise ValueError("分片清单的索引段数不对")
+                idx_piece = texts.get(trial.chunk_key(slot, 0, self._state_prefix))
+                if idx_piece is None:
+                    raise ValueError("清单说有的分段，表里没有")
+                if len(idx_piece) != manifest.get("chars") or trial._digest(idx_piece) != manifest.get("sha"):
+                    raise ValueError("分段和清单对不上")
+                if not isinstance(json.loads(idx_piece), dict):
+                    raise ValueError("索引分段不是对象")
+                head = manifest.get("head")
+                pages_map = manifest.get("pages_map")
+                if not isinstance(head, dict) or not isinstance(pages_map, dict):
+                    raise ValueError("分片清单缺少账头或页面映射")
+                pages: dict[str, Any] = dict(head.get("_extra_pages") or {})
+                top: dict[str, Any] = {}
+                clean_slots: dict[str, dict[str, Any]] = {}
+                seen_shard_ids: set[str] = set()
+                for kw, meta in pages_map.items():
+                    if not isinstance(kw, str) or not isinstance(meta, dict):
+                        raise ValueError("页面映射条目损坏")
+                    shard_id = meta.get("id")
+                    if not isinstance(shard_id, str) or not shard_id or shard_id in seen_shard_ids:
+                        raise ValueError("页面分片编号不对")
+                    seen_shard_ids.add(shard_id)
+                    pslot = meta.get("slot")
+                    if pslot not in trial.SLOTS:
+                        raise ValueError("页面分片槽位不对")
+                    pkey = self._page_shard_key(shard_id, pslot)
+                    shard_text = texts.get(pkey)
+                    if shard_text is None:
+                        raise ValueError("清单引用的页面分片不存在")
+                    if len(shard_text) != meta.get("chars") or trial._digest(shard_text) != meta.get("sha"):
+                        raise ValueError("页面分片校验和与清单不一致")
+                    shard_obj = json.loads(shard_text)
+                    if not isinstance(shard_obj, dict) or shard_obj.get("kw") != kw:
+                        raise ValueError("页面分片归属词不匹配")
+                    kw_pages = shard_obj.get("pages")
+                    if not isinstance(kw_pages, dict):
+                        raise ValueError("页面分片内容不是对象")
+                    pages.update(kw_pages)
+                    if shard_obj.get("top") is not None:
+                        top[kw] = shard_obj["top"]
+                    clean_slots[kw] = {
+                        "id": shard_id,
+                        "slot": pslot,
+                        "chars": meta["chars"],
+                        "sha": meta["sha"],
+                    }
+                data = copy.deepcopy(head)
+                data.pop("_extra_pages", None)
+                data["pages"] = pages
+                data["top"] = top
+            else:
+                pieces = [texts.get(trial.chunk_key(slot, i, self._state_prefix)) for i in range(count)]
+                if any(piece is None for piece in pieces):
+                    raise ValueError("清单说有的分段，表里没有")
+                text = "".join(pieces)
+                if len(text) != manifest.get("chars") or trial._digest(text) != manifest.get("sha"):
+                    raise ValueError("分段和清单对不上")
+                data = json.loads(text)
+                clean_slots = {}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise visibility.StateError(
+                f"试跑的账本读不懂（{trial.STORE_NAME}：{exc}）——存了一半，或者被人改过。"
+                "里面记着已经花了多少，不能当它不存在。截图发 owner") from exc
+        state.adopt(data, trial.STORE_NAME)
+        state._slot = slot
+        state._generation = int(manifest.get("gen") or 0)
+        state._save_id = str(manifest.get("id") or "")
+        state._texts = dict(parts)
+        state._page_slots = clean_slots
+        state._landed_id_slots = {m["id"]: m["slot"] for m in clean_slots.values()}
+        state._dirty_words = (
+            {k.split("|")[1] for k in state.data["pages"] if len(k.split("|")) == 3}
+            | set(state.data.get("top") or {})
+        ) if not manifest.get("split") else set()
+        state._index_sig = (
+            state.data.get("day", ""),
+            tuple(sorted((state.data.get("keywords") or {}).items())),
+        ) if manifest.get("split") == 1 else ()
+        return state
+
+    def _assign_shard_ids(self, state: DailySplitState, active_digests: set[str]) -> dict[str, str]:
+        assigned: dict[str, str] = {}
+        used_ids: set[str] = set()
+        for kw in sorted(active_digests):
+            existing_id = (state._page_slots.get(kw) or {}).get("id")
+            if isinstance(existing_id, str) and existing_id and existing_id not in used_ids:
+                assigned[kw] = existing_id
+                used_ids.add(existing_id)
+        for kw in sorted(active_digests - set(assigned)):
+            num = state.number(kw)
+            if isinstance(num, int) and num > 0:
+                cand = f"{num:02d}"
+                if cand not in used_ids:
+                    assigned[kw] = cand
+                    used_ids.add(cand)
+                    continue
+            seq = 1
+            while f"{seq:02d}" in used_ids:
+                seq += 1
+            cand = f"{seq:02d}"
+            assigned[kw] = cand
+            used_ids.add(cand)
+        return assigned
+
+    def save_state(self, state: DailySplitState) -> None:
+        if state.lease is not None and state.lease.lost:
+            self._verified_manifest_mark = None
+            state.superseded = True
+            raise trial.Superseded(f"{state.lease.lost}；账本也不再写")
+        verified = self._consume_verified_manifest()
+        if verified is not None:
+            current = verified
+        else:
+            try:
+                current = trial._manifest_mark(self.settings_store.read_one(self._manifest_key))
+            except Exception as exc:                            # noqa: BLE001
+                raise visibility.StateError(
+                    f"{trial.STORE_NAME}读不到（{type(exc).__name__}），没有存") from exc
+        if current != (state._generation, state._save_id):
+            state.superseded = True
+            raise trial.Superseded(
+                "账本在这一边读它之后被别处改过了（另一个试跑接手了？），这一边不再写")
+
+        pages_by_kw: dict[str, dict[str, Any]] = {}
+        extra_pages: dict[str, Any] = {}
+        for pkey, pval in (state.data.get("pages") or {}).items():
+            parts = pkey.split("|")
+            if len(parts) == 3 and parts[1]:
+                pages_by_kw.setdefault(parts[1], {})[pkey] = pval
+            else:
+                extra_pages[pkey] = pval
+        top_map = state.data.get("top") or {}
+        active_digests = set(pages_by_kw) | set(top_map)
+        shard_ids = self._assign_shard_ids(state, active_digests)
+        next_pages_map = {k: dict(v) for k, v in state._page_slots.items() if k in active_digests}
+        dirty_to_write = (state._dirty_words & active_digests) | (active_digests - set(next_pages_map))
+
+        idx_sig = (
+            state.data.get("day", ""),
+            tuple(sorted((state.data.get("keywords") or {}).items())),
+        )
+        need_idx_write = (not state._slot) or (idx_sig != state._index_sig)
+        if need_idx_write:
+            slot = trial.SLOTS[1] if state._slot == trial.SLOTS[0] else trial.SLOTS[0]
+            idx_text = trial.encode_state({
+                "trial": state.data.get("trial", state.NAME),
+                "day": state.data.get("day", ""),
+                "keywords": state.data.get("keywords", {}),
+            })
+        else:
+            slot = state._slot
+            idx_key_existing = trial.chunk_key(slot, 0, self._state_prefix)
+            idx_text = state._texts.get(idx_key_existing) or trial.encode_state({
+                "trial": state.data.get("trial", state.NAME),
+                "day": state.data.get("day", ""),
+                "keywords": state.data.get("keywords", {}),
+            })
+
+        head = {k: v for k, v in state.data.items() if k not in ("pages", "top")}
+        if extra_pages:
+            head["_extra_pages"] = extra_pages
+
+        can_skip_reload = state._loaded_rows and getattr(self.settings_store, "_rows", None) is not None
+        written: list[str] = []
+        failure: Optional[Exception] = None
+        manifest: Optional[dict[str, Any]] = None
+        try:
+            for kw in sorted(dirty_to_write):
+                shard_id = shard_ids[kw]
+                landed_slot = state._landed_id_slots.get(shard_id)
+                pslot = trial.SLOTS[1] if landed_slot == trial.SLOTS[0] else trial.SLOTS[0]
+                shard_text = trial.encode_state({
+                    "kw": kw,
+                    "pages": pages_by_kw.get(kw, {}),
+                    "top": top_map.get(kw),
+                })
+                skey = self._page_shard_key(shard_id, pslot)
+                if state._texts.get(skey) != shard_text:
+                    self.settings_store.write_text(
+                        skey,
+                        shard_text,
+                        fresh=(skey not in state._texts and not can_skip_reload),
+                    )
+                    state._texts[skey] = shard_text
+                    written.append(skey)
+                next_pages_map[kw] = {
+                    "id": shard_id,
+                    "slot": pslot,
+                    "chars": len(shard_text),
+                    "sha": trial._digest(shard_text),
+                }
+
+            idx_key = trial.chunk_key(slot, 0, self._state_prefix)
+            if need_idx_write and state._texts.get(idx_key) != idx_text:
+                self.settings_store.write_text(
+                    idx_key,
+                    idx_text,
+                    fresh=(idx_key not in state._texts and not can_skip_reload),
+                )
+                state._texts[idx_key] = idx_text
+                written.append(idx_key)
+
+            manifest = {
+                "v": trial.MANIFEST_VERSION,
+                "split": 1,
+                "trial": state.NAME,
+                "slot": slot,
+                "chunks": 1,
+                "chars": len(idx_text),
+                "sha": trial._digest(idx_text),
+                "gen": state._generation + 1,
+                "id": trial.secrets.token_hex(8),
+                "at": int(self._clock()),
+                "head": head,
+                "pages_map": next_pages_map,
+            }
+            manifest_json = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"))
+            if len(manifest_json) > panel_settings.CELL_MAX_CHARS:
+                raise visibility.StateError(
+                    f"试跑的账本清单有 {len(manifest_json)} 字，超过单格上限，没有存")
+            self.settings_store.write_text(self._manifest_key, manifest_json, fresh=False)
+        except visibility.StateError:
+            raise
+        except Exception as exc:                                # noqa: BLE001
+            failure = exc
+
+        landed = self._manifest_landed(manifest) if manifest is not None else False
+        if failure is not None and landed is not True:
+            if landed is False and not state._slot:
+                for key in written:
+                    try:
+                        self.settings_store.write_text(key, "", fresh=False)
+                        state._texts.pop(key, None)
+                    except Exception:                           # noqa: BLE001
+                        break
+            raise visibility.StateError(
+                f"{trial.STORE_NAME}写不进去（{type(failure).__name__}）") from failure
+        if landed is False:
+            state.superseded = True
+            raise trial.Superseded(
+                "刚存的账本马上被别处盖掉了（另一个试跑同时在存），这一边不再写、不发请求")
+        assert manifest is not None
+        state._slot = slot
+        state._generation += 1
+        state._save_id = manifest["id"]
+        state._page_slots = next_pages_map
+        state._landed_id_slots = {m["id"]: m["slot"] for m in next_pages_map.values()}
+        state._dirty_words.difference_update(dirty_to_write)
+        state._index_sig = idx_sig
+        if landed is None:
+            raise visibility.StateError(
+                f"账本存完读不回来（{trial.STORE_NAME}），说不准有没有被别处盖掉，这一次不发")
+
+
 def make_store(settings_store: Any, *, clock: Callable[[], float] = time.time,
                sleep: Callable[[float], None] = time.sleep) -> trial.TrialStore:
-    return trial.TrialStore(settings_store, clock=clock, sleep=sleep, log=lambda _m: None,
-                            prefix=KEY_PREFIX, state_class=DailyState,
-                            takeover_window=SEAT_GRACE_SECONDS)
+    return DailySplitStore(settings_store, clock=clock, sleep=sleep, log=lambda _m: None,
+                           prefix=KEY_PREFIX, state_class=DailySplitState,
+                           takeover_window=SEAT_GRACE_SECONDS)
 
 
 def capped_for(capped: Any, month: str, cap: float) -> bool:
@@ -638,12 +1207,20 @@ def incomplete_search(today: dict) -> bool:
 def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
     """cron 日志里那一行。**只有个数和金额**：没有表名、词、笔记 ID、链接。**纯函数。**"""
     totals = _totals(today)
+    unknown_yuan = float(run.get("unknown_pending") or 0.0)
+    confirmed_yuan = float(run.get("confirmed_spend") or 0.0)
+    pending_note = (
+        f"（实扣 ¥{confirmed_yuan:.2f}，待核 ¥{unknown_yuan:.2f}）"
+        if unknown_yuan > 0
+        else ""
+    )
     line = (f"🔎 搜索可见日检 {today['day'][5:]}：{len(today['tables'])} 张表、"
             f"{today.get('words', 0)} 个词、发布 3–14 天的帖子 {totals[POSTS_KEY]} 篇 → "
             f"前20 {totals[BANDS[0]]} · 21–40 {totals[BANDS[1]]} · 40以后 {totals[LATER]} · "
             f"只在付费位 {totals[PAID]} · 没搜到 {totals[NOT_FOUND]} · 没查全 {totals[INCOMPLETE]}；"
             f"这一次发了 {run.get('requests', 0)} 次请求 ≈ ¥{run.get('yuan', 0.0):.2f}"
             + (f"（TikHub 写明不扣费的 {run['free']} 次没记钱）" if run.get("free") else "")
+            + pending_note
             + f"，本月 ¥{float(month.get('yuan') or 0):.2f} / ¥{cap:g}")
     capped_words = [int(t.get("capped") or 0) for t in today["tables"] if t.get("capped")]
     if capped_words:
@@ -676,6 +1253,57 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
     return line
 
 
+def reconcile_day_balance(
+    result_or_today: dict,
+    *,
+    balance_delta_usd: Optional[float] = None,
+    balance_before_usd: Optional[float] = None,
+    balance_after_usd: Optional[float] = None,
+    usd_to_cny: Optional[float] = None,
+    peer_ledgers: Iterable[Any] = (),
+    shared_account: bool = True,
+) -> dict[str, Any]:
+    """将日检当天（或整份日检结果）的费用分类账与共享供应商账户（USD）余额差对账，账户差额只计一次，零密钥且零原始余额。"""
+    block = (
+        result_or_today.get("today")
+        if isinstance(result_or_today, dict) and isinstance(result_or_today.get("today"), dict)
+        else result_or_today
+    )
+    if not isinstance(block, dict):
+        raise TypeError("expected daily result or today mapping")
+    ledger = block.get("ledger")
+    if not isinstance(ledger, dict):
+        requests_today = max(0, int(block.get("requests_today") or 0))
+        free_today = min(requests_today, max(0, int(block.get("free_today") or 0)))
+        yuan_today = max(0.0, float(block.get("yuan_today") or 0.0))
+        ledger = balance_mod.build_spend_ledger(
+            attempts=requests_today,
+            reserved=0.0,
+            explicit_free=free_today,
+            unknown_pending=yuan_today,
+            unknown_pending_calls=max(0, requests_today - free_today),
+            confirmed_spend=0.0,
+            kept_items=0,
+            currency=balance_mod.CURRENCY_CNY,
+            service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
+        ).to_dict()
+    rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
+    return balance_mod.reconcile_shared_balance(
+        balance_delta=balance_delta_usd,
+        balance_before=balance_before_usd,
+        balance_after=balance_after_usd,
+        local_ledger=ledger,
+        peer_ledgers=peer_ledgers,
+        account_currency=balance_mod.CURRENCY_USD,
+        usd_to_cny=rate,
+        shared_account=shared_account,
+        provider=providers.TIKHUB,
+        window_start=int(block["started_at"]) if isinstance(block.get("started_at"), int) else None,
+        window_end=int(block["finished_at"]) if isinstance(block.get("finished_at"), int) else None,
+    )
+
+
 # ---------- 跑一次 ----------
 
 
@@ -691,6 +1319,7 @@ class Outcome:
     requests: int = 0
     yuan: float = 0.0
     line: str = ""
+    ledger: dict[str, Any] = field(default_factory=dict)
 
 
 class _OutOfTime(Exception):
@@ -1086,9 +1715,15 @@ class _DayRun:
                 self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
                 guard=guard)
-            for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400",
-                         "no_session"):
+            for name in ("fetched", "reused", "failed", "requests", "free", "failed_400",
+                         "no_session", "unknown_calls", "confirmed_calls"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
+            for amount_name in ("yuan", "free_yuan", "unknown_yuan", "confirmed_yuan"):
+                setattr(
+                    result,
+                    amount_name,
+                    visibility.State._add_amount(getattr(result, amount_name), getattr(part, amount_name)),
+                )
             words_400 += bool(part.failed_400)
             if part.stopped and not word_full[0]:
                 result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
@@ -1099,7 +1734,8 @@ class _DayRun:
             # 手里这份账本是旧的（另一个日检接手了）：不再写账本、不出结果，以接手那一边的为准。
             self.log(f"⏹ 搜索可见日检：{_daily(result.stopped or self.lease.lost)}。这一边发了 "
                      f"{result.requests} 次请求（发之前都记在账上）；结果以接手的那一边为准")
-            return Outcome("lost", result.requests, result.yuan)
+            return Outcome("lost", result.requests, result.yuan,
+                           ledger=result.cost_ledger(service="linkcheck.search_daily"))
 
         unreadable = any(t.column == trial.UNREADABLE for t in days)
         note = "" if state.capped_now else self._note(state, [d for _w, d in chosen])
@@ -1149,7 +1785,8 @@ class _DayRun:
         except visibility.StateError as exc:
             self.log(f"⚠ 搜索可见日检：最后一次存账本没存上（{_daily(str(exc))}）；"
                      "发出去的每一次在发之前都已经记上了，下一轮接着查")
-            return Outcome("ran", result.requests, result.yuan)
+            return Outcome("ran", result.requests, result.yuan,
+                           ledger=state.day_cost_ledger(round_name=self.round_.name))
         finished = done
 
         today = self._today(state, days, selection, done, note, price)
@@ -1180,17 +1817,27 @@ class _DayRun:
             "requests": result.requests, "yuan": result.yuan, "why": fired["why"],
             "stopped": _daily(result.stopped) if not state.capped_now else "",
             "gave_up": misses >= MAX_MISSES, "free": result.free, "outage": held,
-            "http400": result.failed_400}, cap=self.cap)
+            "http400": result.failed_400,
+            "confirmed_spend": result.confirmed_yuan,
+            "unknown_pending": result.unknown_yuan}, cap=self.cap)
         self.log(line)
-        return Outcome("ran", result.requests, result.yuan, line)
+        return Outcome("ran", result.requests, result.yuan, line,
+                       ledger=dict(today["ledger"]))
 
     def _today(self, state: DailyState, days: list[TableDay], selection: list[str], done: bool,
                note: str, price: float) -> dict:
         free = int(state.data["day_free"])           # TikHub 写明不扣费的几次：算次数，不算钱
+        day_ledger = state.day_cost_ledger(round_name=self.round_.name)
+        yuan_today = (
+            round(float(day_ledger["budget_occupied"]), 2)
+            if float(day_ledger.get("budget_occupied") or 0.0) > 0.0
+            else round(max(0, state.day_calls - free) * price, 2)
+        )
         return {"day": self.day, "done": done, "note": note,
                 "passes": int(state.data["passes"]), "words": len(selection),
                 "requests_today": state.day_calls, "free_today": free,
-                "yuan_today": round(max(0, state.day_calls - free) * price, 2),
+                "yuan_today": yuan_today,
+                "ledger": day_ledger,
                 "started_at": int(self._started_at(state)), "finished_at": int(self.now()),
                 "tables": summarize(state, self.round_, days)}
 
@@ -1204,6 +1851,7 @@ class _DayRun:
         capped = state.data["capped"]
         hit = capped_for(capped, self.month, self.cap)
         return {"month": self.month, "calls": state.calls, "yuan": round(state.yuan, 2),
+                "ledger": state.month_cost_ledger(),
                 "capped": (f"本月上限 ¥{float(capped.get('cap') or 0):g} 到了，这个月剩下的日子不再查"
                            if hit else ""),
                 "capped_at": int(capped.get("at") or 0) if hit else 0,

@@ -142,6 +142,13 @@ _READ_BASE_DELAY = 2.0
 # 所以页数闸按「行数硬上限 ÷ 实际页大小」推出来，行数闸才是那个说了算的。
 MIN_PAGES = 200
 MAX_RECORDS_HARD_CAP = 50_000
+SAFE_RECORD_PAGE_BYTES = 2 * 1024 * 1024
+HIGH_RECORD_PAGE_BYTES = 4 * 1024 * 1024
+_INVALID_TENANT_TOKEN_CODES = frozenset({99991663})
+
+
+class _OversizedPageError(Exception):
+    """单页记录响应超过传输层字节上限，交由 `Bitable.search` 降档页长后整表重读。"""
 
 
 def _page_limit(page_size: int) -> int:
@@ -188,11 +195,53 @@ _HINTS = {
              "偶尔一次不用管，下一轮会自己好；常常出现的话，看是不是有两个调度器同时在跑，"
              "或者面板读表太勤（可以设 PANEL_IDLE_MINUTES 让没人看时停下）",
     91403: "没有权限，检查应用权限范围和文档协作者设置",
+    99991661: "访问令牌缺失或格式无效，请检查应用鉴权配置",
+    99991668: "用户或授权令牌已过期/失效：无人值守任务请改用企业自建应用 tenant_access_token，并检查文档协作者权限",
+    99991677: "授权令牌已过期：请刷新令牌或检查应用/协作者授权是否被收回",
     1254302: "这张表开了「高级权限」：光把应用加成「可编辑」协作者不够，"
              "还要进高级权限设置给这个应用「可管理」",
     1254304: "这张表开了「高级权限」：光把应用加成「可编辑」协作者不够，"
              "还要进高级权限设置给这个应用「可管理」",
 }
+
+
+def _next_page_token(
+    data: dict[str, Any],
+    seen_tokens: set[str],
+    page: int,
+    *,
+    context: str = "分页",
+) -> str:
+    """校验分页响应的 has_more 与 page_token。
+
+    末页（has_more 为假）无需令牌，返回空串；
+    has_more 为真时，page_token 必须是非空字符串且在整个翻页序列中从未出现过
+    （覆盖相邻 A→A 与跨页 A→B→A 循环），并原样保留不透明令牌（绝不 strip 改写）。
+    """
+    raw_more = data.get("has_more")
+    if raw_more is not None and not isinstance(raw_more, (bool, int)):
+        raise FeishuError(
+            -1,
+            f"{context}返回的 has_more 类型异常（第 {page + 1} 页）：{raw_more!r}，"
+            "上游分页状态异常，已中止本次读取",
+        )
+    if not raw_more:
+        return ""
+    raw_token = data.get("page_token")
+    if not isinstance(raw_token, str) or not raw_token.strip():
+        raise FeishuError(
+            -1,
+            f"{context}在 has_more=true 时缺少有效的 page_token（第 {page + 1} 页），"
+            "上游分页状态异常，已中止本次读取",
+        )
+    if raw_token in seen_tokens:
+        raise FeishuError(
+            -1,
+            f"{context}出现重复的 page_token（第 {page + 1} 页），"
+            "上游分页状态异常，已中止本次读取",
+        )
+    seen_tokens.add(raw_token)
+    return raw_token
 
 
 def parse_code(raw: Any) -> int:
@@ -343,11 +392,11 @@ class Workspace:
         )
         return str((_check(resp).get("field") or {}).get("field_id") or "")
 
-    def table(self, app_token: str, table_id: str) -> "Bitable":
+    def table(self, app_token: str, table_id: str, *, route: str = "base") -> "Bitable":
         """这个 base 里某一张表的客户端。共用同一份 token，不多取一次。"""
         table = Bitable(app_id=self._auth.app_id, app_secret=self._auth.app_secret,
-                        app_token=app_token, table_id=table_id, timeout=self.timeout)
-        table._token = self._auth._token
+                        app_token=app_token, table_id=table_id, timeout=self.timeout, route=route)
+        table._shared_auth = self._auth
         return table
 
     def create_formula_field(self, app_token: str, table_id: str, column: str,
@@ -420,7 +469,10 @@ class Workspace:
         """
         out: list[dict[str, str]] = []
         page_token = ""
-        for _ in range(50):
+        seen_tokens: set[str] = {""}
+        seen_ids: set[str] = set()
+        limit = _page_limit(100)
+        for page in range(limit):
             url = (f"{BASE}/bitable/v1/apps/{urllib.parse.quote(app_token, safe='')}"
                    f"/tables?page_size=100")
             if page_token:
@@ -432,12 +484,15 @@ class Workspace:
             data = _check(resp)
             for item in data.get("items") or []:
                 if isinstance(item, dict) and item.get("table_id"):
-                    out.append({"table_id": str(item.get("table_id")),
-                                "name": str(item.get("name") or "")})
-            page_token = str(data.get("page_token") or "")
-            if not data.get("has_more") or not page_token:
-                break
-        return out
+                    tid = str(item.get("table_id"))
+                    if tid not in seen_ids:
+                        seen_ids.add(tid)
+                        out.append({"table_id": tid,
+                                    "name": str(item.get("name") or "")})
+            page_token = _next_page_token(data, seen_tokens, page, context="列数据表时分页")
+            if not page_token:
+                return out
+        raise FeishuError(-1, f"列数据表翻页超过 {limit} 页仍未结束，这次没读全")
 
     def resolve_open_id(self, *, mobile: str = "", email: str = "") -> str:
         """手机号 / 邮箱 → open_id。找不到返回空串。
@@ -470,7 +525,10 @@ class Workspace:
         """
         out: list[dict[str, str]] = []
         page_token = ""
-        for _ in range(50):
+        seen_tokens: set[str] = {""}
+        seen_ids: set[str] = set()
+        limit = _page_limit(100)
+        for page in range(limit):
             url = f"{BASE}/im/v1/chats?page_size=100"
             if page_token:
                 url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
@@ -481,12 +539,15 @@ class Workspace:
             data = _check(resp)
             for item in data.get("items") or []:
                 if isinstance(item, dict) and item.get("chat_id"):
-                    out.append({"chat_id": str(item.get("chat_id")),
-                                "name": str(item.get("name") or "")})
-            page_token = str(data.get("page_token") or "")
-            if not data.get("has_more") or not page_token:
-                break
-        return out
+                    cid = str(item.get("chat_id"))
+                    if cid not in seen_ids:
+                        seen_ids.add(cid)
+                        out.append({"chat_id": cid,
+                                    "name": str(item.get("name") or "")})
+            page_token = _next_page_token(data, seen_tokens, page, context="列群组时分页")
+            if not page_token:
+                return out
+        raise FeishuError(-1, f"列群组翻页超过 {limit} 页仍未结束，这次没读全")
 
 
 class Bitable:
@@ -513,8 +574,25 @@ class Bitable:
         self.timeout = timeout
         self._token: Optional[_Token] = None
         self._token_lock = threading.Lock()
+        self._shared_auth: Optional["Bitable"] = None
+        self._safe_record_page_size: int = 500
 
     # ---------- 鉴权 ----------
+
+    def _peek_valid_token(self) -> str:
+        auth = self._shared_auth if self._shared_auth is not None else self
+        with auth._token_lock:
+            now = time.monotonic()
+            if auth._token and auth._token.expires_at > now:
+                return auth._token.value
+            return ""
+
+    def invalidate_token(self, stale_value: Optional[str] = None) -> None:
+        """驱逐已失效/被吊销的缓存 tenant_access_token，下一次请求自动重取新令牌。"""
+        auth = self._shared_auth if self._shared_auth is not None else self
+        with auth._token_lock:
+            if auth._token is not None and (stale_value is None or auth._token.value == stale_value):
+                auth._token = None
 
     def token(self) -> str:
         """tenant_access_token，有效期 7200 秒，提前 5 分钟续。
@@ -522,6 +600,9 @@ class Bitable:
         飞书对重复请求会返回同一个未过期的 token，所以这里不需要跨进程缓存，
         每次冷启动重新取一次是安全的。
         """
+        # 同一应用内的表共用鉴权锁和续期。Workspace 由这批表创建，进程间、不同批次均隔离。
+        if self._shared_auth is not None:
+            return self._shared_auth.token()
         with self._token_lock:
             now = time.monotonic()
             if self._token and self._token.expires_at > now:
@@ -572,7 +653,19 @@ class Bitable:
 
     # ---------- 读 ----------
 
-    def _read(self, send: Callable[[], transport.Response]) -> dict[str, Any]:
+    def _note_max_page_bytes(self, body_bytes: int) -> None:
+        if body_bytes >= HIGH_RECORD_PAGE_BYTES:
+            self._safe_record_page_size = min(self._safe_record_page_size, 100)
+        elif body_bytes >= SAFE_RECORD_PAGE_BYTES:
+            self._safe_record_page_size = min(self._safe_record_page_size, 200)
+
+    def _read(
+        self,
+        send: Callable[[], transport.Response],
+        *,
+        allow_oversized_stepdown: bool = False,
+        on_body_bytes: Optional[Callable[[int], None]] = None,
+    ) -> dict[str, Any]:
         """发一个**读**请求并解析出 data；飞书回「过一会儿再试」的业务码
         （_TRANSIENT_READ_CODES）时整次退避重发，最多 _READ_ATTEMPTS 次。
 
@@ -580,11 +673,23 @@ class Bitable:
         试满了还是这个码就照常抛出，并在报错里说明已经连试过几次——日志里
         看到这句，就知道不是一次抖动，是这张表这会儿一直读不出来。
         """
+        token_refreshed = False
         for attempt in range(_READ_ATTEMPTS):
+            prior_token = self._peek_valid_token()
             resp = send()
+            if allow_oversized_stepdown and resp.oversized:
+                raise _OversizedPageError()
             try:
-                return _check(resp)
+                data = _check(resp)
+                if on_body_bytes is not None:
+                    on_body_bytes(len(resp.body.encode("utf-8")))
+                return data
             except FeishuError as exc:
+                if (self._shared_auth is not None and exc.code in _INVALID_TENANT_TOKEN_CODES
+                        and not token_refreshed and prior_token):
+                    token_refreshed = True
+                    self.invalidate_token(prior_token)
+                    continue
                 if exc.code not in _TRANSIENT_READ_CODES:
                     raise
                 if attempt == _READ_ATTEMPTS - 1:
@@ -601,66 +706,139 @@ class Bitable:
         field_names: Iterable[str],
         *,
         filter_spec: Optional[dict[str, Any]] = None,
-        page_size: int = 200,
+        page_size: int = 500,
         max_records: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         """按条件拉记录，自动翻页。
 
         field_names 一定要把「流量状态」和「评论数」带上——前者是合并多选的前提，
         后者是判定掉量的基线。少读一个就会写错。
+
+        分页完整性不变量：
+        * `has_more` 为真时，`page_token` 必须是非空字符串、原样透传，且在整个翻页序列中
+          未曾出现过（覆盖相邻 A→A 与跨页 A→B→A 循环），且本页必须实际推进记录；
+          否则显式抛 `FeishuError`，绝不把残缺页静默当成完整全表返回。
+        * 末页（`has_more` 为假，含 0 行真实空表）无需 `page_token`。
+        * 按 `record_id` 保序去重；若上游返回 `total` 且翻页期间漂移或结束时唯一记录数与
+          `total` 不符（跳页/漏页迹象），显式抛 `FeishuError`。
+        * 单趟翻页始终使用恒定 `effective_size`（绝不在持有 `page_token` 中途改写页长）；
+          若某页触发传输层 `oversized`，自动降档页长（`500 → 200 → 100`）并从首页完整重读。
         """
-        collected: list[dict[str, Any]] = []
-        page_token = ""
         fields = list(field_names)
-        seen_tokens: set[str] = set()
-        page_limit = _page_limit(min(page_size, 500))
+        requested_size = min(max(1, int(page_size)), 500)
 
-        for page in range(page_limit):
-            url = self._url(f"records/search?page_size={min(page_size, 500)}")
-            if page_token:
-                # page_token 是服务端生成的不透明字符串，可能带 +/= 等字符，必须编码。
-                url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
-            body: dict[str, Any] = {"field_names": fields, "automatic_fields": False}
-            if filter_spec:
-                body["filter"] = filter_spec
+        while True:
+            collected: list[dict[str, Any]] = []
+            page_token = ""
+            seen_tokens: set[str] = {""}
+            seen_ids: set[str] = set()
+            expected_total: Optional[int] = None
+            effective_size = min(requested_size, self._safe_record_page_size)
+            page_limit = _page_limit(effective_size)
+            max_page_bytes = [0]
 
-            # 按页重试：重发的是**同一页**（同一个 page_token），已经读到的页不重读。
-            data = self._read(lambda: transport.post_with_retry(
-                url,
-                self._headers(),
-                json.dumps(body, ensure_ascii=False),
-                timeout=self.timeout,
-                should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
-            ))
-            collected.extend(data.get("items") or [])
+            def _track_bytes(n: int) -> None:
+                if n > max_page_bytes[0]:
+                    max_page_bytes[0] = n
 
-            if max_records is not None and len(collected) >= max_records:
-                return collected[:max_records]
-            if len(collected) > MAX_RECORDS_HARD_CAP:
+            try:
+                for page in range(page_limit):
+                    url = self._url(f"records/search?page_size={effective_size}")
+                    if page_token:
+                        # page_token 是服务端生成的不透明字符串，可能带 +/= 等字符，必须原样编码回传。
+                        url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
+                    body: dict[str, Any] = {"field_names": fields, "automatic_fields": False}
+                    if filter_spec:
+                        body["filter"] = filter_spec
+
+                    # 按页重试：重发的是**同一页**（同一个 page_token），已经读到的页不重读。
+                    data = self._read(
+                        lambda: transport.post_with_retry(
+                            url,
+                            self._headers(),
+                            json.dumps(body, ensure_ascii=False),
+                            timeout=self.timeout,
+                            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
+                        ),
+                        allow_oversized_stepdown=effective_size > 100,
+                        on_body_bytes=_track_bytes,
+                    )
+
+                    raw_total = data.get("total")
+                    if raw_total is not None:
+                        if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+                            raise FeishuError(
+                                -1, f"分页返回的 total 非法（第 {page + 1} 页）：{raw_total!r}，已中止本次读取"
+                            )
+                        if expected_total is None:
+                            expected_total = raw_total
+                        elif raw_total != expected_total:
+                            raise FeishuError(
+                                -1,
+                                f"分页过程中表总行数变化（{expected_total} → {raw_total}，第 {page + 1} 页），"
+                                "疑似并发增删导致跳页，已中止本次读取",
+                            )
+
+                    raw_items = data.get("items")
+                    if raw_items is not None and not isinstance(raw_items, list):
+                        raise FeishuError(
+                            -1, f"分页返回的 items 不是列表（第 {page + 1} 页），已中止本次读取"
+                        )
+                    added_on_page = 0
+                    for item in raw_items or []:
+                        if not isinstance(item, dict):
+                            raise FeishuError(
+                                -1, f"分页返回的记录不是对象（第 {page + 1} 页），已中止本次读取"
+                            )
+                        rid = item.get("record_id")
+                        if isinstance(rid, str) and rid:
+                            if rid in seen_ids:
+                                continue
+                            seen_ids.add(rid)
+                        collected.append(item)
+                        added_on_page += 1
+
+                    if max_records is not None and len(collected) >= max_records:
+                        self._note_max_page_bytes(max_page_bytes[0])
+                        return collected[:max_records]
+                    if len(collected) > MAX_RECORDS_HARD_CAP:
+                        raise FeishuError(
+                            -1,
+                            f"一张表读回了超过 {MAX_RECORDS_HARD_CAP} 行仍未翻完，已中止。"
+                            "要么表真的这么大（那就传 max_records 分批处理），"
+                            "要么上游的分页出了问题",
+                        )
+                    if max_records is None and expected_total is not None and len(collected) > expected_total:
+                        raise FeishuError(
+                            -1,
+                            f"分页实读唯一记录数 {len(collected)} 超过上游声明的 total={expected_total}"
+                            f"（第 {page + 1} 页），上游分页状态异常，已中止本次读取",
+                        )
+
+                    next_token = _next_page_token(data, seen_tokens, page, context="分页")
+                    if not next_token:
+                        if max_records is None and expected_total is not None and len(collected) != expected_total:
+                            raise FeishuError(
+                                -1,
+                                f"分页结束时唯一记录数 {len(collected)} 与上游声明的 total={expected_total} "
+                                "不一致，疑似跳页或残缺分页，已中止本次读取",
+                            )
+                        self._note_max_page_bytes(max_page_bytes[0])
+                        return collected
+                    if added_on_page == 0:
+                        raise FeishuError(
+                            -1,
+                            f"分页未前进（第 {page + 1} 页无新记录但 has_more=true），"
+                            "上游分页状态异常，已中止本次读取",
+                        )
+                    page_token = next_token
+
                 raise FeishuError(
-                    -1,
-                    f"一张表读回了超过 {MAX_RECORDS_HARD_CAP} 行仍未翻完，已中止。"
-                    "要么表真的这么大（那就传 max_records 分批处理），"
-                    "要么上游的分页出了问题",
-                )
-            if not data.get("has_more"):
-                return collected
-            page_token = data.get("page_token") or ""
-            if not page_token:
-                return collected
-            if page_token in seen_tokens:
-                # 上游/代理反复返回同一个 page_token + has_more=true：
-                # 原来的 while True 会在这里无限翻页，把整个进程挂住——
-                # Railway 的后续 cron 会因为「上一轮还在跑」被永远跳过。
-                raise FeishuError(
-                    -1,
-                    f"分页出现重复的 page_token（第 {page + 1} 页），"
-                    "上游分页状态异常，已中止本次读取",
-                )
-            seen_tokens.add(page_token)
-
-        raise FeishuError(
-            -1, f"分页超过 {page_limit} 页仍未结束，已中止本次读取（疑似上游分页异常）")
+                    -1, f"分页超过 {page_limit} 页仍未结束，已中止本次读取（疑似上游分页异常）")
+            except _OversizedPageError:
+                nxt = 200 if effective_size > 200 else 100
+                self._safe_record_page_size = min(self._safe_record_page_size, nxt)
+                continue
 
     def batch_get(self, record_ids: Iterable[str]) -> list[dict[str, Any]]:
         """按 record_id 定点读回若干行。官方单次上限 100 条，这里自动分批。
@@ -808,12 +986,13 @@ class Bitable:
             items.extend(f for f in (data.get("items") or []) if isinstance(f, dict))
             if not data.get("has_more"):
                 return items
-            page_token = data.get("page_token") or ""
-            if not page_token or page_token in seen_tokens:
+            raw_token = data.get("page_token")
+            if not isinstance(raw_token, str) or not raw_token.strip() or raw_token in seen_tokens:
                 # 缺 token 或重复 token = 上游分页状态异常（拿不全所有列）。返回 None
                 # （读不到）而不是返回半截列表或死循环：调用方会把「元数据读不到」当成拒跑 / 没查成。
                 return None
-            seen_tokens.add(page_token)
+            seen_tokens.add(raw_token)
+            page_token = raw_token
         return None
 
     def fields_meta(self) -> Optional[dict[str, dict]]:
@@ -1067,10 +1246,11 @@ class Bitable:
                                   "view_type": str(item.get("view_type") or "")})
             if not data.get("has_more"):
                 return views
-            page_token = data.get("page_token") or ""
-            if not page_token or page_token in seen_tokens:
+            raw_token = data.get("page_token")
+            if not isinstance(raw_token, str) or not raw_token.strip() or raw_token in seen_tokens:
                 raise FeishuError(-1, "列视图时飞书的翻页状态不对（重复或缺 page_token），这次没读全")
-            seen_tokens.add(page_token)
+            seen_tokens.add(raw_token)
+            page_token = raw_token
         raise FeishuError(-1, "列视图翻页次数超了上限，这次没读全")
 
     def _view_property(self, view_id: str) -> dict[str, Any]:

@@ -3857,3 +3857,449 @@ class TestResolveWithoutRegistry(unittest.TestCase):
         self.assertNotIn("找技术", out)
         _, page = TestResolveRoute._req(holder, "/monitor", headers={"Cookie": auth["Cookie"]})
         self.assertNotIn("class='resolve'", page)
+
+
+class TestIncompletePaginationAndSnapshotRetention(unittest.TestCase):
+    """残缺分页停止发布全量统计与快照保留不变量（Task C）。"""
+
+    def _synth_records(self, count: int, *, start: int = 0, tag_first: bool = False):
+        settings = Settings()
+        f = settings.fields
+        published = int((NOW - timedelta(days=1)).timestamp() * 1000)
+        checked = int((NOW - timedelta(hours=10)).timestamp() * 1000)
+        out = []
+        for idx in range(start, start + count):
+            fields = {
+                f.link: f"https://www.xiaohongshu.com/explore/{idx + 1:024x}",
+                f.publish_time: published,
+                f.last_updated: checked,
+                f.monitoring: True,
+                f.refresh_status: "正常",
+                f.comment_count: 8,
+            }
+            if tag_first and idx == start:
+                fields[f.traffic_status] = ["风控中"]
+                fields[f.negative_status] = settings.negative_status.found
+            out.append({"record_id": f"rec{idx:04d}", "fields": fields})
+        return out
+
+    def _paginated_bitable(self, records, *, app_token="appSimA", table_id="tblSimA",
+                           fault="", fault_page=0, auth_error=None, meta_none=False):
+        from urllib.parse import parse_qs, urlsplit
+
+        meta = None if meta_none else healthy_meta()
+        fields_payload = (
+            [{"field_name": name, **spec} for name, spec in (meta or {}).items()]
+            if meta is not None else []
+        )
+
+        def get_fn(url, headers=None, timeout=30.0):
+            if meta_none:
+                return transport.Response(403, "application/json",
+                                          json.dumps({"code": 91403, "msg": "Forbidden"}))
+            return transport.Response(
+                200, "application/json",
+                json.dumps({"code": 0, "data": {"items": fields_payload, "has_more": False}}),
+            )
+
+        pages_seen = {"n": 0}
+
+        def post_fn(url, headers=None, body="", timeout=30.0):
+            if "tenant_access_token" in url:
+                return transport.Response(
+                    200, "application/json",
+                    json.dumps({"code": 0, "tenant_access_token": "tok-sim", "expire": 7200}),
+                )
+            if auth_error is not None:
+                code, msg = auth_error
+                return transport.Response(
+                    200, "application/json", json.dumps({"code": code, "msg": msg})
+                )
+            pages_seen["n"] += 1
+            query = parse_qs(urlsplit(url).query)
+            size = min(200, int(query.get("page_size", ["200"])[0]))
+            token = query.get("page_token", [""])[0]
+            offset = int(token.split("/")[1].rstrip("=")) if token else 0
+            end = min(offset + size, len(records))
+            more = end < len(records)
+            data = {"items": records[offset:end], "has_more": more}
+            if more:
+                next_tok = f"next+/{end}="
+                if pages_seen["n"] == fault_page and fault == "missing":
+                    pass
+                elif pages_seen["n"] == fault_page and fault == "empty":
+                    data["page_token"] = ""
+                elif pages_seen["n"] == fault_page and fault == "cycle":
+                    data["page_token"] = token
+                else:
+                    data["page_token"] = next_tok
+            return transport.Response(
+                200, "application/json", json.dumps({"code": 0, "data": data})
+            )
+
+        table = feishu.Bitable("app-sim", "sec-sim", app_token, table_id)
+        return table, get_fn, post_fn
+
+    def test_distinguishes_empty_table_first_failure_and_retained_snapshot_and_recovers(self):
+        settings = Settings()
+        keys = {"tikhub": "k-sim"}
+        t1 = NOW
+        t2 = NOW + timedelta(minutes=5)
+        t3 = NOW + timedelta(minutes=10)
+
+        # (a) 真实 0 行完整空表
+        empty_tbl, g0, p0 = self._paginated_bitable([])
+        with mock.patch.object(transport, "get", side_effect=g0), \
+             mock.patch.object(transport, "post", side_effect=p0), \
+             mock.patch("time.sleep"):
+            ov_empty = panel.collect([("空项目", empty_tbl)], settings, keys, now=t1)
+        p_empty = ov_empty.projects[0]
+        self.assertTrue(p_empty.complete)
+        self.assertFalse(p_empty.incomplete)
+        self.assertEqual(p_empty.error, "")
+        self.assertFalse(p_empty.retained_snapshot)
+        self.assertEqual(p_empty.snapshot_at, t1)
+        self.assertEqual(p_empty.read_state, "empty_complete")
+        self.assertEqual((p_empty.total_rows, p_empty.due_rows, p_empty.due_yuan), (0, 0, 0.0))
+        self.assertEqual(p_empty.estimate_blocked, "")
+        self.assertEqual(p_empty.report_rows, [])
+
+        # (b) 首次无成功历史且第 1 页缺令牌（620 行截在 200 行，绝不得以 14.40 元声称全量）
+        rows_620 = self._synth_records(620, tag_first=True)
+        trunc_tbl, g1, p1 = self._paginated_bitable(rows_620, fault="missing", fault_page=1)
+        with mock.patch.object(transport, "get", side_effect=g1), \
+             mock.patch.object(transport, "post", side_effect=p1), \
+             mock.patch("time.sleep"):
+            ov_first_fail = panel.collect([("项目甲", trunc_tbl)], settings, keys, now=t1)
+        p_fail = ov_first_fail.projects[0]
+        self.assertFalse(p_fail.complete)
+        self.assertTrue(p_fail.incomplete)
+        self.assertIn("page_token", p_fail.error)
+        self.assertFalse(p_fail.retained_snapshot)
+        self.assertIsNone(p_fail.snapshot_at)
+        self.assertEqual(p_fail.read_state, "incomplete_no_snapshot")
+        self.assertEqual((p_fail.total_rows, p_fail.due_rows, p_fail.due_yuan), (0, 0, 0.0))
+        self.assertTrue(p_fail.estimate_blocked)
+        self.assertIsNone(p_fail.report_rows)
+        self.assertEqual([p.label for p in ov_first_fail.unestimatable], ["项目甲"])
+
+        # (c) 有上次成功完整快照（620 行 = 44.64 元 @ t1）→ 第 2 页缺令牌 @ t2 → 恢复全量 @ t3
+        ok_tbl, g_ok, p_ok = self._paginated_bitable(rows_620)
+        with mock.patch.object(transport, "get", side_effect=g_ok), \
+             mock.patch.object(transport, "post", side_effect=p_ok), \
+             mock.patch("time.sleep"):
+            ov_good = panel.collect([("项目甲", ok_tbl)], settings, keys, now=t1)
+        p_good = ov_good.projects[0]
+        self.assertTrue(p_good.complete)
+        self.assertEqual((p_good.total_rows, p_good.due_rows), (620, 620))
+        self.assertAlmostEqual(p_good.due_yuan, 44.64, places=2)
+        self.assertEqual(p_good.snapshot_at, t1)
+
+        mid_tbl, g_mid, p_mid = self._paginated_bitable(rows_620, fault="missing", fault_page=2)
+        with mock.patch.object(transport, "get", side_effect=g_mid), \
+             mock.patch.object(transport, "post", side_effect=p_mid), \
+             mock.patch("time.sleep"):
+            ov_retained = panel.collect(
+                [("项目甲", mid_tbl)], settings, keys, now=t2, previous=ov_good
+            )
+        p_ret = ov_retained.projects[0]
+        self.assertTrue(p_ret.incomplete)
+        self.assertFalse(p_ret.complete)
+        self.assertTrue(p_ret.retained_snapshot)
+        self.assertEqual(p_ret.read_state, "retained_snapshot")
+        self.assertEqual(p_ret.total_rows, 620, "保留上次完整 620 行，不用 400 行残缺页覆盖")
+        self.assertEqual(len(p_ret.report_rows), 620)
+        self.assertEqual(p_ret.snapshot_at, t1, "保留上次完整快照时间戳 t1")
+        self.assertEqual(p_ret.due_yuan, 0.0, "不完整时停报全表预计花费")
+        self.assertAlmostEqual(p_ret.last_complete_due_yuan, 44.64, places=2)
+        self.assertTrue(p_ret.estimate_blocked)
+        self.assertEqual(ov_retained.due_yuan, 0.0)
+
+        rec_tbl, g_rec, p_rec = self._paginated_bitable(rows_620)
+        with mock.patch.object(transport, "get", side_effect=g_rec), \
+             mock.patch.object(transport, "post", side_effect=p_rec), \
+             mock.patch("time.sleep"):
+            ov_recovered = panel.collect(
+                [("项目甲", rec_tbl)], settings, keys, now=t3, previous=ov_retained
+            )
+        p_rec_snap = ov_recovered.projects[0]
+        self.assertTrue(p_rec_snap.complete)
+        self.assertFalse(p_rec_snap.incomplete)
+        self.assertFalse(p_rec_snap.retained_snapshot)
+        self.assertEqual(p_rec_snap.error, "")
+        self.assertEqual(p_rec_snap.estimate_blocked, "")
+        self.assertEqual(p_rec_snap.snapshot_at, t3)
+        self.assertAlmostEqual(p_rec_snap.due_yuan, 44.64, places=2)
+
+    def test_multi_table_cache_keeps_second_table_working_and_marks_partial_coverage(self):
+        settings = Settings()
+        keys = {"tikhub": "k-sim"}
+        rows_a = self._synth_records(620, start=0, tag_first=True)
+        rows_b1 = self._synth_records(100, start=1000)
+        rows_b2 = self._synth_records(110, start=1000)
+        state = {"step": 0}
+
+        def produce():
+            state["step"] += 1
+            if state["step"] == 1:
+                ta, ga, pa = self._paginated_bitable(rows_a, app_token="appA", table_id="tblSimA")
+                tb, gb, pb = self._paginated_bitable(rows_b1, app_token="appB", table_id="tblSimB")
+                now = NOW
+            elif state["step"] == 2:
+                ta, ga, pa = self._paginated_bitable(
+                    rows_a, app_token="appA", table_id="tblSimA", fault="empty", fault_page=2
+                )
+                tb, gb, pb = self._paginated_bitable(rows_b2, app_token="appB", table_id="tblSimB")
+                now = NOW + timedelta(minutes=5)
+            else:
+                ta, ga, pa = self._paginated_bitable(rows_a, app_token="appA", table_id="tblSimA")
+                tb, gb, pb = self._paginated_bitable(rows_b2, app_token="appB", table_id="tblSimB")
+                now = NOW + timedelta(minutes=10)
+
+            def mux_get(url, headers=None, timeout=30.0):
+                return (ga if "tblSimA" in url else gb)(url, headers, timeout)
+
+            def mux_post(url, headers=None, body="", timeout=30.0):
+                return (pa if "tblSimA" in url else pb)(url, headers, body, timeout)
+
+            with mock.patch.object(transport, "get", side_effect=mux_get), \
+                 mock.patch.object(transport, "post", side_effect=mux_post), \
+                 mock.patch("time.sleep"):
+                return panel.collect([("项目甲", ta), ("项目乙", tb)], settings, keys, now=now)
+
+        cache = panel.Cache(produce, ttl=999)
+        cache.refresh()
+        ov1, _, _ = cache.snapshot()
+        self.assertTrue(ov1.complete)
+        self.assertFalse(ov1.partial)
+        self.assertAlmostEqual(ov1.due_yuan, 44.64 + 7.20, places=2)
+
+        # 第 2 轮：项目甲第 2 页空令牌失败，项目乙 110 行正常更新
+        cache.refresh()
+        ov2, _, fetched2 = cache.snapshot()
+        pa2, pb2 = ov2.projects
+        self.assertTrue(ov2.partial)
+        self.assertTrue(ov2.incomplete)
+        self.assertTrue(pa2.incomplete and pa2.retained_snapshot)
+        self.assertEqual(pa2.total_rows, 620)
+        self.assertEqual(pa2.snapshot_at, NOW)
+        self.assertTrue(pb2.complete and not pb2.retained_snapshot)
+        self.assertEqual(pb2.total_rows, 110)
+        self.assertAlmostEqual(pb2.due_yuan, 7.92, places=2)
+        self.assertAlmostEqual(ov2.due_yuan, 7.92, places=2, msg="合计只含完整读回的项目乙")
+        self.assertEqual([p.label for p in ov2.unestimatable], ["项目甲"])
+        self.assertIn("覆盖范围不全", ov2.coverage_note)
+
+        html = panel_view.overview_page(
+            overview=ov2, error="", fetched_at=fetched2, config=config(), csrf="tok"
+        )
+        self.assertIn("¥7.92+", html)
+        self.assertIn("1 张表算不出，这是下界", html)
+        self.assertIn("覆盖范围不全", html)
+        self.assertIn("只读保留", html)
+
+        # 第 3 轮：项目甲恢复完整数据，自动解除
+        cache.refresh()
+        ov3, _, _ = cache.snapshot()
+        self.assertTrue(ov3.complete)
+        self.assertFalse(ov3.partial)
+        self.assertEqual(ov3.coverage_note, "")
+        self.assertAlmostEqual(ov3.due_yuan, 44.64 + 7.92, places=2)
+
+    def test_expired_user_permission_retains_snapshot_and_recovers(self):
+        settings = Settings()
+        keys = {"tikhub": "k-sim"}
+        rows = self._synth_records(50, tag_first=True)
+        ok_tbl, g_ok, p_ok = self._paginated_bitable(rows)
+        with mock.patch.object(transport, "get", side_effect=g_ok), \
+             mock.patch.object(transport, "post", side_effect=p_ok), \
+             mock.patch("time.sleep"):
+            ov1 = panel.collect([("项目甲", ok_tbl)], settings, keys, now=NOW)
+
+        for label, kw in [
+            ("用户授权过期99991668", {"auth_error": (99991668, "user token expired")}),
+            ("协作者被移除元数据不可读", {"meta_none": True}),
+        ]:
+            with self.subTest(label):
+                exp_tbl, g_exp, p_exp = self._paginated_bitable(rows, **kw)
+                with mock.patch.object(transport, "get", side_effect=g_exp), \
+                     mock.patch.object(transport, "post", side_effect=p_exp), \
+                     mock.patch("time.sleep"):
+                    ov2 = panel.collect(
+                        [("项目甲", exp_tbl)], settings, keys,
+                        now=NOW + timedelta(minutes=5), previous=ov1,
+                    )
+                snap = ov2.projects[0]
+                self.assertTrue(snap.incomplete and snap.retained_snapshot)
+                self.assertEqual(snap.total_rows, 50, "权限过期绝不能把快照覆盖成 0 行")
+                self.assertEqual(snap.snapshot_at, NOW)
+                self.assertEqual(snap.due_yuan, 0.0)
+
+    def test_never_infers_deletions_or_commits_settlements_from_incomplete_tables(self):
+        from xhsearch import keep, strategy
+
+        settings = Settings()
+        kept_key = f"xhs:{1:024x}"
+        book = keep.parse(json.dumps({kept_key: {"at": TS, "aka": []}}))
+
+        # 首次无历史失败时：老帖继续查名单不得报 KEEP_MISSING（推断行已删除），须报 KEEP_UNKNOWN
+        unread = summary.ProjectSnapshot(
+            label="项目甲", app_token="appA", table_id="tblSimA",
+            error="读记录失败：缺少 page_token", incomplete=True, report_rows=None,
+        )
+        posts = summary.keep_list([unread], book)
+        self.assertEqual(posts[0].state, summary.KEEP_UNKNOWN)
+
+        # 保留上次完整快照但当前不完整时：trim_resolutions 不划掉已解决记录，snapshot_report 标不可用
+        rows = self._synth_records(3, tag_first=True)
+        good = summary.build_snapshot(
+            label="项目甲", app_token="appA", table_id="tblSimA",
+            records=rows[1:], settings=settings, now=NOW,
+        )
+        failed_current = summary.Overview(projects=[unread])
+        retained_ov = summary.retain_complete_snapshots(
+            failed_current, summary.Overview(projects=[good], generated_at=NOW)
+        )
+        # good 里没有 rec0000，若把保留快照当成本轮完整快照就会误删 tblSimA/rec0000 的已解决记录
+        resolved = {"tblSimA/rec0000": {"reasons": ["风控中"], "seen": TS, "at": TS}}
+        self.assertEqual(summary.trim_resolutions(retained_ov, resolved), {})
+        rep = summary.snapshot_report(retained_ov, resolved, settings, TS - 86_400_000, TS, TS)
+        self.assertFalse(rep[0]["available"])
+
+        # C -> B 表级不完整状态传播：strategy.build 识别出保留快照下的不完整项目
+        board = strategy.build(retained_ov, settings, now=NOW)
+        self.assertTrue(any(name == "项目甲" for name, _ in board.incomplete))
+        self.assertTrue(board.projects[0].error or getattr(board.projects[0], "incomplete", False))
+
+    def test_batch_operations_disabled_on_incomplete_table_and_work_on_healthy_sibling(self):
+        quiet = mock.patch.object(panel.PanelHandler, "log_message", lambda self, fmt, *a: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        cfg = panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0, cache_seconds=999)
+        cfg.app_id, cfg.app_secret, cfg.registry_target = "cli_x", "s", "appReg:tblReg"
+        store = TestResolutions._Store()
+        projects = mock.Mock(spec=panel.Projects)
+        projects.enabled = True
+        projects._store.return_value = store
+        from xhsearch import registry as registry_mod
+        projects.list.return_value = [
+            registry_mod.Entry(record_id="eA", label="项目甲", target="appA:tblSimA",
+                               enabled=True, app_token="appA", table_id="tblSimA"),
+            registry_mod.Entry(record_id="eB", label="项目乙", target="appB:tblSimB",
+                               enabled=True, app_token="appB", table_id="tblSimB"),
+        ]
+        resolutions = panel.Resolutions(projects, log=lambda *a: None)
+        keeping = panel.Keeping(projects, log=lambda *a: None)
+        queueing = mock.Mock(spec=panel.Queueing)
+        queueing.queue.side_effect = lambda app, tbl, rids: panel.QueueResult(
+            queued=len(rids), record_ids=list(rids)
+        )
+
+        todo_a = summary.TodoRow(
+            record_id="recA1", project="项目甲", record_url="https://feishu.cn/base/appA?table=tblSimA&record=recA1",
+            link_cell=f"https://www.xiaohongshu.com/explore/{1:024x}", label="甲笔记",
+            app_token="appA", table_id="tblSimA", reasons=["风控中", "有负面"],
+            checked_at_ms=TS, post_key=f"xhs:{1:024x}",
+        )
+        todo_b = summary.TodoRow(
+            record_id="recB1", project="项目乙", record_url="https://feishu.cn/base/appB?table=tblSimB&record=recB1",
+            link_cell=f"https://www.xiaohongshu.com/explore/{2:024x}", label="乙笔记",
+            app_token="appB", table_id="tblSimB", reasons=["风控中", "有负面"],
+            checked_at_ms=TS, post_key=f"xhs:{2:024x}",
+        )
+        row_a = summary.ReportRow(
+            record_id="recA1", post_key=f"xhs:{1:024x}", last_checked_ms=TS,
+            successfully_checked=True, negative_found=True, negative_digest_count=1,
+            negative_count_lower_bound=False,
+        )
+        row_b = summary.ReportRow(
+            record_id="recB1", post_key=f"xhs:{2:024x}", last_checked_ms=TS,
+            successfully_checked=True, negative_found=True, negative_digest_count=1,
+            negative_count_lower_bound=False,
+        )
+        state = {"broken": True}
+
+        def produce():
+            snap_a = summary.ProjectSnapshot(
+                label="项目甲", app_token="appA", table_id="tblSimA",
+                total_rows=10, todos=[todo_a], report_rows=[row_a], snapshot_at=NOW,
+                error="读记录失败：缺少 page_token" if state["broken"] else "",
+                incomplete=state["broken"],
+                incomplete_reason="读记录失败：缺少 page_token" if state["broken"] else "",
+                retained_snapshot=state["broken"],
+            )
+            snap_b = summary.ProjectSnapshot(
+                label="项目乙", app_token="appB", table_id="tblSimB",
+                total_rows=10, todos=[todo_b], report_rows=[row_b], snapshot_at=NOW,
+            )
+            return summary.Overview(projects=[snap_a, snap_b], generated_at=NOW)
+
+        cache = panel.Cache(produce, ttl=999)
+        cache.refresh()
+        self.addCleanup(cache.stop)
+        server = panel.build_server(
+            cfg, cache, projects=projects, queueing=queueing,
+            resolutions=resolutions, keeping=keeping, settings=Settings(), host="127.0.0.1",
+        )
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        holder = type("H", (), {"port": server.server_address[1], "config": cfg})()
+        auth = TestQueueRoute._auth(holder)
+
+        # 1) 批量排队刷新：项目甲（不完整）被拒勾，项目乙（正常）照常执行
+        code, q_body = TestResolveRoute._req(
+            holder, "/api/queue",
+            json.dumps({"rows": [
+                {"app_token": "appA", "table_id": "tblSimA", "record_id": "recA1"},
+                {"app_token": "appB", "table_id": "tblSimB", "record_id": "recB1"},
+            ]}).encode(),
+            auth,
+        )
+        self.assertEqual(code, 200)
+        q_payload = json.loads(q_body)
+        self.assertEqual(q_payload["queued_records"], ["recB1"])
+        self.assertTrue(any("项目甲" in s and "未完整读回" in s for s in q_payload["skipped"]))
+        self.assertEqual(queueing.queue.call_count, 1)
+
+        # 2) 转交执行 / 已解决 / 按行加老帖继续查：不完整表项目甲 409，健康表项目乙 200
+        code_exec, _ = TestResolveRoute._req(
+            holder, "/api/handoff-exec",
+            json.dumps({"table_id": "tblSimA", "rows": [
+                {"record_id": "recA1", "reasons": ["风控中", "有负面"], "checked_at_ms": TS}
+            ]}).encode(),
+            auth,
+        )
+        self.assertEqual(code_exec, 409)
+        code_res_a, _ = TestResolveRoute._req(
+            holder, "/api/resolve",
+            json.dumps({"table_id": "tblSimA", "record_id": "recA1",
+                        "reasons": ["风控中", "有负面"], "checked_at_ms": TS}).encode(),
+            auth,
+        )
+        self.assertEqual(code_res_a, 409)
+        code_keep_a, _ = TestResolveRoute._req(
+            holder, "/api/keep",
+            json.dumps({"table_id": "tblSimA", "record_id": "recA1", "preview": True}).encode(),
+            auth,
+        )
+        self.assertEqual(code_keep_a, 409)
+
+        code_res_b, _ = TestResolveRoute._req(
+            holder, "/api/resolve",
+            json.dumps({"table_id": "tblSimB", "record_id": "recB1",
+                        "reasons": ["风控中", "有负面"], "checked_at_ms": TS}).encode(),
+            auth,
+        )
+        self.assertEqual(code_res_b, 200)
+
+        # 3) 项目甲恢复完整读取后，批量排队与标记操作自动恢复可用
+        state["broken"] = False
+        cache.refresh()
+        code_res_a_ok, _ = TestResolveRoute._req(
+            holder, "/api/resolve",
+            json.dumps({"table_id": "tblSimA", "record_id": "recA1",
+                        "reasons": ["风控中", "有负面"], "checked_at_ms": TS}).encode(),
+            auth,
+        )
+        self.assertEqual(code_res_a_ok, 200)

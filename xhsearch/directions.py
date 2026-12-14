@@ -345,7 +345,7 @@ def _project(table_id: str, label: str, *, col: board.BoardColumn, snapshot: Any
 
 
 def build(overview: Any, settings: Optional[Settings], board_projects, periods: Optional[dict], *,
-          now_ms: int) -> Result:
+          now_ms: int, post_cache: Optional[dict] = None) -> Result:
     """块④整块要的东西。**纯函数：不读飞书、不看钟**（今天由 now_ms 给）。
 
     * overview：面板缓存里那份 summary.Overview（策略面板本来就用的那份）；帖子在这里面现算，
@@ -378,7 +378,7 @@ def build(overview: Any, settings: Optional[Settings], board_projects, periods: 
         return result
     ids = tuple(dict.fromkeys([t for t, _ in chosen] + [found[0] for found in previous.values()]))
     built = board.build(overview, settings, board.BoardQuery(per_project=True, tables=ids),
-                        now_ms=now_ms, periods=periods)
+                        now_ms=now_ms, periods=periods, post_cache=post_cache)
     columns = {col.table_id: col for col in built.columns}
     column = settings.fields.traffic_status
     for table_id, label in chosen:
