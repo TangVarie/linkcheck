@@ -3,6 +3,12 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
+## 12-14 分支进度（尚未发布）
+
+已在当前 main 上整合 #164、#174、#175、#176、#179 做联合回归。网页详情仍按实际请求记账，能识别的受限回答只清网页接口的连续异常记录。策略页沿用「在冒头」和素人编号。搜索日检达到请求次数上限仍有缺页时，在日志、监控面板和策略面板明确显示结果不完整，调度和计费不变。
+
+发布后比对第一轮巡查的诊断和监控待办。日检等自然调度，先核第一页和翻页，再看完整结果。没有拿到页时不能把「没查全」读成「没搜到」，不要因此开启备用通道。
+
 ## 线上跑着什么
 
 Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只改文档不部署）：

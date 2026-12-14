@@ -974,5 +974,165 @@ class TestMultiSelectConvFailHasAHint(unittest.TestCase):
         self.assertNotIn(1254063, feishu._ROW_LEVEL_CODES)
 
 
+class TestPaginationCompleteness(unittest.TestCase):
+    """分页完整性不变量（Task C）：残缺页绝不能冒充全表返回。"""
+
+    def _run_search(self, pages, **kwargs):
+        urls: list[str] = []
+
+        def fake_post(url, headers, body, timeout=30.0):
+            urls.append(url)
+            step = pages[len(urls) - 1]
+            if isinstance(step, Exception):
+                raise step
+            return step
+
+        with mock.patch.object(transport, "post", side_effect=fake_post), \
+             mock.patch("time.sleep"):
+            return make_table().search(["链接"], **kwargs), urls
+
+    def test_empty_table_final_page_needs_no_page_token(self):
+        records, urls = self._run_search([ok({"items": [], "has_more": False, "total": 0})])
+        self.assertEqual(records, [])
+        self.assertEqual(len(urls), 1)
+
+    def test_missing_or_empty_or_non_string_token_when_has_more_raises(self):
+        cases = [
+            ("第一页缺令牌", [ok({"items": [{"record_id": "rec1"}], "has_more": True})]),
+            ("第二页缺令牌", [
+                ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": "tok1"}),
+                ok({"items": [{"record_id": "rec2"}], "has_more": True}),
+            ]),
+            ("第二页空令牌", [
+                ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": "tok1"}),
+                ok({"items": [{"record_id": "rec2"}], "has_more": True, "page_token": ""}),
+            ]),
+            ("空白字符令牌", [
+                ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": "   "}),
+            ]),
+            ("非字符串令牌", [
+                ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": 12345}),
+            ]),
+        ]
+        for name, pages in cases:
+            with self.subTest(name):
+                with self.assertRaises(feishu.FeishuError) as ctx:
+                    self._run_search(pages)
+                self.assertIn("page_token", str(ctx.exception))
+
+    def test_opaque_page_token_with_surrounding_spaces_is_passed_verbatim(self):
+        raw_token = "  opaque+/tok=  "
+        records, urls = self._run_search([
+            ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": raw_token}),
+            ok({"items": [{"record_id": "rec2"}], "has_more": False}),
+        ])
+        self.assertEqual([r["record_id"] for r in records], ["rec1", "rec2"])
+        self.assertIn("page_token=%20%20opaque%2B%2Ftok%3D%20%20", urls[1])
+
+    def test_multi_page_token_cycle_a_to_b_to_a_aborts_immediately(self):
+        pages = [
+            ok({"items": [{"record_id": "rec1"}], "has_more": True, "page_token": "tok-A"}),
+            ok({"items": [{"record_id": "rec2"}], "has_more": True, "page_token": "tok-B"}),
+            ok({"items": [{"record_id": "rec3"}], "has_more": True, "page_token": "tok-A"}),
+        ]
+        with self.assertRaises(feishu.FeishuError) as ctx:
+            self._run_search(pages)
+        self.assertIn("重复的 page_token", str(ctx.exception))
+
+    def test_mid_pagination_http_or_expired_permission_error_never_returns_partial(self):
+        for name, second_page, expected in [
+            ("中途网关502", [transport.Response(502, "text/plain", "bad gateway")] * 5, "502"),
+            ("中途用户权限过期99991668", [feishu_err(99991668, "user access token expired")], "过期"),
+            ("中途令牌过期99991677", [feishu_err(99991677, "token expired")], "过期"),
+            ("中途权限收回91403", [feishu_err(91403, "Forbidden")], "权限"),
+        ]:
+            with self.subTest(name):
+                pages = [
+                    ok({"items": [{"record_id": f"rec{i}"} for i in range(200)],
+                        "has_more": True, "page_token": "p2"}),
+                    *second_page,
+                ]
+                with self.assertRaises(feishu.FeishuError) as ctx:
+                    self._run_search(pages)
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_duplicate_record_ids_are_deduplicated_and_stalled_pages_abort(self):
+        # 跨页边界出现少量重复记录时保序去重，不双倍计数
+        records, _ = self._run_search([
+            ok({"items": [{"record_id": "rec1"}, {"record_id": "rec2"}],
+                "has_more": True, "page_token": "p2"}),
+            ok({"items": [{"record_id": "rec2"}, {"record_id": "rec3"}],
+                "has_more": False}),
+        ])
+        self.assertEqual([r["record_id"] for r in records], ["rec1", "rec2", "rec3"])
+
+        # 新令牌但整页全是已见记录或空页且仍称 has_more=True → 未前进死循环，立即中止
+        for name, second_items in [
+            ("整页重复记录", [{"record_id": "rec1"}, {"record_id": "rec2"}]),
+            ("空页却称还有下一页", []),
+        ]:
+            with self.subTest(name):
+                with self.assertRaises(feishu.FeishuError) as ctx:
+                    self._run_search([
+                        ok({"items": [{"record_id": "rec1"}, {"record_id": "rec2"}],
+                            "has_more": True, "page_token": "p2"}),
+                        ok({"items": second_items, "has_more": True, "page_token": "p3"}),
+                    ])
+                self.assertIn("未前进", str(ctx.exception))
+
+    def test_total_mismatch_or_drift_detects_skipped_pages(self):
+        # 上游声明 total=4，末页实读唯一记录只有 3（漏页/跳页）→ 抛 FeishuError
+        with self.assertRaises(feishu.FeishuError) as ctx:
+            self._run_search([
+                ok({"items": [{"record_id": "rec1"}, {"record_id": "rec2"}],
+                    "has_more": True, "page_token": "p2", "total": 4}),
+                ok({"items": [{"record_id": "rec2"}, {"record_id": "rec3"}],
+                    "has_more": False, "total": 4}),
+            ])
+        self.assertIn("total=4", str(ctx.exception))
+
+        # 翻页期间 total 变化（并发增删引发偏移跳页）→ 抛 FeishuError
+        with self.assertRaises(feishu.FeishuError) as ctx2:
+            self._run_search([
+                ok({"items": [{"record_id": "rec1"}],
+                    "has_more": True, "page_token": "p2", "total": 3}),
+                ok({"items": [{"record_id": "rec2"}],
+                    "has_more": False, "total": 2}),
+            ])
+        self.assertIn("总行数变化", str(ctx2.exception))
+
+        # 恰好整页倍数的合法末页（第 1 页 2 条 + has_more=True，第 2 页 0 条 + has_more=False）正常通过
+        records, _ = self._run_search([
+            ok({"items": [{"record_id": "rec1"}, {"record_id": "rec2"}],
+                "has_more": True, "page_token": "end-tok", "total": 2}),
+            ok({"items": [], "has_more": False, "total": 2}),
+        ])
+        self.assertEqual([r["record_id"] for r in records], ["rec1", "rec2"])
+
+    def test_workspace_list_tables_and_chats_reject_missing_or_cyclic_tokens(self):
+        ws = feishu.Workspace("cli_x", "sec_y")
+        ws._auth._token = feishu._Token("tok", float("inf"))
+        with mock.patch.object(
+            transport,
+            "request_with_retry",
+            side_effect=[ok({"items": [{"table_id": "tbl1", "name": "表1"}], "has_more": True})],
+        ):
+            with self.assertRaises(feishu.FeishuError):
+                ws.list_tables("appSim")
+
+        with mock.patch.object(
+            transport,
+            "request_with_retry",
+            side_effect=[
+                ok({"items": [{"chat_id": "oc_1", "name": "群1"}], "has_more": True, "page_token": "cA"}),
+                ok({"items": [{"chat_id": "oc_2", "name": "群2"}], "has_more": True, "page_token": "cB"}),
+                ok({"items": [{"chat_id": "oc_3", "name": "群3"}], "has_more": True, "page_token": "cA"}),
+            ],
+        ):
+            with self.assertRaises(feishu.FeishuError) as ctx:
+                ws.list_chats()
+            self.assertIn("重复的 page_token", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

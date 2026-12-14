@@ -393,6 +393,7 @@ def collect(
     label_column: str = "",
     disabled_tables: Iterable[str] = (),
     kept: Optional[keep_mod.Book] = None,
+    previous: Optional[summary.Overview] = None,
 ) -> summary.Overview:
     """把每张表读一遍、聚合成 Overview。**只读，不花钱。**
 
@@ -400,8 +401,9 @@ def collect(
     但要随快照一起带到页面上：停用之后那张表是从页面上**整体消失**的，
     不说一句的话，「停用了」和「读不到了」在运营眼里长得一模一样。
 
-    一张表出问题只影响它自己那张卡：错误写进 `ProjectSnapshot.error`，
-    其余表照常展示。整个面板因为一张表挂掉而空白，是最没用的失败方式。
+    一张表出问题只影响它自己那张卡：错误写进 `ProjectSnapshot.error` 并置 `incomplete=True`，
+    其余表照常展示。若传入 `previous`（或经 `Cache.refresh` 刷新）且该表有上次完整快照，
+    保留上次完整读数与快照时间而不以残缺页覆盖，并停报该表全量预计花费。
 
     `secrets` 是最后一道脱敏：`诊断信息` 那一列存的是上游的错误话术，
     `providers._redact` 在写进表之前已经脱过一次，但那只脱了当时那家的 Key，
@@ -433,10 +435,32 @@ def collect(
             or per_table.refresh.archive_after_days != settings.refresh.archive_after_days)
         snap.negatives_accumulate = negatives.accumulates(per_table)
         projects.append(snap)
-    return summary.Overview(projects=projects, generated_at=now,
-                            disabled_tables=[t for t in disabled_tables if t],
-                            keep=summary.keep_list(projects, kept),
-                            keep_error=kept.error if kept is not None else "")
+    overview = summary.Overview(
+        projects=projects,
+        generated_at=now,
+        disabled_tables=[t for t in disabled_tables if t],
+        keep=summary.keep_list(projects, kept),
+        keep_error=kept.error if kept is not None else "",
+        _kept_book=kept,
+    )
+    if previous is not None:
+        overview = summary.retain_complete_snapshots(overview, previous)
+    return overview
+
+
+def _mark_read_incomplete(
+    blank: summary.ProjectSnapshot,
+    reason: str,
+    *,
+    health: Optional[list[str]] = None,
+) -> summary.ProjectSnapshot:
+    blank.error = reason
+    blank.incomplete = True
+    blank.incomplete_reason = reason
+    blank.estimate_blocked = f"本次读取未完成（{reason}），无法给出全表待刷行数与预计花费"
+    if health is not None:
+        blank.health = health
+    return blank
 
 
 def _collect_one(label, table, settings, api_keys, *,
@@ -456,17 +480,17 @@ def _collect_one(label, table, settings, api_keys, *,
     try:
         meta = table.fields_meta()
     except Exception as exc:                                    # noqa: BLE001
-        blank.error = f"读字段元数据失败：{exc}"
-        return blank
+        return _mark_read_incomplete(blank, f"读字段元数据失败：{exc}")
     if not meta:
         # None（读失败）和空 dict（0 列）同罪，和 doctor 一个口径：
         # 多维表格的主字段不可删，健康的表不可能一列都没有。
-        blank.error = (
+        return _mark_read_incomplete(
+            blank,
             "读不到字段列表。多半是应用没被加进这张多维表格："
             "表格右上角「…」→「添加文档应用」，权限给「可编辑」。"
             "若这张表开了「高级权限」，还要在高级权限里给应用「可管理」——"
-            "漏这一步的表现是读到空结果而不是报错。")
-        return blank
+            "漏这一步的表现是读到空结果而不是报错。",
+        )
 
     known = set(meta)
     health = schema.schema_problems(settings, meta)
@@ -502,9 +526,7 @@ def _collect_one(label, table, settings, api_keys, *,
     try:
         everything = table.search(wanted, filter_spec=None)
     except Exception as exc:                                    # noqa: BLE001
-        blank.error = f"读记录失败：{exc}"
-        blank.health = health
-        return blank
+        return _mark_read_incomplete(blank, f"读记录失败：{exc}", health=health)
     if has_monitoring:
         records = [r for r in everything
                    if feishu.read_bool((r.get("fields") or {}).get(f.monitoring))]
@@ -684,6 +706,10 @@ class Cache:
         try:
             value = self._produce()
             with self._lock:
+                if self._value is not None and isinstance(value, summary.Overview):
+                    value = summary.retain_complete_snapshots(
+                        value, self._value, previous_at=self._fetched_at
+                    )
                 self._value, self._error, self._fetched_at = value, "", time.time()
         except Exception as exc:                                # noqa: BLE001
             # 取数失败保留上一份快照：一次网络抖动不该让整个面板变空白。
@@ -1842,8 +1868,9 @@ class DailyReports:
         reports = [daily_report.aggregate(events, start_ms, end_ms, p.table_id, p.label,
                                           as_of_ms=int(events_wall * 1000)) for p in projects]
         for report, project in zip(reports, projects):
-            if project.error:
-                report["limitations"].append("当前业务表读取失败：" + project.error)
+            if project.error or project.incomplete:
+                reason = project.error or project.incomplete_reason or "读取未完成"
+                report["limitations"].append("当前业务表读取失败：" + reason)
             if self.warning:
                 report["limitations"].append(self.warning)
                 report["window"]["coverage_complete"] = False
@@ -3329,6 +3356,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             if found is None:
                 return self._send_json(400, {"error": "认不出是小红书或抖音的链接"})
         else:
+            project = next((p for p in overview.projects if p.table_id == table_id), None)
+            if project is not None and (project.error or project.incomplete):
+                return self._send_json(409, {
+                    "error": "项目暂时读取未完成（当前仅只读展示上次快照），请等恢复完整后再试"})
             found = summary.find_record(overview, table_id, record_id)
             if found is not None and not found.keys:
                 return self._send_json(404, {
@@ -3913,6 +3944,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         periods = self._read_periods(period[0])
         by_direction = self._by_direction(board, overview, periods)
         out = {"error": error, "fetched_at": fetched_at, **payload,
+               "freshness": strategy_mod.freshness_json(board, self.deps.settings or Settings()),
                "search_daily": search_daily,
                "this_period": self._this_period_json(board, overview, period),
                "by_direction": self._by_direction_json(board, overview, periods, by_direction),
@@ -4344,7 +4376,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if overview is None:
             return self._send_json(409, {"error": error or "监控数据还未就绪，请稍后再试"})
         project = next((p for p in overview.projects if p.table_id == table_id), None)
-        if project is None or project.error:
+        if project is None or project.error or project.incomplete:
             return self._send_json(409, {"error": "项目已移除或暂时读取失败，请刷新后再试"})
         todo = next((t for t in (*project.todos, *project.adhoc_todos)
                      if t.record_id == record_id), None)
@@ -4406,7 +4438,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if overview is None:
             return self._send_json(409, {"error": error or "监控数据还未就绪，请稍后再试"})
         project = next((p for p in overview.projects if p.table_id == table_id), None)
-        if project is None or project.error:
+        if project is None or project.error or project.incomplete:
             return self._send_json(409, {"error": "项目已移除或暂时读取失败，请刷新后再试"})
         todo = next((t for t in (*project.todos, *project.adhoc_todos)
                      if t.record_id == record_id), None)
@@ -4489,7 +4521,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if overview is None:
             return self._send_json(409, {"error": error or "监控数据还未就绪，请稍后再试"})
         project = next((p for p in overview.projects if p.table_id == table_id), None)
-        if project is None or project.error:
+        if project is None or project.error or project.incomplete:
             return self._send_json(409, {"error": "项目已移除或暂时读取失败，请刷新后再试"})
         settings = self.deps.settings or Settings()
         todos = {t.record_id: t for t in (*project.todos, *project.adhoc_todos)}
@@ -4642,6 +4674,26 @@ class PanelHandler(BaseHTTPRequestHandler):
                 skipped.append(f"「{name}」{why}，机器不会刷它，"
                                f"这 {len(grouped.pop(key))} 行没勾"
                                + (f"——{hint}" if hint else ""))
+
+        cached_overview, _, _ = self._cached_view()
+        if cached_overview is not None and grouped:
+            incomplete_by_pair = {
+                (p.app_token, p.table_id): p
+                for p in cached_overview.projects
+                if (p.error or p.incomplete) and p.app_token and p.table_id
+            }
+            incomplete_by_id = {
+                p.table_id: p
+                for p in cached_overview.projects
+                if (p.error or p.incomplete) and p.table_id
+            }
+            for key in list(grouped):
+                proj = incomplete_by_pair.get(key) or incomplete_by_id.get(key[1])
+                if proj is not None:
+                    skipped.append(
+                        f"「{proj.label or key[1]}」本次未完整读回（当前仅只读展示上次完整快照或暂不可用），"
+                        f"暂不执行批量排队刷新，这 {len(grouped.pop(key))} 行没勾"
+                    )
 
         queued, failures = 0, []
         # 真勾上了的行。前端只给它们标「排队中」：拒掉的表、整表写炸的、
@@ -4860,6 +4912,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         payload = {
             "error": error,
             "fetched_at": fetched_at,
+            "incomplete": bool(overview and overview.incomplete),
+            "partial": bool(overview and overview.partial),
+            "coverage_note": overview.coverage_note if overview else "",
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
             "todos": [_todo_json(t) for t in todos],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
@@ -4969,6 +5024,10 @@ def _project_json(p: summary.ProjectSnapshot) -> dict:
     return {
         "label": p.label, "table_id": p.table_id, "app_token": p.app_token,
         "table_url": p.table_url, "error": p.error,
+        "incomplete": p.incomplete, "complete": p.complete,
+        "incomplete_reason": p.incomplete_reason,
+        "retained_snapshot": p.retained_snapshot,
+        "snapshot_at_ms": p.snapshot_at_ms, "read_state": p.read_state,
         "health": p.health, "total_rows": p.total_rows,
         "refresh_text": p.refresh_text, "refresh_custom": p.refresh_custom,
         "negatives_accumulate": p.negatives_accumulate,
