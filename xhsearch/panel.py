@@ -4239,13 +4239,18 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return self._send_json(400, {"error": "请求体要是一个 JSON 对象"})
         labels, closed = self._ops_labels()
+        partial = (self.headers.get("X-Ops-Partial") or "") == "1"
         try:
             return self._send_json(200, ops.act(action, payload, labels=labels, closed=closed,
-                                                now_ms=int(time.time() * 1000)))
+                                                now_ms=int(time.time() * 1000), partial=partial))
         except ops_mod.Invalid as exc:
             refused = {"error": str(exc)}
             if exc.results is not None:
                 refused["results"] = exc.results
+            if getattr(exc, "receipt", None) is not None:
+                refused["receipt"] = exc.receipt
+            if getattr(exc, "regions", None) is not None:
+                refused["regions"] = exc.regions
             return self._send_json(400, refused)
         except ops_mod.Failed as exc:
             return self._send_json(502, {"error": str(exc)})
