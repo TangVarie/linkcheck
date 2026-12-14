@@ -1973,12 +1973,7 @@ def _call(
         if isinstance(result, protocol.Err) and result.kind is protocol.Failure.GONE and not spend.producing_provider:
             spend.producing_provider = name
 
-        if outcome.budget_blocked:
-            # 主通道在传输重试那一步撞上了预算上限：剩余额度已不足以再发任何付费请求，不再尝试降级。
-            if not result.channel:
-                result = replace(result, channel=name, call=f"{call.platform}/{call.purpose}")
-            return result
-
+        # 当前通道重试超预算时保留真实失败类型，较便宜的备选通道仍可自行申请额度。
         if _web_detail_applies(name, call, result, billed, unanswered):
             web_off = providers.scoped(name, call.platform, providers.DETAIL_WEB)
             if web_off in disabled and index < len(order) - 1:

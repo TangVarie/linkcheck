@@ -611,7 +611,7 @@ class Desk:
                     ttl = CODES_SECONDS if hit[2] is not None else CODES_FAIL_SECONDS
                     if now - hit[0] < ttl:
                         return None if hit[2] is None else list(hit[2])
-            flight_key = ("codes", subject, codes_epoch, input_version)
+            flight_key = ("codes", subject, codes_epoch, norm_ver)
             flight = self._inflight.get(flight_key)
             leader = flight is None
             if leader:

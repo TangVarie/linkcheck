@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from tests.test_ops import FakeFeed, FakeWorkspace, LABELS, NOW_MS, ROWS, b64, page, snap
 from tests.test_ops_drafts import StatefulNotesTable, TestOpsDraftPreservationScript
@@ -89,6 +90,14 @@ class TestSameAuthCoalescingAndIsolation(unittest.TestCase):
         # 缓存热态下再次打开：0 次额外出站请求
         make_handler()._ops_page()
         self.assertEqual(len(calls), 9)
+
+    def test_codes_accepts_nested_versions_and_reuses_equivalent_cache_key(self):
+        send = mock.Mock(return_value=_resp(200, codes=[{"code": "DEMO", "projects": ["DEMO_示例"]}]))
+        desk = ops_desk.Desk(URL, TOKEN_A, send=send, log=lambda *_: None)
+        self.assertTrue(desk.codes(input_version={"project": [4]}))
+        self.assertTrue(desk.codes(input_version={"project": [4]}))
+        self.assertTrue(desk.codes(input_version=[5]))
+        self.assertEqual(send.call_count, 2)
 
     def test_eight_simultaneous_same_code_reads_send_single_outbound_get(self):
         calls = []

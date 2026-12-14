@@ -261,6 +261,22 @@ class TestPreSendBudgetGuardScenarios(unittest.TestCase):
         self.settings.visibility_check = True
         self.settings.latest_comments_over = 20
 
+    def test_blocked_expensive_retry_can_still_use_cheaper_backup(self):
+        self.settings.channels = Channels(order={"xhs": ["socialdatax", "tikhub"]})
+        self.settings.latest_comments_over = None
+        self.settings.visibility_check = False
+        self.settings.budget = Budget(max_yuan_per_run=0.18)
+        budget = runner.RunBudget(self.settings.budget)
+        with mock.patch.object(transport, "request", side_effect=[
+            transport.Response(0, "", "timeout", in_doubt=True), _ok_comments(15)
+        ]) as send:
+            report = runner.refresh([_xhs_row("fallback")], BOTH_KEYS, self.settings,
+                                    now=NOW, budget=budget, forced=True)
+        self.assertEqual([c.args[0] for c in send.call_args_list], ["POST", "GET"])
+        self.assertEqual(budget.calls, 2)
+        self.assertEqual(budget.yuan, 0.172)
+        self.assertEqual(report.cost_yuan, 0.172)
+
     def test_timeout_in_doubt_retry_blocked_at_exact_cap_and_50_yuan_boundary(self):
         # 1) 单行 0.216 元上限：default + latest_v2 成功，detail 首次超时（in_doubt=True），第 4 次重试必须被拦下。
         self.settings.budget = Budget(max_yuan_per_run=0.216, max_records_per_run=10)
