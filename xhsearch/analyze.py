@@ -1427,13 +1427,19 @@ def decide(
             "→ 实时评论数按 0 记，评论状态、负面状态按「没有可见评论」判")
     # 可见性检查没下结论时的那一句（没查成、软截止、「有数没条」但对外可见）。
     # 查不到笔记（unreachable）那一句由 runner 放在诊断最前面，这里不写。
-    if snapshot.hidden_note_check:
+    if snapshot.visibility_restricted:
+        # 「数据通道看不到」放在诊断最前面：面板待办凭这句里的 providers.RESTRICTED_MARK
+        # 出「数据通道看不到」（summary._todo_reasons），诊断写回飞书时截到 500 字，
+        # 排在后面会被别的备注挤掉。runner 之后插到最前面的那几句（疑似受限保住）都很短。
+        restricted = [snapshot.hidden_note_check]
+        if t.risk in (current_tags or []):
+            # 2026-12-14 以前这句会被当成「对外不可见」打风控中，那批是误报（客服都打得开）。
+            # 机器不摘（风控中只人摘，config.Tags.sticky），说清楚让人去点一下。
+            restricted.append(f"行上挂着「{t.risk}」：要是以前凭上面这句打的（2026-12-14 前会这样打），"
+                              f"点开链接看一眼，打得开就把「{t.risk}」摘掉")
+        verdict.notes[:0] = restricted
+    elif snapshot.hidden_note_check:
         verdict.notes.append(snapshot.hidden_note_check)
-    if snapshot.visibility_restricted and t.risk in (current_tags or []):
-        # 2026-12-14 以前这句会被当成「对外不可见」打风控中，那批是误报（客服都打得开）。
-        # 机器不摘（风控中只人摘，config.Tags.sticky），说清楚让人去点一下。
-        verdict.notes.append(f"行上挂着「{t.risk}」：要是以前凭上面这句打的（2026-12-14 前会这样打），"
-                             f"点开链接看一眼，打得开就把「{t.risk}」摘掉")
 
     # —— 关键词命中：任一关键词出现在第一页任一条评论里即算命中 ——
     # 只在真的看到了评论页（有评论、或至少知道评论数）时才下结论：

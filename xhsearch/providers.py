@@ -1104,7 +1104,10 @@ WEB_DETAIL_NO_TOKEN = 300031
 # 归 UNKNOWN：不打「风控中」、不算查不到、不换备胎、不算接口坏了，这一轮可见性算没查成。
 RESTRICTED = "restricted"
 RESTRICTED_MARKS = ("存在限制", "暂时无法浏览")
-RESTRICTED_TAIL = ("：是数据通道那边看不到这篇，不代表别人打不开（2026-12-14 实测这样回的帖，"
+# 诊断里认这一类的那几个字：面板的待办（summary._todo_reasons）凭它出「数据通道看不到」。
+# 只能是 RESTRICTED_TAIL 里的原话，改了这句要一起改。
+RESTRICTED_MARK = "是数据通道那边看不到这篇"
+RESTRICTED_TAIL = (f"：{RESTRICTED_MARK}，不代表别人打不开（2026-12-14 实测这样回的帖，"
                    "没登录也打得开），不算风控证据")
 
 

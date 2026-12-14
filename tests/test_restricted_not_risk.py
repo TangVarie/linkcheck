@@ -13,7 +13,9 @@
 * 诊断照原话说清楚是数据通道那边看不到、不代表别人打不开；
 * 「Note is not available」（2026-09-14 实测的仅作者可见）照旧打风控中；
 * web_v3 的 300031 只有「未传 xsec_token」那一句才是 token 的事；
-* 行上已经挂着风控中的（以前凭这句打的），诊断提醒点开看一眼、打得开就摘（机器照旧不摘）。
+* 行上已经挂着风控中的（以前凭这句打的），诊断提醒点开看一眼、打得开就摘（机器照旧不摘）；
+* 运营怎么知道要看：面板待办出一条黄色的「数据通道看不到」（不打飞书标签），点过「已处理」
+  通道一直看不到也不再冒出来；说明表和运营手册 §3.2 写了怎么判。
 """
 
 from __future__ import annotations
@@ -22,10 +24,11 @@ import json
 import unittest
 from dataclasses import replace
 
-from xhsearch import providers, runner, transport
+from xhsearch import panel_view, providers, runner, summary, transport
+from xhsearch.config import Settings
 from xhsearch.protocol import Failure
 
-from tests.test_failover import tikhub_err, tikhub_hidden_detail, xhs_row
+from tests.test_failover import tikhub_err, tikhub_hidden_detail, tikhub_ok_detail, xhs_row
 from tests.test_hidden_note import HiddenTest, tikhub_count_but_no_comments
 from tests.test_visibility_check import (
     TIKHUB_XHS, VisibilityTest, suspect, tikhub_no_comments_yet, tikhub_one_author_comment,
@@ -109,6 +112,8 @@ class TestVisibilityCheck(VisibilityTest):
         self.assertIn("这一轮确认不了这篇对外还看不看得到", reason)
         self.assertNotIn("→ 风控中", reason)
         self.assertNotIn("截图发 owner", reason)
+        # 排在诊断最前面：写回飞书截到 500 字，面板待办认的那句不能被挤掉。
+        self.assertTrue(reason.startswith(f"详情接口只回「{APP_SAYS}」"), reason)
         self.assertEqual(outcome.fields.get(self.settings.fields.consecutive_failures, 0), 0)
         # HTTP 200 的占位照样扣钱，但不再换网页接口多花一次。
         self.assertAlmostEqual(report.cost_yuan, 2 * TIKHUB_XHS)
@@ -120,7 +125,12 @@ class TestVisibilityCheck(VisibilityTest):
         report = self.run_vis(tikhub_one_author_comment, tikhub_restricted_detail, row=row)
         [outcome] = report.outcomes
         self.assertIn(risk, outcome.tag_plan.sticky)
-        self.assertIn(f"打得开就把「{risk}」摘掉", self.reason(outcome))
+        reason = self.reason(outcome)
+        self.assertIn(f"打得开就把「{risk}」摘掉", reason)
+        # 提醒紧跟着那句「看不到」（「上面这句」指的就是它）。
+        first, second = reason.split("；")[:3:2]
+        self.assertTrue(first.startswith("详情接口只回"), reason)
+        self.assertTrue(second.startswith(f"行上挂着「{risk}」"), reason)
 
     def test_no_nudge_without_a_risk_tag(self):
         report = self.run_vis(tikhub_one_author_comment, tikhub_restricted_detail)
@@ -162,6 +172,71 @@ class TestWebDetailSaysTheSame(WebDetailTest):
         report = self.run_three(comments=tikhub_one_author_comment,
                                 detail=lambda: tikhub_err(400, "请求失败，请重试"), web=web_ok)
         self.assertNotIn("不代表别人打不开", self.reason(report.outcomes[0]))
+
+
+class TestPanelTodo(VisibilityTest):
+    """面板待办：「数据通道看不到」从哪来、什么时候收、长什么样。"""
+
+    def reasons_for(self, row, fields):
+        f = self.settings.fields
+        return summary._todo_reasons(
+            row, self.settings, refresh_status=fields.get(f.refresh_status, runner.STATUS_OK),
+            negative_status="", stale=False, diagnosis=fields.get(f.failure_reason, ""))
+
+    def test_a_restricted_round_puts_the_row_on_the_todo_list(self):
+        row = xhs_row(age_days=37)
+        [outcome] = self.run_vis(tikhub_one_author_comment, tikhub_restricted_detail, row=row).outcomes
+        self.assertEqual(self.reasons_for(row, outcome.fields), [summary.CHANNEL_BLIND])
+
+    def test_the_web_endpoint_saying_it_too(self):
+        diagnosis = _web_parse(web_restricted()).message
+        self.assertIn(providers.RESTRICTED_MARK, diagnosis)
+
+    def test_a_visible_round_does_not(self):
+        """通道又看得到了：诊断换了，这一条自己没了（点过的「已处理」由 trim_resolutions 划掉）。"""
+        row = xhs_row(age_days=37)
+        [outcome] = self.run_vis(tikhub_one_author_comment, tikhub_ok_detail, row=row).outcomes
+        self.assertNotIn(providers.RESTRICTED_MARK, self.reason(outcome))
+        self.assertEqual(self.reasons_for(row, outcome.fields), [])
+
+    def test_only_on_rows_that_refreshed(self):
+        """刷新失败时诊断是失败原因、有自己那一条；只看这一轮刷成了的行。"""
+        row = xhs_row(age_days=37)
+        diagnosis = "详情接口只回「x」" + providers.RESTRICTED_TAIL
+        reasons = summary._todo_reasons(row, self.settings, refresh_status=runner.STATUS_FAILED,
+                                        negative_status="", stale=False, diagnosis=diagnosis)
+        self.assertNotIn(summary.CHANNEL_BLIND, reasons)
+        self.assertNotIn(summary.CHANNEL_BLIND, summary._todo_reasons(
+            row, self.settings, refresh_status=runner.STATUS_OK, negative_status="", stale=False))
+
+    def test_already_handled_stays_hidden_while_the_channel_still_cannot_see_it(self):
+        """每一轮原样再说一遍不是新发现：点过「已处理」，刷了也不再冒出来；冒出别的问题照样显示。"""
+        sticky = summary.sticky_reasons(Settings())
+        seen = 1_796_000_000_000
+        entry = {"reasons": [summary.CHANNEL_BLIND], "seen": seen, "at": seen + 1000}
+
+        def todo(reasons):
+            return summary.TodoRow(record_id="r", project="A", record_url="", link_cell="",
+                                   table_id="t", reasons=list(reasons), checked_at_ms=seen + 3_600_000)
+
+        self.assertTrue(summary.still_resolved(todo([summary.CHANNEL_BLIND]), entry, sticky))
+        self.assertFalse(summary.still_resolved(todo([summary.CHANNEL_BLIND, "有负面"]), entry, sticky))
+
+    def test_sorted_after_throttled_before_stuck(self):
+        rank = summary._REASON_RANK
+        self.assertLess(rank["疑似限流"], rank[summary.CHANNEL_BLIND])
+        self.assertLess(rank[summary.CHANNEL_BLIND], rank["卡住了"])
+
+    def test_the_panel_shows_it_yellow_with_steps(self):
+        blind = summary.CHANNEL_BLIND
+        self.assertEqual(panel_view._REASON_CLASS[blind], "a")
+        self.assertIn(f'"{blind}"', panel_view._SCRIPT[panel_view._SCRIPT.index("function reasonClass"):][:200])
+        self.assertIn(blind, panel_view._REASON_PICKS)
+        title = panel_view.reason_title(blind)
+        self.assertTrue(title.startswith("监控投流："), title)
+        for step in ("没登录的浏览器", "打得开就不是风控", "在飞书摘掉", "手动打「风控中」"):
+            self.assertIn(step, title)
+        self.assertTrue(title.endswith("做完：点「已处理」；通道又看得到了自己收起"), title)
 
 
 class TestHiddenCommentsPath(HiddenTest):
