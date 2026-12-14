@@ -552,6 +552,135 @@ class TestOpsDraftPreservationScript(unittest.TestCase):
         self.assertTrue(got["otherPrev"], "DEMO 有脏草稿时点 #up-DEMO2 必须确认保护")
         self.assertEqual(len(got["asked"]), 1)
 
+    def test_same_section_concurrent_mutations_serialize_and_reject_older_revision(self):
+        steps = """
+        var demoBox = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        var nodeHolder = q("[data-ops-rows=node]", demoBox);
+        var editForm = q("form[data-ops=edit]", nodeHolder);
+        var addForm = qa("form[data-ops=add]", demoBox)[0];
+
+        // 模拟自定义慢/快交错 fetch：同小节必须排队串行发出，且即便回包携带旧 revision 也绝不回盖新版快照
+        var resolvers = [];
+        fetch = function(url, opts){
+          var b = JSON.parse(opts.body);
+          calls.push({url: url, body: b});
+          return new Promise(function(resolve){ resolvers.push(resolve); });
+        };
+
+        q("[name=text]", editForm).value = "改后节点一";
+        q("[name=text]", addForm).value = "新增节点二";
+        editForm.fire("submit");
+        addForm.fire("submit");
+        await tick();
+        report.inflightBeforeFirstFinish = calls.length;
+
+        // 第 1 个请求（edit，revision=2）完成，自动放行第 2 个请求（add）
+        resolvers[0]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, message: "改好了",
+            regions: {code: "DEMO", revision: 2, rows: {node: "<table><tr><td>改后节点一</td></tr></table>"}}
+          };
+        }});
+        await tick(); await tick();
+        report.inflightAfterFirstFinish = calls.length;
+
+        // 若第 2 个回包意外带了更老的 revision=1，canApplySlot 必须拒绝用旧快照覆盖 revision=2
+        resolvers[1]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, message: "记下了",
+            regions: {code: "DEMO", revision: 1, rows: {node: "<table><tr><td>过期旧快照</td></tr></table>"}}
+          };
+        }});
+        await tick(); await tick();
+        report.afterStaleRev = q("[data-ops-rows=node]", demoBox).innerHTML;
+
+        // 正常递增 revision=3 则正常更新为最新快照
+        q("[name=text]", addForm).value = "新增节点三";
+        addForm.fire("submit");
+        await tick();
+        resolvers[2]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, message: "记下了",
+            regions: {code: "DEMO", revision: 3, rows: {node: "<table><tr><td>改后节点一</td><td>新增节点三</td></tr></table>"}}
+          };
+        }});
+        await tick(); await tick();
+        report.afterFreshRev = q("[data-ops-rows=node]", demoBox).innerHTML;
+        """
+        got = self.run_dom(steps, [])
+        self.assertEqual(got["inflightBeforeFirstFinish"], 1, "同小节并发提交必须串行排队，第 1 个未回前不发第 2 个")
+        self.assertEqual(got["inflightAfterFirstFinish"], 2, "第 1 个完成后自动推进发送第 2 个")
+        self.assertIn("改后节点一", got["afterStaleRev"])
+        self.assertNotIn("过期旧快照", got["afterStaleRev"], "低 revision 旧快照绝不能回盖高 revision 新快照")
+        self.assertIn("新增节点三", got["afterFreshRev"])
+
+    def test_upload_pending_receipt_retained_when_edit_is_undone(self):
+        steps = """
+        var demoBox = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        var upForm = q("form[data-ops=upload]", demoBox);
+        var fileInput = q("input[type=file]", upForm);
+        fileInput.files = [{name: "doc.md", size: 8, b64: "IyBkb2M="}];
+        var noteEl = q("[name=note]", upForm);
+        noteEl.value = "原始说明";
+
+        // 第 1 次上传：行与附件均已落库，但写作台暂未收下（unfinished=["desk"]）
+        upForm.fire("submit");
+        await new Promise(function(r){ setTimeout(r, 20); });
+
+        // 临时改了 note（触发 input）又撤回成原始说明（再次触发 input）
+        noteEl.value = "临时改一下";
+        noteEl.fire("input");
+        // 未撤回前切走属于新脏草稿，离开应提示
+        var logoutForm = q("form[action=\\"/logout\\"]");
+        var dirtyWhileEdited = false;
+        (logoutForm.listeners.submit || []).forEach(function(fn){ fn({preventDefault: function(){ dirtyWhileEdited = true; }}); });
+        report.dirtyWhileEdited = dirtyWhileEdited;
+
+        noteEl.value = "原始说明";
+        noteEl.fire("input");
+
+        // 点「重试未完成步骤」按钮：指纹恢复一致，必须走 /api/ops/resend 而非重建新行
+        var retryBtn = q("[data-ops-retry-step]", upForm);
+        retryBtn.fire("click");
+        await tick(); await tick();
+        report.noteCleared = noteEl.value;
+        """
+        replies = [
+            {
+                "ok": True,
+                "j": {
+                    "ok": True,
+                    "stay": True,
+                    "message": "文件已存，交给写作台没成功",
+                    "receipt": {
+                        "code": "DEMO", "record_id": "recUP9", "row_saved": True,
+                        "file_stored": True, "desk_outcome": "failed", "desk_delivered": False,
+                        "unfinished": ["desk"],
+                    },
+                    "regions": {"code": "DEMO", "revision": 1, "rows": {"files": "<table><tr><td>doc.md</td></tr></table>"}},
+                },
+            },
+            {
+                "ok": True,
+                "j": {
+                    "ok": True,
+                    "message": "已交给写作台",
+                    "receipt": {
+                        "code": "DEMO", "record_id": "recUP9", "row_saved": True,
+                        "file_stored": True, "desk_outcome": "queued", "desk_delivered": True,
+                        "unfinished": [],
+                    },
+                    "regions": {"code": "DEMO", "revision": 2},
+                },
+            },
+        ]
+        got = self.run_dom(steps, replies, allow_confirm=False)
+        self.assertTrue(got["dirtyWhileEdited"], "改成新内容未撤回时仍受脏草稿保护")
+        self.assertEqual([c["url"] for c in got["calls"]], ["/api/ops/upload", "/api/ops/resend"],
+                         "撤回临时编辑后点击重试必须走 /api/ops/resend，绝不新建重复行")
+        self.assertEqual(got["calls"][1]["body"], {"record_id": "recUP9"})
+        self.assertEqual(got["noteCleared"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

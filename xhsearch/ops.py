@@ -40,6 +40,7 @@ import base64
 import binascii
 import concurrent.futures
 import re
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from datetime import date
@@ -458,6 +459,8 @@ class Ops:
         self.ai = ai
         self._log = log
         self._field_ids: dict = {}
+        self._rev_lock = threading.Lock()
+        self._region_rev = 0
 
     # —— 读 ——
 
@@ -524,9 +527,12 @@ class Ops:
             out["code"] = code
         if files_column_ready:
             out["files_column_ready"] = True
-        if not (sections or head or unlinked_tip):
-            return out
-        notes_snap = self._snapshot()
+        with self._rev_lock:
+            self._region_rev += 1
+            out["revision"] = self._region_rev
+            if not (sections or head or unlinked_tip):
+                return out
+            notes_snap = self._snapshot()
         if notes_snap is None or notes_snap.state != "ready" or notes_snap.missing:
             return out
         today = period_check.beijing_today(now_ms)

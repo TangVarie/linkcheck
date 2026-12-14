@@ -976,11 +976,70 @@ _OPS_SCRIPT = r"""
       else el._initVal = String(el.value || "");
     });
   }
+  var sectionQueues = {};
+  var clientReqSeq = 0;
+  function sectionOfKind(kind){
+    if (kind === "节点") return "node";
+    if (kind === "指标") return "metric";
+    if (kind === "发现") return "finding";
+    if (kind === "方向" || kind === "知识") return "files";
+    return "";
+  }
+  function lockKeysFor(action, code, body, el){
+    var keys = [];
+    function addKey(k){ if (k && keys.indexOf(k) === -1) keys.push(k); }
+    var holder = el && el.closest ? el.closest("[data-ops-rows]") : null;
+    var sec = holder && holder.getAttribute ? (holder.getAttribute("data-ops-rows") || "") : "";
+    if (!sec && body && body.kind) sec = sectionOfKind(body.kind);
+    if (action === "upload" || action === "resend") {
+      addKey(code + ":files");
+      addKey(code + ":head");
+    } else if (action === "desk_code") {
+      addKey(code + ":head");
+      addKey(":unlinked");
+    } else if (action === "add_many") {
+      var items = (body && Array.isArray(body.items)) ? body.items : [];
+      items.forEach(function(it){
+        var s = sectionOfKind(it && it.kind);
+        if (s) addKey(code + ":" + s);
+      });
+      if (!keys.length) { addKey(code + ":node"); addKey(code + ":metric"); }
+    } else if (action === "files_column") {
+      addKey(":files_col");
+    } else if (sec) {
+      addKey(code + ":" + sec);
+      if (action === "delete" && sec === "files") addKey(code + ":head");
+    } else if (code) {
+      addKey(code + ":all");
+    }
+    return keys;
+  }
+  function enqueueSections(keys, run){
+    if (!keys || !keys.length) return run();
+    var waits = keys.map(function(k){ return sectionQueues[k] || Promise.resolve(); });
+    var next = Promise.all(waits).then(run, run);
+    var settled = next.then(function(){}, function(){});
+    keys.forEach(function(k){ sectionQueues[k] = settled; });
+    return next;
+  }
+  function canApplySlot(target, rev, seq){
+    if (!target) return false;
+    if (typeof rev === "number") {
+      if (typeof target._opsRev === "number" && rev < target._opsRev) return false;
+      target._opsRev = rev;
+    } else if (typeof seq === "number") {
+      if (typeof target._opsSeq === "number" && seq < target._opsSeq) return false;
+    }
+    if (typeof seq === "number" && (typeof target._opsSeq !== "number" || seq > target._opsSeq)) {
+      target._opsSeq = seq;
+    }
+    return true;
+  }
   function isFormDirty(form){
     if (!form || !form.elements) return false;
     var action = form.getAttribute ? (form.getAttribute("data-ops") || "") : "";
     if (action === "desk_code") return false;
-    if (action === "upload" && form._pending && form._pending.row_saved && form._pending.file_stored) {
+    if (action === "upload" && form._pending && form._pending.fp === uploadFp(form) && form._pending.row_saved && form._pending.file_stored) {
       return false;
     }
     var dirty = false;
@@ -1144,8 +1203,9 @@ _OPS_SCRIPT = r"""
       }
     }
   }
-  function applyRegions(regions, sourceForm){
+  function applyRegions(regions, sourceForm, reqSeq){
     if (!regions || typeof regions !== "object") return false;
+    var rev = typeof regions.revision === "number" ? regions.revision : undefined;
     var applied = false;
     if (regions.files_column_ready) {
       var fm = byId("opsFilesMissing");
@@ -1153,7 +1213,7 @@ _OPS_SCRIPT = r"""
     }
     if (typeof regions.unlinked_tip === "string") {
       var ut = byId("opsUnlinked");
-      if (ut && "innerHTML" in ut) {
+      if (ut && "innerHTML" in ut && canApplySlot(ut, rev, reqSeq)) {
         ut.innerHTML = regions.unlinked_tip;
         bindRoot(ut);
         applied = true;
@@ -1161,40 +1221,45 @@ _OPS_SCRIPT = r"""
     }
     var box = regions.code ? boxByCode(regions.code) : null;
     if (box && regions.rows && typeof regions.rows === "object") {
+      var findingApplied = false;
       ["node", "metric", "files", "finding"].forEach(function(sec){
         if (typeof regions.rows[sec] !== "string") return;
         var holder = box.querySelector ? box.querySelector("[data-ops-rows=" + sec + "]") : null;
-        if (holder && "innerHTML" in holder) {
+        if (holder && "innerHTML" in holder && canApplySlot(holder, rev, reqSeq)) {
           var editSaved = snapshotEditStates(holder, sourceForm);
           holder.innerHTML = regions.rows[sec];
           bindRoot(holder);
           restoreEditStates(holder, editSaved);
           applied = true;
+          if (sec === "finding") findingApplied = true;
         }
       });
-      if (typeof regions.rows.finding_count === "number") {
+      if (findingApplied && typeof regions.rows.finding_count === "number") {
         var ft = box.querySelector ? box.querySelector("span.fold-t") : null;
         if (ft) ft.textContent = "发现（策略的） · " + regions.rows.finding_count + " 条";
       }
     }
     if (box && typeof regions.head === "string" && document.createElement) {
-      var sayNode = byId("say-" + regions.code);
-      var firstShare = box.querySelector ? box.querySelector("div.share") : null;
-      if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
-        var cur = sayNode.nextSibling;
-        while (cur && cur !== firstShare) {
-          var nxt = cur.nextSibling;
-          box.removeChild(cur);
-          cur = nxt;
-        }
-        var tmp = document.createElement("div");
-        if ("innerHTML" in tmp) {
-          tmp.innerHTML = regions.head;
-          while (tmp.firstChild) {
-            box.insertBefore(tmp.firstChild, firstShare);
+      box._headSlot = box._headSlot || {};
+      if (canApplySlot(box._headSlot, rev, reqSeq)) {
+        var sayNode = byId("say-" + regions.code);
+        var firstShare = box.querySelector ? box.querySelector("div.share") : null;
+        if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
+          var cur = sayNode.nextSibling;
+          while (cur && cur !== firstShare) {
+            var nxt = cur.nextSibling;
+            box.removeChild(cur);
+            cur = nxt;
           }
-          bindRoot(box);
-          applied = true;
+          var tmp = document.createElement("div");
+          if ("innerHTML" in tmp) {
+            tmp.innerHTML = regions.head;
+            while (tmp.firstChild) {
+              box.insertBefore(tmp.firstChild, firstShare);
+            }
+            bindRoot(box);
+            applied = true;
+          }
         }
       }
     }
@@ -1229,11 +1294,25 @@ _OPS_SCRIPT = r"""
       mark(toast, (stay || retryBtn) ? "" : "ok");
     }
   }
+  function retryPendingUpload(uploadForm){
+    if (!uploadForm || uploadForm._opsBusy) return;
+    var pending = uploadForm._pending;
+    if (pending && pending.row_saved && pending.record_id && pending.file_stored && !pending.desk_delivered) {
+      var out = uploadForm.querySelector(".out"), btn = uploadForm.querySelector("button[type=submit]");
+      var done = (uploadForm.getAttribute && uploadForm.getAttribute("data-done")) || "";
+      post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
+           {form: uploadForm, uploadForm: uploadForm, action: "resend", code: pending.code || codeOf(uploadForm), fp: pending.fp});
+      return;
+    }
+    submitUploadForm(uploadForm);
+  }
   function post(url, body, out, btn, done, ctx){
     ctx = ctx || {};
     var form = ctx.form || null;
     var action = ctx.action || "";
     var code = ctx.code || codeOf(btn) || codeOf(form) || (body && body.code) || "";
+    var reqSeq = ++clientReqSeq;
+    var keys = lockKeysFor(action, code, body, form || btn);
     var activeBefore = document.activeElement || null;
     var ownedFocus = !!(activeBefore && (activeBefore === btn || (form && hasNode(form, activeBefore))));
     var sx = typeof window !== "undefined" ? (window.scrollX || 0) : 0;
@@ -1241,108 +1320,115 @@ _OPS_SCRIPT = r"""
     fresh();
     setBusy(form, btn, true);
     if (out) tell(out, "正在提交…", "");
-    return fetch(url, {method: "POST", credentials: "same-origin",
-      headers: {"X-Panel-Token": token, "X-Ops-Partial": "1", "Content-Type": "application/json"},
-      body: JSON.stringify(body)})
-    .then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, status: r.status, j: j || {}}; });
-    }).then(function(res){
-      var j = res.j || {};
-      var rc = (j.receipt && typeof j.receipt === "object") ? j.receipt : null;
-      var activeNow = document.activeElement || null;
-      var userMovedFocus = !!(activeNow && activeNow !== document.body && activeNow !== btn && !(form && hasNode(form, activeNow)));
-      var anchorTop = (userMovedFocus && activeNow.getBoundingClientRect) ? activeNow.getBoundingClientRect().top : null;
-      if (j.regions) applyRegions(j.regions, form);
-      var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
-      var retryFn = null;
-      if (uploadForm && rc && rc.row_saved && rc.record_id) {
-        var unfinished = Array.isArray(rc.unfinished) ? rc.unfinished : [];
-        if (unfinished.length === 0) {
-          resetConfirmedForm(uploadForm, "upload");
-        } else {
-          var fp = ctx.fp || uploadFp(uploadForm);
-          uploadForm._pending = {
-            fp: fp,
-            code: rc.code || code,
-            record_id: rc.record_id,
-            row_saved: true,
-            file_stored: !!rc.file_stored,
-            desk_delivered: !!rc.desk_delivered,
-            unfinished: unfinished
-          };
-          if (rc.desk_outcome !== "denied" && rc.desk_outcome !== "unlinked" && rc.desk_outcome !== "off") {
-            retryFn = function(){ submitUploadForm(uploadForm); };
+    return enqueueSections(keys, function(){
+      return fetch(url, {method: "POST", credentials: "same-origin",
+        headers: {"X-Panel-Token": token, "X-Ops-Partial": "1", "Content-Type": "application/json"},
+        body: JSON.stringify(body)})
+      .then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, status: r.status, j: j || {}}; });
+      }).then(function(res){
+        var j = res.j || {};
+        var rc = (j.receipt && typeof j.receipt === "object") ? j.receipt : null;
+        var activeNow = document.activeElement || null;
+        var userMovedFocus = !!(activeNow && activeNow !== document.body && activeNow !== btn && !(form && hasNode(form, activeNow)));
+        var anchorTop = (userMovedFocus && activeNow.getBoundingClientRect) ? activeNow.getBoundingClientRect().top : null;
+        if (j.regions) applyRegions(j.regions, form, reqSeq);
+        var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
+        var retryFn = null;
+        if (uploadForm && rc && rc.row_saved && rc.record_id) {
+          var unfinished = Array.isArray(rc.unfinished) ? rc.unfinished : [];
+          if (unfinished.length === 0) {
+            if (!uploadForm._pending || !ctx.fp || uploadFp(uploadForm) === ctx.fp) {
+              resetConfirmedForm(uploadForm, "upload");
+            } else {
+              uploadForm._pending = null;
+            }
+          } else {
+            var fp = ctx.fp || uploadFp(uploadForm);
+            uploadForm._pending = {
+              fp: fp,
+              code: rc.code || code,
+              record_id: rc.record_id,
+              row_saved: true,
+              file_stored: !!rc.file_stored,
+              desk_delivered: !!rc.desk_delivered,
+              unfinished: unfinished
+            };
+            if (rc.desk_outcome !== "denied" && rc.desk_outcome !== "unlinked" && rc.desk_outcome !== "off") {
+              retryFn = function(){ retryPendingUpload(uploadForm); };
+            }
+          }
+        } else if (action === "resend" && rc && rc.desk_delivered && rc.code) {
+          var upBox = boxByCode(rc.code);
+          var upForm = upBox && upBox.querySelector ? upBox.querySelector("form[data-ops=upload]") : null;
+          if (upForm && upForm._pending && upForm._pending.record_id === rc.record_id) {
+            if (uploadFp(upForm) === upForm._pending.fp) resetConfirmedForm(upForm, "upload");
+            else upForm._pending = null;
           }
         }
-      } else if (action === "resend" && rc && rc.desk_delivered && rc.code) {
-        var upBox = boxByCode(rc.code);
-        var upForm = upBox && upBox.querySelector ? upBox.querySelector("form[data-ops=upload]") : null;
-        if (upForm && upForm._pending && upForm._pending.record_id === rc.record_id) {
-          resetConfirmedForm(upForm, "upload");
-        }
-      }
-      var bizFail = !res.ok || j.ok === false || j.status === "error";
-      if (bizFail) {
-        if (!retryFn && uploadForm && uploadForm._pending && uploadForm._pending.row_saved) {
-          retryFn = function(){ submitUploadForm(uploadForm); };
-        }
-        setBusy(form, btn, false);
-        fail(out, j.error || j.message || "没成，稍后再试。", userMovedFocus);
-        if (retryFn && out) appendRetryStep(out, retryFn);
-        if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
-          var errDelta = activeNow.getBoundingClientRect().top - anchorTop;
-          if (Math.abs(errDelta) > 1) {
-            try { window.scrollBy({left: 0, top: errDelta, behavior: "instant"}); }
-            catch (e) { window.scrollBy(0, errDelta); }
+        var bizFail = !res.ok || j.ok === false || j.status === "error";
+        if (bizFail) {
+          if (!retryFn && uploadForm && uploadForm._pending && uploadForm._pending.row_saved) {
+            retryFn = function(){ retryPendingUpload(uploadForm); };
           }
-        }
-        return;
-      }
-      var text = j.message || "好了";
-      var at = done || (out && out.id) || "";
-      var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
-      var canStayOnPage = !!(j.regions || hasOtherDirtyDrafts(form || btn));
-      if (canStayOnPage) {
-        if (form && action === "add") resetConfirmedForm(form, "add");
-        else if (uploadForm && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
-          resetConfirmedForm(uploadForm, "upload");
-        }
-        setBusy(form, btn, false);
-        placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
-        if (userMovedFocus) {
+          setBusy(form, btn, false);
+          fail(out, j.error || j.message || "没成，稍后再试。", userMovedFocus);
+          if (retryFn && out) appendRetryStep(out, retryFn);
           if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
-            var deltaY = activeNow.getBoundingClientRect().top - anchorTop;
-            if (Math.abs(deltaY) > 1) {
-              try { window.scrollBy({left: 0, top: deltaY, behavior: "instant"}); }
-              catch (e) { window.scrollBy(0, deltaY); }
+            var errDelta = activeNow.getBoundingClientRect().top - anchorTop;
+            if (Math.abs(errDelta) > 1) {
+              try { window.scrollBy({left: 0, top: errDelta, behavior: "instant"}); }
+              catch (e) { window.scrollBy(0, errDelta); }
             }
           }
-        } else {
-          if (typeof window !== "undefined" && window.scrollTo) {
-            try { window.scrollTo({left: sx, top: sy, behavior: "instant"}); }
-            catch (e) { window.scrollTo(sx, sy); }
-          }
-          if (ownedFocus) {
-            var focusTarget = (activeBefore && activeBefore !== btn && hasNode(document.body, activeBefore)) ? activeBefore : null;
-            if (!focusTarget && form && action === "add" && form.querySelector) {
-              focusTarget = form.querySelector("input[name=text]");
-            }
-            if (focusTarget && focusTarget.focus) {
-              try { focusTarget.focus({preventScroll: true}); } catch (e) { focusTarget.focus(); }
-            }
-          }
+          return;
         }
-        return;
-      }
-      var keep = {code: codeOf(btn), text: text};
-      if (at) keep.at = at;
-      if (j.draft) keep.draft = j.draft;
-      if (stay) keep.stay = true;
-      try { remember(keep); } catch (e) {}
-      location.reload();
-    }).catch(function(){
-      setBusy(form, btn, false);
-      fail(out, "网络断了，没成，稍后再试。");
+        var text = j.message || "好了";
+        var at = done || (out && out.id) || "";
+        var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
+        var canStayOnPage = !!(j.regions || hasOtherDirtyDrafts(form || btn));
+        if (canStayOnPage) {
+          if (form && action === "add") resetConfirmedForm(form, "add");
+          else if (uploadForm && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
+            if (!ctx.fp || uploadFp(uploadForm) === ctx.fp) resetConfirmedForm(uploadForm, "upload");
+          }
+          setBusy(form, btn, false);
+          placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
+          if (userMovedFocus) {
+            if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
+              var deltaY = activeNow.getBoundingClientRect().top - anchorTop;
+              if (Math.abs(deltaY) > 1) {
+                try { window.scrollBy({left: 0, top: deltaY, behavior: "instant"}); }
+                catch (e) { window.scrollBy(0, deltaY); }
+              }
+            }
+          } else {
+            if (typeof window !== "undefined" && window.scrollTo) {
+              try { window.scrollTo({left: sx, top: sy, behavior: "instant"}); }
+              catch (e) { window.scrollTo(sx, sy); }
+            }
+            if (ownedFocus) {
+              var focusTarget = (activeBefore && activeBefore !== btn && hasNode(document.body, activeBefore)) ? activeBefore : null;
+              if (!focusTarget && form && action === "add" && form.querySelector) {
+                focusTarget = form.querySelector("input[name=text]");
+              }
+              if (focusTarget && focusTarget.focus) {
+                try { focusTarget.focus({preventScroll: true}); } catch (e) { focusTarget.focus(); }
+              }
+            }
+          }
+          return;
+        }
+        var keep = {code: codeOf(btn), text: text};
+        if (at) keep.at = at;
+        if (j.draft) keep.draft = j.draft;
+        if (stay) keep.stay = true;
+        try { remember(keep); } catch (e) {}
+        location.reload();
+      }).catch(function(){
+        setBusy(form, btn, false);
+        fail(out, "网络断了，没成，稍后再试。");
+      });
     });
   }
   function fields(form){
@@ -1408,16 +1494,6 @@ _OPS_SCRIPT = r"""
     if (!form || form._opsBound) return;
     form._opsBound = true;
     snapshotFormBaseline(form);
-    var act = form.getAttribute ? (form.getAttribute("data-ops") || "") : "";
-    if (act === "upload" && form.elements) {
-      Array.prototype.forEach.call(form.elements, function(el){
-        if (!el || !el.addEventListener) return;
-        var evName = (el.type === "file" || el.type === "radio" || el.type === "date") ? "change" : "input";
-        el.addEventListener(evName, function(){
-          if (form._pending && form._pending.fp !== uploadFp(form)) form._pending = null;
-        });
-      });
-    }
     form.addEventListener("submit", function(ev){
       ev.preventDefault();
       if (form._opsBusy) return;
@@ -1652,36 +1728,40 @@ _OPS_SCRIPT = r"""
     }
     lock(true);
     out.textContent = DRAFT.saving;
-    call("/api/ops/add_many", {code: code, items: items})
-    .then(function(res){
-      box._savingInFlight = false;
-      var j = res.j || {};
-      if (j.regions) applyRegions(j.regions, box);
-      if (res.ok && j.ok) {
-        if (j.regions || hasOtherDirtyDrafts(box)) {
-          lock(false);
-          if (slot) slot.textContent = "";
-          placeInPlaceNotice("out-" + code + "-draft", code, null, j.message || "好了", false, null, null, true);
+    var reqSeq = ++clientReqSeq;
+    var keys = lockKeysFor("add_many", code, {items: items}, box);
+    enqueueSections(keys, function(){
+      return call("/api/ops/add_many", {code: code, items: items})
+      .then(function(res){
+        box._savingInFlight = false;
+        var j = res.j || {};
+        if (j.regions) applyRegions(j.regions, box, reqSeq);
+        if (res.ok && j.ok) {
+          if (j.regions || hasOtherDirtyDrafts(box)) {
+            lock(false);
+            if (slot) slot.textContent = "";
+            placeInPlaceNotice("out-" + code + "-draft", code, null, j.message || "好了", false, null, null, true);
+            return;
+          }
+          // 兼容无局部片段且无旁路草稿时的回退刷新。
+          try { remember({code: code, text: j.message || "好了", at: "out-" + code + "-draft"}); } catch (e) {}
+          location.reload();
           return;
         }
-        // 兼容无局部片段且无旁路草稿时的回退刷新。
-        try { remember({code: code, text: j.message || "好了", at: "out-" + code + "-draft"}); } catch (e) {}
-        location.reload();
-        return;
-      }
-      lock(false);
-      var results = Array.isArray(j.results) ? j.results : [];
-      picked.forEach(function(tr, k){
-        var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
-        if (r.saved && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
-        if (err) err.textContent = r.error || "";
+        lock(false);
+        var results = Array.isArray(j.results) ? j.results : [];
+        picked.forEach(function(tr, k){
+          var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
+          if (r.saved && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
+          if (err) err.textContent = r.error || "";
+        });
+        out.textContent = j.message || j.error || DRAFT.net;
+        mark(out, "error");
+      }).catch(function(){
+        lock(false);
+        out.textContent = DRAFT.net;
+        mark(out, "error");
       });
-      out.textContent = j.message || j.error || DRAFT.net;
-      mark(out, "error");
-    }).catch(function(){
-      lock(false);
-      out.textContent = DRAFT.net;
-      mark(out, "error");
     });
   }
 
