@@ -1425,6 +1425,24 @@ _OPS_SCRIPT = r"""
     var fmeta = f ? (f.name + ":" + f.size + ":" + (f.lastModified || 0)) : "";
     return [b.code || "", b.kind || "", b.day || "", b.note || "", b.paste || "", fmeta].join("|");
   }
+  function formFp(form){
+    if (!form || !form.elements) return "";
+    var parts = [];
+    Array.prototype.forEach.call(form.elements, function(el){
+      if (!el || !el.name || el.type === "submit") return;
+      if (el.type === "file") {
+        var f = el.files && el.files[0];
+        parts.push(el.name + "=" + (f ? (f.name + ":" + f.size + ":" + (f.lastModified || 0)) : ""));
+        return;
+      }
+      if (el.type === "radio" || el.type === "checkbox") {
+        if (el.checked) parts.push(el.name + "=" + String(el.value || ""));
+        return;
+      }
+      parts.push(el.name + "=" + String(el.value || ""));
+    });
+    return parts.join("\u001f");
+  }
   var refreshDraftMenu = function(){};
   function resetConfirmedForm(form, action){
     if (!form || !form.elements) return;
@@ -1450,7 +1468,7 @@ _OPS_SCRIPT = r"""
     }
     refreshDraftMenu();
   }
-  function snapshotEditStates(holder, skipForm){
+  function snapshotEditStates(holder, skipForm, forceDirtyForm){
     var saved = {};
     if (!holder || !holder.querySelectorAll) return saved;
     var edits = holder.querySelectorAll("form[data-ops=edit]");
@@ -1461,7 +1479,7 @@ _OPS_SCRIPT = r"""
       var rid = ridEl ? ridEl.value : "";
       if (!rid) continue;
       var det = ef.closest ? ef.closest("details") : null;
-      var dirty = isFormDirty(ef);
+      var dirty = !!(forceDirtyForm && ef === forceDirtyForm) || isFormDirty(ef);
       var activeEl = document.activeElement || null;
       var focusName = (activeEl && hasNode(ef, activeEl) && activeEl.name) ? activeEl.name : "";
       if (dirty || (det && det.open) || focusName) {
@@ -1553,6 +1571,7 @@ _OPS_SCRIPT = r"""
   function applyRegions(regions, sourceForm, reqSeq, meta){
     if (!regions || typeof regions !== "object") return false;
     var rev = typeof regions.revision === "number" ? regions.revision : undefined;
+    var forceDirtyForm = meta && meta.forceDirtyForm;
     var applied = false;
     if (regions.files_column_ready) {
       var fm = byId("opsFilesMissing");
@@ -1573,7 +1592,7 @@ _OPS_SCRIPT = r"""
         if (typeof regions.rows[sec] !== "string") return;
         var holder = box.querySelector ? box.querySelector("[data-ops-rows=" + sec + "]") : null;
         if (holder && "innerHTML" in holder && canApplySlot(holder, rev, reqSeq, regions.instance)) {
-          var editSaved = snapshotEditStates(holder, sourceForm);
+          var editSaved = snapshotEditStates(holder, sourceForm, forceDirtyForm);
           holder.innerHTML = regions.rows[sec];
           bindRoot(holder);
           restoreEditStates(holder, editSaved);
@@ -1641,12 +1660,25 @@ _OPS_SCRIPT = r"""
   function retryPendingUpload(uploadForm){
     if (!uploadForm || uploadForm._opsBusy) return;
     var pending = uploadForm._pending;
-    if (pending && pending.row_saved && pending.record_id && pending.file_stored && !pending.desk_delivered) {
+    if (pending && pending.row_saved && pending.record_id) {
       var out = uploadForm.querySelector(".out"), btn = uploadForm.querySelector("button[type=submit]");
       var done = (uploadForm.getAttribute && uploadForm.getAttribute("data-done")) || "";
-      post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
-           {form: uploadForm, uploadForm: uploadForm, action: "resend", code: pending.code || codeOf(uploadForm), fp: pending.fp});
-      return;
+      if (pending.file_stored && !pending.desk_delivered) {
+        post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
+             {form: uploadForm, uploadForm: uploadForm, action: "resend", code: pending.code || codeOf(uploadForm), fp: pending.fp});
+        return;
+      }
+      if (!pending.file_stored && pending.body && uploadFp(uploadForm) !== pending.fp) {
+        var resumeBody = {};
+        for (var k in pending.body) {
+          if (Object.prototype.hasOwnProperty.call(pending.body, k)) resumeBody[k] = pending.body[k];
+        }
+        resumeBody.resume_record_id = pending.record_id;
+        if (pending.desk_delivered) resumeBody.skip_desk = true;
+        post("/api/ops/upload", resumeBody, out, btn, done,
+             {form: uploadForm, uploadForm: uploadForm, action: "upload", code: pending.code || codeOf(uploadForm), fp: pending.fp});
+        return;
+      }
     }
     submitUploadForm(uploadForm);
   }
@@ -1686,25 +1718,37 @@ _OPS_SCRIPT = r"""
           targetBox._headEpoch = (targetBox._headEpoch || 0) + 1;
           applyEpoch = targetBox._headEpoch;
         }
-        if (j.regions) applyRegions(j.regions, form, reqSeq, {
+        var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
+        var curFormFp = uploadForm ? uploadFp(uploadForm) : (form ? formFp(form) : "");
+        var formEditedInFlight = !!(ctx.fp && (uploadForm || form) && curFormFp !== ctx.fp);
+        var skipEditForm = (!bizFail && !formEditedInFlight) ? form : null;
+        var forceDirtyEditForm = (!bizFail && action === "edit" && formEditedInFlight) ? form : null;
+        if (j.regions) applyRegions(j.regions, skipEditForm, reqSeq, {
           action: action,
           startEpoch: applyEpoch,
-          isUploadAdvance: committedHeadWrite
+          isUploadAdvance: committedHeadWrite,
+          forceDirtyForm: forceDirtyEditForm
         });
-        var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
         var retryFn = null;
+        var uploadHandled = false;
         if (uploadForm && rc && rc.row_saved && rc.record_id) {
           var unfinished = Array.isArray(rc.unfinished) ? rc.unfinished : [];
           if (unfinished.length === 0) {
-            if (!uploadForm._pending || !ctx.fp || uploadFp(uploadForm) === ctx.fp) {
+            uploadHandled = true;
+            if (!ctx.fp || uploadFp(uploadForm) === ctx.fp) {
               resetConfirmedForm(uploadForm, "upload");
             } else {
               uploadForm._pending = null;
             }
           } else {
+            uploadHandled = true;
             var fp = ctx.fp || uploadFp(uploadForm);
+            var savedBody = (action === "upload" && body && typeof body === "object")
+              ? body
+              : (uploadForm._pending && uploadForm._pending.fp === fp ? uploadForm._pending.body : null);
             uploadForm._pending = {
               fp: fp,
+              body: savedBody,
               code: rc.code || code,
               record_id: rc.record_id,
               row_saved: true,
@@ -1724,7 +1768,6 @@ _OPS_SCRIPT = r"""
             else upForm._pending = null;
           }
         }
-        var bizFail = !res.ok || j.ok === false || j.status === "error";
         if (bizFail) {
           if (!retryFn && uploadForm && uploadForm._pending && uploadForm._pending.row_saved) {
             retryFn = function(){ retryPendingUpload(uploadForm); };
@@ -1744,10 +1787,11 @@ _OPS_SCRIPT = r"""
         var text = j.message || "好了";
         var at = done || (out && out.id) || "";
         var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
-        var canStayOnPage = !!(j.regions || hasOtherDirtyDrafts(form || btn));
+        var canStayOnPage = !!(j.regions || formEditedInFlight || hasOtherDirtyDrafts(form || btn));
         if (canStayOnPage) {
-          if (form && action === "add") resetConfirmedForm(form, "add");
-          else if (uploadForm && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
+          if (form && action === "add") {
+            if (!ctx.fp || formFp(form) === ctx.fp) resetConfirmedForm(form, "add");
+          } else if (uploadForm && !uploadHandled && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
             if (!ctx.fp || uploadFp(uploadForm) === ctx.fp) resetConfirmedForm(uploadForm, "upload");
           }
           setBusy(form, btn, false);
@@ -1767,7 +1811,9 @@ _OPS_SCRIPT = r"""
               catch (e) { window.scrollTo(sx, sy); }
             }
             if (ownedFocus) {
-              var focusTarget = (activeBefore && activeBefore !== btn && hasNode(document.body, activeBefore)) ? activeBefore : null;
+              var focusTarget = (activeNow && activeNow !== btn && form && hasNode(form, activeNow))
+                ? activeNow
+                : ((activeBefore && activeBefore !== btn && hasNode(document.body, activeBefore)) ? activeBefore : null);
               if (!focusTarget && form && action === "add" && form.querySelector) {
                 focusTarget = form.querySelector("input[name=text]");
               }
@@ -1947,7 +1993,7 @@ _OPS_SCRIPT = r"""
         submitUploadForm(form);
         return;
       }
-      post("/api/ops/" + action, body, out, btn, done, {form: form, action: action});
+      post("/api/ops/" + action, body, out, btn, done, {form: form, action: action, fp: formFp(form)});
     });
   }
   function bindRoot(root){
@@ -2133,15 +2179,34 @@ _OPS_SCRIPT = r"""
     box.querySelector("[data-draft-again]").addEventListener("click", function(){ draftAsk(slot, record, i, true); });
     slot.appendChild(box);
   }
+  function draftRowFp(tr){
+    if (!tr || !tr.querySelector) return "";
+    var tick = tr.querySelector("input[type=checkbox]");
+    var vals = [tick && tick.checked ? "1" : "0"];
+    ["day", "text", "target"].forEach(function(name){
+      var el = tr.querySelector("[name=" + name + "]");
+      vals.push(el ? String(el.value || "") : "");
+    });
+    return vals.join("\u001f");
+  }
+  function pruneEmptyDraftParts(box){
+    if (!box || !box.querySelectorAll) return;
+    Array.prototype.forEach.call(box.querySelectorAll("[data-draft-part]"), function(part){
+      if (!part.querySelector("tr[data-kind]") && part.parentNode) part.parentNode.removeChild(part);
+    });
+  }
   // 存：只交勾上的；要填的格子（指标的截止日、目标，事项、内容）空着就标红、不发。全存上了局部更新对应表；
   // 没全存上的（含 HTTP 200 半成功或 HTTP 400 部分入库回执）：已存的那几行当场拿掉并刷新表格，没存上的留着、后面写原因。
   function draftSave(box, save){
     var slot = box.parentNode;
     if (box._savingInFlight) return;
-    var out = box.querySelector(".out"), picked = [], items = [], missing = 0;
+    var out = box.querySelector(".out"), picked = [], pickedFps = [], unpicked = [], items = [], missing = 0;
     Array.prototype.forEach.call(box.querySelectorAll("tr[data-kind]"), function(tr){
       var tick = tr.querySelector("input[type=checkbox]");
-      if (!tick || !tick.checked) return;
+      if (!tick || !tick.checked) {
+        unpicked.push({tr: tr, fp: draftRowFp(tr)});
+        return;
+      }
       var item = {kind: tr.getAttribute("data-kind")};
       ["day", "text", "target"].forEach(function(name){
         var el = tr.querySelector("[name=" + name + "]");
@@ -2151,6 +2216,7 @@ _OPS_SCRIPT = r"""
         else { el.setAttribute("aria-invalid", "true"); missing += 1; }
       });
       picked.push(tr);
+      pickedFps.push(draftRowFp(tr));
       items.push(item);
     });
     if (!items.length) { out.textContent = DRAFT.unpicked; return; }
@@ -2162,6 +2228,10 @@ _OPS_SCRIPT = r"""
       box._savingInFlight = on;
       save.disabled = on;
       others.forEach(function(b){ if (b) b.disabled = on; });
+      picked.forEach(function(tr){
+        if (!tr || !tr.querySelectorAll) return;
+        Array.prototype.forEach.call(tr.querySelectorAll("input"), function(inp){ inp.disabled = on; });
+      });
       if (!slot) return;
       if (on) slot.setAttribute("aria-busy", "true"); else slot.removeAttribute("aria-busy");
     }
@@ -2175,11 +2245,26 @@ _OPS_SCRIPT = r"""
         box._savingInFlight = false;
         var j = res.j || {};
         if (j.regions) applyRegions(j.regions, box, reqSeq);
+        var unpickedTouched = unpicked.some(function(u){ return draftRowFp(u.tr) !== u.fp; });
+        var pickedTouched = picked.some(function(tr, k){ return draftRowFp(tr) !== pickedFps[k]; });
+        var draftEditedInFlight = unpickedTouched || pickedTouched;
         if (res.ok && j.ok) {
+          if (draftEditedInFlight) {
+            picked.forEach(function(tr, k){
+              if (draftRowFp(tr) === pickedFps[k] && tr.parentNode) tr.parentNode.removeChild(tr);
+            });
+            pruneEmptyDraftParts(box);
+            lock(false);
+            if (slot && !box.querySelector("tr[data-kind]")) slot.textContent = "";
+            placeInPlaceNotice("out-" + code + "-draft", code, null, j.message || "好了", false, null, null, true);
+            refreshDraftMenu();
+            return;
+          }
           if (j.regions || hasOtherDirtyDrafts(box)) {
             lock(false);
             if (slot) slot.textContent = "";
             placeInPlaceNotice("out-" + code + "-draft", code, null, j.message || "好了", false, null, null, true);
+            refreshDraftMenu();
             return;
           }
           // 兼容无局部片段且无旁路草稿时的回退刷新。
@@ -2191,11 +2276,13 @@ _OPS_SCRIPT = r"""
         var results = Array.isArray(j.results) ? j.results : [];
         picked.forEach(function(tr, k){
           var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
-          if (r.saved && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
+          if (r.saved && draftRowFp(tr) === pickedFps[k] && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
           if (err) err.textContent = r.error || "";
         });
+        pruneEmptyDraftParts(box);
         out.textContent = j.message || j.error || DRAFT.net;
         mark(out, "error");
+        refreshDraftMenu();
       }).catch(function(){
         lock(false);
         out.textContent = DRAFT.net;

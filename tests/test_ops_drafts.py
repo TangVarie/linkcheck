@@ -708,6 +708,247 @@ class TestOpsDraftPreservationScript(unittest.TestCase):
         self.assertEqual(got["calls"][1]["body"], {"record_id": "recUP9"})
         self.assertEqual(got["noteCleared"], "")
 
+    def test_inflight_upload_edit_preserves_new_file_and_note_and_resumes_prior_file(self):
+        # 复现并防护 4914680213：首次上传（_pending 未设）在途时用户换选 second.md 或改写说明，
+        # 第 1 次成功回包不得清空未发送的新文件与说明；若第 1 次附件未存成，点「重试未完成步骤」也只补传第 1 份，不冲掉第 2 份草稿。
+        steps = """
+        var demoBox = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        var upForm = q("form[data-ops=upload]", demoBox);
+        var fileInput = q("input[type=file]", upForm);
+        var fileLabel = q("[data-file-name]", upForm);
+        var noteEl = q("[name=note]", upForm);
+
+        var resolvers = [];
+        fetch = function(url, opts){
+          calls.push({url: url, body: JSON.parse(opts.body)});
+          return new Promise(function(resolve){ resolvers.push(resolve); });
+        };
+
+        // 1) 首次上传 first.md 在途期间换选 second.md 并改写 note
+        fileInput.files = [{name: "first.md", size: 8, b64: "IyBmaXJzdA=="}];
+        fileInput.fire("change");
+        noteEl.value = "第一份说明";
+        upForm.fire("submit");
+        await new Promise(function(r){ setTimeout(r, 20); });
+
+        fileInput.files = [{name: "second.md", size: 9, b64: "IyBzZWNvbmQ="}];
+        fileInput.fire("change");
+        noteEl.value = "第二份未发说明";
+
+        resolvers[0]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true,
+            message: "已交给写作台",
+            receipt: {
+              code: "DEMO", record_id: "recUP10", row_saved: true,
+              file_stored: true, desk_outcome: "queued", desk_delivered: true,
+              unfinished: []
+            },
+            regions: {code: "DEMO", revision: 1, rows: {files: "<table><tr><td>first.md</td></tr></table>"}}
+          };
+        }});
+        await tick(); await tick();
+
+        report.afterFirstNote = noteEl.value;
+        report.afterFirstFile = fileInput.files.length ? fileInput.files[0].name : "";
+        report.afterFirstLabel = fileLabel ? fileLabel.textContent : "";
+
+        // 离开保护仍把未发送的 second.md 视为脏草稿
+        var logoutForm = q("form[action=\\"/logout\\"]");
+        var dirtyAfterFirst = false;
+        (logoutForm.listeners.submit || []).forEach(function(fn){ fn({preventDefault: function(){ dirtyAfterFirst = true; }}); });
+        report.dirtyAfterFirst = dirtyAfterFirst;
+
+        // 2) 提交 second.md，在途换选 third.md，且 second.md 回包为附件半失败（unfinished=["file"]）
+        upForm.fire("submit");
+        await new Promise(function(r){ setTimeout(r, 20); });
+        fileInput.files = [{name: "third.md", size: 8, b64: "IyB0aGlyZA=="}];
+        fileInput.fire("change");
+        noteEl.value = "第三份待发草稿";
+
+        resolvers[1]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, stay: true,
+            message: "行已记下，附件暂未存成",
+            receipt: {
+              code: "DEMO", record_id: "recUP11", row_saved: true,
+              file_stored: false, desk_outcome: "queued", desk_delivered: true,
+              unfinished: ["file"]
+            },
+            regions: {code: "DEMO", revision: 2}
+          };
+        }});
+        await tick(); await tick();
+
+        // 点「重试未完成步骤」：用已缓存的 second.md 续传 recUP11，且绝不清空表单里的 third.md
+        q("[data-ops-retry-step]", upForm).fire("click");
+        await tick();
+        resolvers[2]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true,
+            message: "补传好了",
+            receipt: {
+              code: "DEMO", record_id: "recUP11", row_saved: true,
+              file_stored: true, desk_outcome: "queued", desk_delivered: true,
+              unfinished: []
+            },
+            regions: {code: "DEMO", revision: 3}
+          };
+        }});
+        await tick(); await tick();
+
+        report.afterRetryNote = noteEl.value;
+        report.afterRetryFile = fileInput.files.length ? fileInput.files[0].name : "";
+
+        // 3) 正常提交 third.md（在途不改表单）：完成后正常清空
+        upForm.fire("submit");
+        await new Promise(function(r){ setTimeout(r, 20); });
+        resolvers[3]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true,
+            message: "已交给写作台",
+            receipt: {
+              code: "DEMO", record_id: "recUP12", row_saved: true,
+              file_stored: true, desk_outcome: "queued", desk_delivered: true,
+              unfinished: []
+            },
+            regions: {code: "DEMO", revision: 4}
+          };
+        }});
+        await tick(); await tick();
+        report.finalNote = noteEl.value;
+        report.finalLabel = fileLabel ? fileLabel.textContent : "";
+        """
+        got = self.run_dom(steps, [], allow_confirm=False)
+        self.assertEqual(got["calls"][0]["body"]["filename"], "first.md")
+        self.assertEqual(got["calls"][0]["body"]["note"], "第一份说明")
+        self.assertEqual(got["afterFirstNote"], "第二份未发说明")
+        self.assertEqual(got["afterFirstFile"], "second.md")
+        self.assertEqual(got["afterFirstLabel"], "second.md")
+        self.assertTrue(got["dirtyAfterFirst"], "首次上传在途新填的草稿仍受离开保护")
+
+        self.assertEqual(got["calls"][1]["body"]["filename"], "second.md")
+        self.assertEqual(got["calls"][2]["body"]["filename"], "second.md")
+        self.assertEqual(got["calls"][2]["body"]["resume_record_id"], "recUP11")
+        self.assertTrue(got["calls"][2]["body"]["skip_desk"])
+        self.assertEqual(got["afterRetryNote"], "第三份待发草稿")
+        self.assertEqual(got["afterRetryFile"], "third.md")
+
+        self.assertEqual(got["calls"][3]["body"]["filename"], "third.md")
+        self.assertEqual(got["finalNote"], "")
+        self.assertEqual(got["finalLabel"], ops_view.NO_FILE)
+        self.assertFalse(got["reloaded"])
+
+    def test_inflight_add_edit_and_ai_draft_mutations_preserve_unsent_changes(self):
+        today_d = pn.date(2026, 12, 11)
+        updated_notes = pn.sheet(
+            [row("recN1", "2026-12-15", "DEMO", "节点", "第一版已存节点")],
+            LABELS,
+            today_d,
+        ).notes
+        node_updated_html = ops_view._nodes_rows("DEMO", updated_notes, today_d)
+        steps_real = """
+        var demoBox = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        var addForm = qa("form[data-ops=add]", demoBox)[0];
+        var editForm = q("form[data-ops=edit]", q("[data-ops-rows=node]", demoBox));
+        var resolvers = [];
+        var draftReply = __DRAFT_OK__;
+        var updatedNodeHtml = __UPDATED_NODE_HTML__;
+
+        // 让 nodeHolder 的 innerHTML 支持解析真实局部 HTML，便于检验 edit 表单重绘恢复
+        var nodeHolder = q("[data-ops-rows=node]", demoBox);
+        Object.defineProperty(nodeHolder, "innerHTML", {
+          configurable: true,
+          get: function(){ return this._rawHtml || this.textContent; },
+          set: function(v){
+            this.children.forEach(function(c){ c.parentNode = null; });
+            this.children = [];
+            this._rawHtml = String(v);
+            var parsed = __PARSE_HELPER__(String(v));
+            var self = this;
+            parsed.forEach(function(ch){ self.appendChild(ch); });
+          }
+        });
+
+        fetch = function(url, opts){
+          var b = JSON.parse(opts.body);
+          calls.push({url: url, body: b});
+          if (url === "/api/ops/draft") {
+            return Promise.resolve({ok: true, status: 200, json: async function(){ return draftReply; }});
+          }
+          return new Promise(function(resolve){ resolvers.push(resolve); });
+        };
+
+        // A. add 表单在途编辑
+        q("[name=text]", addForm).value = "已提交节点甲";
+        addForm.fire("submit");
+        await tick();
+        q("[name=text]", addForm).value = "在途新填节点乙";
+        resolvers[0]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, message: "记下了",
+            receipt: {code: "DEMO", kind: "节点", record_id: "recADD1", row_saved: true, unfinished: []},
+            regions: {code: "DEMO", revision: 1}
+          };
+        }});
+        await tick(); await tick();
+        report.addKept = q("[name=text]", addForm).value;
+
+        // B. edit 表单在途继续修改：局部重绘 node 表后保留未发新值且展开 details
+        var origVal = q("[name=text]", editForm).value;
+        editForm.closest("details").open = true;
+        q("[name=text]", editForm).value = "第一版已存节点";
+        editForm.fire("submit");
+        await tick();
+        // 在途改回 origVal（相对服务端即将落库的「第一版已存节点」仍是未发新草稿）
+        q("[name=text]", editForm).value = origVal;
+        resolvers[1]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, message: "改好了",
+            regions: {code: "DEMO", revision: 2, rows: {node: updatedNodeHtml}}
+          };
+        }});
+        await tick(); await tick();
+        var newEditForm = q("form[data-ops=edit]", q("[data-ops-rows=node]", demoBox));
+        report.editRestoredVal = q("[name=text]", newEditForm).value;
+        report.editOrigVal = origVal;
+        report.editOpen = !!newEditForm.closest("details").open;
+
+        // C. AI 草稿保存（add_many）在途期间勾选原本未勾的指标并补齐截止日：已保存的节点移除，新勾选的指标保留
+        q("button[data-ops-draft]").fire("click");
+        await tick(); await tick();
+        var metricTr = q("tr[data-kind=指标]", slot());
+        q("input[type=checkbox]", metricTr).checked = false;
+        q("[data-draft-save]", slot()).fire("click");
+        await tick();
+        q("input[type=checkbox]", metricTr).checked = true;
+        q("[name=day]", metricTr).value = "2026-12-31";
+        resolvers[2]({ok: true, status: 200, json: async function(){
+          return {
+            ok: true, saved: 1, results: [{saved: true}],
+            message: "存进表了：1 个节点。",
+            regions: {code: "DEMO", revision: 3}
+          };
+        }});
+        await tick(); await tick();
+        report.draftRemainingKinds = rows().map(function(r){ return r.kind; });
+        report.draftRemainingDay = rows().length ? rows()[0].day : "";
+        """
+        parsed_tree = json.dumps(tree_of(f"<div>{node_updated_html}</div>")["children"][0]["children"], ensure_ascii=False)
+        steps_real = (
+            steps_real
+            .replace("__DRAFT_OK__", json.dumps(DRAFT_OK, ensure_ascii=False))
+            .replace("__UPDATED_NODE_HTML__", json.dumps(node_updated_html, ensure_ascii=False))
+            .replace("__PARSE_HELPER__", f"(function(){{ return ({parsed_tree}).map(build); }})")
+        )
+        got = self.run_dom(steps_real, [])
+        self.assertEqual(got["addKept"], "在途新填节点乙")
+        self.assertEqual(got["editRestoredVal"], got["editOrigVal"])
+        self.assertTrue(got["editOpen"], "行内编辑在途继续改动时，局部重绘后保持展开与未发值")
+        self.assertEqual(got["draftRemainingKinds"], ["指标"])
+        self.assertEqual(got["draftRemainingDay"], "2026-12-31")
+        self.assertFalse(got["reloaded"])
+
 
 if __name__ == "__main__":
     unittest.main()

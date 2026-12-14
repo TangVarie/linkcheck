@@ -275,5 +275,150 @@ def _with_xhs_detail(settings: Settings, days: int) -> Settings:
     return other
 
 
+def simulate_old_post_backoff(
+    *,
+    per_day: float = 20.0,
+    xhs_share: float = 0.7,
+    old_tier_interval_hours: int = 168,
+    trajectories: list[dict] | None = None,
+    settings: Settings | None = None,
+) -> dict:
+    """仅限离线模拟：估算 8–30 日老帖刷新间隔放宽（如 72h → 168h）的理论成本上限与评论档位跃迁漏报/延迟。
+
+    **严禁直接修改线上 `Settings.refresh.tiers` 默认调度**：
+    * 投流中、置顶变化、疑似受限、人工排队刷新、无可靠时间、观察窗内新帖必须排除在退避范围之外；
+    * 在未确定可接受预警漏报上限前，生产维持现行 `8h / 24h / 72h` 分层基线。
+    """
+    import copy as _copy
+
+    base = _copy.deepcopy(settings or Settings())
+    base.detail_within_days = 0
+    base.visibility_check = False
+
+    cand = _copy.deepcopy(base)
+    tiers = list(cand.refresh.tiers)
+    if tiers:
+        last_days, _last_hours = tiers[-1]
+        tiers[-1] = (last_days, int(old_tier_interval_hours))
+        cand.refresh.tiers = tuple(tiers)
+
+    base_xhs, base_dy = _split_by_platform(per_day, xhs_share, base)
+    cand_xhs, cand_dy = _split_by_platform(per_day, xhs_share, cand)
+    base_tik, base_sdx = _month(base_xhs, base_dy)
+    cand_tik, cand_sdx = _month(cand_xhs, cand_dy)
+    saving_pct = (1.0 - cand_tik / base_tik) * 100.0 if base_tik > 0 else 0.0
+
+    hot_line = base.thresholds.tier_hot
+    eval_line = base.thresholds.tier_evaluating
+    sample_trajectories = trajectories if trajectories is not None else [
+        {"id": "synthetic_step_40_50_60", "age_days": 12, "points": [(0, 40), (72, 50), (144, 60)]},
+        {"id": "synthetic_midpoint_spike", "age_days": 15, "points": [(0, 40), (72, 52), (168, 45)]},
+        {"id": "synthetic_excluded_boost", "age_days": 14, "boosted": True, "points": [(0, 40), (72, 55)]},
+    ]
+    excluded = 0
+    delayed_hot = 0
+    missed_midpoint_hot = 0
+    for item in sample_trajectories:
+        if (
+            item.get("boosted")
+            or item.get("pin_changed")
+            or item.get("suspect")
+            or item.get("manual_queued")
+            or item.get("unreliable_time")
+            or float(item.get("age_days", 0)) < 8.0
+        ):
+            excluded += 1
+            continue
+        pts = sorted(item.get("points") or [], key=lambda p: p[0])
+        seen_72 = [c for t, c in pts if t % 72 == 0]
+        hit_72_t = next((t for t, c in pts if t % 72 == 0 and c >= hot_line), None)
+        hit_cand_t = next(
+            (t for t, c in pts if (t % int(old_tier_interval_hours) == 0) and c >= hot_line),
+            None,
+        )
+        if any(c >= hot_line for c in seen_72) and not any(
+            c >= hot_line for t, c in pts if t % int(old_tier_interval_hours) == 0
+        ):
+            if pts and pts[-1][1] >= hot_line:
+                delayed_hot += 1
+            else:
+                missed_midpoint_hot += 1
+        elif hit_72_t is not None and (hit_cand_t is None or hit_cand_t > hit_72_t):
+            delayed_hot += 1
+
+    return {
+        "offline_only": True,
+        "live_tiers_unchanged": tuple(Settings().refresh.tiers),
+        "eval_threshold": eval_line,
+        "hot_threshold": hot_line,
+        "baseline_tikhub_month_cny": round(base_tik, 2),
+        "candidate_tikhub_month_cny": round(cand_tik, 2),
+        "baseline_socialdatax_month_cny": round(base_sdx, 2),
+        "candidate_socialdatax_month_cny": round(cand_sdx, 2),
+        "theoretical_max_saving_cny": round(base_tik - cand_tik, 2),
+        "theoretical_max_saving_pct": round(saving_pct, 2),
+        "trajectory_total": len(sample_trajectories),
+        "excluded_from_backoff": excluded,
+        "delayed_hot_alerts": delayed_hot,
+        "missed_midpoint_hot_alerts": missed_midpoint_hot,
+    }
+
+
+def simulate_cross_table_fairness(
+    table_queues: dict[str, list[dict]],
+    *,
+    max_records_per_run: int,
+    min_share_per_table: int = 1,
+) -> dict:
+    """仅限离线模拟：比较按表遍历顺序截断与「跨表最久逾期优先 + 各表最小保底份额」调度，不受表顺序反转影响。"""
+    labels = list(table_queues.keys())
+    seq_forward: list[tuple[str, str]] = []
+    for lbl in labels:
+        for row in sorted(table_queues[lbl], key=lambda r: float(r["overdue_hours"]), reverse=True):
+            if len(seq_forward) < max_records_per_run:
+                seq_forward.append((lbl, str(row["id"])))
+    seq_reverse: list[tuple[str, str]] = []
+    for lbl in reversed(labels):
+        for row in sorted(table_queues[lbl], key=lambda r: float(r["overdue_hours"]), reverse=True):
+            if len(seq_reverse) < max_records_per_run:
+                seq_reverse.append((lbl, str(row["id"])))
+
+    ranked_tables = sorted(
+        ((lbl, sorted(rows, key=lambda r: (float(r["overdue_hours"]), str(r["id"])), reverse=True))
+         for lbl, rows in table_queues.items() if rows),
+        key=lambda item: (-float(item[1][0]["overdue_hours"]), item[0]),
+    )
+    picked: list[tuple[str, str, float]] = []
+    used_ids: set[tuple[str, str]] = set()
+    if min_share_per_table > 0:
+        for round_idx in range(min_share_per_table):
+            for lbl, rows in ranked_tables:
+                if len(picked) >= max_records_per_run:
+                    break
+                if round_idx < len(rows):
+                    r = rows[round_idx]
+                    key = (lbl, str(r["id"]))
+                    used_ids.add(key)
+                    picked.append((lbl, str(r["id"]), float(r["overdue_hours"])))
+    if len(picked) < max_records_per_run:
+        pool = [
+            (float(r["overdue_hours"]), lbl, str(r["id"]))
+            for lbl, rows in ranked_tables
+            for r in rows
+            if (lbl, str(r["id"])) not in used_ids
+        ]
+        pool.sort(key=lambda x: (-x[0], x[1], x[2]))
+        for ov_h, lbl, rid in pool[: max_records_per_run - len(picked)]:
+            picked.append((lbl, rid, ov_h))
+
+    return {
+        "offline_only": True,
+        "sequential_forward": seq_forward,
+        "sequential_reverse": seq_reverse,
+        "sequential_order_dependent": set(seq_forward) != set(seq_reverse),
+        "fair_schedule": [(lbl, rid) for lbl, rid, _ in picked],
+    }
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -142,6 +142,13 @@ _READ_BASE_DELAY = 2.0
 # 所以页数闸按「行数硬上限 ÷ 实际页大小」推出来，行数闸才是那个说了算的。
 MIN_PAGES = 200
 MAX_RECORDS_HARD_CAP = 50_000
+SAFE_RECORD_PAGE_BYTES = 2 * 1024 * 1024
+HIGH_RECORD_PAGE_BYTES = 4 * 1024 * 1024
+_INVALID_TENANT_TOKEN_CODES = frozenset({99991663})
+
+
+class _OversizedPageError(Exception):
+    """单页记录响应超过传输层字节上限，交由 `Bitable.search` 降档页长后整表重读。"""
 
 
 def _page_limit(page_size: int) -> int:
@@ -568,8 +575,24 @@ class Bitable:
         self._token: Optional[_Token] = None
         self._token_lock = threading.Lock()
         self._shared_auth: Optional["Bitable"] = None
+        self._safe_record_page_size: int = 500
 
     # ---------- 鉴权 ----------
+
+    def _peek_valid_token(self) -> str:
+        auth = self._shared_auth if self._shared_auth is not None else self
+        with auth._token_lock:
+            now = time.monotonic()
+            if auth._token and auth._token.expires_at > now:
+                return auth._token.value
+            return ""
+
+    def invalidate_token(self, stale_value: Optional[str] = None) -> None:
+        """驱逐已失效/被吊销的缓存 tenant_access_token，下一次请求自动重取新令牌。"""
+        auth = self._shared_auth if self._shared_auth is not None else self
+        with auth._token_lock:
+            if auth._token is not None and (stale_value is None or auth._token.value == stale_value):
+                auth._token = None
 
     def token(self) -> str:
         """tenant_access_token，有效期 7200 秒，提前 5 分钟续。
@@ -630,7 +653,19 @@ class Bitable:
 
     # ---------- 读 ----------
 
-    def _read(self, send: Callable[[], transport.Response]) -> dict[str, Any]:
+    def _note_max_page_bytes(self, body_bytes: int) -> None:
+        if body_bytes >= HIGH_RECORD_PAGE_BYTES:
+            self._safe_record_page_size = min(self._safe_record_page_size, 100)
+        elif body_bytes >= SAFE_RECORD_PAGE_BYTES:
+            self._safe_record_page_size = min(self._safe_record_page_size, 200)
+
+    def _read(
+        self,
+        send: Callable[[], transport.Response],
+        *,
+        allow_oversized_stepdown: bool = False,
+        on_body_bytes: Optional[Callable[[int], None]] = None,
+    ) -> dict[str, Any]:
         """发一个**读**请求并解析出 data；飞书回「过一会儿再试」的业务码
         （_TRANSIENT_READ_CODES）时整次退避重发，最多 _READ_ATTEMPTS 次。
 
@@ -638,11 +673,23 @@ class Bitable:
         试满了还是这个码就照常抛出，并在报错里说明已经连试过几次——日志里
         看到这句，就知道不是一次抖动，是这张表这会儿一直读不出来。
         """
+        token_refreshed = False
         for attempt in range(_READ_ATTEMPTS):
+            prior_token = self._peek_valid_token()
             resp = send()
+            if allow_oversized_stepdown and resp.oversized:
+                raise _OversizedPageError()
             try:
-                return _check(resp)
+                data = _check(resp)
+                if on_body_bytes is not None:
+                    on_body_bytes(len(resp.body.encode("utf-8")))
+                return data
             except FeishuError as exc:
+                if (self._shared_auth is not None and exc.code in _INVALID_TENANT_TOKEN_CODES
+                        and not token_refreshed and prior_token):
+                    token_refreshed = True
+                    self.invalidate_token(prior_token)
+                    continue
                 if exc.code not in _TRANSIENT_READ_CODES:
                     raise
                 if attempt == _READ_ATTEMPTS - 1:
@@ -659,7 +706,7 @@ class Bitable:
         field_names: Iterable[str],
         *,
         filter_spec: Optional[dict[str, Any]] = None,
-        page_size: int = 200,
+        page_size: int = 500,
         max_records: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         """按条件拉记录，自动翻页。
@@ -674,103 +721,124 @@ class Bitable:
         * 末页（`has_more` 为假，含 0 行真实空表）无需 `page_token`。
         * 按 `record_id` 保序去重；若上游返回 `total` 且翻页期间漂移或结束时唯一记录数与
           `total` 不符（跳页/漏页迹象），显式抛 `FeishuError`。
+        * 单趟翻页始终使用恒定 `effective_size`（绝不在持有 `page_token` 中途改写页长）；
+          若某页触发传输层 `oversized`，自动降档页长（`500 → 200 → 100`）并从首页完整重读。
         """
-        collected: list[dict[str, Any]] = []
-        page_token = ""
         fields = list(field_names)
-        seen_tokens: set[str] = {""}
-        seen_ids: set[str] = set()
-        expected_total: Optional[int] = None
-        effective_size = min(max(1, int(page_size)), 500)
-        page_limit = _page_limit(effective_size)
+        requested_size = min(max(1, int(page_size)), 500)
 
-        for page in range(page_limit):
-            url = self._url(f"records/search?page_size={effective_size}")
-            if page_token:
-                # page_token 是服务端生成的不透明字符串，可能带 +/= 等字符，必须原样编码回传。
-                url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
-            body: dict[str, Any] = {"field_names": fields, "automatic_fields": False}
-            if filter_spec:
-                body["filter"] = filter_spec
+        while True:
+            collected: list[dict[str, Any]] = []
+            page_token = ""
+            seen_tokens: set[str] = {""}
+            seen_ids: set[str] = set()
+            expected_total: Optional[int] = None
+            effective_size = min(requested_size, self._safe_record_page_size)
+            page_limit = _page_limit(effective_size)
+            max_page_bytes = [0]
 
-            # 按页重试：重发的是**同一页**（同一个 page_token），已经读到的页不重读。
-            data = self._read(lambda: transport.post_with_retry(
-                url,
-                self._headers(),
-                json.dumps(body, ensure_ascii=False),
-                timeout=self.timeout,
-                should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
-            ))
+            def _track_bytes(n: int) -> None:
+                if n > max_page_bytes[0]:
+                    max_page_bytes[0] = n
 
-            raw_total = data.get("total")
-            if raw_total is not None:
-                if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
-                    raise FeishuError(
-                        -1, f"分页返回的 total 非法（第 {page + 1} 页）：{raw_total!r}，已中止本次读取"
+            try:
+                for page in range(page_limit):
+                    url = self._url(f"records/search?page_size={effective_size}")
+                    if page_token:
+                        # page_token 是服务端生成的不透明字符串，可能带 +/= 等字符，必须原样编码回传。
+                        url += f"&page_token={urllib.parse.quote(page_token, safe='')}"
+                    body: dict[str, Any] = {"field_names": fields, "automatic_fields": False}
+                    if filter_spec:
+                        body["filter"] = filter_spec
+
+                    # 按页重试：重发的是**同一页**（同一个 page_token），已经读到的页不重读。
+                    data = self._read(
+                        lambda: transport.post_with_retry(
+                            url,
+                            self._headers(),
+                            json.dumps(body, ensure_ascii=False),
+                            timeout=self.timeout,
+                            should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
+                        ),
+                        allow_oversized_stepdown=effective_size > 100,
+                        on_body_bytes=_track_bytes,
                     )
-                if expected_total is None:
-                    expected_total = raw_total
-                elif raw_total != expected_total:
-                    raise FeishuError(
-                        -1,
-                        f"分页过程中表总行数变化（{expected_total} → {raw_total}，第 {page + 1} 页），"
-                        "疑似并发增删导致跳页，已中止本次读取",
-                    )
 
-            raw_items = data.get("items")
-            if raw_items is not None and not isinstance(raw_items, list):
-                raise FeishuError(
-                    -1, f"分页返回的 items 不是列表（第 {page + 1} 页），已中止本次读取"
-                )
-            added_on_page = 0
-            for item in raw_items or []:
-                if not isinstance(item, dict):
-                    raise FeishuError(
-                        -1, f"分页返回的记录不是对象（第 {page + 1} 页），已中止本次读取"
-                    )
-                rid = item.get("record_id")
-                if isinstance(rid, str) and rid:
-                    if rid in seen_ids:
-                        continue
-                    seen_ids.add(rid)
-                collected.append(item)
-                added_on_page += 1
+                    raw_total = data.get("total")
+                    if raw_total is not None:
+                        if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+                            raise FeishuError(
+                                -1, f"分页返回的 total 非法（第 {page + 1} 页）：{raw_total!r}，已中止本次读取"
+                            )
+                        if expected_total is None:
+                            expected_total = raw_total
+                        elif raw_total != expected_total:
+                            raise FeishuError(
+                                -1,
+                                f"分页过程中表总行数变化（{expected_total} → {raw_total}，第 {page + 1} 页），"
+                                "疑似并发增删导致跳页，已中止本次读取",
+                            )
 
-            if max_records is not None and len(collected) >= max_records:
-                return collected[:max_records]
-            if len(collected) > MAX_RECORDS_HARD_CAP:
-                raise FeishuError(
-                    -1,
-                    f"一张表读回了超过 {MAX_RECORDS_HARD_CAP} 行仍未翻完，已中止。"
-                    "要么表真的这么大（那就传 max_records 分批处理），"
-                    "要么上游的分页出了问题",
-                )
-            if max_records is None and expected_total is not None and len(collected) > expected_total:
-                raise FeishuError(
-                    -1,
-                    f"分页实读唯一记录数 {len(collected)} 超过上游声明的 total={expected_total}"
-                    f"（第 {page + 1} 页），上游分页状态异常，已中止本次读取",
-                )
+                    raw_items = data.get("items")
+                    if raw_items is not None and not isinstance(raw_items, list):
+                        raise FeishuError(
+                            -1, f"分页返回的 items 不是列表（第 {page + 1} 页），已中止本次读取"
+                        )
+                    added_on_page = 0
+                    for item in raw_items or []:
+                        if not isinstance(item, dict):
+                            raise FeishuError(
+                                -1, f"分页返回的记录不是对象（第 {page + 1} 页），已中止本次读取"
+                            )
+                        rid = item.get("record_id")
+                        if isinstance(rid, str) and rid:
+                            if rid in seen_ids:
+                                continue
+                            seen_ids.add(rid)
+                        collected.append(item)
+                        added_on_page += 1
 
-            next_token = _next_page_token(data, seen_tokens, page, context="分页")
-            if not next_token:
-                if max_records is None and expected_total is not None and len(collected) != expected_total:
-                    raise FeishuError(
-                        -1,
-                        f"分页结束时唯一记录数 {len(collected)} 与上游声明的 total={expected_total} "
-                        "不一致，疑似跳页或残缺分页，已中止本次读取",
-                    )
-                return collected
-            if added_on_page == 0:
-                raise FeishuError(
-                    -1,
-                    f"分页未前进（第 {page + 1} 页无新记录但 has_more=true），"
-                    "上游分页状态异常，已中止本次读取",
-                )
-            page_token = next_token
+                    if max_records is not None and len(collected) >= max_records:
+                        self._note_max_page_bytes(max_page_bytes[0])
+                        return collected[:max_records]
+                    if len(collected) > MAX_RECORDS_HARD_CAP:
+                        raise FeishuError(
+                            -1,
+                            f"一张表读回了超过 {MAX_RECORDS_HARD_CAP} 行仍未翻完，已中止。"
+                            "要么表真的这么大（那就传 max_records 分批处理），"
+                            "要么上游的分页出了问题",
+                        )
+                    if max_records is None and expected_total is not None and len(collected) > expected_total:
+                        raise FeishuError(
+                            -1,
+                            f"分页实读唯一记录数 {len(collected)} 超过上游声明的 total={expected_total}"
+                            f"（第 {page + 1} 页），上游分页状态异常，已中止本次读取",
+                        )
 
-        raise FeishuError(
-            -1, f"分页超过 {page_limit} 页仍未结束，已中止本次读取（疑似上游分页异常）")
+                    next_token = _next_page_token(data, seen_tokens, page, context="分页")
+                    if not next_token:
+                        if max_records is None and expected_total is not None and len(collected) != expected_total:
+                            raise FeishuError(
+                                -1,
+                                f"分页结束时唯一记录数 {len(collected)} 与上游声明的 total={expected_total} "
+                                "不一致，疑似跳页或残缺分页，已中止本次读取",
+                            )
+                        self._note_max_page_bytes(max_page_bytes[0])
+                        return collected
+                    if added_on_page == 0:
+                        raise FeishuError(
+                            -1,
+                            f"分页未前进（第 {page + 1} 页无新记录但 has_more=true），"
+                            "上游分页状态异常，已中止本次读取",
+                        )
+                    page_token = next_token
+
+                raise FeishuError(
+                    -1, f"分页超过 {page_limit} 页仍未结束，已中止本次读取（疑似上游分页异常）")
+            except _OversizedPageError:
+                nxt = 200 if effective_size > 200 else 100
+                self._safe_record_page_size = min(self._safe_record_page_size, nxt)
+                continue
 
     def batch_get(self, record_ids: Iterable[str]) -> list[dict[str, Any]]:
         """按 record_id 定点读回若干行。官方单次上限 100 条，这里自动分批。

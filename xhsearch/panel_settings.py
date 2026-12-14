@@ -244,6 +244,34 @@ class SettingsStore:
                     found[key] = feishu.read_text(cells.get(COL_VALUE))
         return found
 
+    def read_prefix_and_one(self, prefix: str, target_key: str) -> tuple[dict[str, str], Optional[str]]:
+        """同一趟筛选读同时取回 `prefix` 开头的行与单个 `target_key` 行，供日检租约续检顺带核对账本清单版本。"""
+        with self._lock:
+            table_id = self._find_table()
+            if not table_id:
+                return {}, None
+            table = self._bitable(self.app_token, table_id)
+            try:
+                records = table.search(
+                    [COL_KEY, COL_VALUE],
+                    filter_spec={"conjunction": "or", "conditions": [
+                        {"field_name": COL_KEY, "operator": "contains", "value": [prefix]},
+                        {"field_name": COL_KEY, "operator": "is", "value": [target_key]},
+                    ]})
+            except feishu.FeishuError:
+                records = table.search([COL_KEY, COL_VALUE])
+            found_prefix: dict[str, str] = {}
+            found_one: Optional[str] = None
+            for record in records:
+                cells = record.get("fields") or {}
+                k = feishu.read_text(cells.get(COL_KEY)).strip()
+                val = feishu.read_text(cells.get(COL_VALUE))
+                if k == target_key:
+                    found_one = val
+                if k.startswith(prefix):
+                    found_prefix[k] = val
+        return found_prefix, found_one
+
     # ---------- 写 ----------
 
     def write_text(self, key: str, text: str, *, fresh: bool = True) -> None:

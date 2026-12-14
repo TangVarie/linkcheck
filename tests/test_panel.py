@@ -3917,7 +3917,7 @@ class TestIncompletePaginationAndSnapshotRetention(unittest.TestCase):
                 )
             pages_seen["n"] += 1
             query = parse_qs(urlsplit(url).query)
-            size = int(query.get("page_size", ["200"])[0])
+            size = min(200, int(query.get("page_size", ["200"])[0]))
             token = query.get("page_token", [""])[0]
             offset = int(token.split("/")[1].rstrip("=")) if token else 0
             end = min(offset + size, len(records))

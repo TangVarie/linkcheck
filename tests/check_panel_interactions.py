@@ -45,7 +45,21 @@ def check(browser, width, dest):
     def route(r):
         u = urlsplit(r.request.url)
         calls.append(u.path + ("?" + u.query if u.query else ""))
-        if u.hostname != "demo.invalid" or r.request.method != "GET":
+        if u.hostname != "demo.invalid":
+            errors.append(r.request.url)
+            return r.abort()
+        if r.request.method == "POST" and u.path == "/api/ops/upload":
+            return r.fulfill(json={
+                "ok": True,
+                "message": "已交给写作台",
+                "receipt": {
+                    "code": "DEMO", "record_id": "recUP1", "row_saved": True,
+                    "file_stored": True, "desk_outcome": "queued", "desk_delivered": True,
+                    "unfinished": [],
+                },
+                "regions": {"code": "DEMO", "revision": 1},
+            })
+        if r.request.method != "GET":
             errors.append(r.request.url)
             return r.abort()
         if u.path[1:] in pages:
@@ -74,7 +88,23 @@ def check(browser, width, dest):
             node = q(".ops-project:visible input[name=text][value='']").first
             node.fill("保留草稿")
             upload = q(".ops-project:visible input[type=file]").first
+            up_note = q(".ops-project:visible form[data-ops=upload] input[name=note]").first
+            upload.set_input_files({"name":"first.txt", "mimeType":"text/plain", "buffer":b"first"})
+            up_note.fill("第一份说明")
+            page.evaluate("""() => {
+                window.__holdUpload = new Promise(r => { window.__releaseUpload = r; });
+                const origFetch = window.fetch.bind(window);
+                window.fetch = (url, opts) => String(url).includes('/api/ops/upload')
+                    ? window.__holdUpload.then(() => origFetch(url, opts))
+                    : origFetch(url, opts);
+            }""")
+            q(".ops-project:visible form[data-ops=upload] button[type=submit]").first.click()
+            page.wait_for_function("document.querySelector('.ops-project:not([hidden]) form[data-ops=upload]').dataset.busy === '1'")
             upload.set_input_files({"name":"demo.txt", "mimeType":"text/plain", "buffer":b"demo"})
+            up_note.fill("第二份未发说明")
+            page.evaluate("window.__releaseUpload()")
+            page.wait_for_function("!document.querySelector('.ops-project:not([hidden]) form[data-ops=upload]').dataset.busy")
+            assert up_note.input_value() == "第二份未发说明" and upload.input_value().endswith("demo.txt")
             select.select_option(index=1)
             assert "未保存" in q("#opsProject option").first.text_content()
             select.select_option(index=0)

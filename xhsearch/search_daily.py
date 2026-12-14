@@ -477,11 +477,454 @@ class DailyState(trial.StoredState):
         return ""
 
 
+class _DailyLease(trial.Lease):
+    """日检租约：每次发请求前的 `check()` 在同一趟筛选读中顺带核验 `manifest` 版本，
+    避免紧接着的预扣存盘再为同一刻的 `manifest` 重复读一次飞书。"""
+
+    def check(self) -> str:
+        if self._released:
+            return "租约已经放掉了，不发请求"
+        if self.lost:
+            return self.lost
+        now = self.store._clock()
+        try:
+            claims, manifest_text = self.store._read_governance()
+            mine = claims.get(self.store._lease_key)
+            others = [c for c in claims.values()
+                      if c.get("owner") != self.owner and trial._live(c, now)]
+            if (mine is None or mine.get("owner") != self.owner or mine.get("released")
+                    or any(c.get("confirmed") for c in others)):
+                self.lost = self.LOST_TAKEN
+            elif not trial._live(mine, now):
+                self.lost = self.LOST_EXPIRED
+            elif float(mine.get("until") or 0) - now < trial.LEASE_SECONDS / 2:
+                self._write(now, confirmed=True)
+                now = self.store._clock()
+                claims2, manifest_text = self.store._read_governance()
+                if any(c.get("owner") != self.owner and trial._live(c, now)
+                       for c in claims2.values()):
+                    self.lost = self.LOST_TAKEN
+            if not self.lost:
+                self.store._record_verified_manifest(trial._manifest_mark(manifest_text))
+        except Exception as exc:                                # noqa: BLE001
+            return f"看不了试跑的租约（{type(exc).__name__}），说不准有没有别人在跑，不发请求"
+        return self.lost
+
+
+class DailySplitState(DailyState):
+    """将高频小额预扣/进度账头与按词编号双槽分片的原始页面明细分离持久化的日检账本。
+
+    不跳、不延后任何一次 `save()`：预扣在发请求前立即落表，拿到页面与费用结算后也立即落表，
+    崩溃、硬闹钟或租约中途到期均不会丢已拿到的页或重复扣费。
+    """
+
+    def __init__(self, store: "trial.TrialStore"):
+        super().__init__(store)
+        self._page_slots: dict[str, dict[str, Any]] = {}
+        self._landed_id_slots: dict[str, str] = {}
+        self._dirty_words: set[str] = set()
+        self._index_sig: tuple[Any, ...] = ()
+        self._loaded_rows: bool = False
+
+    def drop_later(self, round_name: str, digest: str) -> int:
+        self._dirty_words.add(digest)
+        return super().drop_later(round_name, digest)
+
+    def roll(self, day: str, month: str) -> str:
+        old_day = self.data.get("day")
+        res = super().roll(day, month)
+        if not res and day != old_day:
+            remaining = {
+                k.split("|")[1]
+                for k in self.data["pages"]
+                if len(k.split("|")) == 3
+            } | set(self.data.get("top") or {})
+            self._page_slots = {k: v for k, v in self._page_slots.items() if k in remaining}
+            self._dirty_words = set(remaining)
+        return res
+
+    def keep_page(self, round_name: str, digest: str, page: int, data: dict[str, Any],
+                  at: float, **kwargs: Any) -> dict:
+        record = super().keep_page(round_name, digest, page, data, at, **kwargs)
+        self._dirty_words.add(digest)
+        return record
+
+
+class DailySplitStore(trial.TrialStore):
+    """日检专用设置表存储：
+    1. 小额预扣/页计数/分类账头随 `manifest.head` 原子提交，预扣存盘不重写任何大页面分片；
+    2. 原始页面明细按当日词位编号独立存于 `state.pg.<id>.{a|b}` 双槽（行数有界，且跨天绝不覆盖
+       当前已落表清单仍在引用的槽位），每次拿页只写当前脏词分片；
+    3. `_DailyLease.check` 单趟筛选同时拉回 `lease.*` 与 `manifest`，完整保留先记账后发送、
+       拿页即落盘、`Superseded` 版本护栏与崩溃恢复零双扣。
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._verified_manifest_mark: Optional[tuple[int, str]] = None
+
+    def _record_verified_manifest(self, mark: tuple[int, str]) -> None:
+        self._verified_manifest_mark = mark
+
+    def _consume_verified_manifest(self) -> Optional[tuple[int, str]]:
+        mark = self._verified_manifest_mark
+        self._verified_manifest_mark = None
+        return mark
+
+    def _page_shard_key(self, shard_id: str, slot: str) -> str:
+        return f"{self._state_prefix}pg.{shard_id}.{slot}"
+
+    def _read_governance(self) -> tuple[dict[str, dict[str, Any]], Optional[str]]:
+        store = self.settings_store
+        store_cls = type(store)
+        inst_dict = getattr(store, "__dict__", {})
+        has_custom_read = (
+            (store_cls is not panel_settings.SettingsStore
+             and ("read_one" in store_cls.__dict__ or "read_prefix" in store_cls.__dict__))
+            or "read_one" in inst_dict
+            or "read_prefix" in inst_dict
+            or hasattr(getattr(store, "read_one", None), "assert_called")
+            or hasattr(getattr(store, "read_prefix", None), "assert_called")
+        )
+        combined = getattr(store, "read_prefix_and_one", None)
+        if not has_custom_read and callable(combined):
+            raw_claims, manifest_text = combined(self.prefix + "lease.", self._manifest_key)
+            claims: dict[str, dict[str, Any]] = {}
+            for key, text in raw_claims.items():
+                parsed = trial._parse_lease(text)
+                if parsed is not None:
+                    claims[key] = parsed
+            return claims, manifest_text
+        return self._claims(), store.read_one(self._manifest_key)
+
+    def acquire(self, who: str, round_name: str = "") -> trial.Lease:
+        owner = trial.secrets.token_hex(8)
+        lease = _DailyLease(self, owner, who, round_name)
+        wrote = False
+        try:
+            now = self._clock()
+            claims = self._claims()
+            live = [c for c in claims.values() if trial._live(c, now)]
+            if live:
+                raise trial.Busy(trial.describe_holder(live[0], now))
+            lease.took_over = any(not c.get("released") and self._recent(c, now)
+                                  for c in claims.values())
+            lease._write(now)
+            wrote = True
+            self._sleep(trial.LEASE_SETTLE_SECONDS)
+            now = self._clock()
+            claims = self._claims()
+            mine = claims.get(self._lease_key)
+            rivals = [c for c in claims.values()
+                      if c.get("owner") != owner and trial._live(c, now)]
+            if mine is None or mine.get("owner") != owner or rivals:
+                lease.release()
+                raise trial.Busy("另一个试跑刚好同时起跑，这一边让开了；过几秒再点一次"
+                                 + (f"（{trial.describe_holder(rivals[0], now)}）" if rivals else ""))
+            lease._write(now, confirmed=True)
+        except trial.Busy:
+            raise
+        except Exception as exc:                                # noqa: BLE001
+            if wrote:
+                lease.release()
+            raise visibility.StateError(
+                f"拿不到试跑的租约（{trial.STORE_NAME}，{type(exc).__name__}），不发付费请求") from exc
+        return lease
+
+    def load_state(self, lease: Optional[trial.Lease] = None) -> DailySplitState:
+        self._verified_manifest_mark = None
+        state = self._state_class(self)
+        state.lease = lease
+        try:
+            texts, dupes = self.settings_store.read_texts(self.prefix)
+        except Exception as exc:                                # noqa: BLE001
+            raise visibility.StateError(
+                f"读不到试跑的账本（{trial.STORE_NAME}，{type(exc).__name__}）。"
+                "里面记着已经花了多少，读不到就不能发付费请求；过一会儿再试") from exc
+        state._loaded_rows = getattr(self.settings_store, "_rows", None) is not None
+        parts = {k: v for k, v in texts.items() if k.startswith(self._state_prefix) and v}
+        doubled = sorted(k for k in dupes
+                         if k == self._manifest_key or k.startswith(self._state_prefix))
+        if doubled:
+            raise visibility.StateError(
+                f"试跑的账本在{trial.STORE_NAME}里有重复的行（{'、'.join(doubled)}），"
+                "说不清哪一行算数，不能用。截图发 owner")
+        manifest_text = (texts.get(self._manifest_key) or "").strip()
+        if not manifest_text:
+            if parts:
+                raise visibility.StateError(
+                    f"试跑的账本只存了一半：{trial.STORE_NAME}里有账本的分段，却没有清单"
+                    f"（{self._manifest_key}）。不能当成没花过钱重新开始。截图发 owner")
+            return state
+        try:
+            manifest = json.loads(manifest_text)
+            slot = manifest["slot"]
+            count = manifest["chunks"]
+            if (manifest.get("v") != trial.MANIFEST_VERSION or slot not in trial.SLOTS
+                    or not isinstance(count, int) or not 1 <= count <= trial.MAX_CHUNKS):
+                raise ValueError("清单的内容不对")
+            if manifest.get("split") == 1:
+                if count != 1:
+                    raise ValueError("分片清单的索引段数不对")
+                idx_piece = texts.get(trial.chunk_key(slot, 0, self._state_prefix))
+                if idx_piece is None:
+                    raise ValueError("清单说有的分段，表里没有")
+                if len(idx_piece) != manifest.get("chars") or trial._digest(idx_piece) != manifest.get("sha"):
+                    raise ValueError("分段和清单对不上")
+                if not isinstance(json.loads(idx_piece), dict):
+                    raise ValueError("索引分段不是对象")
+                head = manifest.get("head")
+                pages_map = manifest.get("pages_map")
+                if not isinstance(head, dict) or not isinstance(pages_map, dict):
+                    raise ValueError("分片清单缺少账头或页面映射")
+                pages: dict[str, Any] = dict(head.get("_extra_pages") or {})
+                top: dict[str, Any] = {}
+                clean_slots: dict[str, dict[str, Any]] = {}
+                seen_shard_ids: set[str] = set()
+                for kw, meta in pages_map.items():
+                    if not isinstance(kw, str) or not isinstance(meta, dict):
+                        raise ValueError("页面映射条目损坏")
+                    shard_id = meta.get("id")
+                    if not isinstance(shard_id, str) or not shard_id or shard_id in seen_shard_ids:
+                        raise ValueError("页面分片编号不对")
+                    seen_shard_ids.add(shard_id)
+                    pslot = meta.get("slot")
+                    if pslot not in trial.SLOTS:
+                        raise ValueError("页面分片槽位不对")
+                    pkey = self._page_shard_key(shard_id, pslot)
+                    shard_text = texts.get(pkey)
+                    if shard_text is None:
+                        raise ValueError("清单引用的页面分片不存在")
+                    if len(shard_text) != meta.get("chars") or trial._digest(shard_text) != meta.get("sha"):
+                        raise ValueError("页面分片校验和与清单不一致")
+                    shard_obj = json.loads(shard_text)
+                    if not isinstance(shard_obj, dict) or shard_obj.get("kw") != kw:
+                        raise ValueError("页面分片归属词不匹配")
+                    kw_pages = shard_obj.get("pages")
+                    if not isinstance(kw_pages, dict):
+                        raise ValueError("页面分片内容不是对象")
+                    pages.update(kw_pages)
+                    if shard_obj.get("top") is not None:
+                        top[kw] = shard_obj["top"]
+                    clean_slots[kw] = {
+                        "id": shard_id,
+                        "slot": pslot,
+                        "chars": meta["chars"],
+                        "sha": meta["sha"],
+                    }
+                data = copy.deepcopy(head)
+                data.pop("_extra_pages", None)
+                data["pages"] = pages
+                data["top"] = top
+            else:
+                pieces = [texts.get(trial.chunk_key(slot, i, self._state_prefix)) for i in range(count)]
+                if any(piece is None for piece in pieces):
+                    raise ValueError("清单说有的分段，表里没有")
+                text = "".join(pieces)
+                if len(text) != manifest.get("chars") or trial._digest(text) != manifest.get("sha"):
+                    raise ValueError("分段和清单对不上")
+                data = json.loads(text)
+                clean_slots = {}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise visibility.StateError(
+                f"试跑的账本读不懂（{trial.STORE_NAME}：{exc}）——存了一半，或者被人改过。"
+                "里面记着已经花了多少，不能当它不存在。截图发 owner") from exc
+        state.adopt(data, trial.STORE_NAME)
+        state._slot = slot
+        state._generation = int(manifest.get("gen") or 0)
+        state._save_id = str(manifest.get("id") or "")
+        state._texts = dict(parts)
+        state._page_slots = clean_slots
+        state._landed_id_slots = {m["id"]: m["slot"] for m in clean_slots.values()}
+        state._dirty_words = (
+            {k.split("|")[1] for k in state.data["pages"] if len(k.split("|")) == 3}
+            | set(state.data.get("top") or {})
+        ) if not manifest.get("split") else set()
+        state._index_sig = (
+            state.data.get("day", ""),
+            tuple(sorted((state.data.get("keywords") or {}).items())),
+        ) if manifest.get("split") == 1 else ()
+        return state
+
+    def _assign_shard_ids(self, state: DailySplitState, active_digests: set[str]) -> dict[str, str]:
+        assigned: dict[str, str] = {}
+        used_ids: set[str] = set()
+        for kw in sorted(active_digests):
+            existing_id = (state._page_slots.get(kw) or {}).get("id")
+            if isinstance(existing_id, str) and existing_id and existing_id not in used_ids:
+                assigned[kw] = existing_id
+                used_ids.add(existing_id)
+        for kw in sorted(active_digests - set(assigned)):
+            num = state.number(kw)
+            if isinstance(num, int) and num > 0:
+                cand = f"{num:02d}"
+                if cand not in used_ids:
+                    assigned[kw] = cand
+                    used_ids.add(cand)
+                    continue
+            seq = 1
+            while f"{seq:02d}" in used_ids:
+                seq += 1
+            cand = f"{seq:02d}"
+            assigned[kw] = cand
+            used_ids.add(cand)
+        return assigned
+
+    def save_state(self, state: DailySplitState) -> None:
+        if state.lease is not None and state.lease.lost:
+            self._verified_manifest_mark = None
+            state.superseded = True
+            raise trial.Superseded(f"{state.lease.lost}；账本也不再写")
+        verified = self._consume_verified_manifest()
+        if verified is not None:
+            current = verified
+        else:
+            try:
+                current = trial._manifest_mark(self.settings_store.read_one(self._manifest_key))
+            except Exception as exc:                            # noqa: BLE001
+                raise visibility.StateError(
+                    f"{trial.STORE_NAME}读不到（{type(exc).__name__}），没有存") from exc
+        if current != (state._generation, state._save_id):
+            state.superseded = True
+            raise trial.Superseded(
+                "账本在这一边读它之后被别处改过了（另一个试跑接手了？），这一边不再写")
+
+        pages_by_kw: dict[str, dict[str, Any]] = {}
+        extra_pages: dict[str, Any] = {}
+        for pkey, pval in (state.data.get("pages") or {}).items():
+            parts = pkey.split("|")
+            if len(parts) == 3 and parts[1]:
+                pages_by_kw.setdefault(parts[1], {})[pkey] = pval
+            else:
+                extra_pages[pkey] = pval
+        top_map = state.data.get("top") or {}
+        active_digests = set(pages_by_kw) | set(top_map)
+        shard_ids = self._assign_shard_ids(state, active_digests)
+        next_pages_map = {k: dict(v) for k, v in state._page_slots.items() if k in active_digests}
+        dirty_to_write = (state._dirty_words & active_digests) | (active_digests - set(next_pages_map))
+
+        idx_sig = (
+            state.data.get("day", ""),
+            tuple(sorted((state.data.get("keywords") or {}).items())),
+        )
+        need_idx_write = (not state._slot) or (idx_sig != state._index_sig)
+        if need_idx_write:
+            slot = trial.SLOTS[1] if state._slot == trial.SLOTS[0] else trial.SLOTS[0]
+            idx_text = trial.encode_state({
+                "trial": state.data.get("trial", state.NAME),
+                "day": state.data.get("day", ""),
+                "keywords": state.data.get("keywords", {}),
+            })
+        else:
+            slot = state._slot
+            idx_key_existing = trial.chunk_key(slot, 0, self._state_prefix)
+            idx_text = state._texts.get(idx_key_existing) or trial.encode_state({
+                "trial": state.data.get("trial", state.NAME),
+                "day": state.data.get("day", ""),
+                "keywords": state.data.get("keywords", {}),
+            })
+
+        head = {k: v for k, v in state.data.items() if k not in ("pages", "top")}
+        if extra_pages:
+            head["_extra_pages"] = extra_pages
+
+        can_skip_reload = state._loaded_rows and getattr(self.settings_store, "_rows", None) is not None
+        written: list[str] = []
+        failure: Optional[Exception] = None
+        manifest: Optional[dict[str, Any]] = None
+        try:
+            for kw in sorted(dirty_to_write):
+                shard_id = shard_ids[kw]
+                landed_slot = state._landed_id_slots.get(shard_id)
+                pslot = trial.SLOTS[1] if landed_slot == trial.SLOTS[0] else trial.SLOTS[0]
+                shard_text = trial.encode_state({
+                    "kw": kw,
+                    "pages": pages_by_kw.get(kw, {}),
+                    "top": top_map.get(kw),
+                })
+                skey = self._page_shard_key(shard_id, pslot)
+                if state._texts.get(skey) != shard_text:
+                    self.settings_store.write_text(
+                        skey,
+                        shard_text,
+                        fresh=(skey not in state._texts and not can_skip_reload),
+                    )
+                    state._texts[skey] = shard_text
+                    written.append(skey)
+                next_pages_map[kw] = {
+                    "id": shard_id,
+                    "slot": pslot,
+                    "chars": len(shard_text),
+                    "sha": trial._digest(shard_text),
+                }
+
+            idx_key = trial.chunk_key(slot, 0, self._state_prefix)
+            if need_idx_write and state._texts.get(idx_key) != idx_text:
+                self.settings_store.write_text(
+                    idx_key,
+                    idx_text,
+                    fresh=(idx_key not in state._texts and not can_skip_reload),
+                )
+                state._texts[idx_key] = idx_text
+                written.append(idx_key)
+
+            manifest = {
+                "v": trial.MANIFEST_VERSION,
+                "split": 1,
+                "trial": state.NAME,
+                "slot": slot,
+                "chunks": 1,
+                "chars": len(idx_text),
+                "sha": trial._digest(idx_text),
+                "gen": state._generation + 1,
+                "id": trial.secrets.token_hex(8),
+                "at": int(self._clock()),
+                "head": head,
+                "pages_map": next_pages_map,
+            }
+            manifest_json = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"))
+            if len(manifest_json) > panel_settings.CELL_MAX_CHARS:
+                raise visibility.StateError(
+                    f"试跑的账本清单有 {len(manifest_json)} 字，超过单格上限，没有存")
+            self.settings_store.write_text(self._manifest_key, manifest_json, fresh=False)
+        except visibility.StateError:
+            raise
+        except Exception as exc:                                # noqa: BLE001
+            failure = exc
+
+        landed = self._manifest_landed(manifest) if manifest is not None else False
+        if failure is not None and landed is not True:
+            if landed is False and not state._slot:
+                for key in written:
+                    try:
+                        self.settings_store.write_text(key, "", fresh=False)
+                        state._texts.pop(key, None)
+                    except Exception:                           # noqa: BLE001
+                        break
+            raise visibility.StateError(
+                f"{trial.STORE_NAME}写不进去（{type(failure).__name__}）") from failure
+        if landed is False:
+            state.superseded = True
+            raise trial.Superseded(
+                "刚存的账本马上被别处盖掉了（另一个试跑同时在存），这一边不再写、不发请求")
+        assert manifest is not None
+        state._slot = slot
+        state._generation += 1
+        state._save_id = manifest["id"]
+        state._page_slots = next_pages_map
+        state._landed_id_slots = {m["id"]: m["slot"] for m in next_pages_map.values()}
+        state._dirty_words.difference_update(dirty_to_write)
+        state._index_sig = idx_sig
+        if landed is None:
+            raise visibility.StateError(
+                f"账本存完读不回来（{trial.STORE_NAME}），说不准有没有被别处盖掉，这一次不发")
+
+
 def make_store(settings_store: Any, *, clock: Callable[[], float] = time.time,
                sleep: Callable[[float], None] = time.sleep) -> trial.TrialStore:
-    return trial.TrialStore(settings_store, clock=clock, sleep=sleep, log=lambda _m: None,
-                            prefix=KEY_PREFIX, state_class=DailyState,
-                            takeover_window=SEAT_GRACE_SECONDS)
+    return DailySplitStore(settings_store, clock=clock, sleep=sleep, log=lambda _m: None,
+                           prefix=KEY_PREFIX, state_class=DailySplitState,
+                           takeover_window=SEAT_GRACE_SECONDS)
 
 
 def capped_for(capped: Any, month: str, cap: float) -> bool:

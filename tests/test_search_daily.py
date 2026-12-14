@@ -792,7 +792,8 @@ class TestMoney(unittest.TestCase):
     def test_a_ledger_save_that_crosses_beijing_midnight_does_not_send(self):
         """「还能不能发」问过了（23:59 多），记账、存盘那几趟飞书走完已经过了零点：这一次不发、
         退账，不让一个零点以后的请求记在前一天、前一个月的账上。"""
-        day = Day(at=bj(31, 23, 59) + 42)
+        # 租约 2 写 + 首存 2 写 + 前 3 页各（预扣 1 写 + 落页 2 写）= 13 写（23:59:59 过 guard），第 4 次预扣第 14 写跨零点。
+        day = Day(at=bj(31, 23, 59) + 46)
         tables = [(LABEL_A, biz([record(105, f"{WORD_A}，{WORD_B}", 5, now=day.clock.at)]))]
         sent_in = []
 
