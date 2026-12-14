@@ -2422,6 +2422,87 @@ _SCRIPT = r"""
       card.classList.toggle("warn", !!warn);
     });
   }
+  var lastCoverage = null, lastProjectsHtml = null, lastKeepNote = null, lastKeepList = null;
+  var WARN_NOTE_ICON = '<svg class="ico" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+  var ERR_CARD_ICON = '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+  function renderProjectCardFallback(p){
+    var url = safeUrl(p.table_url) || "";
+    var openLink = '<a href="' + attr(url) + '" target="_blank" rel="noopener noreferrer" class="enter">打开这张表</a>';
+    if (p.error && !p.retained_snapshot) {
+      return '<div class="card bad"><h3>' + esc(p.label || "") + '</h3><div class="problem">' + ERR_CARD_ICON +
+        '<span>' + esc(p.error) + '</span></div><div class="rows"><div>' + openLink + '</div></div></div>';
+    }
+    var problems = Array.isArray(p.health) ? p.health.slice() : [];
+    if (p.retained_snapshot) {
+      var when = p.snapshot_at_ms ? chinaTime(p.snapshot_at_ms, true) : "上次";
+      problems.unshift("本次读取未完成（" + (p.error || p.incomplete_reason || "读取未完成") + "）；以下只读保留 " + when + " 的上次完整快照，暂不提供全表预计花费");
+    } else if (p.estimate_blocked) {
+      problems.unshift(p.estimate_blocked);
+    }
+    var health = problems.length ? ('<div class="problem">' + ERR_CARD_ICON + '<span><b>体检发现 ' + problems.length +
+      ' 个问题</b><ul>' + problems.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></span></div>') : '';
+    var bad = !!(p.estimate_blocked || p.incomplete || p.error);
+    var dueText = !bad ? ('<span class="num">' + Number(p.due_rows || 0) + ' 行 ≈ ¥' + Number(p.due_yuan || 0).toFixed(2) + '</span>')
+      : '<b style="color:var(--danger-deep)">无法估算</b>';
+    var healthy = (typeof p.healthy === "boolean") ? p.healthy : (!bad && !problems.length && !Number(p.needs_attention || 0) && !Number(p.stale_rows || 0));
+    var dropped = p.todos_dropped ? (' <span class="muted">+' + p.todos_dropped + ' 未显示</span>') : '';
+    return '<div class="' + (healthy ? "card" : "card bad") + '"><h3>' + esc(p.label || "") + '</h3>' +
+      '<div class="muted">' + openLink + '</div>' + health +
+      '<div class="project-snapshot"><span>在管 <b>' + Number(p.total_rows || 0) + '</b> 行</span>' +
+      '<span>要人管 <b>' + Number(p.needs_attention || 0) + '</b> 行' + dropped + '</span>' +
+      '<span>卡住 <b>' + Number(p.stale_rows || 0) + '</b> 行</span></div>' +
+      '<details class="project-detail"' + (problems.length ? ' open' : '') + '>' +
+      '<summary>费用、巡检与字段详情<span class="detail-link"><span class="d-open">查看</span><span class="d-close">收起</span></span></summary>' +
+      '<div class="rows"><div><span class="lbl">到期待刷</span><span>' + dueText + '</span></div></div></details></div>';
+  }
+  function applyCompleteness(j){
+    var cov = document.getElementById("liveCoverage");
+    if (cov && (typeof j.coverage_html === "string" || typeof j.coverage_note === "string")) {
+      var covHtml = typeof j.coverage_html === "string" ? j.coverage_html
+        : (j.coverage_note ? '<div class="note">' + WARN_NOTE_ICON + '<span>' + esc(j.coverage_note) + '</span></div>' : '');
+      if (covHtml !== lastCoverage) { cov.innerHTML = covHtml; lastCoverage = covHtml; }
+    }
+    var staleBox = document.getElementById("liveStaleNote");
+    if (staleBox && !j.error) staleBox.innerHTML = "";
+    var projCnt = Array.isArray(j.projects) ? String(j.projects.length) : null;
+    if (projCnt !== null) {
+      var projHead = document.querySelector("#s-proj .n"); if (projHead) projHead.textContent = projCnt;
+      var projNav = document.querySelector(".side a[data-sec='s-proj'] .cnt"); if (projNav) projNav.textContent = projCnt;
+    }
+    var grid = document.getElementById("projectCards");
+    if (grid && (typeof j.projects_html === "string" || Array.isArray(j.projects))) {
+      var nextCards = typeof j.projects_html === "string" ? j.projects_html
+        : (j.projects || []).map(renderProjectCardFallback).join("");
+      if (nextCards !== lastProjectsHtml) {
+        var userOpen = {};
+        if (grid.querySelectorAll) {
+          grid.querySelectorAll(".card").forEach(function(c){
+            var h = c.querySelector("h3"), d = c.querySelector("details.project-detail");
+            if (h && d && !c.querySelector(".problem") && d.open) userOpen[h.textContent] = true;
+          });
+        }
+        grid.innerHTML = nextCards; lastProjectsHtml = nextCards;
+        if (grid.querySelectorAll) {
+          grid.querySelectorAll(".card").forEach(function(c){
+            var h = c.querySelector("h3"), d = c.querySelector("details.project-detail");
+            if (h && d && !c.querySelector(".problem") && userOpen[h.textContent]) d.open = true;
+          });
+        }
+      }
+    }
+    if (typeof j.keep_count === "string") {
+      var keepHead = document.querySelector("#s-keep .n"); if (keepHead) keepHead.textContent = j.keep_count;
+      var keepNav = document.querySelector(".side a[data-sec='s-keep'] .cnt"); if (keepNav) keepNav.textContent = j.keep_count;
+    }
+    var kNote = document.getElementById("keepNote");
+    if (kNote && typeof j.keep_note_html === "string" && j.keep_note_html !== lastKeepNote) {
+      kNote.innerHTML = j.keep_note_html; lastKeepNote = j.keep_note_html;
+    }
+    var kList = document.getElementById("keepList");
+    if (kList && typeof j.keep_list_html === "string" && j.keep_list_html !== lastKeepList) {
+      kList.innerHTML = j.keep_list_html; lastKeepList = j.keep_list_html;
+    }
+  }
   function updateOverviewSummary(j){
     var projects = j.projects || [], total = 0, queued = 0, due = 0, dueRows = 0, stale = 0, blocked = 0;
     projects.forEach(function(p){
@@ -2436,6 +2517,7 @@ _SCRIPT = r"""
     updateKpi("卡住了", String(stale), stale ? "早该刷到却一直没轮到" : "没有积压", stale > 0);
     if (typeof j.fetched_at === "number" && j.fetched_at > 0)
       setText("dataWhen", "数据于 " + chinaTime(j.fetched_at * 1000, true) + " 取得");
+    applyCompleteness(j);
   }
   function applyOverview(j){
     applyAlerts(j);
@@ -5223,6 +5305,16 @@ def _project_card(p: summary.ProjectSnapshot, offset_hours: float) -> str:
 </div>"""
 
 
+def project_cards_html(projects, offset_hours: float = 8.0) -> str:
+    return "".join(_project_card(p, offset_hours) for p in (projects or []))
+
+
+def coverage_note_html(note: str) -> str:
+    if not note:
+        return ""
+    return f"<div class=note>{_icon('alert-triangle')}<span>{_e(note)}</span></div>"
+
+
 # 运行历史里「模式」那一格和「熔断」那个标：日志里的名字（sweep / queue、breaker）不上页面（12-14 前界面小改）。
 _RUN_MODES = {"sweep": "定时检查", "queue": "你勾的排队刷新", "row": "单行刷新", "estimate": "只估花费"}
 _BREAKER_CHIP = ("<span class='chip r' title='这一轮取不到的太多，当成平台出了故障，提前停了；"
@@ -5364,6 +5456,32 @@ def _keep_row(post, archive_days: dict, offset_hours: float, enabled: bool) -> s
             f"<td class=nowrap>{stop}</td></tr>")
 
 
+def keep_note_html(overview) -> str:
+    if overview is None or not overview.keep_error:
+        return ""
+    return (f"<div class=note>{_icon('alert-triangle')}<span>名单读不到，"
+            "这会儿页面按老帖显示；机器读不到时，满归档天数的帖子也一篇都不多查</span></div>")
+
+
+def keep_list_html(overview, offset_hours: float, enabled: bool) -> str:
+    if overview is None or not enabled:
+        return ""
+    posts = list(overview.keep or [])
+    if not posts:
+        # 读不到时只有顶上那句：名单里有什么此刻不知道，不能说「空的」。
+        return "" if overview.keep_error else f"<div class=empty>{_icon('inbox')}名单是空的。</div>"
+    archive_days = {p.table_id: p.archive_days for p in overview.projects}
+    counted = [p for p in posts if p.state != summary.KEEP_OVER_CAP]
+    extra = sum(p.extra_yuan_30d for p in counted)
+    total = (f"<p class=muted>名单上 {len(counted)} 篇 / 上限 {keep_mod.MAX_POSTS} · "
+             f"接下来 30 天约多花 ¥{extra:.2f}</p>")
+    table_head = ("<tr><th>哪一篇</th><th>哪天点的</th><th>状态</th><th>上次检查</th>"
+                  "<th>下次检查</th><th>负面</th><th class=right>30 天多花</th><th></th></tr>")
+    rows = "".join(_keep_row(p, archive_days, offset_hours, enabled) for p in posts)
+    return (f"<div class=tablewrap><table><thead>{table_head}</thead>"
+            f"<tbody>{rows}</tbody></table></div>{total}")
+
+
 def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
     """「老帖继续查」那一栏（anchor s-keep）。名单是什么、存在哪，见 keep.py。
 
@@ -5373,12 +5491,8 @@ def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
     rule = ("发布满归档天数（默认 30 天）后照这个项目最后一档（默认每 72 小时）接着查，"
             f"最多 {keep_mod.MAX_POSTS} 篇。要先勾「是否巡查」；失效的帖子照常越查越慢；"
             "停止从下一轮起生效")
-    posts = list(overview.keep or [])
     head = f"<h2 id=s-keep>老帖继续查 <span class=n>{_e(_keep_count(overview))}</span></h2>"
-    note = ""
-    if overview.keep_error:
-        note = (f"<div class=note>{_icon('alert-triangle')}<span>名单读不到，"
-                "这会儿页面按老帖显示；机器读不到时，满归档天数的帖子也一篇都不多查</span></div>")
+    note = f"<div id=keepNote>{keep_note_html(overview)}</div>"
     if not enabled:
         body = (f"<div class=empty>{_icon('inbox')}名单还没地方存：要先有一张存面板设置的飞书表。"
                 "找技术配。</div>")
@@ -5389,22 +5503,7 @@ def _keep_section(overview, offset_hours: float, enabled: bool) -> str:
            "placeholder='贴帖子链接、作品 ID，或带短链的分享文字（短链请贴表里那一格原样的）'>"
            "<button type=button id=btnKeep>继续查</button></div>"
            "<div class=muted id=keepStatus role=status aria-live=polite></div></div>")
-    if not posts:
-        # 读不到时只有顶上那句：名单里有什么此刻不知道，不能说「空的」。
-        empty = ("" if overview.keep_error
-                 else f"<div class=empty>{_icon('inbox')}名单是空的。</div>")
-        return f"{head}<p class=sub>{_e(rule)}</p>{note}{box}{empty}"
-    archive_days = {p.table_id: p.archive_days for p in overview.projects}
-    counted = [p for p in posts if p.state != summary.KEEP_OVER_CAP]
-    extra = sum(p.extra_yuan_30d for p in counted)
-    total = (f"<p class=muted>名单上 {len(counted)} 篇 / 上限 {keep_mod.MAX_POSTS} · "
-             f"接下来 30 天约多花 ¥{extra:.2f}</p>")
-    table_head = ("<tr><th>哪一篇</th><th>哪天点的</th><th>状态</th><th>上次检查</th>"
-                  "<th>下次检查</th><th>负面</th><th class=right>30 天多花</th><th></th></tr>")
-    rows = "".join(_keep_row(p, archive_days, offset_hours, enabled) for p in posts)
-    return (f"{head}<p class=sub>{_e(rule)}</p>{note}{box}"
-            f"<div class=tablewrap><table><thead>{table_head}</thead>"
-            f"<tbody>{rows}</tbody></table></div>{total}")
+    return f"{head}<p class=sub>{_e(rule)}</p>{note}{box}<div id=keepList>{keep_list_html(overview, offset_hours, enabled)}</div>"
 
 
 def _runs_section(runs, log_error: str, offset_hours: float) -> str:
@@ -6013,13 +6112,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     projects = overview.projects
     resolve_hint = ("；处理完了点「已解决」先收起来，下次刷新又查出问题会自动回来"
                     if resolvable else "")
-    stale_note = ""
-    if error:
-        stale_note = _read_failed_note(error)
-    coverage_note = ""
-    if overview.coverage_note:
-        coverage_note = (f"<div class=note>{_icon('alert-triangle')}"
-                         f"<span>{_e(overview.coverage_note)}</span></div>")
+    stale_note = f"<div id=liveStaleNote>{_read_failed_note(error) if error else ''}</div>"
+    coverage_note = f"<div id=liveCoverage>{coverage_note_html(overview.coverage_note)}</div>"
     domain_note = ""
     if config.feishu_base.rstrip("/") == "https://feishu.cn":
         domain_note = (f"<div class=note>{_icon('alert-triangle')}<span>"
@@ -6126,7 +6220,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     {_keep_section(overview, offset_hours, keep_enabled)}
 
     <h2 id=s-proj>各项目 <span class=n>{len(projects)}</span></h2>
-    {empty_note}{disabled_note}<div class=grid>{''.join(_project_card(p, offset_hours) for p in projects)}</div>
+    {empty_note}{disabled_note}<div class=grid id=projectCards>{project_cards_html(projects, offset_hours)}</div>
 
     {_projects_section(config)}
 

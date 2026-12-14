@@ -4265,3 +4265,103 @@ class TestIncompletePaginationAndSnapshotRetention(unittest.TestCase):
             auth,
         )
         self.assertEqual(code_res_a_ok, 200)
+
+    def test_overview_polling_synchronizes_completeness_notices_and_project_cards(self):
+        from tests.test_panel_keep import run_node, script_function
+
+        settings = Settings()
+        rows_a = self._synth_records(4)
+        snap_ok = summary.build_snapshot(
+            label="项目甲", app_token="appA", table_id="tblSimA",
+            records=rows_a, settings=settings, now=NOW,
+        )
+        snap_ok.due_rows = 4
+        snap_ok.due_yuan = 0.288
+        snap_ok.last_complete_due_rows = 4
+        snap_ok.last_complete_due_yuan = 0.288
+
+        failed_a = summary.ProjectSnapshot(
+            label="项目甲", app_token="appA", table_id="tblSimA",
+            error="读记录失败：缺少 page_token", incomplete=True, report_rows=None,
+        )
+        ov_healthy = summary.Overview(projects=[snap_ok], generated_at=NOW)
+        ov_retained = summary.retain_complete_snapshots(
+            summary.Overview(projects=[failed_a]),
+            ov_healthy,
+        )
+
+        # 初始页面带 #liveCoverage 与 #projectCards 容器
+        initial_html = panel_view.overview_page(
+            overview=ov_healthy, error="", fetched_at=TS / 1000,
+            config=panel.PanelConfig(password=GOOD_PASSWORD, secret=b"s" * 32, port=0),
+        )
+        self.assertIn("<div id=liveCoverage></div>", initial_html)
+        self.assertIn("<div class=grid id=projectCards>", initial_html)
+
+        # 用 Node 真实执行 updateOverviewSummary（覆盖服务端 HTML 字段 + 纯 JSON 回退两条路径）
+        retained_json = panel._project_json(ov_retained.projects[0])
+        healthy_json = panel._project_json(snap_ok)
+        program = """
+var dom = {
+  liveCoverage: {innerHTML: ""},
+  liveStaleNote: {innerHTML: "<div>old</div>"},
+  projectCards: {innerHTML: "", querySelectorAll: function(){ return []; }},
+  totalRows: {textContent: ""},
+  projectCount: {textContent: ""},
+  queuedRows: {textContent: ""},
+  dataWhen: {textContent: ""}
+};
+var kpis = {};
+var document = {
+  getElementById: function(id){ return dom[id] || null; },
+  querySelector: function(){ return null; },
+  querySelectorAll: function(){ return []; }
+};
+function setText(id, v){ if (dom[id]) dom[id].textContent = String(v); }
+function updateKpi(label, val, sub){ kpis[label] = {val: val, sub: sub}; }
+function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function attr(s){ return esc(s).replace(/"/g,"&quot;"); }
+function safeUrl(u){ return u && /^https?:\\/\\//i.test(u) ? u : ""; }
+function chinaTime(ms){ return "12-13 14:00"; }
+var lastCoverage = null, lastProjectsHtml = null, lastKeepNote = null, lastKeepList = null;
+var WARN_NOTE_ICON = "<svg></svg>", ERR_CARD_ICON = "<svg></svg>";
+FALLBACK
+APPLYCOMP
+UPDATESUM
+var steps = [];
+// 1) 从健康状态轮询收到残缺保留快照（纯 JSON 路径：验证 j.coverage_note / retained_snapshot / snapshot_at_ms 生效）
+updateOverviewSummary(RETAINED_JSON_ONLY);
+steps.push({cov: dom.liveCoverage.innerHTML, cards: dom.projectCards.innerHTML, kpi: kpis["下一轮预计花费"]});
+// 2) 下一轮轮询恢复完整读取（服务端 HTML 路径：验证警示消除、卡片恢复正常报价）
+updateOverviewSummary(RECOVERED_SERVER_PAYLOAD);
+steps.push({cov: dom.liveCoverage.innerHTML, cards: dom.projectCards.innerHTML, kpi: kpis["下一轮预计花费"]});
+process.stdout.write(JSON.stringify(steps));
+"""
+        program = (
+            program.replace("FALLBACK", script_function("renderProjectCardFallback"))
+            .replace("APPLYCOMP", script_function("applyCompleteness"))
+            .replace("UPDATESUM", script_function("updateOverviewSummary"))
+            .replace("RETAINED_JSON_ONLY", json.dumps({
+                "fetched_at": TS / 1000 + 15,
+                "coverage_note": ov_retained.coverage_note,
+                "projects": [retained_json],
+            }, ensure_ascii=False))
+            .replace("RECOVERED_SERVER_PAYLOAD", json.dumps({
+                "fetched_at": TS / 1000 + 30,
+                "coverage_note": "",
+                "coverage_html": panel_view.coverage_note_html(""),
+                "projects": [healthy_json],
+                "projects_html": panel_view.project_cards_html([snap_ok], 8.0),
+            }, ensure_ascii=False))
+        )
+        step_fail, step_recovered = run_node(program)
+        self.assertIn("覆盖范围不全", step_fail["cov"])
+        self.assertIn("以下只读保留 12-13 14:00 的上次完整快照", step_fail["cards"])
+        self.assertIn("无法估算", step_fail["cards"])
+        self.assertEqual(step_fail["kpi"]["val"], "¥0.00+")
+
+        self.assertEqual(step_recovered["cov"], "")
+        self.assertNotIn("上次完整快照", step_recovered["cards"])
+        self.assertIn("4 行 ≈ ¥0.29", step_recovered["cards"])
+        self.assertEqual(step_recovered["kpi"]["val"], "¥0.29")
+

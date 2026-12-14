@@ -4858,13 +4858,17 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
+        offset_hours = getattr(self.deps.config, "timezone_offset_hours", 8.0)
+        keep_enabled = bool(self.deps.keeping and self.deps.keeping.enabled)
         payload = {
             "error": error,
             "fetched_at": fetched_at,
             "incomplete": bool(overview and overview.incomplete),
             "partial": bool(overview and overview.partial),
             "coverage_note": overview.coverage_note if overview else "",
+            "coverage_html": panel_view.coverage_note_html(overview.coverage_note if overview else ""),
             "projects": [_project_json(p) for p in (overview.projects if overview else [])],
+            "projects_html": panel_view.project_cards_html(overview.projects if overview else [], offset_hours),
             "todos": [_todo_json(t) for t in (overview.todos() if overview else [])],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
             "archived_todos": [_todo_json(t) for t in (overview.archived_todos() if overview else [])],
@@ -4873,8 +4877,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             "todos_hidden": (overview.todos_dropped + overview.todos_dropped_by()
                               if overview else 0),
             # 详情抽屉里给不给「继续查这一篇 / 停止继续查」（见 panel_view.keep_usable）。
-            "keep_on": panel_view.keep_usable(
-                overview, bool(self.deps.keeping and self.deps.keeping.enabled)),
+            "keep_on": panel_view.keep_usable(overview, keep_enabled),
+            "keep_count": panel_view._keep_count(overview) if overview else "",
+            "keep_note_html": panel_view.keep_note_html(overview) if overview else "",
+            "keep_list_html": panel_view.keep_list_html(overview, offset_hours, keep_enabled) if overview else "",
         }
         try:
             payload["alerts_html"], payload["outages"] = self._alerts()
@@ -4975,6 +4981,7 @@ def _project_json(p: summary.ProjectSnapshot) -> dict:
         "incomplete_reason": p.incomplete_reason,
         "retained_snapshot": p.retained_snapshot,
         "snapshot_at_ms": p.snapshot_at_ms, "read_state": p.read_state,
+        "healthy": p.healthy, "todos_dropped": p.todos_dropped,
         "health": p.health, "total_rows": p.total_rows,
         "refresh_text": p.refresh_text, "refresh_custom": p.refresh_custom,
         "negatives_accumulate": p.negatives_accumulate,
