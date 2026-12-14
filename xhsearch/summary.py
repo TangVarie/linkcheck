@@ -23,7 +23,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from . import analyze, feishu, keep as keep_mod, links, readout, rows as rows_mod, runner, schema
+from . import (analyze, feishu, keep as keep_mod, links, providers, readout, rows as rows_mod, runner,
+               schema)
 from .config import Settings
 
 # 「卡住了」的判据：超过它应有刷新间隔的这么多倍还没被刷到。
@@ -710,7 +711,8 @@ def build_snapshot(
 
         reasons = _todo_reasons(
             row, settings, refresh_status=refresh_status,
-            negative_status=negative_status, stale=stale)
+            negative_status=negative_status, stale=stale,
+            diagnosis=feishu.read_text(cells.get(f.failure_reason)))
         snap.report_rows.append(_report_row(row, cells, settings, reasons=reasons,
                                             label_column=label_column, clean=clean,
                                             past_line=past_line, now=now))
@@ -747,8 +749,13 @@ def build_snapshot(
 # 置顶掉了是「要补一个动作」——这个顺序就是运营该处理的顺序。
 _REASON_RANK = {
     "风控中": 0, "已失效": 1, "刷新失败": 2, "有负面": 3,
-    "疑似限流": 4, "卡住了": 5, "置顶掉了": 6, "需重新整理": 7, "疑似受限": 8,
+    "疑似限流": 4, "数据通道看不到": 5, "卡住了": 6, "置顶掉了": 7, "需重新整理": 8, "疑似受限": 9,
 }
+
+# 详情接口说「这篇我这边看不到」（providers.RESTRICTED）的行：机器确认不了这篇对外还看不看得到，
+# 要人点开看一眼。2026-12-14 以前这种会被打成「风控中」，那批是误报（客服都打得开、没登录也能看）。
+# 不打飞书标签，只在面板待办里出这一条；数据通道又看得到了，诊断换了，它自己就没了。
+CHANNEL_BLIND = "数据通道看不到"
 
 
 # 和巡检写进留痕的帖子键是同一个算法（rows.post_key），面板点的处理状态才对得上。
@@ -914,7 +921,8 @@ def build_report_rows(records: list[dict], settings: Settings, *,
         reasons = _todo_reasons(
             row, settings, refresh_status=_refresh_status(row, cells, settings, now),
             negative_status=feishu.read_text(cells.get(settings.fields.negative_status)),
-            stale=False if adhoc else _is_stale(row, settings, now))
+            stale=False if adhoc else _is_stale(row, settings, now),
+            diagnosis=feishu.read_text(cells.get(settings.fields.failure_reason)))
         out.append(_report_row(row, cells, settings, reasons=reasons, adhoc=adhoc,
                                label_column=label_column, clean=scrub, now=now))
     return out
@@ -1062,7 +1070,8 @@ def adhoc_todos(
         refresh_status = _refresh_status(row, cells, settings, now)
         reasons = _todo_reasons(
             row, settings, refresh_status=refresh_status,
-            negative_status=feishu.read_text(cells.get(f.negative_status)), stale=False)
+            negative_status=feishu.read_text(cells.get(f.negative_status)), stale=False,
+            diagnosis=feishu.read_text(cells.get(f.failure_reason)))
         if reasons:
             out.append(_make_todo(
                 row, cells, settings, reasons=reasons, refresh_status=refresh_status,
@@ -1080,10 +1089,12 @@ def _todo_sort_key(todo: TodoRow) -> tuple:
 
 def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
                   refresh_status: str, negative_status: str,
-                  stale: bool) -> list[str]:
+                  stale: bool, diagnosis: str = "") -> list[str]:
     """这一行为什么需要人看一眼。空 = 不需要。
 
-    只报**机器已经下过结论**的事和「机器没在干活」这一件事。
+    只报**机器已经下过结论**的事和「机器没在干活」这一件事，外加一件「机器确认不了」：
+    诊断里写着数据通道看不到这篇（CHANNEL_BLIND）——可见性没查成，得人点开看一眼才知道
+    是不是真被藏了。
     不在这里自己重新判一遍热度或掉量——那是 `analyze` 的活，
     面板再判一次就会出现「面板说是爆贴、表里写着评估中」这种谁都不信的局面。
     """
@@ -1115,6 +1126,11 @@ def _todo_reasons(row: rows_mod.Row, settings: Settings, *,
     # 和「置顶掉了」一样是「要补一个动作」，不是出事了。
     if row.collation_status == settings.collation_status.stale:
         reasons.append(settings.collation_status.stale)
+    # 认诊断里机器写的那句。可见性没回答的轮次（刷新失败、详情接口超时……）runner 会接着写
+    # （runner.STILL_BLIND），所以刷新失败的行也可能带着它：上一次知道的就是看不到。
+    # 巡查状态读成空的（原行重发后、新帖还没查过，_refresh_status）：诊断是旧帖的，不算。
+    if refresh_status and diagnosis and providers.RESTRICTED_MARK in diagnosis:
+        reasons.append(CHANNEL_BLIND)
     if stale:
         reasons.append("卡住了")
     # 去重但保持顺序：`风控中` 可能同时来自标签和「已失效」，报两遍没意义。
@@ -1371,6 +1387,7 @@ def find_record(overview: Overview, table_id: str, record_id: str) -> Optional[F
 # * 又刷过了、问题还在：每一轮都会重新判的（有负面 / 已失效 / 刷新失败 /
 #   疑似受限 / 卡住了）→ 重新显示——这就是「下次刷新又发现问题」；
 #   只剩上面那几种刷新消不掉的 → 继续收着，它们的「还在」不是新发现。
+#   「数据通道看不到」也归这一类（每轮重判，但通道一直看不到时每轮原样再说一遍，见 sticky_reasons）。
 #
 # 「继续收着」只管同一次没消掉的问题。问题**消掉过**（重新置顶了、标签被人删了、
 # 整理过了）之后再冒出来，是「又发生了一次」，要重新显示——这一步靠面板每次读完
@@ -1383,9 +1400,15 @@ def resolution_key(table_id: str, record_id: str) -> str:
 
 
 def sticky_reasons(settings: Settings) -> set[str]:
-    """刷新不会自己消掉的问题。见上面那段。"""
+    """刷新不会自己消掉的问题。见上面那段。
+
+    「数据通道看不到」也算：数据通道那边一直看不到，每一轮都原样再说一遍，不是新发现——
+    运营点开确认过打得开、点了「已处理」，下一轮又冒出来，按钮就白点了。中间哪一轮没查成
+    （刷新失败、详情接口超时）runner 照上一轮接着写这句（runner.STILL_BLIND），不会中途消掉；
+    详情接口真回答了（看得到 / 查不到）才消，这一条从记录里划掉（trim_resolutions），
+    以后再看不到就重新显示。"""
     return {r for r in (*settings.tags.sticky(), settings.pin_status.pinned_lost,
-                        settings.collation_status.stale) if r}
+                        settings.collation_status.stale, CHANNEL_BLIND) if r}
 
 
 def _int_ms(value: Any) -> Optional[int]:

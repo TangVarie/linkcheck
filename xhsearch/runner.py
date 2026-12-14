@@ -156,6 +156,9 @@ class Outcome:
     # 这一行本轮一个回答都没拿到（取不到内容那一支）。状态不一定是「刷新失败」：旧版疑似受限的行
     # 会保住「疑似受限」。面板认「数据通道好了」只认真拿到回答的行（answered_rows），靠它把这种行剔掉。
     no_answer: bool = False
+    # 上一轮诊断是「数据通道看不到」（_still_blind）。熔断把这一行的失效判定作废、改写诊断时
+    # 要接着说（_void_gone_writes）：作废了就等于这一轮可见性没回答。
+    blind_before: bool = False
     # 这一行是哪个平台的（xhs / douyin）。面板认「这个平台好了」只认这个平台自己拿到的回答。
     platform: str = ""
     # 真正写进「最近检查时间」的那个时刻（UTC）。None = 这一行本轮不推进时间戳
@@ -942,7 +945,8 @@ def _call(
                     # 同一平台的评论接口每行都正常，和它共用一个计数就永远数不到门槛；停整个
                     # 平台又会把好好的评论也推到少字段的备胎上。不停的话，网页接口改版时开着
                     # 备胎的部署每行都付两家的钱（Codex 审查）。
-                    if isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE:
+                    if (isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE
+                            or web.code == providers.RESTRICTED):
                         watch.clear(name, WEB_DETAIL_WATCH)
                     elif web_billed and web.code in providers.CONTRACT_CODES:
                         if watch.strike(name, WEB_DETAIL_WATCH) and index < len(order) - 1:
@@ -1041,7 +1045,10 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
     if unanswered and provider.bills_failed_lookups:
         spend.yuan += unanswered * price
         spend.unanswered += unanswered
-    if isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE:
+    if (isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE
+            or result.code == providers.RESTRICTED):
+        # 「当前笔记暂时无法浏览」也是一个回答（数据通道看不到这篇），不是网页接口坏了：
+        # 原样交回去，诊断照它说，不接「主接口和网页接口都不行」那句。
         return result, result, billed
     if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
                        protocol.Failure.RATE_LIMIT):
@@ -1451,6 +1458,12 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
                 snapshot.unreachable = (
                     f"评论接口照常回答，详情接口却查不到这篇笔记（{answer.message}）"
                     "——笔记可能已删除或对外不可见，别人打不开")
+        elif answer.code == providers.RESTRICTED:
+            # 数据通道看不到、别人打得开（2026-12-14 实测）：不打风控中、不算查不到，
+            # 这一轮可见性算没查成（原结论照旧），诊断照原话说清楚。
+            snapshot.hidden_note_check = f"{answer.message}；这一轮确认不了这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
+            snapshot.visibility_restricted = True
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"
@@ -1464,6 +1477,27 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
         return
     if hidden:
         snapshot.hidden_note_check = "详情接口查得到笔记本体，笔记对外可见：看不到的只是评论"
+
+
+# 上一轮诊断说「数据通道看不到」（providers.RESTRICTED_MARK）、这一轮可见性又没回答时接着写的那句。
+# 面板待办认 RESTRICTED_MARK 出「数据通道看不到」：这句不接，中间一轮没查成，点过的「已处理」就被
+# 面板划掉（summary.trim_resolutions），下一轮又看不到时重新冒出来（2026-12-14 复核）。
+STILL_BLIND = f"上一轮查到的{providers.RESTRICTED_MARK}，这一轮没确认成，先照上一轮算"
+DIAGNOSIS_LIMIT = 500
+
+
+def _still_blind(row: Row) -> bool:
+    """上一轮诊断是「数据通道看不到」，而且那一格是这篇帖子的（原行重发后旧帖留下的不算）。"""
+    return row.channel_blind_before and not row.old_post_measured
+
+
+def _keep_blind_note(text: str) -> str:
+    """诊断后面接上 STILL_BLIND（已经有那句就不动），整格不超过 500 字，接上的那句不被截掉。"""
+    if providers.RESTRICTED_MARK in text:
+        return text
+    if not text:
+        return STILL_BLIND
+    return f"{text[:DIAGNOSIS_LIMIT - len(STILL_BLIND) - 1]}；{STILL_BLIND}"
 
 
 # 两个 TikHub 详情端点都没查成时，诊断信息里接的那句提示。2026-12-13：不再叫人自己开备用通道
@@ -2363,6 +2397,11 @@ def refresh(
                     outcome.scan_event["post_alias"] = outcome.scan_event["post_key"]
                     outcome.scan_event["post_key"] = f"{platform}:{fetched.expanded_id}"
                     outcome.scan_event["post_key_estimated"] = False
+            outcome.blind_before = _still_blind(row)
+            if outcome.blind_before and outcome.no_answer and f.failure_reason in outcome.fields:
+                # 这一轮一个回答都没拿到（刷新失败那一支）：可见性当然也没回答，接着说看不到。
+                outcome.fields[f.failure_reason] = _keep_blind_note(
+                    str(outcome.fields[f.failure_reason] or ""))
             if fetched.shared:
                 # 熔断的样本里只算一次：同一份上游回答抄给了几行，它仍然只是
                 # **一次**观测（见 _apply_circuit_breaker）。
@@ -2513,6 +2552,14 @@ def refresh(
             # 这个计数器只由 GONE 路径累加、由成功路径清零。
             return remember(outcome)
 
+        if (snapshot.visibility_inconclusive and not snapshot.visibility_restricted
+                and _still_blind(row)):
+            # 上一轮是「数据通道看不到」，这一轮详情接口又没给回答（超时、额度、接口出错……）：
+            # 照上一轮算，排在诊断最前面（analyze.decide）。只有真回答了（看得到 / 查不到）才清掉。
+            # 换一份快照再改：同篇别的行可能共用这一份（FetchShare）。
+            snapshot = replace(snapshot, visibility_restricted=True, hidden_note_check=(
+                f"{STILL_BLIND}；{snapshot.hidden_note_check}" if snapshot.hidden_note_check
+                else STILL_BLIND))
         verdict = analyze.decide(
             snapshot,
             settings,
@@ -3028,6 +3075,8 @@ def _void_gone_writes(report: RunReport, settings: Settings, gone: int, total: i
             outcome.fields[f.failure_reason] = (
                 f"{original}；{note}" if original else note
             )[:500]
+            if outcome.blind_before:
+                outcome.fields[f.failure_reason] = _keep_blind_note(outcome.fields[f.failure_reason])
 
 
 # ---------- 与飞书表的对接 ----------
@@ -3063,6 +3112,7 @@ def row_from_record(record: dict[str, Any], settings: Settings, *,
         last_updated_ms=feishu.read_timestamp_ms(cells.get(f.last_updated)),
         count_observed_ms=feishu.read_timestamp_ms(cells.get(f.count_observed_at)),
         consecutive_failures=feishu.read_int(cells.get(f.consecutive_failures)) or 0,
+        channel_blind_before=providers.RESTRICTED_MARK in feishu.read_text(cells.get(f.failure_reason)),
         pin_status=feishu.read_text(cells.get(f.pinned_status)),
         comment_status=feishu.read_text(cells.get(f.comment_status)),
         surge_time_ms=feishu.read_timestamp_ms(cells.get(f.surge_time)),
@@ -3161,6 +3211,9 @@ def load_rows(
             # 要它，取不到内容的轮次推进「最近检查时间」但不推进它（Row.count_measured_ms）。
             # 不知道表里有哪些列时不请求（请求不存在的列整个 search 会报错）。
             wanted_fields.append(f.count_observed_at)
+        if f.failure_reason in known_fields:
+            # 同上，有就顺带读：上一轮是不是「数据通道看不到」（Row.channel_blind_before）。
+            wanted_fields.append(f.failure_reason)
 
     if only_record_ids:
         # 定点读（SUP-003）：原来是「把表里所有 monitoring 行都读回来再本地筛

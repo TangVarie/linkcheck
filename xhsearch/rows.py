@@ -155,6 +155,10 @@ class Row:
     # 和「最近检查时间」不是一回事：取不到内容的轮次推进那一格，不推进这一格。见 count_measured_ms。
     count_observed_ms: Optional[int] = None
     consecutive_failures: int = 0
+    # 「诊断信息」那一格里有没有「数据通道看不到」那句（providers.RESTRICTED_MARK）。这一轮详情接口
+    # 又没给可见性回答时，runner 把这句接着写下去（runner.STILL_BLIND）：只有真回答了才清掉，
+    # 面板上点过「已处理」的那一条才不会因为中间一轮没查成就重新冒出来。读表时没请求这一列就是 False。
+    channel_blind_before: bool = False
     # 「置顶状态」单选的现值：上一轮是 置顶成功/置顶掉了、这一轮没置顶
     # → 置顶掉了；否则 → 无置顶。「掉了」和「从来没有」的区分全靠它。
     # old_post_measured 的行读成空着：旧帖置顶过不算，新帖没置顶写「无置顶」，不写「置顶掉了」。
