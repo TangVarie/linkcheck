@@ -245,7 +245,7 @@ def _add_form(code: str, kind: str, today: str, fields: str, label: str) -> str:
 # ---------- 一个项目的几小节 ----------
 
 
-def _nodes(code: str, notes, today) -> str:
+def _nodes_rows(code: str, notes, today) -> str:
     rows = []
     for note in sorted(pn.of(notes, code, (pn.NODE,)), key=lambda n: (n.day, n.row)):
         days = (note.day - today).days
@@ -254,7 +254,11 @@ def _nodes(code: str, notes, today) -> str:
         rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td>"
                     f"<td>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("日期", "事项", "还剩几天", ""), rows) or _line("还没有节点。")
+    return _table(("日期", "事项", "还剩几天", ""), rows) or _line("还没有节点。")
+
+
+def _nodes(code: str, notes, today) -> str:
+    body = f"<div data-ops-rows=node>{_nodes_rows(code, notes, today)}</div>"
     add = _add_form(code, pn.NODE, today.isoformat(), _text_input("text", "", "事项", ops.MAX_TEXT), "加节点")
     return f"<div class=share><p class=addbox-t>节点</p>{body}{add}</div>"
 
@@ -266,7 +270,7 @@ def _counted(note: pn.Note) -> str:
     return SYSTEM_COUNTS.format(kind=kind) if kind else SELF_CHECK
 
 
-def _metrics(code: str, notes, today) -> str:
+def _metrics_rows(code: str, notes, today) -> str:
     rows = []
     for note in sorted(pn.of(notes, code, (pn.METRIC,)), key=lambda n: (n.day, n.row)):
         target = note.target_text or _target(note.target)
@@ -277,7 +281,11 @@ def _metrics(code: str, notes, today) -> str:
                     f"<td>{_e(target)}</td><td>{_e(note.day.isoformat())}</td>"
                     f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.METRIC))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("名称", "目标", "截止日", ""), rows) or _line("还没有指标。")
+    return _table(("名称", "目标", "截止日", ""), rows) or _line("还没有指标。")
+
+
+def _metrics(code: str, notes, today) -> str:
+    body = f"<div data-ops-rows=metric>{_metrics_rows(code, notes, today)}</div>"
     add = _add_form(code, pn.METRIC, today.isoformat(),
                     _text_input("text", "", "指标名称", ops.MAX_TEXT)
                     + _text_input("target", "", TARGET_PLACEHOLDER, ops.MAX_TARGET), "加指标")
@@ -387,7 +395,7 @@ def _up_id(code: str) -> str:
     return f"out-{code}-up"
 
 
-def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> str:
+def _files_rows(code: str, notes, today, *, ai_on: bool = False) -> str:
     rows = []
     found = sorted(pn.of(notes, code, ops.FILE_KINDS), key=lambda n: (n.day, n.row), reverse=True)
     for note in found:
@@ -401,12 +409,17 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
                     f"<td>{_file_links(note)}</td><td>{edit}{draft}{resend}"
                     f"{_delete(note.record_id, DELETE_WARNING, done=_up_id(code))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
+    body = _table(("日期", "类别", "一句话说明", "文件", ""), rows) or _line("还没有传过文件。")
+    if rows:
+        body += _line(_e(DELETE_WARNING), "mn-line muted")
+    return body
+
+
+def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> str:
     parts = ["<div class=share><p class=addbox-t>方向和知识文件</p>"]
     if not desk_on:
         parts.append(_note(_e(DESK_OFF), icon="alert-circle"))
-    parts.append(_table(("日期", "类别", "一句话说明", "文件", ""), rows) or _line("还没有传过文件。"))
-    if rows:
-        parts.append(_line(_e(DELETE_WARNING), "mn-line muted"))
+    parts.append(f"<div data-ops-rows=files>{_files_rows(code, notes, today, ai_on=ai_on)}</div>")
     if ai_on:
         # AI 草稿摆在这里（页面脚本按 #opsDraftTpl 填）：离点的那一行近，草稿没存之前不进上面任何一张表。
         # 草稿存好了刷新回来，那句话写在紧跟着的结果位置（草稿那时已经没了）。
@@ -529,7 +542,7 @@ def _card(code: str, status: Optional["ops_desk.DeskStatus"], *, linked: bool, n
     return lines + _line(_e(IN_BRIEF_ON if status.in_brief else IN_BRIEF_OFF))
 
 
-def _findings(code: str, notes, today) -> str:
+def _findings_rows(code: str, notes) -> tuple[str, int]:
     rows = []
     found = sorted(pn.of(notes, code, (pn.FINDING,)), key=lambda n: (n.day, n.row), reverse=True)
     for note in found:
@@ -541,14 +554,43 @@ def _findings(code: str, notes, today) -> str:
         rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td><td>{link}</td>"
                     f"<td>{_delete(note.record_id, done=_add_id(code, pn.FINDING))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
-    body = _table(("日期", "内容", "链接", ""), rows) or _line("还没有发现。")
+    return (_table(("日期", "内容", "链接", ""), rows) or _line("还没有发现。")), len(rows)
+
+
+def _findings(code: str, notes, today) -> str:
+    rows_body, count = _findings_rows(code, notes)
+    body = f"<div data-ops-rows=finding>{rows_body}</div>"
     add = _add_form(code, pn.FINDING, today.isoformat(),
                     _text_input("text", "", "发现", ops.MAX_TEXT)
                     + _text_input("link", "", "链接（可不填）", ops.MAX_LINK, required=False), "加发现")
     return ("<details class=fold><summary>"
-            f"{_icon('pin')}<span class=fold-t>发现（策略的） · {len(rows)} 条</span>"
+            f"{_icon('pin')}<span class=fold-t>发现（策略的） · {count} 条</span>"
             "<span class=fold-hint><span class=fold-open>点开看</span><span class=fold-close>收起</span></span>"
             f"</summary>{body}{add}</details>")
+
+
+def rows_html(code: str, section: str, notes, today, *, ai_on: bool = False) -> str:
+    """单个项目某一小节（node / metric / files / finding）的已存表格 HTML（局部刷新与整页渲染共用）。"""
+    if section == "node":
+        return _nodes_rows(code, notes, today)
+    if section == "metric":
+        return _metrics_rows(code, notes, today)
+    if section == "files":
+        return _files_rows(code, notes, today, ai_on=ai_on)
+    if section == "finding":
+        return _findings_rows(code, notes)[0]
+    return ""
+
+
+def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Link"] = None,
+                      desk_codes: Optional[list] = None, status: Optional["ops_desk.DeskStatus"] = None,
+                      help_line: bool = False, now_ms: Optional[int] = None) -> str:
+    """单个项目顶上的写作台代号 + 背景卡那一块 HTML（不含 #say-<code> 和下面的节点表单）。"""
+    link = link if link is not None else ops.link_of(code, {})
+    top = _link_block(code, labels, link, desk_codes, help_line=help_line)
+    has_files = any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
+    card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files)
+    return top + card
 
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
@@ -556,14 +598,11 @@ def _project(code: str, labels: list, notes, today, desk_on: bool,
              desk_codes: Optional[list] = None, *, help_line: bool = False, ai_on: bool = False,
              now_ms: Optional[int] = None) -> str:
     names = "、".join(labels)
-    link = link if link is not None else ops.link_of(code, {})
-    top = card = ""
-    if desk_on:
-        top = _link_block(code, labels, link, desk_codes, help_line=help_line)
-        has_files = any(note.files for note in pn.of(notes, code, ops.FILE_KINDS))
-        card = _card(code, status, linked=bool(link.desk_code), now_ms=now_ms, has_files=has_files)
+    head = (project_head_html(code, labels, notes, link=link, desk_codes=desk_codes,
+                              status=status, help_line=help_line, now_ms=now_ms)
+            if desk_on else "")
     return (f"<h2 id='p-{_e(code)}'>{_e(code)}</h2><p class=sub>{_e(names)}</p>"
-            f"<div class=addbox data-code='{_e(code)}'>{_out(_say_id(code))}{top}{card}"
+            f"<div class=addbox data-code='{_e(code)}'>{_out(_say_id(code))}{head}"
             f"{_nodes(code, notes, today)}{_metrics(code, notes, today)}"
             f"{_files(code, notes, today, desk_on=desk_on, ai_on=ai_on)}"
             f"{_findings(code, notes, today)}</div>")
@@ -697,6 +736,10 @@ def _unlinked_tip(codes: list) -> str:
     return _tip(UNLINKED.format(n=len(codes), names=names))
 
 
+def unlinked_tip_html(codes, links: Optional[dict], desk_codes: Optional[list], *, desk_on: bool) -> str:
+    return _unlinked_tip(unlinked(codes, links, desk_codes, desk_on=desk_on))
+
+
 def _top(here: str) -> str:
     """顶栏（流量看板那几页同一个）+ 顶栏下的状态条（`#opsToast`）：刚做完一件事，页面顶上也说一句（共通第 4 条），
     成功的几秒后自己退场，没成的留着。按钮下面那一句才是给读屏的（这一条 aria-hidden，不念两遍）。"""
@@ -738,15 +781,19 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
     desk_on = desk is not None
     if desk_on and desk_denied:
         parts.append(_note(_e(DESK_DENIED), icon="alert-circle"))
-    parts.append(_unlinked_tip(unlinked(codes, links, desk_codes, desk_on=desk_on)))
+    tip_html = _unlinked_tip(unlinked(codes, links, desk_codes, desk_on=desk_on))
+    if desk_on:
+        parts.append(f"<div id=opsUnlinked>{tip_html}</div>")
+    elif tip_html:
+        parts.append(tip_html)
     if notes.error:
         read_ms = int(notes.read_at * 1000) if notes.read_at else None
         at = _clock(read_ms, now_ms, offset_hours) if read_ms else "?"
         parts.append(_note(_e(READ_ERROR.format(name=notes.error, at=at))))
     if notes.files_missing:
-        parts.append(_note(_e(NO_FILES_COLUMN), icon="alert-circle")
+        parts.append("<div id=opsFilesMissing>" + _note(_e(NO_FILES_COLUMN), icon="alert-circle")
                      + "<p class=mn-line><button type=button class=sm data-ops-files-column data-out=opsFilesOut>"
-                     f"{_e(FILES_BUTTON)}</button></p>{_out('opsFilesOut')}")
+                     f"{_e(FILES_BUTTON)}</button></p>{_out('opsFilesOut')}</div>")
     found = pn.sheet(notes.rows, labels, today, closed=closed)
     if found.problems:
         parts.append(_note(_e(PROBLEM_ROWS.format(n=len(found.problems)))))
@@ -794,10 +841,27 @@ _OPS_SCRIPT = r"""
   var KEY = "linkcheck.ops.say";
   var MAX = 10 * 1024 * 1024;
   var DRAFT = __DRAFT_TEXT__;
+  var DIRTY_MSG = {
+    leave: "项目「{codes}」还有未保存的草稿，离开这一页会丢失这些内容，确定离开？",
+    logout: "项目「{codes}」还有未保存的草稿，退出或切换账号会清空这些内容，确定退出？",
+    project: "项目「{codes}」还有未保存的草稿，确定切到「{target}」？点取消可先回原项目保存或清空。",
+    desk: "项目「{code}」还有未保存的草稿，切换写作台代号前确定继续？",
+    remind: "提示：项目「{codes}」还有未保存的草稿",
+    retryStep: "重试未完成步骤"
+  };
   var top = document.getElementById("opsSay");
   var toast = document.getElementById("opsToast");
   var said = [];          // 这一页上写过的结果（成功的、没成的）：下一次操作开始时清掉
+  var activeCode = "";
   function byId(id){ return id ? document.getElementById(id) : null; }
+  function hasNode(root, target){
+    var cur = target;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
   function mark(el, state){
     if (!el || !el.setAttribute) return;
     if (state) el.setAttribute("data-state", state);
@@ -825,12 +889,36 @@ _OPS_SCRIPT = r"""
     said = [];
     if (toast) { toast.textContent = ""; mark(toast, ""); }
   }
-  function fail(el, text){
+  function fail(el, text, keepScroll){
     el = el || top;
     tell(el, text, "error");
     openUp(el);
-    show(el);
+    if (!keepScroll) show(el);
     if (toast) { toast.textContent = text; mark(toast, "error"); }
+  }
+  function appendDraftOffer(where, draftInfo){
+    if (!where || where === top || !draftInfo || !document.getElementById("opsDraftTpl") || !document.createElement) return null;
+    var offer = document.createElement("button");
+    offer.type = "button"; offer.className = "sm"; offer.textContent = DRAFT.button;
+    offer.setAttribute("data-ops-draft", String(draftInfo.record || ""));
+    offer.setAttribute("data-i", String(draftInfo.i || 0));
+    offer._opsBound = true;
+    offer.addEventListener("click", function(){
+      draftAsk(slotOf(offer), offer.getAttribute("data-ops-draft"), parseInt(offer.getAttribute("data-i") || "0", 10) || 0, false);
+    });
+    where.appendChild(document.createTextNode(" "));
+    where.appendChild(offer);
+    return offer;
+  }
+  function appendRetryStep(where, onRetry){
+    if (!where || !onRetry || !document.createElement) return null;
+    var retryBtn = document.createElement("button");
+    retryBtn.type = "button"; retryBtn.className = "sm"; retryBtn.textContent = DIRTY_MSG.retryStep;
+    retryBtn.setAttribute("data-ops-retry-step", "1");
+    retryBtn.addEventListener("click", onRetry);
+    where.appendChild(document.createTextNode(" "));
+    where.appendChild(retryBtn);
+    return retryBtn;
   }
   // 刷新前记下的那句话：摆回刚点的那个按钮 / 那一行下面（找不到就摆项目块顶上，再找不到摆页面顶上），滚到眼前。
   // 传完文件那句话后面带「AI 找节点和指标」（服务端回了 draft、这一页有 AI 才带），点一下读刚传的那一份。
@@ -844,14 +932,7 @@ _OPS_SCRIPT = r"""
       if (where) {
         openUp(where);
         tell(where, kept.text, "");
-        if (where !== top && kept.draft && document.getElementById("opsDraftTpl")) {
-          offer = document.createElement("button");
-          offer.type = "button"; offer.className = "sm"; offer.textContent = DRAFT.button;
-          offer.setAttribute("data-ops-draft", String(kept.draft.record || ""));
-          offer.setAttribute("data-i", String(kept.draft.i || 0));
-          where.appendChild(document.createTextNode(" "));
-          where.appendChild(offer);
-        }
+        offer = appendDraftOffer(where, kept.draft);
         // 成功的几秒后淡出；带着按钮的留着（按钮还要点）；只成了一半的（stay：文件存了但写作台没收下、
         // 没对上代号、写作台没接上……）也留着，到下一次操作才清，免得人没看见要照着做的那句。
         if (!offer && !kept.stay) mark(where, "ok");
@@ -875,102 +956,566 @@ _OPS_SCRIPT = r"""
     var box = el && el.closest ? el.closest("[data-code]") : null;
     return box ? box.getAttribute("data-code") : "";
   }
-  // 成功：记下那句话和该写在哪（done，没给就写回 out 那里），刷新；刷新回来由上面那一段摆回去、滚过去，
-  // 所以这一次不要浏览器自己恢复原来的滚动位置。
+  function boxByCode(code){
+    if (!code || !document.querySelectorAll) return null;
+    var boxes = document.querySelectorAll("[data-code]");
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].getAttribute && boxes[i].getAttribute("data-code") === code) return boxes[i];
+    }
+    return null;
+  }
   function remember(keep){
     sessionStorage.setItem(KEY, JSON.stringify(keep));
     if (typeof history !== "undefined" && history.scrollRestoration) history.scrollRestoration = "manual";
   }
-  function post(url, body, out, btn, done){
-    fresh();
-    if (btn) btn.disabled = true;
-    if (out) tell(out, "正在提交…", "");
-    return fetch(url, {method: "POST", credentials: "same-origin",
-      headers: {"X-Panel-Token": token, "Content-Type": "application/json"}, body: JSON.stringify(body)})
-    .then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, j: j}; });
-    }).then(function(res){
-      if (res.ok) {
-        var text = (res.j && res.j.message) || "好了";
-        var keep = {code: codeOf(btn), text: text};
-        var at = done || (out && out.id) || "";
-        if (at) keep.at = at;
-        if (res.j && res.j.draft) keep.draft = res.j.draft;
-        if (res.j && res.j.stay) keep.stay = true;
-        try { remember(keep); } catch (e) {}
-        location.reload();
+  function snapshotFormBaseline(form){
+    if (!form || !form.elements) return;
+    Array.prototype.forEach.call(form.elements, function(el){
+      if (!el || el.type === "submit" || el.type === "file") return;
+      if (el.type === "radio" || el.type === "checkbox") el._initChecked = !!el.checked;
+      else el._initVal = String(el.value || "");
+    });
+  }
+  function isFormDirty(form){
+    if (!form || !form.elements) return false;
+    var action = form.getAttribute ? (form.getAttribute("data-ops") || "") : "";
+    if (action === "desk_code") return false;
+    if (action === "upload" && form._pending && form._pending.row_saved && form._pending.file_stored) {
+      return false;
+    }
+    var dirty = false;
+    Array.prototype.forEach.call(form.elements, function(el){
+      if (dirty || !el || !el.name || el.type === "hidden" || el.type === "submit") return;
+      if (el.type === "file") {
+        if (el.files && el.files.length > 0) dirty = true;
         return;
       }
-      if (btn) btn.disabled = false;
-      fail(out, (res.j && res.j.error) || "没成，稍后再试。");
+      if (el.type === "radio" || el.type === "checkbox") return;
+      var cur = String(el.value || "");
+      var base = el._initVal !== undefined ? el._initVal : String(el.defaultValue || "");
+      if (action === "add" && el.name !== "day") {
+        if (cur.trim() !== "") dirty = true;
+      } else if (action === "upload" && (el.name === "note" || el.name === "paste")) {
+        if (cur.trim() !== "") dirty = true;
+      } else if (cur !== base) {
+        dirty = true;
+      }
+    });
+    return dirty;
+  }
+  function isSlotDirty(slot){
+    if (!slot || !slot.querySelectorAll) return false;
+    return slot.querySelectorAll("tr[data-kind]").length > 0;
+  }
+  function hasOtherDirtyDrafts(excludeNode){
+    if (!document.querySelectorAll) return false;
+    var forms = document.querySelectorAll("form[data-ops]");
+    for (var i = 0; i < forms.length; i++) {
+      var f = forms[i];
+      if (excludeNode && (f === excludeNode || hasNode(excludeNode, f) || hasNode(f, excludeNode))) continue;
+      if (isFormDirty(f)) return true;
+    }
+    var slots = document.querySelectorAll("[data-draft-slot]");
+    for (var s = 0; s < slots.length; s++) {
+      var sl = slots[s];
+      if (excludeNode && (sl === excludeNode || hasNode(excludeNode, sl) || hasNode(sl, excludeNode))) continue;
+      if (isSlotDirty(sl)) return true;
+    }
+    return false;
+  }
+  function isProjectDirty(code, excludeNode){
+    var box = boxByCode(code);
+    if (!box || !box.querySelectorAll) return false;
+    var forms = box.querySelectorAll("form[data-ops]");
+    for (var i = 0; i < forms.length; i++) {
+      var f = forms[i];
+      if (excludeNode && (f === excludeNode || hasNode(excludeNode, f) || hasNode(f, excludeNode))) continue;
+      if (isFormDirty(f)) return true;
+    }
+    var slot = box.querySelector("[data-draft-slot]");
+    if (slot && !(excludeNode && (slot === excludeNode || hasNode(excludeNode, slot) || hasNode(slot, excludeNode)))) {
+      if (isSlotDirty(slot)) return true;
+    }
+    return false;
+  }
+  function dirtyProjectCodes(exceptCode){
+    if (!document.querySelectorAll) return [];
+    var out = [], boxes = document.querySelectorAll("[data-code]");
+    for (var i = 0; i < boxes.length; i++) {
+      var c = boxes[i].getAttribute ? (boxes[i].getAttribute("data-code") || "") : "";
+      if (!c || (exceptCode && c === exceptCode)) continue;
+      if (isProjectDirty(c)) out.push(c);
+    }
+    return out;
+  }
+  function focusFirstDirty(code){
+    var box = boxByCode(code);
+    if (!box || !box.querySelectorAll) return;
+    var forms = box.querySelectorAll("form[data-ops]");
+    for (var i = 0; i < forms.length; i++) {
+      if (!isFormDirty(forms[i])) continue;
+      Array.prototype.some.call(forms[i].elements || [], function(el){
+        if (el && el.type !== "hidden" && el.type !== "submit" && el.focus) {
+          show(el, "nearest");
+          el.focus();
+          return true;
+        }
+        return false;
+      });
+      return;
+    }
+  }
+  function uploadFp(form){
+    if (!form) return "";
+    var b = fields(form);
+    var fi = form.querySelector ? form.querySelector("input[type=file]") : null;
+    var f = fi && fi.files && fi.files[0];
+    var fmeta = f ? (f.name + ":" + f.size + ":" + (f.lastModified || 0)) : "";
+    return [b.code || "", b.kind || "", b.day || "", b.note || "", b.paste || "", fmeta].join("|");
+  }
+  function resetConfirmedForm(form, action){
+    if (!form || !form.elements) return;
+    if (action === "add") {
+      Array.prototype.forEach.call(form.elements, function(el){
+        if (!el || !el.name || el.type === "hidden" || el.type === "submit") return;
+        if (el.name !== "day") el.value = "";
+      });
+      snapshotFormBaseline(form);
+    } else if (action === "upload") {
+      Array.prototype.forEach.call(form.elements, function(el){
+        if (!el || !el.name || el.type === "hidden" || el.type === "submit") return;
+        if (el.type === "file") {
+          try { el.value = ""; } catch (e) {}
+        } else if (el.name === "note" || el.name === "paste") {
+          el.value = "";
+        }
+      });
+      form._pending = null;
+      snapshotFormBaseline(form);
+    }
+  }
+  function snapshotEditStates(holder, skipForm){
+    var saved = {};
+    if (!holder || !holder.querySelectorAll) return saved;
+    var edits = holder.querySelectorAll("form[data-ops=edit]");
+    for (var i = 0; i < edits.length; i++) {
+      var ef = edits[i];
+      if (skipForm && ef === skipForm) continue;
+      var ridEl = ef.querySelector ? ef.querySelector("[name=record_id]") : null;
+      var rid = ridEl ? ridEl.value : "";
+      if (!rid) continue;
+      var det = ef.closest ? ef.closest("details") : null;
+      var dirty = isFormDirty(ef);
+      var activeEl = document.activeElement || null;
+      var focusName = (activeEl && hasNode(ef, activeEl) && activeEl.name) ? activeEl.name : "";
+      if (dirty || (det && det.open) || focusName) {
+        var vals = {};
+        ["day", "text", "target"].forEach(function(n){
+          var inp = ef.querySelector ? ef.querySelector("[name=" + n + "]") : null;
+          if (inp) vals[n] = inp.value;
+        });
+        saved[rid] = {open: !!(det && det.open), dirty: dirty, vals: vals, focusName: focusName};
+      }
+    }
+    return saved;
+  }
+  function restoreEditStates(holder, saved){
+    if (!holder || !holder.querySelectorAll || !saved) return;
+    var edits = holder.querySelectorAll("form[data-ops=edit]");
+    for (var i = 0; i < edits.length; i++) {
+      var ef = edits[i];
+      var ridEl = ef.querySelector ? ef.querySelector("[name=record_id]") : null;
+      var rid = ridEl ? ridEl.value : "";
+      var st = rid && saved[rid];
+      if (!st) continue;
+      var det = ef.closest ? ef.closest("details") : null;
+      if (det && st.open) det.open = true;
+      if (st.dirty) {
+        for (var k in st.vals) {
+          var inp = ef.querySelector ? ef.querySelector("[name=" + k + "]") : null;
+          if (inp) inp.value = st.vals[k];
+        }
+      }
+      if (st.focusName) {
+        var fInp = ef.querySelector ? ef.querySelector("[name=" + st.focusName + "]") : null;
+        if (fInp && fInp.focus) {
+          try { fInp.focus({preventScroll: true}); } catch (e) { fInp.focus(); }
+        }
+      }
+    }
+  }
+  function applyRegions(regions, sourceForm){
+    if (!regions || typeof regions !== "object") return false;
+    var applied = false;
+    if (regions.files_column_ready) {
+      var fm = byId("opsFilesMissing");
+      if (fm && fm.parentNode) { fm.parentNode.removeChild(fm); applied = true; }
+    }
+    if (typeof regions.unlinked_tip === "string") {
+      var ut = byId("opsUnlinked");
+      if (ut && "innerHTML" in ut) {
+        ut.innerHTML = regions.unlinked_tip;
+        bindRoot(ut);
+        applied = true;
+      }
+    }
+    var box = regions.code ? boxByCode(regions.code) : null;
+    if (box && regions.rows && typeof regions.rows === "object") {
+      ["node", "metric", "files", "finding"].forEach(function(sec){
+        if (typeof regions.rows[sec] !== "string") return;
+        var holder = box.querySelector ? box.querySelector("[data-ops-rows=" + sec + "]") : null;
+        if (holder && "innerHTML" in holder) {
+          var editSaved = snapshotEditStates(holder, sourceForm);
+          holder.innerHTML = regions.rows[sec];
+          bindRoot(holder);
+          restoreEditStates(holder, editSaved);
+          applied = true;
+        }
+      });
+      if (typeof regions.rows.finding_count === "number") {
+        var ft = box.querySelector ? box.querySelector("span.fold-t") : null;
+        if (ft) ft.textContent = "发现（策略的） · " + regions.rows.finding_count + " 条";
+      }
+    }
+    if (box && typeof regions.head === "string" && document.createElement) {
+      var sayNode = byId("say-" + regions.code);
+      var firstShare = box.querySelector ? box.querySelector("div.share") : null;
+      if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
+        var cur = sayNode.nextSibling;
+        while (cur && cur !== firstShare) {
+          var nxt = cur.nextSibling;
+          box.removeChild(cur);
+          cur = nxt;
+        }
+        var tmp = document.createElement("div");
+        if ("innerHTML" in tmp) {
+          tmp.innerHTML = regions.head;
+          while (tmp.firstChild) {
+            box.insertBefore(tmp.firstChild, firstShare);
+          }
+          bindRoot(box);
+          applied = true;
+        }
+      }
+    }
+    return applied;
+  }
+  function setBusy(form, btn, on){
+    if (form) {
+      form._opsBusy = on;
+      if (form.setAttribute) {
+        if (on) form.setAttribute("data-busy", "1");
+        else if (form.removeAttribute) form.removeAttribute("data-busy");
+      }
+    }
+    if (btn) {
+      btn._opsBusy = on;
+      btn.disabled = on;
+    }
+  }
+  function placeInPlaceNotice(targetId, code, fallbackOut, text, stay, draftInfo, retryFn, preserveScroll){
+    var target = byId(targetId) || fallbackOut || (code && byId("say-" + code)) || top;
+    var offer = null, retryBtn = null;
+    if (target) {
+      openUp(target);
+      tell(target, text, "");
+      offer = appendDraftOffer(target, draftInfo);
+      retryBtn = appendRetryStep(target, retryFn);
+      if (!offer && !retryBtn && !stay) mark(target, "ok");
+      if (!preserveScroll) show(target, "nearest");
+    }
+    if (toast) {
+      toast.textContent = text;
+      mark(toast, (stay || retryBtn) ? "" : "ok");
+    }
+  }
+  function post(url, body, out, btn, done, ctx){
+    ctx = ctx || {};
+    var form = ctx.form || null;
+    var action = ctx.action || "";
+    var code = ctx.code || codeOf(btn) || codeOf(form) || (body && body.code) || "";
+    var activeBefore = document.activeElement || null;
+    var ownedFocus = !!(activeBefore && (activeBefore === btn || (form && hasNode(form, activeBefore))));
+    var sx = typeof window !== "undefined" ? (window.scrollX || 0) : 0;
+    var sy = typeof window !== "undefined" ? (window.scrollY || 0) : 0;
+    fresh();
+    setBusy(form, btn, true);
+    if (out) tell(out, "正在提交…", "");
+    return fetch(url, {method: "POST", credentials: "same-origin",
+      headers: {"X-Panel-Token": token, "X-Ops-Partial": "1", "Content-Type": "application/json"},
+      body: JSON.stringify(body)})
+    .then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, status: r.status, j: j || {}}; });
+    }).then(function(res){
+      var j = res.j || {};
+      var rc = (j.receipt && typeof j.receipt === "object") ? j.receipt : null;
+      var activeNow = document.activeElement || null;
+      var userMovedFocus = !!(activeNow && activeNow !== document.body && activeNow !== btn && !(form && hasNode(form, activeNow)));
+      var anchorTop = (userMovedFocus && activeNow.getBoundingClientRect) ? activeNow.getBoundingClientRect().top : null;
+      if (j.regions) applyRegions(j.regions, form);
+      var uploadForm = (action === "upload" && form) ? form : (ctx.uploadForm || null);
+      var retryFn = null;
+      if (uploadForm && rc && rc.row_saved && rc.record_id) {
+        var unfinished = Array.isArray(rc.unfinished) ? rc.unfinished : [];
+        if (unfinished.length === 0) {
+          resetConfirmedForm(uploadForm, "upload");
+        } else {
+          var fp = ctx.fp || uploadFp(uploadForm);
+          uploadForm._pending = {
+            fp: fp,
+            code: rc.code || code,
+            record_id: rc.record_id,
+            row_saved: true,
+            file_stored: !!rc.file_stored,
+            desk_delivered: !!rc.desk_delivered,
+            unfinished: unfinished
+          };
+          if (rc.desk_outcome !== "denied" && rc.desk_outcome !== "unlinked" && rc.desk_outcome !== "off") {
+            retryFn = function(){ submitUploadForm(uploadForm); };
+          }
+        }
+      } else if (action === "resend" && rc && rc.desk_delivered && rc.code) {
+        var upBox = boxByCode(rc.code);
+        var upForm = upBox && upBox.querySelector ? upBox.querySelector("form[data-ops=upload]") : null;
+        if (upForm && upForm._pending && upForm._pending.record_id === rc.record_id) {
+          resetConfirmedForm(upForm, "upload");
+        }
+      }
+      var bizFail = !res.ok || j.ok === false || j.status === "error";
+      if (bizFail) {
+        if (!retryFn && uploadForm && uploadForm._pending && uploadForm._pending.row_saved) {
+          retryFn = function(){ submitUploadForm(uploadForm); };
+        }
+        setBusy(form, btn, false);
+        fail(out, j.error || j.message || "没成，稍后再试。", userMovedFocus);
+        if (retryFn && out) appendRetryStep(out, retryFn);
+        if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
+          var errDelta = activeNow.getBoundingClientRect().top - anchorTop;
+          if (Math.abs(errDelta) > 1) {
+            try { window.scrollBy({left: 0, top: errDelta, behavior: "instant"}); }
+            catch (e) { window.scrollBy(0, errDelta); }
+          }
+        }
+        return;
+      }
+      var text = j.message || "好了";
+      var at = done || (out && out.id) || "";
+      var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
+      var canStayOnPage = !!(j.regions || hasOtherDirtyDrafts(form || btn));
+      if (canStayOnPage) {
+        if (form && action === "add") resetConfirmedForm(form, "add");
+        else if (uploadForm && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
+          resetConfirmedForm(uploadForm, "upload");
+        }
+        setBusy(form, btn, false);
+        placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
+        if (userMovedFocus) {
+          if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
+            var deltaY = activeNow.getBoundingClientRect().top - anchorTop;
+            if (Math.abs(deltaY) > 1) {
+              try { window.scrollBy({left: 0, top: deltaY, behavior: "instant"}); }
+              catch (e) { window.scrollBy(0, deltaY); }
+            }
+          }
+        } else {
+          if (typeof window !== "undefined" && window.scrollTo) {
+            try { window.scrollTo({left: sx, top: sy, behavior: "instant"}); }
+            catch (e) { window.scrollTo(sx, sy); }
+          }
+          if (ownedFocus) {
+            var focusTarget = (activeBefore && activeBefore !== btn && hasNode(document.body, activeBefore)) ? activeBefore : null;
+            if (!focusTarget && form && action === "add" && form.querySelector) {
+              focusTarget = form.querySelector("input[name=text]");
+            }
+            if (focusTarget && focusTarget.focus) {
+              try { focusTarget.focus({preventScroll: true}); } catch (e) { focusTarget.focus(); }
+            }
+          }
+        }
+        return;
+      }
+      var keep = {code: codeOf(btn), text: text};
+      if (at) keep.at = at;
+      if (j.draft) keep.draft = j.draft;
+      if (stay) keep.stay = true;
+      try { remember(keep); } catch (e) {}
+      location.reload();
     }).catch(function(){
-      if (btn) btn.disabled = false;
+      setBusy(form, btn, false);
       fail(out, "网络断了，没成，稍后再试。");
     });
   }
   function fields(form){
     var o = {};
-    Array.prototype.forEach.call(form.elements, function(el){
+    Array.prototype.forEach.call(form.elements || [], function(el){
       if (!el.name || el.type === "file" || el.type === "submit") return;
       if ((el.type === "radio" || el.type === "checkbox") && !el.checked) return;
       o[el.name] = el.value;
     });
     return o;
   }
-  Array.prototype.forEach.call(document.querySelectorAll("form[data-ops]"), function(form){
-    form.addEventListener("submit", function(ev){
-      ev.preventDefault();
-      var out = form.querySelector(".out"), btn = form.querySelector("button[type=submit]");
-      var action = form.getAttribute("data-ops"), body = fields(form);
-      var done = form.getAttribute("data-done") || "";
-      var url = "/api/ops/" + action;
-      var input = form.querySelector("input[type=file]");
-      var file = input && input.files && input.files[0];
-      if (action !== "upload" || !file) { post(url, body, out, btn, done); return; }
-      fresh();
-      if (body.paste && body.paste.trim()) { fail(out, "文件和粘贴的文字只能二选一"); return; }
-      if (file.size > MAX) { fail(out, "文件超过 10 MB"); return; }
-      var reader = new FileReader();
-      reader.onload = function(){
-        var s = String(reader.result || "");
-        body.filename = file.name;
-        body.content_b64 = s.slice(s.indexOf(",") + 1);
-        post(url, body, out, btn, done);
-      };
-      reader.onerror = function(){ fail(out, "文件没读出来：重新选一次"); };
-      if (out) tell(out, "正在读文件…", "");
-      reader.readAsDataURL(file);
-    });
-  });
+  function submitUploadForm(form){
+    if (!form || form._opsBusy) return;
+    var out = form.querySelector(".out"), btn = form.querySelector("button[type=submit]");
+    var body = fields(form);
+    var done = (form.getAttribute && form.getAttribute("data-done")) || "";
+    var input = form.querySelector("input[type=file]");
+    var file = input && input.files && input.files[0];
+    var fp = uploadFp(form);
+    var pending = form._pending;
+    if (pending && pending.fp === fp && pending.row_saved && pending.record_id) {
+      if (pending.file_stored && !pending.desk_delivered) {
+        post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
+             {form: form, uploadForm: form, action: "resend", code: pending.code || body.code, fp: fp});
+        return;
+      }
+      if (!pending.file_stored) {
+        body.resume_record_id = pending.record_id;
+        if (pending.desk_delivered) body.skip_desk = true;
+      }
+    }
+    if (!file) {
+      post("/api/ops/upload", body, out, btn, done, {form: form, action: "upload", fp: fp});
+      return;
+    }
+    fresh();
+    if (body.paste && body.paste.trim()) { fail(out, "文件和粘贴的文字只能二选一"); return; }
+    if (file.size > MAX) { fail(out, "文件超过 10 MB"); return; }
+    setBusy(form, btn, true);
+    var reader = new FileReader();
+    reader.onload = function(){
+      var s = String(reader.result || "");
+      body.filename = file.name;
+      body.content_b64 = s.slice(s.indexOf(",") + 1);
+      form._opsBusy = false;
+      post("/api/ops/upload", body, out, btn, done, {form: form, action: "upload", fp: fp});
+    };
+    reader.onerror = function(){
+      setBusy(form, btn, false);
+      fail(out, "文件没读出来：重新选一次");
+    };
+    if (out) tell(out, "正在读文件…", "");
+    reader.readAsDataURL(file);
+  }
   // 行上、页上的按钮：data-out 是没成写在哪，data-done 是成功以后写在哪（不给就和 data-out 一样）。
   function outOf(b){ return byId(b.getAttribute("data-out")); }
   function doneOf(b){ return b.getAttribute("data-done") || b.getAttribute("data-out") || ""; }
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-ops-delete]"), function(b){
-    b.addEventListener("click", function(){
-      if (!confirm(b.getAttribute("data-confirm") || "删掉这一行？")) return;
-      post("/api/ops/delete", {record_id: b.getAttribute("data-ops-delete")}, outOf(b), b, doneOf(b));
-    });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-ops-resend]"), function(b){
-    b.addEventListener("click", function(){
-      post("/api/ops/resend", {record_id: b.getAttribute("data-ops-resend")}, outOf(b), b, doneOf(b));
-    });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-ops-files-column]"), function(b){
-    b.addEventListener("click", function(){ post("/api/ops/files_column", {}, outOf(b), b, doneOf(b)); });
-  });
   var notesAsk = {
     "": "建「项目要事」表？\n\n建在「搜索指数」表旁边：能看那张表的人就能看这张，不另开权限，群里不会收到通知。",
     "again": "再建一张空的「项目要事」表？\n\n建在「搜索指数」表旁边，之前记的要重记；不另开权限，群里不会收到通知。"
   };
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-notes-create]"), function(b){
-    b.addEventListener("click", function(){
-      var mode = b.getAttribute("data-notes-create") || "";
-      if (!confirm(notesAsk[mode] || notesAsk[""])) return;
-      // 建好了这张提示卡就没了：那句话写到页面顶上（结果位置找不到时就是那里）。
-      post("/api/projects/notes_table", {}, outOf(b), b, "opsSay");
+  function bindForm(form){
+    if (!form || form._opsBound) return;
+    form._opsBound = true;
+    snapshotFormBaseline(form);
+    var act = form.getAttribute ? (form.getAttribute("data-ops") || "") : "";
+    if (act === "upload" && form.elements) {
+      Array.prototype.forEach.call(form.elements, function(el){
+        if (!el || !el.addEventListener) return;
+        var evName = (el.type === "file" || el.type === "radio" || el.type === "date") ? "change" : "input";
+        el.addEventListener(evName, function(){
+          if (form._pending && form._pending.fp !== uploadFp(form)) form._pending = null;
+        });
+      });
+    }
+    form.addEventListener("submit", function(ev){
+      ev.preventDefault();
+      if (form._opsBusy) return;
+      var out = form.querySelector(".out"), btn = form.querySelector("button[type=submit]");
+      if (btn && btn._opsBusy) return;
+      var action = form.getAttribute("data-ops"), body = fields(form);
+      var done = (form.getAttribute("data-done")) || "";
+      if (action === "desk_code") {
+        var c = codeOf(form) || body.code || "";
+        if (c && isProjectDirty(c, form) && !confirm(DIRTY_MSG.desk.replace("{code}", c))) return;
+      }
+      if (action === "upload") {
+        submitUploadForm(form);
+        return;
+      }
+      post("/api/ops/" + action, body, out, btn, done, {form: form, action: action});
     });
-  });
+  }
+  function bindRoot(root){
+    if (!root || !root.querySelectorAll) return;
+    Array.prototype.forEach.call(root.querySelectorAll("form[data-ops]"), bindForm);
+    Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-delete]"), function(b){
+      if (b._opsBound) return;
+      b._opsBound = true;
+      b.addEventListener("click", function(){
+        if (b._opsBusy || b.disabled) return;
+        if (!confirm(b.getAttribute("data-confirm") || "删掉这一行？")) return;
+        post("/api/ops/delete", {record_id: b.getAttribute("data-ops-delete")}, outOf(b), b, doneOf(b), {action: "delete"});
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-resend]"), function(b){
+      if (b._opsBound) return;
+      b._opsBound = true;
+      b.addEventListener("click", function(){
+        if (b._opsBusy || b.disabled) return;
+        post("/api/ops/resend", {record_id: b.getAttribute("data-ops-resend")}, outOf(b), b, doneOf(b), {action: "resend"});
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-files-column]"), function(b){
+      if (b._opsBound) return;
+      b._opsBound = true;
+      b.addEventListener("click", function(){
+        if (b._opsBusy || b.disabled) return;
+        post("/api/ops/files_column", {}, outOf(b), b, doneOf(b), {action: "files_column"});
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("button[data-notes-create]"), function(b){
+      if (b._opsBound) return;
+      b._opsBound = true;
+      b.addEventListener("click", function(){
+        if (b._opsBusy || b.disabled) return;
+        var mode = b.getAttribute("data-notes-create") || "";
+        if (!confirm(notesAsk[mode] || notesAsk[""])) return;
+        post("/api/projects/notes_table", {}, outOf(b), b, "opsSay", {action: "notes_table"});
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-draft]"), function(b){
+      if (b._opsBound) return;
+      b._opsBound = true;
+      b.addEventListener("click", function(){
+        draftAsk(slotOf(b), b.getAttribute("data-ops-draft"), parseInt(b.getAttribute("data-i") || "0", 10) || 0, false);
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("form[action=\"/logout\"]"), function(f){
+      if (f._opsBound) return;
+      f._opsBound = true;
+      f.addEventListener("submit", function(ev){
+        var codes = dirtyProjectCodes();
+        if (codes.length && !confirm(DIRTY_MSG.logout.replace("{codes}", codes.join("、")))) {
+          ev.preventDefault();
+        }
+      });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("a[href]"), function(a){
+      if (a._opsBound) return;
+      a._opsBound = true;
+      a.addEventListener("click", function(ev){
+        var href = a.getAttribute ? (a.getAttribute("href") || "") : "";
+        var tgt = a.getAttribute ? (a.getAttribute("target") || "") : "";
+        if (!href || tgt === "_blank") return;
+        if (href.indexOf("#p-") === 0 || href.indexOf("#up-") === 0) {
+          var dest = href.slice(href.indexOf("#up-") === 0 ? 4 : 3);
+          try { dest = decodeURIComponent(dest); } catch (e) {}
+          var other = dirtyProjectCodes(dest);
+          if (other.length && !confirm(DIRTY_MSG.project.replace("{codes}", other.join("、")).replace("{target}", dest))) {
+            ev.preventDefault();
+            focusFirstDirty(other[0]);
+          }
+          return;
+        }
+        if (href.charAt(0) === "#") return;
+        var allDirty = dirtyProjectCodes();
+        if (allDirty.length && !confirm(DIRTY_MSG.leave.replace("{codes}", allDirty.join("、")))) {
+          ev.preventDefault();
+        }
+      });
+    });
+  }
 
   // —— AI 找节点和指标 ——
   function make(tag, cls, text){
@@ -991,9 +1536,10 @@ _OPS_SCRIPT = r"""
   }
   function call(url, body){
     return fetch(url, {method: "POST", credentials: "same-origin",
-      headers: {"X-Panel-Token": token, "Content-Type": "application/json"}, body: JSON.stringify(body)})
+      headers: {"X-Panel-Token": token, "X-Ops-Partial": "1", "Content-Type": "application/json"},
+      body: JSON.stringify(body)})
     .then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, j: j || {}}; });
+      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok: r.ok, status: r.status, j: j || {}}; });
     });
   }
   // 读：这一块先说正在读（15 秒还没回就说比平时久），回来了摆草稿或那一句话；读的时候同一块不再发第二个。
@@ -1072,10 +1618,11 @@ _OPS_SCRIPT = r"""
     box.querySelector("[data-draft-again]").addEventListener("click", function(){ draftAsk(slot, record, i, true); });
     slot.appendChild(box);
   }
-  // 存：只交勾上的；要填的格子（指标的截止日、目标，事项、内容）空着就标红、不发。全存上了整页刷新；
-  // 没全存上的：存上了的那几行拿掉，没存上的留着、后面写为什么。存的时候这一块锁住（aria-busy）：「重新读一遍」、
-  // 文件那一行的按钮、「不要了」都不能把草稿换掉，免得同几行又交一次、存成两份（codex review on lc#161）。
+  // 存：只交勾上的；要填的格子（指标的截止日、目标，事项、内容）空着就标红、不发。全存上了局部更新对应表；
+  // 没全存上的（含 HTTP 200 半成功或 HTTP 400 部分入库回执）：已存的那几行当场拿掉并刷新表格，没存上的留着、后面写原因。
   function draftSave(box, save){
+    var slot = box.parentNode;
+    if (box._savingInFlight) return;
     var out = box.querySelector(".out"), picked = [], items = [], missing = 0;
     Array.prototype.forEach.call(box.querySelectorAll("tr[data-kind]"), function(tr){
       var tick = tr.querySelector("input[type=checkbox]");
@@ -1093,10 +1640,11 @@ _OPS_SCRIPT = r"""
     });
     if (!items.length) { out.textContent = DRAFT.unpicked; return; }
     if (missing) { out.textContent = DRAFT.missing; return; }
-    var code = codeOf(box), slot = box.parentNode;
+    var code = codeOf(box);
     fresh();
     var others = [box.querySelector("[data-draft-again]"), box.querySelector("[data-draft-close]")];
     function lock(on){
+      box._savingInFlight = on;
       save.disabled = on;
       others.forEach(function(b){ if (b) b.disabled = on; });
       if (!slot) return;
@@ -1106,15 +1654,23 @@ _OPS_SCRIPT = r"""
     out.textContent = DRAFT.saving;
     call("/api/ops/add_many", {code: code, items: items})
     .then(function(res){
-      var j = res.j;
+      box._savingInFlight = false;
+      var j = res.j || {};
+      if (j.regions) applyRegions(j.regions, box);
       if (res.ok && j.ok) {
-        // 草稿刷新以后就没了：那句话写在草稿位下面紧跟着的结果位置（out-<代号>-draft）。
+        if (j.regions || hasOtherDirtyDrafts(box)) {
+          lock(false);
+          if (slot) slot.textContent = "";
+          placeInPlaceNotice("out-" + code + "-draft", code, null, j.message || "好了", false, null, null, true);
+          return;
+        }
+        // 兼容无局部片段且无旁路草稿时的回退刷新。
         try { remember({code: code, text: j.message || "好了", at: "out-" + code + "-draft"}); } catch (e) {}
         location.reload();
         return;
       }
       lock(false);
-      var results = j.results || [];
+      var results = Array.isArray(j.results) ? j.results : [];
       picked.forEach(function(tr, k){
         var r = results[k] || {}, err = tr.querySelector("[data-draft-err]");
         if (r.saved && tr.parentNode) { tr.parentNode.removeChild(tr); return; }
@@ -1128,10 +1684,25 @@ _OPS_SCRIPT = r"""
       mark(out, "error");
     });
   }
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-ops-draft]"), function(b){
-    b.addEventListener("click", function(){
-      draftAsk(slotOf(b), b.getAttribute("data-ops-draft"), parseInt(b.getAttribute("data-i") || "0", 10) || 0, false);
+
+  bindRoot(document);
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("beforeunload", function(ev){
+      if (dirtyProjectCodes().length) {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
     });
-  });
+    window.addEventListener("focusin", function(ev){
+      var c = codeOf(ev && ev.target);
+      if (!c || c === activeCode) return;
+      activeCode = c;
+      var other = dirtyProjectCodes(c);
+      if (other.length && toast && !toast.textContent) {
+        toast.textContent = DIRTY_MSG.remind.replace("{codes}", other.join("、"));
+        mark(toast, "");
+      }
+    });
+  }
 })();
 """.replace("__DRAFT_TEXT__", _DRAFT_TEXT)
