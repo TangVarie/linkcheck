@@ -539,6 +539,10 @@ class State:
                 else 0
             )
             data["free_calls"] = min(legacy_calls, legacy_free)
+            if data["free_calls"] > 0:
+                unit_price = providers.get_provider(providers.TIKHUB).yuan_per_call("xhs", providers.SEARCH)
+                unit_minor = balance_mod.to_minor_amount(unit_price, is_charge=unit_price > 0)
+                data["free_yuan"] = round(balance_mod.from_minor_amount(data["free_calls"] * unit_minor), 6)
             data["unknown_calls"] = max(0, legacy_calls - data["free_calls"])
             data["unknown_yuan"] = round(max(0.0, float(data.get("yuan") or 0.0)), 6)
         self.data = data
@@ -648,6 +652,7 @@ class State:
             kept_items=kept,
             currency=balance_mod.CURRENCY_CNY,
             service=service,
+            provider=providers.TIKHUB,
         ).to_dict()
 
     # —— 词的编号 ——
@@ -910,6 +915,7 @@ class RunResult:
             kept_items=self.fetched,
             currency=balance_mod.CURRENCY_CNY,
             service=service,
+            provider=providers.TIKHUB,
         ).to_dict()
 
 
@@ -935,6 +941,7 @@ def record_balance_reconciliation(
         account_currency=balance_mod.CURRENCY_USD,
         usd_to_cny=rate,
         shared_account=True,
+        provider=providers.TIKHUB,
         window_end=int(at),
     )
     drop_val = (

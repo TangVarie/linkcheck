@@ -252,8 +252,10 @@ class DailyState(trial.StoredState):
 
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
         has_day_split = False
+        has_month_kept = False
         if isinstance(data, dict):
             has_day_split = any(k in data for k, _d in self._DAY_SPLIT_DEFAULTS if k != "month_kept_pages")
+            has_month_kept = "month_kept_pages" in data
             # 这几项是后加的：之前存的账本没有它们，不能因此整本账读不了。
             data.setdefault("word_calls", {})
             data.setdefault("unpublished", False)
@@ -261,10 +263,32 @@ class DailyState(trial.StoredState):
             for key, default in self._DAY_SPLIT_DEFAULTS:
                 data.setdefault(key, default)
         super().adopt(data, where, remedy)
+        if not has_month_kept:
+            self.data["month_kept_pages"] = max(
+                int(self.data.get("month_kept_pages") or 0),
+                self.kept_pages_count(),
+            )
         if not has_day_split and int(self.data.get("day_calls") or 0) > 0:
             day_calls = max(0, int(self.data.get("day_calls") or 0))
             day_free = min(day_calls, max(0, int(self.data.get("day_free") or 0)))
-            self.data["day_unknown_calls"] = max(0, day_calls - day_free)
+            day_unknown_calls = max(0, day_calls - day_free)
+            self.data["day_unknown_calls"] = day_unknown_calls
+            unit_price = trial.search_price()
+            unit_minor = balance_mod.to_minor_amount(unit_price, is_charge=unit_price > 0)
+            if day_free > 0:
+                self.data["day_free_yuan"] = round(
+                    balance_mod.from_minor_amount(day_free * unit_minor), 6
+                )
+            if day_unknown_calls > 0:
+                month_calls = max(0, int(self.data.get("calls") or 0))
+                month_yuan = max(0.0, float(self.data.get("yuan") or 0.0))
+                if month_calls <= day_calls:
+                    self.data["day_unknown_yuan"] = round(month_yuan, 6)
+                else:
+                    est_yuan = balance_mod.from_minor_amount(day_unknown_calls * unit_minor)
+                    self.data["day_unknown_yuan"] = round(
+                        min(month_yuan, est_yuan) if month_yuan > 0.0 else est_yuan, 6
+                    )
 
     @property
     def day_calls(self) -> int:
@@ -385,6 +409,7 @@ class DailyState(trial.StoredState):
             kept_items=self.kept_pages_count(round_name),
             currency=balance_mod.CURRENCY_CNY,
             service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
         ).to_dict()
 
     def month_cost_ledger(self) -> dict[str, Any]:
@@ -799,6 +824,7 @@ def reconcile_day_balance(
             kept_items=0,
             currency=balance_mod.CURRENCY_CNY,
             service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
         ).to_dict()
     rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
     return balance_mod.reconcile_shared_balance(
@@ -810,6 +836,7 @@ def reconcile_day_balance(
         account_currency=balance_mod.CURRENCY_USD,
         usd_to_cny=rate,
         shared_account=shared_account,
+        provider=providers.TIKHUB,
         window_start=int(block["started_at"]) if isinstance(block.get("started_at"), int) else None,
         window_end=int(block["finished_at"]) if isinstance(block.get("finished_at"), int) else None,
     )
@@ -1338,11 +1365,17 @@ class _DayRun:
     def _today(self, state: DailyState, days: list[TableDay], selection: list[str], done: bool,
                note: str, price: float) -> dict:
         free = int(state.data["day_free"])           # TikHub 写明不扣费的几次：算次数，不算钱
+        day_ledger = state.day_cost_ledger(round_name=self.round_.name)
+        yuan_today = (
+            round(float(day_ledger["budget_occupied"]), 2)
+            if float(day_ledger.get("budget_occupied") or 0.0) > 0.0
+            else round(max(0, state.day_calls - free) * price, 2)
+        )
         return {"day": self.day, "done": done, "note": note,
                 "passes": int(state.data["passes"]), "words": len(selection),
                 "requests_today": state.day_calls, "free_today": free,
-                "yuan_today": round(max(0, state.day_calls - free) * price, 2),
-                "ledger": state.day_cost_ledger(round_name=self.round_.name),
+                "yuan_today": yuan_today,
+                "ledger": day_ledger,
                 "started_at": int(self._started_at(state)), "finished_at": int(self.now()),
                 "tables": summarize(state, self.round_, days)}
 

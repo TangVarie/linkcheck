@@ -683,6 +683,190 @@ class TestSearchTrialAndDailyLedgerSeparation(unittest.TestCase):
         self.assertEqual(archived["unknown_pending"], 0.072)
         self.assertEqual(archived["kept_items"], 1)
 
+    def test_legacy_daily_state_migrates_day_unknown_yuan_and_kept_pages(self):
+        """回归单测：加载无分项字段的旧版当日日检进度时，day_unknown_yuan 与 month_kept_pages 必须一并迁移。"""
+        clock = Clock(bj(8, 12, 0))
+        table = DailyTable()
+        store = search_daily.make_store(settings_store(table), clock=clock)
+        r_name = search_daily.round_for("2026-12-08").name
+        d_a = visibility.keyword_hash(WORD_A)
+        parsed_page = providers.get_provider("tikhub").parse(
+            "xhs", providers.SEARCH, 200, "application/json",
+            ok_search_page(page_of(301, 2), session=False).body, "rid-1", "synthetic-key"
+        ).data
+        legacy_payload = {
+            "version": visibility.STATE_VERSION,
+            "trial": search_daily.NAME,
+            "month": "2026-12",
+            "months": {},
+            "calls": 10,
+            "yuan": 0.72,
+            "day": "2026-12-08",
+            "day_calls": 10,
+            "day_free": 0,
+            "passes": 1,
+            "word_calls": {d_a: 10},
+            "done": "",
+            "capped": {},
+            "unpublished": False,
+            "keywords": {d_a: 1},
+            "pages": {f"{r_name}|{d_a}|1": {"at": int(clock()), **parsed_page}},
+            "rounds": {},
+            "failures": [],
+            "balance": [],
+            "top": {},
+        }
+        state = search_daily.DailyState(store)
+        state.adopt(legacy_payload, "legacy-daily")
+
+        day_led = state.day_cost_ledger(round_name=r_name)
+        self.assertEqual(day_led["attempts"], 10)
+        self.assertEqual(day_led["unknown_pending_calls"], 10)
+        self.assertEqual(day_led["unknown_pending"], 0.72)
+        self.assertEqual(day_led["budget_occupied"], 0.72)
+        self.assertEqual(day_led["kept_items"], 1)
+        self.assertEqual(day_led["pending_status"], "待核")
+
+        # 与当日 $0.10 账户降幅对账：全部由当日 ¥0.72 ($0.10) 待核覆盖，绝不误报为 external_or_unattributed_spend
+        recon = search_daily.reconcile_day_balance(
+            {"day": "2026-12-08", "ledger": day_led},
+            balance_delta_usd=0.10,
+            usd_to_cny=7.2,
+            shared_account=True,
+        )
+        self.assertEqual(recon["status"], "pending_verification")
+        self.assertEqual(recon["pending_status"], "待核")
+        self.assertEqual(recon["local_unknown_pending"], 0.10)
+        self.assertEqual(recon["unconfirmed_within_pending"], 0.10)
+        self.assertEqual(recon["external_or_unattributed_spend"], 0.0)
+
+        # 次日翻篇后，旧版当天已入库的 1 页仍保留在月度累计 kept_items 中
+        self.assertEqual(state.roll("2026-12-09", "2026-12"), "")
+        self.assertEqual(state.month_cost_ledger()["kept_items"], 1)
+
+    def test_unexplained_excess_remains_pending_even_when_peers_are_supplied(self):
+        """回归单测：即便传入了 peer_ledgers（含非空或空账本），只要账户降幅仍超出已知上限，pending_status 必须保持「待核」。"""
+        local = balance.build_spend_ledger(
+            attempts=10, confirmed_spend=0.10, confirmed_calls=10, kept_items=10, currency="USD"
+        ).to_dict()
+        peer = balance.build_spend_ledger(
+            attempts=10, confirmed_spend=0.10, confirmed_calls=10, kept_items=10, currency="USD",
+            service="jev.external_corpus",
+        ).to_dict()
+
+        recon = balance.reconcile_shared_balance(
+            local_ledger=local,
+            peer_ledgers=[peer],
+            balance_delta=1.00,
+            account_currency="USD",
+            shared_account=True,
+        )
+        self.assertEqual(recon["status"], "shared_external_delta")
+        self.assertEqual(recon["external_or_unattributed_spend"], 0.80)
+        self.assertEqual(recon["pending_status"], "待核")
+
+        empty_peer = balance.build_spend_ledger(currency="USD", service="jev.external_corpus").to_dict()
+        recon_empty = balance.reconcile_shared_balance(
+            local_ledger=local,
+            peer_ledgers=[empty_peer],
+            balance_delta=0.25,
+            account_currency="USD",
+            shared_account=True,
+        )
+        self.assertEqual(recon_empty["external_or_unattributed_spend"], 0.15)
+        self.assertEqual(recon_empty["pending_status"], "待核")
+
+    def test_dual_supplier_failover_scopes_patrol_reconciliation_to_selected_supplier_account(self):
+        """回归单测：TikHub 计费契约失败（¥0.072 = $0.01）后降级 SocialDataX 成功（10 积分 = ¥0.10）时，
+        按 TikHub 账户对账只核计 TikHub 的 $0.01，按 SocialDataX 账户对账只核计 ¥0.10，绝不跨供应商混算。"""
+        s = Settings(
+            channels=Channels(),
+            budget=Budget(max_yuan_per_run=5.0, max_calls_per_run=50),
+            max_concurrency=1,
+        )
+        s.detail_within_days = 0
+        row = _xhs_row("r_failover")
+
+        # TikHub 返回 HTTP 200 但 data 结构损坏（bad_schema -> TRANSPORT，计费 ¥0.072 并触发备胎降级）；
+        # SocialDataX 返回成功（10 积分 = ¥0.10）
+        tikhub_bad_schema_200 = transport.Response(
+            200, "application/json", json.dumps({"code": 200, "data": "not_a_dict"}), "req-bad200"
+        )
+        sdx_ok_resp = transport.Response(
+            200,
+            "application/json",
+            json.dumps({
+                "items": [{
+                    "content": "备胎通道评论",
+                    "like_count": 3,
+                    "is_pinned": False,
+                    "is_author_comment": False,
+                    "ip_location": "上海",
+                    "author": {"name": "占位读者"},
+                }],
+                "comment_count": 20,
+                "top_level_comment_count": 20,
+                "points": {"cost": 10, "balance": 4990},
+            }, ensure_ascii=False),
+            "sdx-1",
+        )
+
+        def dual_request(method, url, headers, body=None, *, timeout=30.0):
+            if "tikhub" in url:
+                return tikhub_bad_schema_200
+            return sdx_ok_resp
+
+        with mock.patch.object(transport, "request", side_effect=dual_request), \
+                mock.patch("time.sleep", return_value=None):
+            rep = runner.refresh(
+                [row],
+                api_key={"tikhub": "th-synth", "socialdatax": "sdx-synth"},
+                settings=s,
+                now=NOW,
+            )
+
+        total_led = rep.cost_ledger()
+        self.assertEqual(total_led["attempts"], 2)
+        self.assertEqual(total_led["confirmed_calls"], 2)
+        self.assertEqual(total_led["confirmed_spend"], 0.172)
+        self.assertEqual(total_led["kept_items"], 1)
+
+        th_led = rep.cost_ledger(provider="tikhub")
+        self.assertEqual(th_led["attempts"], 1)
+        self.assertEqual(th_led["confirmed_calls"], 1)
+        self.assertEqual(th_led["confirmed_spend"], 0.072)
+        self.assertEqual(th_led["kept_items"], 0)
+        self.assertEqual(th_led["provider"], "tikhub")
+
+        sdx_led = rep.cost_ledger(provider="socialdatax")
+        self.assertEqual(sdx_led["attempts"], 1)
+        self.assertEqual(sdx_led["confirmed_calls"], 1)
+        self.assertEqual(sdx_led["confirmed_spend"], 0.10)
+        self.assertEqual(sdx_led["kept_items"], 1)
+        self.assertEqual(sdx_led["provider"], "socialdatax")
+
+        # 对账 TikHub 账户（实际扣减 $0.01）：精确对齐，零虚假差额！
+        recon_th = rep.reconcile_balance(balance_delta_usd=0.01, usd_to_cny=7.2)
+        self.assertEqual(recon_th["provider"], "tikhub")
+        self.assertEqual(recon_th["local_confirmed_spend"], 0.01)
+        self.assertEqual(recon_th["free_credit_or_delayed_gap"], 0.0)
+        self.assertEqual(recon_th["status"], "reconciled")
+        self.assertEqual(recon_th["pending_status"], "已结清")
+
+        # 多表 reconcile_patrol_balance 同样按选定供应商隔离对账
+        recon_multi_th = runner.reconcile_patrol_balance([rep], balance_delta_usd=0.01, usd_to_cny=7.2)
+        self.assertEqual(recon_multi_th["local_confirmed_spend"], 0.01)
+        self.assertEqual(recon_multi_th["status"], "reconciled")
+
+        # 对账 SocialDataX 积分账户（10 积分 = ¥0.10）
+        recon_sdx = runner.reconcile_patrol_balance(
+            rep, provider="socialdatax", balance_delta_usd=0.10, usd_to_cny=7.2
+        )
+        self.assertEqual(recon_sdx["currency"], "CNY")
+        self.assertEqual(recon_sdx["provider"], "socialdatax")
+        self.assertEqual(recon_sdx["local_confirmed_spend"], 0.10)
+        self.assertEqual(recon_sdx["status"], "reconciled")
+
 
 if __name__ == "__main__":
     unittest.main()

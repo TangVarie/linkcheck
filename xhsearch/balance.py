@@ -353,6 +353,7 @@ class SpendLedger:
     kept_items: int = 0
     currency: str = CURRENCY_CNY
     service: str = "linkcheck"
+    provider: str = ""
 
     @property
     def reserved(self) -> float:
@@ -407,6 +408,8 @@ class SpendLedger:
         }
         if self.service:
             payload["service"] = self.service
+        if self.provider:
+            payload["provider"] = self.provider
         return payload
 
 
@@ -428,6 +431,7 @@ def build_spend_ledger(
     kept_items: int = 0,
     currency: str = CURRENCY_CNY,
     service: str = "linkcheck",
+    provider: str = "",
 ) -> SpendLedger:
     code = _clean_currency(currency)
     res_minor = (max(0, int(reserved_minor)) if reserved_minor is not None
@@ -451,6 +455,7 @@ def build_spend_ledger(
         kept_items=max(0, int(kept_items)),
         currency=code,
         service=str(service or "").strip(),
+        provider=str(provider or "").strip().lower(),
     )
 
 
@@ -459,6 +464,7 @@ def ledger_from_mapping(
     *,
     default_currency: str = CURRENCY_CNY,
     default_service: str = "",
+    default_provider: str = "",
 ) -> SpendLedger:
     if isinstance(data, SpendLedger):
         return data
@@ -494,6 +500,7 @@ def ledger_from_mapping(
         kept_items=int(data.get("kept_items") or 0),
         currency=str(data.get("currency") or default_currency),
         service=str(data.get("service") if data.get("service") is not None else default_service),
+        provider=str(data.get("provider") if data.get("provider") is not None else default_provider),
     )
 
 
@@ -540,6 +547,7 @@ def convert_ledger_currency(
         kept_items=src.kept_items,
         currency=dst_code,
         service=src.service,
+        provider=src.provider,
     )
 
 
@@ -549,12 +557,14 @@ def merge_spend_ledgers(
     currency: str = CURRENCY_CNY,
     usd_to_cny: float = 7.2,
     service: str = "linkcheck",
+    provider: str = "",
 ) -> SpendLedger:
     dst_code = _clean_currency(currency)
     attempts = reserved_minor = reserved_calls = 0
     explicit_free = explicit_free_minor = 0
     unknown_minor = unknown_calls = 0
     confirmed_minor = confirmed_calls = kept_items = 0
+    seen_providers: set[str] = set()
     for item in ledgers:
         conv = convert_ledger_currency(item, dst_code, usd_to_cny=usd_to_cny)
         attempts += conv.attempts
@@ -567,6 +577,13 @@ def merge_spend_ledgers(
         confirmed_minor += conv.confirmed_spend_minor
         confirmed_calls += conv.confirmed_calls
         kept_items += conv.kept_items
+        if conv.provider:
+            seen_providers.add(conv.provider)
+    merged_provider = (
+        str(provider).strip().lower()
+        if provider
+        else (next(iter(seen_providers)) if len(seen_providers) == 1 else "")
+    )
     return SpendLedger(
         attempts=attempts,
         reserved_minor=reserved_minor,
@@ -580,6 +597,7 @@ def merge_spend_ledgers(
         kept_items=kept_items,
         currency=dst_code,
         service=service,
+        provider=merged_provider,
     )
 
 
@@ -593,6 +611,7 @@ def reconcile_shared_balance(
     account_currency: str = CURRENCY_USD,
     usd_to_cny: float = 7.2,
     shared_account: bool = True,
+    provider: str = "",
     window_start: Optional[int | str] = None,
     window_end: Optional[int | str] = None,
 ) -> dict[str, Any]:
@@ -600,16 +619,24 @@ def reconcile_shared_balance(
     if balance_delta is not None and (balance_before is not None or balance_after is not None):
         raise ValueError("pass either balance_delta or balance_before/balance_after, not both")
     acct_code = _clean_currency(account_currency)
-    local_acct = convert_ledger_currency(local_ledger, acct_code, usd_to_cny=usd_to_cny)
-    peers_acct = [
-        convert_ledger_currency(
-            ledger_from_mapping(p, default_currency=acct_code, default_service="peer"),
-            acct_code,
-            usd_to_cny=usd_to_cny,
+    expected_prov = str(provider or "").strip().lower()
+    local_raw = ledger_from_mapping(local_ledger)
+    if expected_prov and local_raw.provider and local_raw.provider != expected_prov:
+        raise ValueError(
+            f"local_ledger provider {local_raw.provider!r} does not match account provider {expected_prov!r}"
         )
-        for p in (peer_ledgers or ())
-    ]
-    peer_merged = merge_spend_ledgers(peers_acct, currency=acct_code, usd_to_cny=usd_to_cny, service="peer")
+    local_acct = convert_ledger_currency(local_raw, acct_code, usd_to_cny=usd_to_cny)
+    peers_acct: list[SpendLedger] = []
+    for p in (peer_ledgers or ()):
+        peer_parsed = ledger_from_mapping(p, default_currency=acct_code, default_service="peer")
+        if expected_prov and peer_parsed.provider and peer_parsed.provider != expected_prov:
+            raise ValueError(
+                f"peer_ledger provider {peer_parsed.provider!r} does not match account provider {expected_prov!r}"
+            )
+        peers_acct.append(convert_ledger_currency(peer_parsed, acct_code, usd_to_cny=usd_to_cny))
+    peer_merged = merge_spend_ledgers(
+        peers_acct, currency=acct_code, usd_to_cny=usd_to_cny, service="peer", provider=expected_prov
+    )
 
     known_confirmed_minor = local_acct.confirmed_spend_minor + peer_merged.confirmed_spend_minor
     known_unknown_minor = local_acct.unknown_pending_minor + peer_merged.unknown_pending_minor
@@ -625,6 +652,7 @@ def reconcile_shared_balance(
         or peer_merged.reserved_calls > 0
     )
 
+    resolved_prov = expected_prov or local_acct.provider or peer_merged.provider
     base_out: dict[str, Any] = {
         "currency": acct_code,
         "shared_account": bool(shared_account),
@@ -645,6 +673,8 @@ def reconcile_shared_balance(
         "peer_unknown_pending": peer_merged.unknown_pending,
         "known_confirmed_spend": from_minor_amount(known_confirmed_minor),
     }
+    if resolved_prov:
+        base_out["provider"] = resolved_prov
 
     delta_minor: Optional[int] = None
     increase_minor: Optional[int] = None
@@ -699,12 +729,12 @@ def reconcile_shared_balance(
         external_minor = delta_minor - known_max_minor
         pending_covered_minor = known_unknown_minor + known_reserved_minor
         status = "shared_external_delta" if shared_account else "unattributed_delta"
-        pending_label = PENDING_STATUS if (has_pending or not shared_account) else (
-            PENDING_STATUS if external_minor > 0 and not peers_acct else SETTLED_STATUS
-        )
+        # 无论是否传入 peer_ledgers，只要账户实际降幅仍超出全部已知确认实扣与待核上限（external_minor > 0），
+        # 超出部分就尚未被任何已提供账本解释，必须保持「待核」直至该差额完成核销。
+        pending_label = PENDING_STATUS
         note = (
-            "共享账户余额差只计一次：超出本仓已确认实扣与待核上限的差额，归属同账户其他服务"
-            "（如外部语料抓取）或跨窗口请求，严禁与各仓分项花费重复累加。"
+            "共享账户余额差只计一次：超出已提供账本确认实扣与待核上限的差额（待核），归属同账户其他未纳入账本的服务"
+            "或跨窗口请求，严禁与各仓分项花费重复累加。"
             if shared_account
             else "账户余额降幅超出本地已确认与待核上限（待核），请核查跨进程或跨窗口请求。"
         )
@@ -715,14 +745,14 @@ def reconcile_shared_balance(
         note = "余额降幅小于已确认计费额（待核），可能消耗了赠送额度或供应商账单延迟入账。"
     else:
         pending_covered_minor = delta_minor - known_confirmed_minor
-        if delta_minor == 0 and known_max_minor == 0:
-            status = "reconciled_zero"
-            pending_label = SETTLED_STATUS
-            note = "起止余额无变化，确认实扣为 0；明确免单请求仅记尝试与免单，不计为成本节省。"
-        elif has_pending:
+        if has_pending:
             status = "pending_verification"
             pending_label = PENDING_STATUS
             note = "存在结果未知请求（待核）；共享账户余额差只计一次，待与供应商逐笔账单核实。"
+        elif delta_minor == 0:
+            status = "reconciled_zero"
+            pending_label = SETTLED_STATUS
+            note = "起止余额无变化，确认实扣为 0；明确免单请求仅记尝试与免单，不计为成本节省。"
         else:
             status = "reconciled"
             pending_label = SETTLED_STATUS
