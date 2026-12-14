@@ -1102,9 +1102,15 @@ class Trial:
         if result.requests and before is not None:
             after = self._read_balance()
             if after is not None:
-                state.data["balance"].append({
-                    "round": round_.name, "requests": result.requests,
-                    "drop_usd": round(before - after, 4), "at": int(self._clock())})
+                state.data["balance"].append(
+                    visibility.record_balance_reconciliation(
+                        round_.name,
+                        result,
+                        balance_before_usd=before,
+                        balance_after_usd=after,
+                        at=int(self._clock()),
+                    )
+                )
         try:
             state.save()
         except visibility.StateError as exc:

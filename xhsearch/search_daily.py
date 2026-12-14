@@ -73,9 +73,10 @@ import time
 import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
-from . import panel_settings, summary, transport, trial, visibility
+from . import balance as balance_mod
+from . import panel_settings, providers, summary, transport, trial, visibility
 from .rows import SORT_DEFAULT
 
 ENV = "SEARCH_VISIBILITY_MONTHLY_CAP_YUAN"
@@ -225,23 +226,69 @@ class DailyState(trial.StoredState):
 
     NAME = NAME
 
+    _DAY_SPLIT_DEFAULTS = (
+        ("day_reserved_calls", 0),
+        ("day_reserved_yuan", 0.0),
+        ("day_free_yuan", 0.0),
+        ("day_unknown_calls", 0),
+        ("day_unknown_yuan", 0.0),
+        ("day_confirmed_calls", 0),
+        ("day_confirmed_yuan", 0.0),
+        ("month_kept_pages", 0),
+    )
+
     def __init__(self, store: "trial.TrialStore"):
         super().__init__(store)
-        self.data.update({"month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
-                          "word_calls": {}, "done": "", "capped": {}, "unpublished": False,
-                          "day_free": 0})
+        self.data.update({
+            "month": "", "months": {}, "day": "", "day_calls": 0, "passes": 0,
+            "word_calls": {}, "done": "", "capped": {}, "unpublished": False,
+            "day_free": 0,
+            **dict(self._DAY_SPLIT_DEFAULTS),
+        })
         self.cap_yuan = 0.0          # 这一次按多少的上限查（不存，每次从环境变量来）
         self.capped_now = ""         # 这一次撞上上限了（原因）
         self.word = ""               # 正在查的那个词的哈希（不存）：记账时记到它头上
         self.ours: set[str] = set()  # 这一次读到的表里我们的笔记 ID（不存）：第 1 页上留别人的帖时跳过
 
     def adopt(self, data: Any, where: str, remedy: str = "") -> None:
+        has_day_split = False
+        has_month_kept = False
         if isinstance(data, dict):
+            has_day_split = any(k in data for k, _d in self._DAY_SPLIT_DEFAULTS if k != "month_kept_pages")
+            has_month_kept = "month_kept_pages" in data
             # 这几项是后加的：之前存的账本没有它们，不能因此整本账读不了。
             data.setdefault("word_calls", {})
             data.setdefault("unpublished", False)
             data.setdefault("day_free", 0)
+            for key, default in self._DAY_SPLIT_DEFAULTS:
+                data.setdefault(key, default)
         super().adopt(data, where, remedy)
+        if not has_month_kept:
+            self.data["month_kept_pages"] = max(
+                int(self.data.get("month_kept_pages") or 0),
+                self.kept_pages_count(),
+            )
+        if not has_day_split and int(self.data.get("day_calls") or 0) > 0:
+            day_calls = max(0, int(self.data.get("day_calls") or 0))
+            day_free = min(day_calls, max(0, int(self.data.get("day_free") or 0)))
+            day_unknown_calls = max(0, day_calls - day_free)
+            self.data["day_unknown_calls"] = day_unknown_calls
+            unit_price = trial.search_price()
+            unit_minor = balance_mod.to_minor_amount(unit_price, is_charge=unit_price > 0)
+            if day_free > 0:
+                self.data["day_free_yuan"] = round(
+                    balance_mod.from_minor_amount(day_free * unit_minor), 6
+                )
+            if day_unknown_calls > 0:
+                month_calls = max(0, int(self.data.get("calls") or 0))
+                month_yuan = max(0.0, float(self.data.get("yuan") or 0.0))
+                if month_calls <= day_calls:
+                    self.data["day_unknown_yuan"] = round(month_yuan, 6)
+                else:
+                    est_yuan = balance_mod.from_minor_amount(day_unknown_calls * unit_minor)
+                    self.data["day_unknown_yuan"] = round(
+                        min(month_yuan, est_yuan) if month_yuan > 0.0 else est_yuan, 6
+                    )
 
     @property
     def day_calls(self) -> int:
@@ -262,12 +309,16 @@ class DailyState(trial.StoredState):
     def charge(self, price: float) -> None:
         super().charge(price)
         self.data["day_calls"] = self.day_calls + 1
+        self.data["day_reserved_calls"] = int(self.data.get("day_reserved_calls") or 0) + 1
+        self.data["day_reserved_yuan"] = self._add_amount(self.data.get("day_reserved_yuan", 0.0), price)
         if self.word:
             self.data["word_calls"][self.word] = self.word_calls(self.word) + 1
 
     def refund(self, price: float) -> None:
         super().refund(price)
         self.data["day_calls"] = max(0, self.day_calls - 1)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
         if self.word:
             self.data["word_calls"][self.word] = max(0, self.word_calls(self.word) - 1)
 
@@ -275,12 +326,32 @@ class DailyState(trial.StoredState):
         """TikHub 写明这一次不扣费：只退钱。今天的次数、这个词的次数都不退（6 次的上限照样管着）。"""
         super().waive(price)
         self.data["day_free"] = int(self.data["day_free"]) + 1
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_free_yuan"] = self._add_amount(self.data.get("day_free_yuan", 0.0), price)
+
+    def settle_confirmed(self, price: float) -> None:
+        super().settle_confirmed(price)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_confirmed_calls"] = int(self.data.get("day_confirmed_calls") or 0) + 1
+        self.data["day_confirmed_yuan"] = self._add_amount(self.data.get("day_confirmed_yuan", 0.0), price)
+
+    def settle_unknown(self, price: float) -> None:
+        super().settle_unknown(price)
+        self.data["day_reserved_calls"] = max(0, int(self.data.get("day_reserved_calls") or 0) - 1)
+        self.data["day_reserved_yuan"] = self._sub_amount(self.data.get("day_reserved_yuan", 0.0), price)
+        self.data["day_unknown_calls"] = int(self.data.get("day_unknown_calls") or 0) + 1
+        self.data["day_unknown_yuan"] = self._add_amount(self.data.get("day_unknown_yuan", 0.0), price)
 
     def keep_page(self, round_name: str, digest: str, page: int, data: dict[str, Any],
                   at: float, **kwargs: Any) -> dict:
         """留下一页（规矩和试跑一样）；第 1 页顺带留排在前面的别人的帖（`_keep_others`）。
         只在拿到页的那一刻做，不多发请求。"""
+        existed = self.page_key(round_name, digest, page) in self.data["pages"]
         record = super().keep_page(round_name, digest, page, data, at, **kwargs)
+        if not existed and not visibility.unreadable(record):
+            self.data["month_kept_pages"] = int(self.data.get("month_kept_pages") or 0) + 1
         if page == 1:
             self._keep_others(digest, data, at)
         return record
@@ -323,6 +394,29 @@ class DailyState(trial.StoredState):
                 self.data["keywords"][digest] = len(self.data["keywords"]) + 1
         return ""
 
+    def day_cost_ledger(self, *, round_name: str = "") -> dict[str, Any]:
+        """当天搜索可见日检分类账（CNY，不含词原文、笔记 ID 或任何凭据）。"""
+        return balance_mod.build_spend_ledger(
+            attempts=self.day_calls,
+            reserved=self.data.get("day_reserved_yuan", 0.0),
+            reserved_calls=int(self.data.get("day_reserved_calls") or 0),
+            explicit_free=int(self.data.get("day_free") or 0),
+            explicit_free_amount=self.data.get("day_free_yuan", 0.0),
+            unknown_pending=self.data.get("day_unknown_yuan", 0.0),
+            unknown_pending_calls=int(self.data.get("day_unknown_calls") or 0),
+            confirmed_spend=self.data.get("day_confirmed_yuan", 0.0),
+            confirmed_calls=int(self.data.get("day_confirmed_calls") or 0),
+            kept_items=self.kept_pages_count(round_name),
+            currency=balance_mod.CURRENCY_CNY,
+            service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
+        ).to_dict()
+
+    def month_cost_ledger(self) -> dict[str, Any]:
+        """当月累计搜索可见日检分类账（CNY，跨天保留有效入库页总数）。"""
+        kept = max(self.kept_pages_count(), int(self.data.get("month_kept_pages") or 0))
+        return self.cost_ledger(kept_items=kept, service="linkcheck.search_daily")
+
     def roll(self, day: str, month: str) -> str:
         """换月、换天。空串 = 好了；否则是不查的原因（钟往回走了）。只往前滚：
 
@@ -336,17 +430,49 @@ class DailyState(trial.StoredState):
         if month != data["month"]:
             if data["month"]:
                 months = dict(data["months"])
-                months[data["month"]] = {"calls": self.calls, "yuan": round(self.yuan, 6)}
+                months[data["month"]] = {
+                    "calls": self.calls,
+                    "yuan": round(self.yuan, 6),
+                    "ledger": self.month_cost_ledger(),
+                }
                 data["months"] = dict(sorted(months.items())[-MONTHS_KEPT:])
-            data.update(month=month, calls=0, yuan=0.0, capped={})
+            data.update(
+                month=month,
+                calls=0,
+                yuan=0.0,
+                capped={},
+                reserved_calls=0,
+                reserved_yuan=0.0,
+                free_calls=0,
+                free_yuan=0.0,
+                unknown_calls=0,
+                unknown_yuan=0.0,
+                confirmed_calls=0,
+                confirmed_yuan=0.0,
+                month_kept_pages=0,
+            )
         if day != data["day"]:
             name = round_for(day).name
             data["pages"] = {k: v for k, v in data["pages"].items() if k.startswith(name + "|")}
             data["rounds"] = {k: v for k, v in data["rounds"].items() if k == name}
             data["failures"] = [f for f in data["failures"]
                                 if isinstance(f, dict) and f.get("round") == name]
-            data.update(day=day, day_calls=0, day_free=0, passes=0, word_calls={}, keywords={},
-                        top={})
+            data.update(
+                day=day,
+                day_calls=0,
+                day_free=0,
+                day_reserved_calls=0,
+                day_reserved_yuan=0.0,
+                day_free_yuan=0.0,
+                day_unknown_calls=0,
+                day_unknown_yuan=0.0,
+                day_confirmed_calls=0,
+                day_confirmed_yuan=0.0,
+                passes=0,
+                word_calls={},
+                keywords={},
+                top={},
+            )
         data["failures"] = data["failures"][-FAILURES_KEPT:]
         return ""
 
@@ -638,12 +764,20 @@ def incomplete_search(today: dict) -> bool:
 def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
     """cron 日志里那一行。**只有个数和金额**：没有表名、词、笔记 ID、链接。**纯函数。**"""
     totals = _totals(today)
+    unknown_yuan = float(run.get("unknown_pending") or 0.0)
+    confirmed_yuan = float(run.get("confirmed_spend") or 0.0)
+    pending_note = (
+        f"（实扣 ¥{confirmed_yuan:.2f}，待核 ¥{unknown_yuan:.2f}）"
+        if unknown_yuan > 0
+        else ""
+    )
     line = (f"🔎 搜索可见日检 {today['day'][5:]}：{len(today['tables'])} 张表、"
             f"{today.get('words', 0)} 个词、发布 3–14 天的帖子 {totals[POSTS_KEY]} 篇 → "
             f"前20 {totals[BANDS[0]]} · 21–40 {totals[BANDS[1]]} · 40以后 {totals[LATER]} · "
             f"只在付费位 {totals[PAID]} · 没搜到 {totals[NOT_FOUND]} · 没查全 {totals[INCOMPLETE]}；"
             f"这一次发了 {run.get('requests', 0)} 次请求 ≈ ¥{run.get('yuan', 0.0):.2f}"
             + (f"（TikHub 写明不扣费的 {run['free']} 次没记钱）" if run.get("free") else "")
+            + pending_note
             + f"，本月 ¥{float(month.get('yuan') or 0):.2f} / ¥{cap:g}")
     capped_words = [int(t.get("capped") or 0) for t in today["tables"] if t.get("capped")]
     if capped_words:
@@ -676,6 +810,57 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
     return line
 
 
+def reconcile_day_balance(
+    result_or_today: dict,
+    *,
+    balance_delta_usd: Optional[float] = None,
+    balance_before_usd: Optional[float] = None,
+    balance_after_usd: Optional[float] = None,
+    usd_to_cny: Optional[float] = None,
+    peer_ledgers: Iterable[Any] = (),
+    shared_account: bool = True,
+) -> dict[str, Any]:
+    """将日检当天（或整份日检结果）的费用分类账与共享供应商账户（USD）余额差对账，账户差额只计一次，零密钥且零原始余额。"""
+    block = (
+        result_or_today.get("today")
+        if isinstance(result_or_today, dict) and isinstance(result_or_today.get("today"), dict)
+        else result_or_today
+    )
+    if not isinstance(block, dict):
+        raise TypeError("expected daily result or today mapping")
+    ledger = block.get("ledger")
+    if not isinstance(ledger, dict):
+        requests_today = max(0, int(block.get("requests_today") or 0))
+        free_today = min(requests_today, max(0, int(block.get("free_today") or 0)))
+        yuan_today = max(0.0, float(block.get("yuan_today") or 0.0))
+        ledger = balance_mod.build_spend_ledger(
+            attempts=requests_today,
+            reserved=0.0,
+            explicit_free=free_today,
+            unknown_pending=yuan_today,
+            unknown_pending_calls=max(0, requests_today - free_today),
+            confirmed_spend=0.0,
+            kept_items=0,
+            currency=balance_mod.CURRENCY_CNY,
+            service="linkcheck.search_daily",
+            provider=providers.TIKHUB,
+        ).to_dict()
+    rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
+    return balance_mod.reconcile_shared_balance(
+        balance_delta=balance_delta_usd,
+        balance_before=balance_before_usd,
+        balance_after=balance_after_usd,
+        local_ledger=ledger,
+        peer_ledgers=peer_ledgers,
+        account_currency=balance_mod.CURRENCY_USD,
+        usd_to_cny=rate,
+        shared_account=shared_account,
+        provider=providers.TIKHUB,
+        window_start=int(block["started_at"]) if isinstance(block.get("started_at"), int) else None,
+        window_end=int(block["finished_at"]) if isinstance(block.get("finished_at"), int) else None,
+    )
+
+
 # ---------- 跑一次 ----------
 
 
@@ -691,6 +876,7 @@ class Outcome:
     requests: int = 0
     yuan: float = 0.0
     line: str = ""
+    ledger: dict[str, Any] = field(default_factory=dict)
 
 
 class _OutOfTime(Exception):
@@ -1086,9 +1272,15 @@ class _DayRun:
                 self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
                 guard=guard)
-            for name in ("fetched", "reused", "failed", "requests", "yuan", "free", "failed_400",
-                         "no_session"):
+            for name in ("fetched", "reused", "failed", "requests", "free", "failed_400",
+                         "no_session", "unknown_calls", "confirmed_calls"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
+            for amount_name in ("yuan", "free_yuan", "unknown_yuan", "confirmed_yuan"):
+                setattr(
+                    result,
+                    amount_name,
+                    visibility.State._add_amount(getattr(result, amount_name), getattr(part, amount_name)),
+                )
             words_400 += bool(part.failed_400)
             if part.stopped and not word_full[0]:
                 result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
@@ -1099,7 +1291,8 @@ class _DayRun:
             # 手里这份账本是旧的（另一个日检接手了）：不再写账本、不出结果，以接手那一边的为准。
             self.log(f"⏹ 搜索可见日检：{_daily(result.stopped or self.lease.lost)}。这一边发了 "
                      f"{result.requests} 次请求（发之前都记在账上）；结果以接手的那一边为准")
-            return Outcome("lost", result.requests, result.yuan)
+            return Outcome("lost", result.requests, result.yuan,
+                           ledger=result.cost_ledger(service="linkcheck.search_daily"))
 
         unreadable = any(t.column == trial.UNREADABLE for t in days)
         note = "" if state.capped_now else self._note(state, [d for _w, d in chosen])
@@ -1149,7 +1342,8 @@ class _DayRun:
         except visibility.StateError as exc:
             self.log(f"⚠ 搜索可见日检：最后一次存账本没存上（{_daily(str(exc))}）；"
                      "发出去的每一次在发之前都已经记上了，下一轮接着查")
-            return Outcome("ran", result.requests, result.yuan)
+            return Outcome("ran", result.requests, result.yuan,
+                           ledger=state.day_cost_ledger(round_name=self.round_.name))
         finished = done
 
         today = self._today(state, days, selection, done, note, price)
@@ -1180,17 +1374,27 @@ class _DayRun:
             "requests": result.requests, "yuan": result.yuan, "why": fired["why"],
             "stopped": _daily(result.stopped) if not state.capped_now else "",
             "gave_up": misses >= MAX_MISSES, "free": result.free, "outage": held,
-            "http400": result.failed_400}, cap=self.cap)
+            "http400": result.failed_400,
+            "confirmed_spend": result.confirmed_yuan,
+            "unknown_pending": result.unknown_yuan}, cap=self.cap)
         self.log(line)
-        return Outcome("ran", result.requests, result.yuan, line)
+        return Outcome("ran", result.requests, result.yuan, line,
+                       ledger=dict(today["ledger"]))
 
     def _today(self, state: DailyState, days: list[TableDay], selection: list[str], done: bool,
                note: str, price: float) -> dict:
         free = int(state.data["day_free"])           # TikHub 写明不扣费的几次：算次数，不算钱
+        day_ledger = state.day_cost_ledger(round_name=self.round_.name)
+        yuan_today = (
+            round(float(day_ledger["budget_occupied"]), 2)
+            if float(day_ledger.get("budget_occupied") or 0.0) > 0.0
+            else round(max(0, state.day_calls - free) * price, 2)
+        )
         return {"day": self.day, "done": done, "note": note,
                 "passes": int(state.data["passes"]), "words": len(selection),
                 "requests_today": state.day_calls, "free_today": free,
-                "yuan_today": round(max(0, state.day_calls - free) * price, 2),
+                "yuan_today": yuan_today,
+                "ledger": day_ledger,
                 "started_at": int(self._started_at(state)), "finished_at": int(self.now()),
                 "tables": summarize(state, self.round_, days)}
 
@@ -1204,6 +1408,7 @@ class _DayRun:
         capped = state.data["capped"]
         hit = capped_for(capped, self.month, self.cap)
         return {"month": self.month, "calls": state.calls, "yuan": round(state.yuan, 2),
+                "ledger": state.month_cost_ledger(),
                 "capped": (f"本月上限 ¥{float(capped.get('cap') or 0):g} 到了，这个月剩下的日子不再查"
                            if hit else ""),
                 "capped_at": int(capped.get("at") or 0) if hit else 0,

@@ -2081,9 +2081,15 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         if result.requests and before is not None:
             after = _tikhub_balance_usd(balance_mod, key)
             if after is not None:
-                state.data["balance"].append({
-                    "round": round_.name, "requests": result.requests,
-                    "drop_usd": round(before - after, 4), "at": int(time.time())})
+                state.data["balance"].append(
+                    visibility.record_balance_reconciliation(
+                        round_.name,
+                        result,
+                        balance_before_usd=before,
+                        balance_after_usd=after,
+                        at=int(time.time()),
+                    )
+                )
         try:
             state.save()
         except visibility.StateError as exc:

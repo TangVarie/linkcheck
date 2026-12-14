@@ -26,6 +26,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Iterable, Optional
 
 from . import analyze, feishu, protocol, providers, shortlink, tags, transport
+from . import balance as balance_mod
 from . import negatives as negatives_mod
 from .config import Budget, Display, Settings
 from .rows import (Row, ToolCall, plan_calls, estimate_yuan, id_form,
@@ -177,6 +178,43 @@ class Outcome:
     # 这一轮记了第 1 次「疑似受限」（或维持疑似受限）：2026-12-10 起巡查状态保持「正常」、
     # 标签落到「流量状态=疑似受限」，熔断与复查判断认它（不再只看 status == STATUS_SUSPECT）。
     suspect: bool = False
+    # 产出这一行有效观测结果的供应商（如 tikhub / socialdatax），供按供应商账户独立统计 kept_items。
+    provider: str = ""
+
+
+def _ensure_provider_bucket(
+    store: dict[str, dict[str, int]],
+    provider: str,
+) -> Optional[dict[str, int]]:
+    key = str(provider or "").strip().lower()
+    if not key:
+        return None
+    bucket = store.get(key)
+    if bucket is None:
+        bucket = {
+            "attempts": 0,
+            "reserved_calls": 0,
+            "reserved_minor_yuan": 0,
+            "explicit_free_calls": 0,
+            "explicit_free_minor_yuan": 0,
+            "unknown_pending_calls": 0,
+            "unknown_pending_minor_yuan": 0,
+            "confirmed_calls": 0,
+            "confirmed_spend_minor_yuan": 0,
+        }
+        store[key] = bucket
+    return bucket
+
+
+def _merge_provider_buckets(
+    dst: dict[str, dict[str, int]],
+    src: dict[str, dict[str, int]],
+) -> None:
+    for prov, counts in src.items():
+        bucket = _ensure_provider_bucket(dst, prov)
+        if bucket is not None:
+            for k, v in counts.items():
+                bucket[k] = bucket.get(k, 0) + int(v)
 
 
 @dataclass
@@ -226,11 +264,23 @@ class RunReport:
     short_links_failed: int = 0
     # 同篇共享：本轮有几行直接拿了同一篇内容另一行的结果、没另花钱。
     shared_rows: int = 0
-    # 「发出去了、没拿到回答」又按已扣费记了账的请求数（见 runner._call_once）。
+    # 「发出去了、没拿到回答」又按可能收费保留记账的请求数（见 runner._call_once）。
     unanswered: int = 0
     # 本轮因为「收了钱、回的东西认不出来」连续够数而停掉的那一步：（通道, 平台, 用途），
     # 只停这一种调用，同平台别的接口照旧（见 ContractWatch）。
     contract_trips: list = field(default_factory=list)
+    # —— 费用与覆盖分类账（Task F：分开尝试、预留、明确免单、结果未知待核、确认实扣、有效入库与币种）——
+    _ledger_tracked: bool = False
+    _vendor_attempts: int = 0
+    _reserved_calls: int = 0
+    _reserved_minor_yuan: int = 0
+    _explicit_free_calls: int = 0
+    _explicit_free_minor_yuan: int = 0
+    _unknown_pending_calls: int = 0
+    _unknown_pending_minor_yuan: int = 0
+    _confirmed_calls: int = 0
+    _confirmed_spend_minor_yuan: int = 0
+    _by_provider: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def credits(self) -> int:
@@ -243,6 +293,201 @@ class RunReport:
     @property
     def unfinished_rows(self) -> int:
         return sum(1 for o in self.outcomes if o.status == STATUS_DEFERRED)
+
+    @property
+    def currency(self) -> str:
+        return balance_mod.CURRENCY_CNY
+
+    @property
+    def attempts(self) -> int:
+        if self._ledger_tracked:
+            return self._vendor_attempts
+        return sum(1 for o in self.outcomes if o.cost_yuan > 0 or o.status not in _NOT_ATTEMPTED)
+
+    @property
+    def reserved(self) -> float:
+        return _from_minor_yuan(self._reserved_minor_yuan)
+
+    @property
+    def explicit_free(self) -> int:
+        return self._explicit_free_calls
+
+    @property
+    def explicit_free_amount(self) -> float:
+        return _from_minor_yuan(self._explicit_free_minor_yuan)
+
+    @property
+    def unknown_pending_calls(self) -> int:
+        return self._unknown_pending_calls if self._ledger_tracked else self.unanswered
+
+    @property
+    def unknown_pending(self) -> float:
+        return _from_minor_yuan(self._unknown_pending_minor_yuan)
+
+    @property
+    def confirmed_calls(self) -> int:
+        if self._ledger_tracked:
+            return self._confirmed_calls
+        return sum(1 for o in self.outcomes if o.cost_yuan > 0)
+
+    @property
+    def confirmed_spend(self) -> float:
+        if self._ledger_tracked:
+            return _from_minor_yuan(self._confirmed_spend_minor_yuan)
+        return self.cost_yuan
+
+    @property
+    def kept_items(self) -> int:
+        """本轮产生有效巡查观测的去重条目数（同篇共享行不重复计，失败/免单/顺延/熔断作废行均为 0）。"""
+        return sum(
+            1 for o in self.outcomes
+            if o.status in ANSWERED_STATUSES and not o.no_answer and not o.shared
+        )
+
+    def _outcome_provider(self, outcome: Outcome) -> str:
+        if outcome.provider:
+            return outcome.provider.strip().lower()
+        return providers.SOCIALDATAX if outcome.credits > 0 else providers.TIKHUB
+
+    def _kept_items_for(self, provider: Optional[str] = None) -> int:
+        if not provider:
+            return self.kept_items
+        target = provider.strip().lower()
+        return sum(
+            1 for o in self.outcomes
+            if o.status in ANSWERED_STATUSES
+            and not o.no_answer
+            and not o.shared
+            and self._outcome_provider(o) == target
+        )
+
+    def _known_providers(self) -> set[str]:
+        seen = {str(k).strip().lower() for k in self._by_provider if str(k).strip()}
+        seen.update(str(k).strip().lower() for k in self.used_providers if str(k).strip())
+        if not self._ledger_tracked:
+            for o in self.outcomes:
+                if o.cost_yuan > 0 or o.credits > 0 or (
+                    o.status in ANSWERED_STATUSES and not o.no_answer and not o.shared
+                ):
+                    sdx_minor = _to_minor_yuan(o.credits * balance_mod.YUAN_PER_POINT)
+                    if o.credits > 0:
+                        seen.add(providers.SOCIALDATAX)
+                    if _to_minor_yuan(o.cost_yuan) > sdx_minor or o.credits <= 0:
+                        seen.add(self._outcome_provider(o))
+        return seen
+
+    def cost_ledger(self, *, provider: Optional[str] = None) -> dict[str, Any]:
+        """导出本轮巡查的标准化费用与覆盖分类账（CNY，不含任何凭据；指定 provider 时严格只计该供应商账户）。"""
+        if provider is not None:
+            target = str(provider).strip().lower()
+            if not target:
+                raise ValueError("provider must not be empty when specified")
+            if self._ledger_tracked:
+                b = self._by_provider.get(target) or {}
+                return balance_mod.build_spend_ledger(
+                    attempts=b.get("attempts", 0),
+                    reserved_minor=b.get("reserved_minor_yuan", 0),
+                    reserved_calls=b.get("reserved_calls", 0),
+                    explicit_free=b.get("explicit_free_calls", 0),
+                    explicit_free_minor=b.get("explicit_free_minor_yuan", 0),
+                    unknown_pending_minor=b.get("unknown_pending_minor_yuan", 0),
+                    unknown_pending_calls=b.get("unknown_pending_calls", 0),
+                    confirmed_spend_minor=b.get("confirmed_spend_minor_yuan", 0),
+                    confirmed_calls=b.get("confirmed_calls", 0),
+                    kept_items=self._kept_items_for(target),
+                    currency=self.currency,
+                    service="linkcheck.patrol",
+                    provider=target,
+                ).to_dict()
+            # 兼容手工构造未走 refresh() 的 RunReport：按积分（SocialDataX 1 积分 = ¥0.01）与其余金额拆分供应商
+            attempts = 0
+            conf_calls = 0
+            conf_minor = 0
+            for o in self.outcomes:
+                total_minor = _to_minor_yuan(o.cost_yuan)
+                sdx_minor = min(total_minor, _to_minor_yuan(o.credits * balance_mod.YUAN_PER_POINT))
+                th_minor = max(0, total_minor - sdx_minor)
+                if target == providers.SOCIALDATAX:
+                    if sdx_minor > 0 or (o.credits > 0 and o.status not in _NOT_ATTEMPTED):
+                        attempts += 1
+                    if sdx_minor > 0:
+                        conf_calls += 1
+                        conf_minor += sdx_minor
+                elif target == providers.TIKHUB:
+                    if th_minor > 0 or (o.credits <= 0 and o.status not in _NOT_ATTEMPTED and self._outcome_provider(o) == target):
+                        attempts += 1
+                    if th_minor > 0:
+                        conf_calls += 1
+                        conf_minor += th_minor
+                elif self._outcome_provider(o) == target and o.status not in _NOT_ATTEMPTED:
+                    attempts += 1
+            return balance_mod.build_spend_ledger(
+                attempts=attempts,
+                confirmed_spend_minor=conf_minor,
+                confirmed_calls=conf_calls,
+                kept_items=self._kept_items_for(target),
+                currency=self.currency,
+                service="linkcheck.patrol",
+                provider=target,
+            ).to_dict()
+
+        conf_minor = (
+            self._confirmed_spend_minor_yuan
+            if self._ledger_tracked
+            else sum(_to_minor_yuan(o.cost_yuan) for o in self.outcomes)
+        )
+        known = sorted(self._known_providers())
+        single_prov = known[0] if len(known) == 1 else ""
+        out = balance_mod.build_spend_ledger(
+            attempts=self.attempts,
+            reserved_minor=self._reserved_minor_yuan,
+            reserved_calls=self._reserved_calls,
+            explicit_free=self.explicit_free,
+            explicit_free_minor=self._explicit_free_minor_yuan,
+            unknown_pending_minor=self._unknown_pending_minor_yuan,
+            unknown_pending_calls=self.unknown_pending_calls,
+            confirmed_spend_minor=conf_minor,
+            confirmed_calls=self.confirmed_calls,
+            kept_items=self.kept_items,
+            currency=self.currency,
+            service="linkcheck.patrol",
+            provider=single_prov,
+        ).to_dict()
+        if known:
+            out["by_provider"] = {p: self.cost_ledger(provider=p) for p in known}
+        return out
+
+    def reconcile_balance(
+        self,
+        *,
+        provider: str = providers.TIKHUB,
+        account_currency: Optional[str] = None,
+        balance_delta_usd: Optional[float] = None,
+        balance_before_usd: Optional[float] = None,
+        balance_after_usd: Optional[float] = None,
+        usd_to_cny: Optional[float] = None,
+        peer_ledgers: Iterable[Any] = (),
+        shared_account: bool = True,
+    ) -> dict[str, Any]:
+        """将本轮指定供应商（默认 TikHub）的巡查分类账与该供应商账户余额差对账，绝不混入其他供应商花费。"""
+        prov = str(provider or providers.TIKHUB).strip().lower()
+        acct_cur = (
+            account_currency
+            if account_currency is not None
+            else (balance_mod.CURRENCY_CNY if prov == providers.SOCIALDATAX else balance_mod.CURRENCY_USD)
+        )
+        rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
+        return balance_mod.reconcile_shared_balance(
+            balance_delta=balance_delta_usd,
+            balance_before=balance_before_usd,
+            balance_after=balance_after_usd,
+            local_ledger=self.cost_ledger(provider=prov),
+            peer_ledgers=peer_ledgers,
+            account_currency=acct_cur,
+            usd_to_cny=rate,
+            shared_account=shared_account,
+            provider=prov,
+        )
 
     def counts(self) -> dict[str, int]:
         tally: dict[str, int] = {}
@@ -279,6 +524,8 @@ class RunReport:
         if self.used_providers:
             via = "、".join(f"{k} {v} 次" for k, v in sorted(self.used_providers.items()))
             line += f"（{via}）"
+        if self.explicit_free:
+            line += f"，明确免单 {self.explicit_free} 次（实扣 ¥0.00，不计节省）"
         if self.failovers:
             line += f"，其中 {self.failovers} 次是主通道失败后降级完成的"
         if self.points_balance is not None:
@@ -299,7 +546,8 @@ class RunReport:
                      "直接用了那一行本轮的结果，没另花钱")
         if self.unanswered:
             line += (f"\n⏳ {self.unanswered} 次请求发出去后没拿到回答（超时/断开），"
-                     "这家失败也收费，已按扣费记账")
+                     f"结果未知（待核 ¥{self.unknown_pending:.2f}），预算按可能收费保留；"
+                     f"确认实扣 ¥{self.confirmed_spend:.2f}")
         for name, platform, purpose in self.contract_trips:
             if purpose == providers.DETAIL_WEB:
                 line += (f"\n🧯 {name} 的 {platform} 网页详情接口连续返回认不出的响应（照样扣费），"
@@ -481,13 +729,13 @@ class AttemptTicket:
     """单次出站尝试的原子预留凭证（绑定唯一 token_id，锁保护幂等状态转换）。
 
     生命周期仅允许从 `"reserved"` 单向迁移一次：
-    * `commit()`：请求已发出且确认计费或结果未知（`in_doubt=True`），次数与金额永久入账；
+    * `commit(in_doubt=False)`：请求已发出且确认计费（或 `in_doubt=True` 结果未知按可能收费保留），次数与金额永久入账；
     * `release_free()`：请求已发出但确认免单（429、供应商明确免单声明等），保留 1 次调用、退还金额；
     * `abort_unsent()`：在真正进入底层套接字发送前本地取消，次数与金额一并退还。
     重复调用任何释放或确认方法均为线程安全的空操作，绝不发生双释放或双扣费。
     """
 
-    __slots__ = ("_budget", "_row", "token_id", "calls", "minor_yuan", "_state")
+    __slots__ = ("_budget", "_row", "token_id", "calls", "minor_yuan", "provider", "_state", "_in_doubt")
 
     def __init__(
         self,
@@ -496,17 +744,24 @@ class AttemptTicket:
         calls: int,
         minor_yuan: int,
         row: Optional["RowReservation"] = None,
+        provider: str = "",
     ):
         self._budget = budget
         self._row = row
         self.token_id = token_id
         self.calls = calls
         self.minor_yuan = minor_yuan
+        self.provider = str(provider or "").strip().lower()
         self._state = "reserved"
+        self._in_doubt = False
 
     @property
     def state(self) -> str:
         return self._state
+
+    @property
+    def in_doubt(self) -> bool:
+        return self._in_doubt
 
     @property
     def yuan(self) -> float:
@@ -516,8 +771,8 @@ class AttemptTicket:
     def active(self) -> bool:
         return self._state == "reserved"
 
-    def commit(self) -> bool:
-        return self._budget._finish_ticket(self, "committed")
+    def commit(self, *, in_doubt: bool = False) -> bool:
+        return self._budget._finish_ticket(self, "committed", in_doubt=in_doubt)
 
     def release_free(self) -> bool:
         return self._budget._finish_ticket(self, "waived")
@@ -541,14 +796,31 @@ class RowReservation:
         self.active_minor_yuan = 0
         self.committed_calls = 0
         self.committed_minor_yuan = 0
+        self.confirmed_calls = 0
+        self.confirmed_minor_yuan = 0
+        self.unknown_calls = 0
+        self.unknown_minor_yuan = 0
         self.waived_calls = 0
         self.waived_minor_yuan = 0
+        self.by_provider: dict[str, dict[str, int]] = {}
         self.active = True
         self._tickets: list[AttemptTicket] = []
 
     @property
+    def vendor_attempts(self) -> int:
+        return self.confirmed_calls + self.unknown_calls + self.waived_calls + self.active_calls
+
+    @property
     def committed_yuan(self) -> float:
         return _from_minor_yuan(self.committed_minor_yuan)
+
+    @property
+    def confirmed_yuan(self) -> float:
+        return _from_minor_yuan(self.confirmed_minor_yuan)
+
+    @property
+    def unknown_yuan(self) -> float:
+        return _from_minor_yuan(self.unknown_minor_yuan)
 
     @property
     def waived_yuan(self) -> float:
@@ -564,9 +836,10 @@ class RowReservation:
         yuan: float = 0.0,
         *,
         record_stop: bool = True,
+        provider: str = "",
     ) -> Optional[AttemptTicket]:
         return self._budget._reserve_attempt(
-            calls=calls, yuan=yuan, row=self, record_stop=record_stop)
+            calls=calls, yuan=yuan, row=self, record_stop=record_stop, provider=provider)
 
     def can_afford_attempt(self, calls: int = 1, yuan: float = 0.0) -> bool:
         return self._budget._can_possibly_afford(calls=calls, yuan=yuan, row=self)
@@ -589,14 +862,14 @@ class RowReservation:
 
 
 class RunBudget:
-    """一次运行的硬预算，**每次可能收费的出站请求发送之前**原子预留（SUP-001 / Task D）。
+    """一次运行的硬预算，**每次可能收费的出站请求发送之前**原子预留（SUP-001 / Task D & F）。
 
     「预留」而不是「事后统计」是关键：等花完再统计，钱已经花出去了。
     1. 每一行开跑前先按悲观口径预留行额度池，首次计划内的请求直接消费行内预留，绝不重复扣减；
     2. 每一次可能收费的出站尝试（含首次请求、传输层超时重试、429 退避重试、最新评论页、楼中楼、
        详情、网页详情兜底、备用通道降级）在真正发往网络前都必须获取独立的 `AttemptTicket`；
     3. 只有确认免单（本地未发出、供应商明确免单声明、429/4xx 等未进计费层的响应）才释放金额预留，
-       `in_doubt=True` / 超时 / 结果未知一律按可能收费保留；
+       `in_doubt=True` / 超时 / 结果未知一律按可能收费保留并单独记入 `unknown_pending`（待核）；
     4. 内部金额全程使用整数纳元（`_YUAN_SCALE = 10^9`）定点运算，消除浮点累加漂移。
 
     注意：本类是**单进程单轮运行**的内存预算闸门；多进程/跨服务共享同一供应商账户余额时，
@@ -623,8 +896,16 @@ class RunBudget:
         self._minor_yuan = 0
         self._in_flight_calls = 0
         self._in_flight_minor_yuan = 0
+        self._ticket_in_flight_calls = 0
+        self._ticket_in_flight_minor_yuan = 0
+        self._confirmed_calls = 0
+        self._confirmed_minor_yuan = 0
+        self._unknown_calls = 0
+        self._unknown_minor_yuan = 0
         self._released_minor_yuan = 0
+        self._waived_minor_yuan = 0
         self._free_waived_calls = 0
+        self._by_provider: dict[str, dict[str, int]] = {}
         self._next_token_id = 0
         self._next_row_id = 0
         self._active_rows: dict[int, RowReservation] = {}
@@ -669,6 +950,14 @@ class RunBudget:
     @property
     def charged_yuan(self) -> float:
         return _from_minor_yuan(self.charged_minor_yuan)
+
+    @property
+    def confirmed_spend_yuan(self) -> float:
+        return _from_minor_yuan(self._confirmed_minor_yuan)
+
+    @property
+    def unknown_pending_yuan(self) -> float:
+        return _from_minor_yuan(self._unknown_minor_yuan)
 
     @property
     def released_minor_yuan(self) -> int:
@@ -731,8 +1020,51 @@ class RunBudget:
             cap_minor, _ = self._yuan_cap_minor()
             return None if cap_minor is None else _from_minor_yuan(max(0, cap_minor - self._minor_yuan))
 
+    def cost_ledger(self, *, kept_items: int = 0, provider: Optional[str] = None) -> dict[str, Any]:
+        """导出预算分类账：分开 attempts、reserved、explicit_free、unknown_pending、confirmed_spend、kept_items、currency。"""
+        with self._lock:
+            if provider is not None:
+                target = str(provider).strip().lower()
+                b = self._by_provider.get(target) or {}
+                return balance_mod.build_spend_ledger(
+                    attempts=b.get("attempts", 0),
+                    reserved_minor=b.get("reserved_minor_yuan", 0),
+                    reserved_calls=b.get("reserved_calls", 0),
+                    explicit_free=b.get("explicit_free_calls", 0),
+                    explicit_free_minor=b.get("explicit_free_minor_yuan", 0),
+                    unknown_pending_minor=b.get("unknown_pending_minor_yuan", 0),
+                    unknown_pending_calls=b.get("unknown_pending_calls", 0),
+                    confirmed_spend_minor=b.get("confirmed_spend_minor_yuan", 0),
+                    confirmed_calls=b.get("confirmed_calls", 0),
+                    kept_items=max(0, int(kept_items)),
+                    currency=balance_mod.CURRENCY_CNY,
+                    service="linkcheck.patrol",
+                    provider=target,
+                ).to_dict()
+            in_flight_minor = max(0, self._in_flight_minor_yuan)
+            attempts = (
+                self._confirmed_calls
+                + self._unknown_calls
+                + self._free_waived_calls
+                + max(0, self._ticket_in_flight_calls)
+            )
+            return balance_mod.build_spend_ledger(
+                attempts=attempts,
+                reserved_minor=in_flight_minor,
+                reserved_calls=max(0, self._in_flight_calls),
+                explicit_free=self._free_waived_calls,
+                explicit_free_minor=self._waived_minor_yuan,
+                unknown_pending_minor=self._unknown_minor_yuan,
+                unknown_pending_calls=self._unknown_calls,
+                confirmed_spend_minor=self._confirmed_minor_yuan,
+                confirmed_calls=self._confirmed_calls,
+                kept_items=max(0, int(kept_items)),
+                currency=balance_mod.CURRENCY_CNY,
+                service="linkcheck.patrol",
+            ).to_dict()
+
     def snapshot(self) -> dict[str, Any]:
-        """线程安全的对账快照：停止原因、调用数、在途预留、实扣（含未知保留）与已释放免单额。"""
+        """线程安全的对账快照：停止原因、调用数、在途预留、实扣、未知待核与已释放免单额。"""
         with self._lock:
             rec_cap = self._records_cap()
             call_cap = self._calls_cap()
@@ -747,8 +1079,13 @@ class RunBudget:
                 "reserved_calls": max(0, self._in_flight_calls),
                 "reserved_yuan": _from_minor_yuan(in_flight_minor),
                 "charged_yuan": _from_minor_yuan(charged_minor),
+                "confirmed_calls": self._confirmed_calls,
+                "confirmed_spend_yuan": _from_minor_yuan(self._confirmed_minor_yuan),
+                "unknown_pending_calls": self._unknown_calls,
+                "unknown_pending_yuan": _from_minor_yuan(self._unknown_minor_yuan),
                 "released_yuan": _from_minor_yuan(self._released_minor_yuan),
                 "free_waived_calls": self._free_waived_calls,
+                "currency": balance_mod.CURRENCY_CNY,
                 "remaining_records": None if rec_cap is None else max(0, rec_cap - self.records),
                 "remaining_calls": None if call_cap is None else max(0, call_cap - self._calls),
                 "remaining_yuan": (
@@ -824,9 +1161,11 @@ class RunBudget:
         yuan: float = 0.0,
         *,
         record_stop: bool = True,
+        provider: str = "",
     ) -> Optional[AttemptTicket]:
         """在出站发送前直接原子预留单次尝试（无行预留池时亦可独立使用）。"""
-        return self._reserve_attempt(calls=calls, yuan=yuan, row=None, record_stop=record_stop)
+        return self._reserve_attempt(
+            calls=calls, yuan=yuan, row=None, record_stop=record_stop, provider=provider)
 
     def _reserve_attempt(
         self,
@@ -835,9 +1174,11 @@ class RunBudget:
         yuan: float,
         row: Optional[RowReservation],
         record_stop: bool,
+        provider: str = "",
     ) -> Optional[AttemptTicket]:
         need_calls = max(0, int(calls))
         need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        prov_key = str(provider or "").strip().lower()
         with self._lock:
             if row is not None and row.active:
                 from_pool_calls = min(need_calls, row.pool_calls)
@@ -858,8 +1199,20 @@ class RunBudget:
                 row.active_minor_yuan += need_minor
             self._in_flight_calls += extra_calls
             self._in_flight_minor_yuan += extra_minor
+            self._ticket_in_flight_calls += need_calls
+            self._ticket_in_flight_minor_yuan += need_minor
+            for target_store in (
+                (self._by_provider, row.by_provider) if row is not None else (self._by_provider,)
+            ):
+                b = _ensure_provider_bucket(target_store, prov_key)
+                if b is not None:
+                    b["attempts"] += need_calls
+                    b["reserved_calls"] += need_calls
+                    b["reserved_minor_yuan"] += need_minor
             self._next_token_id += 1
-            ticket = AttemptTicket(self, self._next_token_id, need_calls, need_minor, row=row)
+            ticket = AttemptTicket(
+                self, self._next_token_id, need_calls, need_minor, row=row, provider=prov_key
+            )
             if row is not None:
                 row._tickets.append(ticket)
             return ticket
@@ -936,28 +1289,73 @@ class RunBudget:
                 row.committed_calls += add
                 self._calls += add
 
-    def _finish_ticket(self, ticket: AttemptTicket, target_state: str) -> bool:
+    def _finish_ticket(
+        self,
+        ticket: AttemptTicket,
+        target_state: str,
+        *,
+        in_doubt: bool = False,
+    ) -> bool:
         with self._lock:
             if ticket._state != "reserved":
                 return False
             ticket._state = target_state
+            ticket._in_doubt = bool(in_doubt) if target_state == "committed" else False
             row = ticket._row
             self._in_flight_calls = max(0, self._in_flight_calls - ticket.calls)
             self._in_flight_minor_yuan = max(0, self._in_flight_minor_yuan - ticket.minor_yuan)
+            self._ticket_in_flight_calls = max(0, self._ticket_in_flight_calls - ticket.calls)
+            self._ticket_in_flight_minor_yuan = max(
+                0, self._ticket_in_flight_minor_yuan - ticket.minor_yuan)
             if row is not None:
                 row.active_calls = max(0, row.active_calls - ticket.calls)
                 row.active_minor_yuan = max(0, row.active_minor_yuan - ticket.minor_yuan)
+            prov_stores = (
+                (self._by_provider, row.by_provider) if row is not None else (self._by_provider,)
+            )
+            for target_store in prov_stores:
+                b = _ensure_provider_bucket(target_store, ticket.provider)
+                if b is not None:
+                    b["reserved_calls"] = max(0, b["reserved_calls"] - ticket.calls)
+                    b["reserved_minor_yuan"] = max(0, b["reserved_minor_yuan"] - ticket.minor_yuan)
 
             if target_state == "committed":
+                if in_doubt:
+                    self._unknown_calls += ticket.calls
+                    self._unknown_minor_yuan += ticket.minor_yuan
+                else:
+                    self._confirmed_calls += ticket.calls
+                    self._confirmed_minor_yuan += ticket.minor_yuan
+                for target_store in prov_stores:
+                    b = _ensure_provider_bucket(target_store, ticket.provider)
+                    if b is not None:
+                        if in_doubt:
+                            b["unknown_pending_calls"] += ticket.calls
+                            b["unknown_pending_minor_yuan"] += ticket.minor_yuan
+                        else:
+                            b["confirmed_calls"] += ticket.calls
+                            b["confirmed_spend_minor_yuan"] += ticket.minor_yuan
                 if row is not None:
                     row.committed_calls += ticket.calls
                     row.committed_minor_yuan += ticket.minor_yuan
+                    if in_doubt:
+                        row.unknown_calls += ticket.calls
+                        row.unknown_minor_yuan += ticket.minor_yuan
+                    else:
+                        row.confirmed_calls += ticket.calls
+                        row.confirmed_minor_yuan += ticket.minor_yuan
                 return True
 
             if target_state == "waived":
                 # 请求已发出但确认免单：次数入账，金额退回（若行仍活跃先回行池供同行的重试/降级复用，行收尾统一退回总账）。
                 self._free_waived_calls += ticket.calls
                 self._released_minor_yuan += ticket.minor_yuan
+                self._waived_minor_yuan += ticket.minor_yuan
+                for target_store in prov_stores:
+                    b = _ensure_provider_bucket(target_store, ticket.provider)
+                    if b is not None:
+                        b["explicit_free_calls"] += ticket.calls
+                        b["explicit_free_minor_yuan"] += ticket.minor_yuan
                 if row is not None:
                     row.committed_calls += ticket.calls
                     row.waived_calls += ticket.calls
@@ -974,6 +1372,10 @@ class RunBudget:
             if target_state == "aborted":
                 # 未进入底层发送前本地放弃：次数与金额一并退回。
                 self._released_minor_yuan += ticket.minor_yuan
+                for target_store in prov_stores:
+                    b = _ensure_provider_bucket(target_store, ticket.provider)
+                    if b is not None:
+                        b["attempts"] = max(0, b["attempts"] - ticket.calls)
                 if row is not None and row.active:
                     row.pool_calls += ticket.calls
                     row.pool_minor_yuan += ticket.minor_yuan
@@ -990,17 +1392,35 @@ class RunBudget:
         with self._lock:
             if not row.active:
                 return
-            # 若行因未捕获异常/中断退出且仍有在途未确认的预留票据，按「结果未知按可能收费保留」转入实扣。
+            # 若行因未捕获异常/中断退出且仍有在途未确认的预留票据，按「结果未知按可能收费保留」转入待核。
             for ticket in row._tickets:
                 if ticket._state == "reserved":
                     ticket._state = "committed"
+                    ticket._in_doubt = True
                     self._in_flight_calls = max(0, self._in_flight_calls - ticket.calls)
                     self._in_flight_minor_yuan = max(
                         0, self._in_flight_minor_yuan - ticket.minor_yuan)
+                    self._ticket_in_flight_calls = max(
+                        0, self._ticket_in_flight_calls - ticket.calls)
+                    self._ticket_in_flight_minor_yuan = max(
+                        0, self._ticket_in_flight_minor_yuan - ticket.minor_yuan)
                     row.active_calls = max(0, row.active_calls - ticket.calls)
                     row.active_minor_yuan = max(0, row.active_minor_yuan - ticket.minor_yuan)
                     row.committed_calls += ticket.calls
                     row.committed_minor_yuan += ticket.minor_yuan
+                    row.unknown_calls += ticket.calls
+                    row.unknown_minor_yuan += ticket.minor_yuan
+                    self._unknown_calls += ticket.calls
+                    self._unknown_minor_yuan += ticket.minor_yuan
+                    for target_store in (self._by_provider, row.by_provider):
+                        b = _ensure_provider_bucket(target_store, ticket.provider)
+                        if b is not None:
+                            b["reserved_calls"] = max(0, b["reserved_calls"] - ticket.calls)
+                            b["reserved_minor_yuan"] = max(
+                                0, b["reserved_minor_yuan"] - ticket.minor_yuan
+                            )
+                            b["unknown_pending_calls"] += ticket.calls
+                            b["unknown_pending_minor_yuan"] += ticket.minor_yuan
             unused_calls = row.pool_calls
             unused_minor = row.pool_minor_yuan
             row.pool_calls = 0
@@ -1083,16 +1503,46 @@ class _Spend:
     credits: int = 0
     minor_yuan: int = 0
     provider: str = ""
+    producing_provider: str = ""
     tally: dict[str, int] = field(default_factory=dict)
-    # 实际发出去的 HTTP 请求数（含传输层重试和降级到备胎的那几次）。
+    # 实际发出去的供应商 HTTP 请求数（含传输层重试和降级到备胎的那几次）。
     # 预算的调用闸门按它记账，而不是按「计划里有几个调用」。
     requests: int = 0
-    # 「发出去了、没拿到回答」又按已扣费记了账的次数（见 _call_once）。
+    # 「发出去了、没拿到回答」又按可能收费保留记账的次数（见 _call_once）。
     unanswered: int = 0
+    unknown_minor_yuan: int = 0
+    confirmed_calls: int = 0
+    confirmed_minor_yuan: int = 0
+    explicit_free_calls: int = 0
+    explicit_free_minor_yuan: int = 0
+    by_provider: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def yuan(self) -> float:
         return _from_minor_yuan(self.minor_yuan)
+
+    def record_provider(
+        self,
+        provider_name: str,
+        *,
+        attempts: int,
+        confirmed_calls: int,
+        confirmed_minor: int,
+        unknown_calls: int,
+        unknown_minor: int,
+        free_calls: int,
+        free_minor: int,
+    ) -> None:
+        b = _ensure_provider_bucket(self.by_provider, provider_name)
+        if b is None:
+            return
+        b["attempts"] += max(0, int(attempts))
+        b["confirmed_calls"] += max(0, int(confirmed_calls))
+        b["confirmed_spend_minor_yuan"] += max(0, int(confirmed_minor))
+        b["unknown_pending_calls"] += max(0, int(unknown_calls))
+        b["unknown_pending_minor_yuan"] += max(0, int(unknown_minor))
+        b["explicit_free_calls"] += max(0, int(free_calls))
+        b["explicit_free_minor_yuan"] += max(0, int(free_minor))
 
 
 @dataclass
@@ -1106,7 +1556,15 @@ class _Fetched:
     minor_yuan: int = 0
     failovers: int = 0
     requests: int = 0
+    vendor_attempts: int = 0
     unanswered: int = 0
+    unknown_minor_yuan: int = 0
+    confirmed_calls: int = 0
+    confirmed_minor_yuan: int = 0
+    explicit_free_calls: int = 0
+    explicit_free_minor_yuan: int = 0
+    producing_provider: str = ""
+    by_provider: dict[str, dict[str, int]] = field(default_factory=dict)
     # 这一轮现场展开短链得到的 aweme_id，以及它对应的那条链接——要记进「作品ID」，
     # 下一轮就不用再展开。
     expanded_id: str = ""
@@ -1126,6 +1584,7 @@ class _Fetched:
         钱已经记在第一行头上了，再记一遍账面就比账单多。快照深拷贝：
         判定逐行做，谁也不该改到别人的那一份。"""
         return _Fetched(snapshot=copy.deepcopy(self.snapshot), error=self.error,
+                        producing_provider=self.producing_provider,
                         expanded_id=self.expanded_id, expanded_url=self.expanded_url,
                         shared=True,
                         billed=bool(self.billed or self.minor_yuan or self.credits))
@@ -1348,11 +1807,11 @@ def _call_provider(
     afford_fn: Optional[Callable[[int, float], bool]] = None
     reason_fn: Optional[Callable[[], str]] = None
     if row_budget is not None:
-        reserve_fn = row_budget.reserve_attempt
+        reserve_fn = lambda c, y: row_budget.reserve_attempt(c, y, provider=provider_name)
         afford_fn = row_budget.can_afford_attempt
         reason_fn = lambda: row_budget._budget.stopped_reason
     elif budget is not None:
-        reserve_fn = budget.reserve_attempt
+        reserve_fn = lambda c, y: budget.reserve_attempt(c, y, provider=provider_name)
         afford_fn = lambda c, y: budget._can_possibly_afford(calls=c, yuan=y, row=None)
         reason_fn = lambda: budget.stopped_reason
     return providers.send_with_retry(
@@ -1481,18 +1940,38 @@ def _call(
         if billed:
             spend.provider = name
             spend.minor_yuan += outcome.billed_calls * price_minor
+            spend.confirmed_calls += outcome.billed_calls
+            spend.confirmed_minor_yuan += outcome.billed_calls * price_minor
             spend.credits += (getattr(result, "points_cost", None)
                               or (10 if name == providers.SOCIALDATAX else 0))
             spend.tally[name] = spend.tally.get(name, 0) + outcome.billed_calls
         if unanswered:
-            # 发出去了没回答的那几次（in_doubt=True）：无法确认免单，按可能收费保留记账。
+            # 发出去了没回答的那几次（in_doubt=True）：无法确认免单，按可能收费保留记账（待核）。
             spend.minor_yuan += unanswered * price_minor
             spend.unanswered += unanswered
+            spend.unknown_minor_yuan += unanswered * price_minor
+        if outcome.waived_calls:
+            spend.explicit_free_calls += outcome.waived_calls
+            spend.explicit_free_minor_yuan += outcome.waived_calls * price_minor
+        if attempts > 0:
+            spend.record_provider(
+                name,
+                attempts=attempts,
+                confirmed_calls=outcome.billed_calls,
+                confirmed_minor=outcome.billed_calls * price_minor,
+                unknown_calls=unanswered,
+                unknown_minor=unanswered * price_minor,
+                free_calls=outcome.waived_calls,
+                free_minor=outcome.waived_calls * price_minor,
+            )
 
         if isinstance(result, protocol.Ok):
+            spend.producing_provider = name
             if watch is not None:
                 watch.clear(name, call.platform, call.purpose)
             return result
+        if isinstance(result, protocol.Err) and result.kind is protocol.Failure.GONE and not spend.producing_provider:
+            spend.producing_provider = name
 
         if outcome.budget_blocked:
             # 主通道在传输重试那一步撞上了预算上限：剩余额度已不足以再发任何付费请求，不再尝试降级。
@@ -1623,14 +2102,32 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
     if billed:
         spend.provider = name
         spend.minor_yuan += outcome.billed_calls * price_minor
+        spend.confirmed_calls += outcome.billed_calls
+        spend.confirmed_minor_yuan += outcome.billed_calls * price_minor
         spend.tally[name] = spend.tally.get(name, 0) + outcome.billed_calls
     if outcome.unanswered_calls:
         spend.minor_yuan += outcome.unanswered_calls * price_minor
         spend.unanswered += outcome.unanswered_calls
+        spend.unknown_minor_yuan += outcome.unanswered_calls * price_minor
+    if outcome.waived_calls:
+        spend.explicit_free_calls += outcome.waived_calls
+        spend.explicit_free_minor_yuan += outcome.waived_calls * price_minor
+    if outcome.attempts > 0:
+        spend.record_provider(
+            name,
+            attempts=outcome.attempts,
+            confirmed_calls=outcome.billed_calls,
+            confirmed_minor=outcome.billed_calls * price_minor,
+            unknown_calls=outcome.unanswered_calls,
+            unknown_minor=outcome.unanswered_calls * price_minor,
+            free_calls=outcome.waived_calls,
+            free_minor=outcome.waived_calls * price_minor,
+        )
     if (isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE
             or result.code == providers.RESTRICTED):
         # 「当前笔记暂时无法浏览」也是一个回答（数据通道看不到这篇），不是网页接口坏了：
         # 原样交回去，诊断照它说，不接「主接口和网页接口都不行」那句。
+        spend.producing_provider = name
         return result, result, billed
     if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
                        protocol.Failure.RATE_LIMIT):
@@ -1826,7 +2323,16 @@ def _fetch_calls(
             out.credits += spend.credits
             out.minor_yuan += spend.minor_yuan
             out.requests += spend.requests
+            out.vendor_attempts += spend.requests
             out.unanswered += spend.unanswered
+            out.unknown_minor_yuan += spend.unknown_minor_yuan
+            out.confirmed_calls += spend.confirmed_calls
+            out.confirmed_minor_yuan += spend.confirmed_minor_yuan
+            out.explicit_free_calls += spend.explicit_free_calls
+            out.explicit_free_minor_yuan += spend.explicit_free_minor_yuan
+            _merge_provider_buckets(out.by_provider, spend.by_provider)
+            if spend.producing_provider and (c.purpose == "comments" or not out.producing_provider):
+                out.producing_provider = spend.producing_provider
             for name, count in spend.tally.items():
                 tally[name] = tally.get(name, 0) + count
         if spend.provider and expected and spend.provider != expected:
@@ -2421,7 +2927,7 @@ def refresh(
             if settings.soft_deadline_seconds
             else None
         )
-    report = RunReport()
+    report = RunReport(_ledger_tracked=True)
     say = progress or (lambda _: None)
     f = settings.fields
 
@@ -2443,6 +2949,7 @@ def refresh(
     rate_limited = {"rows": 0}
     rate_limit_streak: dict[str, int] = {}
     rate_limit_single: set[str] = set()
+    crashed_row_spend: dict[int, tuple[int, float]] = {}
     if budget is None:
         budget = RunBudget(settings.budget)
     # 抖音短链 → aweme_id 的缓存，一轮一份（跨表共享没有意义：同一条短链
@@ -2941,11 +3448,49 @@ def refresh(
                 row_budget.close()
             with lock:
                 dead_platforms.setdefault(exc.platform or platform, exc.reason)
+                if row_budget is not None:
+                    report._vendor_attempts += row_budget.vendor_attempts
+                    report._explicit_free_calls += row_budget.waived_calls
+                    report._explicit_free_minor_yuan += row_budget.waived_minor_yuan
+                    report._unknown_pending_calls += row_budget.unknown_calls
+                    report._unknown_pending_minor_yuan += row_budget.unknown_minor_yuan
+                    report._confirmed_calls += row_budget.confirmed_calls
+                    report._confirmed_spend_minor_yuan += row_budget.confirmed_minor_yuan
+                    report.unanswered += row_budget.unknown_calls
+                    _merge_provider_buckets(report._by_provider, row_budget.by_provider)
+                elif exc.yuan > 0:
+                    exc_minor = _to_minor_yuan(exc.yuan, is_charge=True)
+                    report._vendor_attempts += 1
+                    report._confirmed_calls += 1
+                    report._confirmed_spend_minor_yuan += exc_minor
+                    b = _ensure_provider_bucket(
+                        report._by_provider,
+                        providers.SOCIALDATAX if exc.credits > 0 else providers.TIKHUB,
+                    )
+                    if b is not None:
+                        b["attempts"] += 1
+                        b["confirmed_calls"] += 1
+                        b["confirmed_spend_minor_yuan"] += exc_minor
             spent_yuan = row_budget.committed_yuan if row_budget is not None else exc.yuan
             # 这一行没有完整结论，不写回；但已经花掉的钱要入账。
             return Outcome(row.record_id, STATUS_DEFERRED, {},
                            f"{exc.platform or platform} 平台中止：{exc.reason[:150]}",
                            exc.credits, spent_yuan)
+        except Exception:
+            if row_budget is not None:
+                row_budget.close()
+                with lock:
+                    report._vendor_attempts += row_budget.vendor_attempts
+                    report._explicit_free_calls += row_budget.waived_calls
+                    report._explicit_free_minor_yuan += row_budget.waived_minor_yuan
+                    report._unknown_pending_calls += row_budget.unknown_calls
+                    report._unknown_pending_minor_yuan += row_budget.unknown_minor_yuan
+                    report._confirmed_calls += row_budget.confirmed_calls
+                    report._confirmed_spend_minor_yuan += row_budget.confirmed_minor_yuan
+                    report.unanswered += row_budget.unknown_calls
+                    _merge_provider_buckets(report._by_provider, row_budget.by_provider)
+                    crashed_row_spend[id(row)] = (0, row_budget.committed_yuan)
+            raise
         finally:
             if row_budget is not None:
                 row_budget.close()
@@ -2956,12 +3501,23 @@ def refresh(
         with lock:
             report.failovers += fetched.failovers
             report.unanswered += fetched.unanswered
+            report._vendor_attempts += fetched.vendor_attempts
+            report._explicit_free_calls += fetched.explicit_free_calls
+            report._explicit_free_minor_yuan += fetched.explicit_free_minor_yuan
+            report._unknown_pending_calls += fetched.unanswered
+            report._unknown_pending_minor_yuan += fetched.unknown_minor_yuan
+            report._confirmed_calls += fetched.confirmed_calls
+            report._confirmed_spend_minor_yuan += fetched.confirmed_minor_yuan
+            _merge_provider_buckets(report._by_provider, fetched.by_provider)
+            crashed_row_spend[id(row)] = (fetched.credits, fetched.yuan)
         snapshot, error = fetched.snapshot, fetched.error
         credits, cost_yuan = fetched.credits, fetched.yuan
 
         def remember(outcome: Outcome) -> Outcome:
             """这一轮现场展开过短链：把 ID 记进「作品ID」，下一轮就不用再展开。
             只在这一行本来就要写回时附带——顺延的行一个字都不写。"""
+            if fetched.producing_provider:
+                outcome.provider = fetched.producing_provider
             if fetched.expanded_id and outcome.fields:
                 value = format_resolved_id(fetched.expanded_id, fetched.expanded_url)
                 if value != row.resolved_id_cell:
@@ -3283,8 +3839,13 @@ def refresh(
         清排队勾——让它按正常节奏重试，而不是每一轮都在同一个 bug 上重复花钱。
         """
         try:
-            return work(row)
+            outcome = work(row)
+            with lock:
+                crashed_row_spend.pop(id(row), None)
+            return outcome
         except Exception as exc:  # noqa: BLE001
+            with lock:
+                spent_credits, spent_yuan = crashed_row_spend.pop(id(row), (0, 0.0))
             detail = f"{type(exc).__name__}: {exc}"
             say(f"  ⚠ {row.record_id} 处理时抛异常：{detail}")
             say("    " + traceback.format_exc().strip().replace("\n", "\n    "))
@@ -3296,6 +3857,8 @@ def refresh(
                 _base_fields(settings, status=STATUS_FAILED, notes=[reason],
                              checked_at=checked_at),
                 reason,
+                spent_credits,
+                spent_yuan,
                 checked_at=checked_at,
             )
 
@@ -3446,6 +4009,7 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
         "aborted_reason": report.aborted_reason,
         "fatal": report.fatal,
         "points_balance": report.points_balance,
+        "cost_ledger": report.cost_ledger(),
         "checked_from": first.isoformat() if first else None,
         "checked_to": last.isoformat() if last else None,
     })
@@ -3460,6 +4024,74 @@ def emit_run_events(report: RunReport, sink: Optional[Callable[[dict[str, Any]],
             "failure_code": outcome.failure_code,
             "breaker_tripped": report.breaker_tripped,
         })
+
+
+def merge_report_ledgers(
+    reports: Iterable[RunReport],
+    *,
+    provider: Optional[str] = None,
+) -> dict[str, Any]:
+    """合并一轮多张表的巡查分类账（精确整数纳元累加，CNY；指定 provider 时仅合并该供应商账户）。"""
+    rep_list = list(reports)
+    if provider is not None:
+        prov = str(provider).strip().lower()
+        return balance_mod.merge_spend_ledgers(
+            [r.cost_ledger(provider=prov) for r in rep_list],
+            currency=balance_mod.CURRENCY_CNY,
+            usd_to_cny=providers.usd_to_cny(),
+            service="linkcheck.patrol",
+            provider=prov,
+        ).to_dict()
+    merged = balance_mod.merge_spend_ledgers(
+        [r.cost_ledger() for r in rep_list],
+        currency=balance_mod.CURRENCY_CNY,
+        usd_to_cny=providers.usd_to_cny(),
+        service="linkcheck.patrol",
+    ).to_dict()
+    all_provs = sorted({p for r in rep_list for p in r._known_providers()})
+    if all_provs:
+        merged["by_provider"] = {
+            p: merge_report_ledgers(rep_list, provider=p) for p in all_provs
+        }
+    return merged
+
+
+def reconcile_patrol_balance(
+    reports: RunReport | Iterable[RunReport],
+    *,
+    provider: str = providers.TIKHUB,
+    account_currency: Optional[str] = None,
+    balance_delta_usd: Optional[float] = None,
+    balance_before_usd: Optional[float] = None,
+    balance_after_usd: Optional[float] = None,
+    usd_to_cny: Optional[float] = None,
+    peer_ledgers: Iterable[Any] = (),
+    shared_account: bool = True,
+) -> dict[str, Any]:
+    """将单表或多表指定供应商（默认 TikHub）的巡查分类账与该供应商账户余额差对账，绝不混入其他供应商花费。"""
+    prov = str(provider or providers.TIKHUB).strip().lower()
+    acct_cur = (
+        account_currency
+        if account_currency is not None
+        else (balance_mod.CURRENCY_CNY if prov == providers.SOCIALDATAX else balance_mod.CURRENCY_USD)
+    )
+    local = (
+        reports.cost_ledger(provider=prov)
+        if isinstance(reports, RunReport)
+        else merge_report_ledgers(reports, provider=prov)
+    )
+    rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
+    return balance_mod.reconcile_shared_balance(
+        balance_delta=balance_delta_usd,
+        balance_before=balance_before_usd,
+        balance_after=balance_after_usd,
+        local_ledger=local,
+        peer_ledgers=peer_ledgers,
+        account_currency=acct_cur,
+        usd_to_cny=rate,
+        shared_account=shared_account,
+        provider=prov,
+    )
 
 
 def _is_second_look(outcome: Outcome, settings: Settings) -> bool:
