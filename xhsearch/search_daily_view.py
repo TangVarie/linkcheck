@@ -245,7 +245,7 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
     started, finished = _ms(today.get("started_at")), _ms(today.get("finished_at"))
     clock = lambda ms: _e(_stamp(ms, offset_hours)[6:]) if ms else "—"   # noqa: E731
     if today.get("done"):
-        state = "查完了"
+        state = "今天已停止查询，搜索结果不完整" if search_daily.incomplete_search(today) else "查完了"
     elif capped:
         # 「这个月不再查」上面红字刚说过（_capped_line），这里不再说一遍（12-13 夜）。
         state = "没查完"
@@ -380,7 +380,10 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
     done = bool(today.get("done"))
     started = _ms(today.get("started_at"))
     when = f"{_e(_stamp(started, offset_hours)[6:])} 开始查，" if started else ""
-    state = "查完了（今天不再补）" if done else "还没查完，没拿到的页下一轮巡查会接着试"
+    state = "还没查完，没拿到的页下一轮巡查会接着试"
+    if done:
+        state = ("搜索结果不完整（今天不再补）" if search_daily.incomplete_search(today)
+                 else "查完了（今天不再补）")
     # 手里这一份不是刚读的：读飞书没读成（留着上一份），或者放久了、后台正在重读。说清楚是几点读的。
     read_at = _ms(view.get("read_at"))
     cached = ""

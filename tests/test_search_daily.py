@@ -951,6 +951,12 @@ class TestTikHub400(unittest.TestCase):
         self.assertEqual((state.data["passes"], state.yuan, state.day_calls), (0, 0.0, 12))
         self.assertTrue(day.mark()["done"])
         self.assertIn("今天的请求次数用满了", day.result()["today"]["note"])
+        today = day.result()["today"]
+        line = search_daily.count_line(today, {}, {"http400": 2}, cap=100)
+        self.assertIn(search_daily.USED_UP, line)
+        self.assertIn("2 页回 400", line)
+        self.assertNotIn("今天的查完了", line)
+        self.assertIn("搜索结果不完整", search_daily_view._today_line(today, {"day": today["day"]}, 8))
         self.assertEqual(day.result()["today"]["tables"][0]["counts"]["没查全"], 1)
 
     def test_a_run_with_some_pages_fetched_and_some_400_is_a_pass_as_before(self):
@@ -1063,7 +1069,7 @@ class TestTikHub400(unittest.TestCase):
         self.assertEqual(second.requests, 1, "第二遍只补乙的第 1 页")
         self.assertEqual(day.state().data["passes"], 2)
         self.assertEqual((day.mark()["done"], day.mark()["hold"]), (True, 0))
-        self.assertTrue(second.line.endswith("；今天的查完了"), second.line)
+        self.assertIn("今天已停止查询，搜索结果不完整", second.line)
         self.assertNotIn("TikHub 搜索这会儿不通", second.line)
         self.assertEqual(sum(query(r)["keyword"] == WORD_B for r in day.sender.requests), 2)
 

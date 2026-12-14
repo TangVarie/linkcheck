@@ -622,6 +622,19 @@ def _totals(today: dict) -> dict[str, int]:
     return totals
 
 
+def incomplete_search(today: dict) -> bool:
+    """done 只表示停止调度。读回的结果可能因为飞书格子上限丢了词明细。"""
+    for table in today.get("tables") or []:
+        if not isinstance(table, dict):
+            continue
+        counts = table.get("counts") or {}
+        if isinstance(counts, dict) and counts.get(INCOMPLETE):
+            return True
+        if any(isinstance(w, dict) and w.get("complete") is False for w in table.get("words") or []):
+            return True
+    return today.get("note") == USED_UP
+
+
 def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
     """cron 日志里那一行。**只有个数和金额**：没有表名、词、笔记 ID、链接。**纯函数。**"""
     totals = _totals(today)
@@ -641,6 +654,12 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
         line += f"；有 {unread} 张表这一次没读到，下一轮再读"
     if month.get("capped"):
         line += "；本月上限到了，这个月剩下的日子不再查"
+    elif today.get("done") and incomplete_search(today):
+        line += "；今天已停止查询，搜索结果不完整"
+        if today.get("note") == USED_UP:
+            line += f"；{USED_UP}"
+        if run.get("http400"):
+            line += f"；这一次有 {int(run['http400'])} 页回 400"
     elif today.get("done"):
         line += "；今天的查完了"
     elif run.get("outage"):                   # 5 分钟用完了、发满了的也是这一句：要等一小时，不是下一轮
