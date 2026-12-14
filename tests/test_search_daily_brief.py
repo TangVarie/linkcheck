@@ -80,13 +80,14 @@ class TestBrief(unittest.TestCase):
         # 不能再叫人「等日检补完」。
         part = search_daily_view.monitor_brief(view_of(words(
             ("K01", 3, True, "甲"), ("K02", 1, False, "甲"), done=True)))
-        self.assertIn("查完了（今天不再补）", part)
+        self.assertIn("搜索结果不完整（今天不再补）", part)
         self.assertIn("今天的日检已经收工，这几页今天不再补", part)
         self.assertIn("这里不会再变成都拿到了", part)
         self.assertNotIn("日检今天还会再试", part)
         self.assertIn("<div class=note>", part)
         dead = search_daily_view.monitor_brief(view_of(words(("K01", 0, False, "甲"), done=True)))
         self.assertIn("<div class='note bad'>", dead)
+        self.assertNotIn("查完了", dead)
         self.assertIn("今天的日检收工了，到最后也一页都没拿到", dead)
         self.assertIn("这里今天不会再变了", dead)
         self.assertNotIn("再刷新这一页看这里", dead)
