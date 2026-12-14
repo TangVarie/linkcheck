@@ -1062,14 +1062,21 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
     for code, link in link_of.items():
         if link.desk_code:
             shared.setdefault(link.desk_code, []).append(code)
+    options = "".join(f"<option value='{_e(c)}'>{_e(c)}</option>" for c in codes)
+    jumps = "".join(f"<button type=button data-part={key}>{text}</button>"
+                    for key, text in (("head", "概览"), ("node", "节点"), ("metric", "指标"),
+                                      ("files", "文件"), ("finding", "发现")))
+    parts.append(f"<nav class=page-jump id=opsJump aria-label='项目和操作' hidden>"
+                 f"<label>当前项目<select id=opsProject>{options}<option value=''>全部项目</option></select></label>"
+                 f"<div class=jump-links>{jumps}</div><span id=opsCount></span></nav>")
     explained = False                       # 「代号是写作台那边的项目代号…」整页只说一次（第一个要选的项目下面）
     for code, names in codes.items():
         link = link_of[code]
         explain = desk_on and not explained and not link.desk_code and desk_codes is not None
         explained = explained or explain
         siblings = tuple(c for c in shared.get(link.desk_code, ()) if c != code) if link.desk_code else ()
-        parts.append(_project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
-                              desk_codes, help_line=explain, ai_on=ai_on, now_ms=now_ms, siblings=siblings))
+        parts.append("<section class=ops-project>" + _project(code, names, found.notes, today, desk_on, (desk or {}).get(code), link,
+                              desk_codes, help_line=explain, ai_on=ai_on, now_ms=now_ms, siblings=siblings) + "</section>")
     if ai_on:
         parts.append(draft_templates())
     return "".join(parts), _lede_now(codes, found.notes, today, waiting, desk)
@@ -1382,12 +1389,18 @@ _OPS_SCRIPT = r"""
   function focusFirstDirty(code){
     var box = boxByCode(code);
     if (!box || !box.querySelectorAll) return;
+    var select = byId("opsProject");
+    if (select && select.value && select.value !== code && select.dispatchEvent) {
+      select.value = code;
+      select.dispatchEvent(new Event("change"));
+    }
     var forms = box.querySelectorAll("form[data-ops]");
     for (var i = 0; i < forms.length; i++) {
       if (!isFormDirty(forms[i])) continue;
       Array.prototype.some.call(forms[i].elements || [], function(el){
         if (el && el.type !== "hidden" && el.type !== "submit" && el.focus) {
-          show(el, "nearest");
+          openUp(el);
+          show(el, "center");
           el.focus();
           return true;
         }
@@ -1404,6 +1417,7 @@ _OPS_SCRIPT = r"""
     var fmeta = f ? (f.name + ":" + f.size + ":" + (f.lastModified || 0)) : "";
     return [b.code || "", b.kind || "", b.day || "", b.note || "", b.paste || "", fmeta].join("|");
   }
+  var refreshDraftMenu = function(){};
   function resetConfirmedForm(form, action){
     if (!form || !form.elements) return;
     if (action === "add") {
@@ -1421,9 +1435,12 @@ _OPS_SCRIPT = r"""
           el.value = "";
         }
       });
+      var fileLabel = form.querySelector && form.querySelector("[data-file-name]");
+      if (fileLabel) fileLabel.textContent = NAME.nofile;
       form._pending = null;
       snapshotFormBaseline(form);
     }
+    refreshDraftMenu();
   }
   function snapshotEditStates(holder, skipForm){
     var saved = {};
@@ -1727,6 +1744,7 @@ _OPS_SCRIPT = r"""
           }
           setBusy(form, btn, false);
           placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
+          refreshDraftMenu();
           if (userMovedFocus) {
             if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
               var deltaY = activeNow.getBoundingClientRect().top - anchorTop;
@@ -2178,7 +2196,82 @@ _OPS_SCRIPT = r"""
     });
   }
 
+  // 只切换可见项目，不替换表单，文件框和未完成步骤仍是原来的 DOM。
+  function setupProjectJump(){
+    var nav = byId("opsJump"), select = byId("opsProject");
+    if (!nav || !select || !select.options || !nav.querySelectorAll) return;
+    var opts = Array.from(select.options).filter(function(o){ return o.value; });
+    var buttons = Array.from(nav.querySelectorAll("[data-part]"));
+    function noteDrafts(){
+      opts.forEach(function(o){
+        var label = o.value + (isProjectDirty(o.value) ? " · 未保存" : "");
+        if (o.textContent !== label) o.textContent = label;
+      });
+    }
+    refreshDraftMenu = noteDrafts;
+    function pick(code){
+      if (code && !boxByCode(code)) return;
+      select.value = code;
+      opts.forEach(function(o){
+        boxByCode(o.value).closest(".ops-project").hidden = !!code && o.value !== code;
+      });
+      nav.querySelector(".jump-links").hidden = !code;
+      byId("opsCount").textContent = code ? (select.selectedIndex + 1) + " / " + opts.length : opts.length + " 个项目";
+      buttons.forEach(function(b){ b.setAttribute("aria-pressed", String(b.dataset.part === "head")); });
+      noteDrafts();
+    }
+    function followHash(){
+      var id;
+      try { id = decodeURIComponent(location.hash.slice(1)); } catch(e){ return; }
+      var target = byId(id);
+      if (!target || !/^(p|up)-/.test(id)) return;
+      pick(id.slice(id.indexOf("-") + 1));
+      target.scrollIntoView({block:"start"});
+    }
+    select.addEventListener("change", function(){
+      pick(select.value);
+      var id = select.value ? "p-" + select.value : "opsJump";
+      history.replaceState(null, "", "#" + encodeURIComponent(id));
+      (select.value ? byId(id) : nav).scrollIntoView({block:"start"});
+    });
+    buttons.forEach(function(b){
+      b.addEventListener("click", function(){
+        var box = boxByCode(select.value), part = b.dataset.part;
+        if (!box) return;
+        var rows = box.querySelector("[data-ops-rows=" + part + "]");
+        var section = rows ? rows.parentElement : byId("p-" + select.value);
+        if (part === "finding") {
+          section = section.closest("details");
+          section.open = true;
+        }
+        buttons.forEach(function(btn){ btn.setAttribute("aria-pressed", String(b === btn)); });
+        section.scrollIntoView({block:"start"});
+        section.setAttribute("tabindex", "-1");
+        section.focus({preventScroll:true});
+      });
+    });
+    window.addEventListener("hashchange", followHash);
+    document.addEventListener("click", function(e){
+      var a = e.target.closest("a[href^='#']");
+      if (a && !e.defaultPrevented && a.hash === location.hash) followHash();
+    });
+    // 当前项目有未保存内容时直接显示，其他项目等打开菜单再检查。
+    function noteCurrent(ev){
+      var o = select.options[select.selectedIndex];
+      if (!o || !o.value || codeOf(ev.target) !== o.value) return;
+      var label = o.value + (isProjectDirty(o.value) ? " · 未保存" : "");
+      if (o.textContent !== label) o.textContent = label;
+    }
+    document.addEventListener("input", noteCurrent);
+    document.addEventListener("change", noteCurrent);
+    select.addEventListener("focus", noteDrafts);
+    select.addEventListener("pointerdown", noteDrafts);
+    nav.hidden = false;
+    if (kept && kept.code && boxByCode(kept.code)) pick(kept.code);
+    else { pick(select.value); followHash(); }
+  }
   bindRoot(document);
+  setupProjectJump();
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("beforeunload", function(ev){
       if (dirtyProjectCodes().length) {

@@ -1358,6 +1358,11 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .dl-cond>summary{cursor:pointer;font-size:var(--sm);font-weight:600;color:var(--t1)}
 .dl-cond[open]>summary{margin-bottom:12px}
 .dl-picks{display:flex;flex-wrap:wrap;gap:4px 16px}
+.dl-picks label[hidden]{display:none}
+.pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.pick-tools input{width:14em;max-width:100%;min-width:0;flex:0 1 auto}
+.pick-tools button[aria-pressed=true]{background:var(--deep);color:var(--on-deep)}
+.pick-tools span{font-size:var(--sm);color:var(--t2)}
 /* 长项目名、长标签：允许折行，不把手机页面撑宽（12-14 前界面小改；原来 nowrap，390 宽撑到 479px） */
 .dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
   max-width:100%;overflow-wrap:anywhere}
@@ -1389,12 +1394,60 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   /* 顶栏五个页面的链接在手机上排不下：字小一号，再排不下就横着滑（从左边开始，不把第一个挤出去）。 */
   .bd-page .top .tools{flex:1 1 auto;min-width:0;justify-content:flex-start;overflow-x:auto;gap:4px}
   .bd-page .top .tools>a{font-size:var(--mi)}
+  .bd-page .top:has(.when.where){display:grid;grid-template-columns:minmax(0,1fr);gap:0;height:auto;padding:8px 12px}
+  .bd-page .top .where+.tools{width:100%;gap:8px;min-height:40px}
+  .bd-page .top .where+.tools .theme-btn{margin-left:auto}
   .bd-shot{display:block;padding:12px}
   .bd tbody th{min-width:7em;white-space:normal}
   .dl-form{grid-template-columns:minmax(0,1fr)}
   .dl-form .two-col{grid-column:auto}
 }
-@media print{.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
+/* 页内导航沿用面板的墨绿、白底、细分隔线，移动端保留完整触控区域。 */
+.page-jump{position:sticky;top:var(--hd);z-index:25;display:flex;align-items:center;gap:16px;
+  margin:24px 0 16px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius-container);scroll-margin-top:calc(var(--hd) + 8px)}
+.page-jump[hidden],.jump-links[hidden],.ops-project[hidden]{display:none}
+.page-jump label{display:flex;align-items:center;gap:12px;min-width:0;font-size:var(--sm);white-space:nowrap;color:var(--t2)}
+.page-jump select{max-width:18em;min-width:0;font-weight:700}
+.jump-links{display:flex;gap:4px;overflow:auto;min-width:0;overscroll-behavior-x:contain}
+.jump-links a,.jump-links button{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+  min-height:38px;padding:6px 14px;font-size:var(--sm);font-weight:600;color:var(--t2);text-decoration:none;
+  border:0;border-radius:var(--radius-container);background:transparent;white-space:nowrap}
+.jump-links :is(a,button):is(:hover,:focus-visible,[aria-pressed=true],[aria-current]){color:var(--primary);background:var(--tint-primary)}
+.jump-links :focus-visible{outline-offset:-3px}
+#opsCount{font:600 var(--sm) var(--f-num);color:var(--t3);margin-left:auto;white-space:nowrap}
+.ops-project>h2{font-size:var(--d3);line-height:1.3;margin:24px 0 8px}
+.ops-project :is(h2[id],.share,details,form),.strat-page .content h2[id]{scroll-margin-top:144px}
+.ops-project>.sub{margin-top:4px}
+#workClear{color:var(--primary);background:var(--tint-primary)}
+#trialFold{margin-top:12px}
+.todo-jump{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+.todo-jump a{display:inline-flex;align-items:center;min-height:40px;padding:8px 12px;
+  font-size:var(--sm);font-weight:600;text-decoration:none;color:var(--primary);background:var(--tint-primary);
+  border-radius:var(--radius-container)}
+.todo-jump a:first-child{color:var(--on-deep);background:var(--deep)}
+.todo-jump a:hover{text-decoration:underline}
+#todoList,#s-work{scroll-margin-top:72px}
+.monitor-help summary{cursor:pointer;color:var(--primary);font-weight:600;padding:8px 0}
+@media(max-width:700px){
+  .kpi>*{padding:12px 16px}
+  .kpi .n{margin-top:8px}
+  .kpi .s{padding-top:8px}
+  .todo-jump a{padding:8px 10px}
+}
+@media(max-width:900px){
+  #opsJump{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:8px}
+  #opsJump[hidden]{display:none}
+  #opsJump .jump-links{grid-column:1/-1;grid-row:2}
+  #opsJump select{width:100%}
+  #opsJump button{flex:1;padding:4px;min-height:40px}
+  .ops-project :is(h2[id],.share,details,form){scroll-margin-top:184px}
+  .strat-page .page-jump{padding:6px}
+  #strategyJump .jump-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
+  #strategyJump a{padding:4px 0}
+  .strat-page .content h2[id]{scroll-margin-top:168px}
+}
+@media print{.page-jump,.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 """
 
 # ⚠️ 这段脚本会**原样进到页面里**，所以连注释都不放 emoji——
@@ -2173,6 +2226,8 @@ _SCRIPT = r"""
   }
   function applyWorkFilter(){
     var terms = searchTerms(box ? box.value : "");
+    var clear = document.getElementById("workClear");
+    if (clear) clear.hidden = !(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all");
     document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
       var state = tr.dataset.workState || "pending";
       var hit = rowMatches(tr, terms);
@@ -3053,6 +3108,15 @@ _SCRIPT = r"""
       if (!reportLoaded) setText("workSummary", "本期统计暂不可用，请稍后重试。");
     });
   }
+  var help = document.querySelector("details.monitor-help");
+  if (help) {
+    try { if (sessionStorage.getItem("lc.help") === "closed" && location.hash !== "#s-todo") help.open = false; } catch(e) {}
+    var explain = document.querySelector(".todo-jump a[href='#s-todo']");
+    if (explain) explain.addEventListener("click", function(){ help.open = true; });
+    help.addEventListener("toggle", function(){
+      try { sessionStorage.setItem("lc.help", help.open ? "open" : "closed"); } catch(e) {}
+    });
+  }
   if (workbench) {
     reportDate.value = dayInShanghai();
     try { var initialReports = JSON.parse(workbench.dataset.reports || "[]");
@@ -3063,6 +3127,19 @@ _SCRIPT = r"""
       if (!label && activeTab()) showTab(activeTab().dataset.tab, false);
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) showTab(p.dataset.tab, false); });
       loadNotes(); renderWorkStats(); applyWorkFilter(); loadReports();
+    });
+    var clear = document.getElementById("workClear");
+    if (clear) clear.addEventListener("click", function(){
+      if (box) box.value = "";
+      if (reasonFilter) reasonFilter.value = "all";
+      if (flowFilter) flowFilter.selectedIndex = 0;
+      var all = workbench.querySelector("button[data-work-filter=all]");
+      if (all) all.click();
+      if (workProject.value) {
+        workProject.value = "";
+        workProject.dispatchEvent(new Event("change"));
+      }
+      if (box) box.focus();
     });
     if (reasonFilter) reasonFilter.addEventListener("change", applyWorkFilter);
     if (flowFilter) flowFilter.addEventListener("change", applyWorkFilter);
@@ -3350,7 +3427,7 @@ _SCRIPT = r"""
             if (j.created_columns && j.created_columns.length)
               lines.push("登记表里新建了这一列：" + j.created_columns.map(esc).join("、"));
             schkOut.innerHTML = lines.join("\n"); b.disabled = false;
-            loadTrial();
+            if (trialFold && trialFold.open) loadTrial(); else trialState = null;
           })
           .catch(function(err){ schkOut.textContent = errText(err); b.disabled = false; });
         return;
@@ -4325,19 +4402,33 @@ _SCRIPT = r"""
       }).catch(function(){ /* 面板在重启：下一次再拉 */ });
     }, 3000);
   }
+  var trialFold = document.getElementById("trialFold"), trialSeq = 0;
   function loadTrial(done){
     if (!trialBox) return;
+    var seq = ++trialSeq;
     getJson("/api/trial").then(function(j){
+      if (seq !== trialSeq) return;
       trialState = j; renderTrial();
       if (typeof done === "function") done();
       if (j.job && j.job.running) pollTrial();
     }).catch(function(err){
+      if (seq !== trialSeq) return;
+      trialState = null;
       var box = trialPart("trialStatus");
-      if (box) box.innerHTML = "<div class=problem>" + esc(errText(err)) + "</div>";
+      if (box) box.innerHTML = "<div class=problem>" + esc(errText(err)) +
+        " <button type=button class=sm data-trial=reload>重新读一遍</button></div>";
     });
   }
   if (trialBox) {
-    loadTrial();
+    if (trialFold) {
+      trialFold.addEventListener("toggle", function(){
+        if (trialFold.open && !trialState) loadTrial();
+      });
+      // 只查内存里的运行状态，保留正在运行的任务提示。
+      getJson("/api/trial?job=1", true).then(function(j){
+        if (j.job && j.job.running && !trialFold.open && !trialSeq) trialFold.open = true;
+      }).catch(function(){});
+    } else loadTrial();
     trialBox.addEventListener("click", function(ev){
       var b = ev.target.closest ? ev.target.closest("button[data-trial]") : null;
       if (!b) return;
@@ -5856,20 +5947,22 @@ def _trial_section(daily_html: str = "") -> str:
     「owner」几个字母和「用」字都不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
     return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>
+<p class=sub>日常监控可跳过。需要试跑时，展开设置，从上往下按第 1 步到第 4 步做。</p>
+""" + daily_html + """
+<details id=trialFold class=fold><summary><span class=fold-t>查看试跑设置和报告</span></summary>
 <p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
 搜索结果的前几页里<b>看不看得见</b>。它<b>不会自己跑</b>：只有你在这里点了才查。
 会花钱的只有「跑…」那几个按钮，点了先告诉你最多花多少，你再点一次确认才开始；
-其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」那一节的「owner 用的设置」里点要试的表的
+其余按钮都不花钱。开始之前，先在上面「加表 / 改配置」那一节的「owner 用的设置」里点要试的表的
 「参数」勾上「搜索检查」，再让运营把要查的词填进那张飞书表的「搜索关键词」列（一个标签一个词，
 几张表加起来最多 15 个）。</p>
-""" + daily_html + """
 <div class='addbox share' id=trial>
   <div id=trialStatus><div class=sk style='margin:16px 0;width:70%'></div><div class=sk style='margin:16px 0;width:55%'></div></div>
   <div id=trialActs></div>
   <div id=trialOut class=out></div>
   <div id=trialJob class=out></div>
   <div id=trialReport></div>
-</div>"""
+</div></details>"""
 
 
 _PLATFORM_LABELS = {"xhs": "小红书", "douyin": "抖音"}
@@ -6266,6 +6359,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
       <select id=flowFilter title='这一行「流量状态」里有选中的那一样；和左边的「问题」一起用，比如「有负面」+「爆贴或大爆」'>
         {_flow_options(todos)}
       </select></label>
+    <button type=button class=sm id=workClear hidden>清空筛选</button>
     <span class=work-source id=workSource>正在读取</span>
     <span class=work-live id=workLive role=status aria-live=polite>正在同步处理进度…</span>
   </div>
@@ -6523,6 +6617,9 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       <p class=eb>内部，勿外发 · 飞书 <span id=ebWhen>{_e(when)}</span> 读的</p>
       <h1>监控面板</h1>
       <p class=lede>{lede}</p>
+      <nav class=todo-jump aria-label='待办快捷入口'>
+        <a href='#todoList'>处理待办 ↓</a><a href='#s-work'>找帖子与筛选</a><a href='#s-todo'>处理说明</a>
+      </nav>
       <p class=lede-cost>{_e(COST_LINE)}</p>
     </header>
     <div id=liveAlerts>{alerts_html(outages=outages, trouble=trouble, streaks=streak, standby=standby, offset_hours=offset_hours)}</div>{stale_note}{coverage_note}{domain_note}
@@ -6538,7 +6635,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
       点「去飞书这一行」直接落到飞书表里那一行——面板负责发现，具体处理在飞书里做{resolve_hint}。
       发布超过设定天数（默认 30 天）、机器不再自动查的老帖，收在各自项目那一页的底下——
       不再自动查不等于处理完了，上面的问题还要人管。{hidden_note}</p></details>
-    <div class=todo-panel data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
+    <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
                  resolvable=resolvable, keep=keep_on if keep_enabled else None,
@@ -6796,6 +6893,53 @@ _STRATEGY_SCRIPT = r"""
     var el = id ? document.getElementById(id) : null;
     for (var d = el; d; d = d.parentElement) { if (d.tagName === "DETAILS") d.open = true; }
     return el;
+  }
+  // 只给本页实际渲染的块加入口。折叠里的标题交给 reveal() 展开。
+  var header = document.querySelector(".strat-page .content header");
+  if (header) {
+    var jump = document.createElement("nav");
+    jump.className = "page-jump";
+    jump.id = "strategyJump";
+    jump.setAttribute("aria-label", "策略章节");
+    jump.innerHTML = "<div class=jump-links></div>";
+    header.after(jump);
+    var links = jump.querySelector(".jump-links"), chapters = [];
+    var labels = {rising:"新帖", period:"执行期", after:"爆贴后", direction:"方向",
+                  search:"搜索", self:"自查", proj:"项目", pin:"交给执行"};
+    Object.keys(labels).forEach(function(key){
+      var target = document.getElementById("s-" + key);
+      if (!target) return;
+      var a = document.createElement("a");
+      a.href = "#" + target.id;
+      a.textContent = labels[key];
+      links.appendChild(a);
+      chapters.push({target:target, link:a});
+    });
+    jump.hidden = chapters.length < 2;
+    var current, waiting = false;
+    function highlight(){
+      waiting = false;
+      var next, edge = jump.getBoundingClientRect().bottom + 50;
+      chapters.forEach(function(c){
+        if (c.target.getClientRects().length && c.target.getBoundingClientRect().top <= edge) next = c.link;
+      });
+      if (next === current) return;
+      if (current) current.removeAttribute("aria-current");
+      current = next;
+      if (current) {
+        current.setAttribute("aria-current", "location");
+        var linkBox = current.getBoundingClientRect(), bar = links.getBoundingClientRect();
+        if (linkBox.left < bar.left || linkBox.right > bar.right) links.scrollLeft += linkBox.left - bar.left;
+      }
+    }
+    function update(){
+      if (!waiting) window.requestAnimationFrame(highlight);
+      waiting = true;
+    }
+    window.addEventListener("scroll", update, {passive:true});
+    window.addEventListener("resize", update);
+    document.addEventListener("toggle", update, true);
+    update();
   }
   Array.prototype.forEach.call(document.querySelectorAll("a[href^='#']"), function(a){
     a.addEventListener("click", function(){ reveal(a.getAttribute("href").slice(1)); });
@@ -8111,6 +8255,43 @@ _BOARD_SCRIPT = r"""
     var next = dark ? "light" : "dark";
     rootEl.dataset.theme = next;
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+  });
+  // 搜索只改变当前可见的选项，已勾选的值仍随 GET 表单完整提交。
+  Array.prototype.forEach.call(document.querySelectorAll(".dl-form .dl-picks"), function(group){
+    var rows = Array.from(group.querySelectorAll("label"));
+    if (rows.length < 6) return;
+    var tools = document.createElement("div");
+    tools.className = "pick-tools";
+    tools.innerHTML = "<input type=search placeholder='搜索选项' autocomplete=off>" +
+      "<button type=button class=sm aria-pressed=false>只看已选</button><span role=status></span>";
+    group.before(tools);
+    var input = tools.querySelector("input"), toggle = tools.querySelector("button");
+    var first = rows[0].querySelector("input");
+    var name = {t:"项目", st:"状态", dir:"方向", tag:"流量状态", g:"分组"}[first.name] || "选项";
+    input.placeholder = "搜索" + name;
+    input.setAttribute("aria-label", input.placeholder);
+    var selectedOnly = false;
+    function update(){
+      var text = input.value.trim().toLowerCase(), checked = 0, shown = 0;
+      rows.forEach(function(row){
+        var selected = row.querySelector("input").checked;
+        if (selected) checked++;
+        row.hidden = (selectedOnly && !selected) || row.textContent.toLowerCase().indexOf(text) < 0;
+        if (!row.hidden) shown++;
+      });
+      toggle.setAttribute("aria-pressed", String(selectedOnly));
+      toggle.textContent = selectedOnly ? "显示全部" : "只看已选";
+      tools.querySelector("span").textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+    }
+    input.addEventListener("input", update);
+    input.addEventListener("keydown", function(e){ if (e.key === "Enter") e.preventDefault(); });
+    group.addEventListener("change", update);
+    toggle.addEventListener("click", function(){
+      selectedOnly = !selectedOnly;
+      input.value = "";
+      update();
+    });
+    update();
   });
   // 「复制数字」：页面上已经拼好的那段制表符分隔的字，粘到表格里一格一个数。不发请求。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
