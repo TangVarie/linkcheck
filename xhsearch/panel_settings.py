@@ -140,7 +140,7 @@ class SettingsStore:
         table_id = self.workspace.create_table(self.app_token, TABLE_NAME, FIELDS)
         if not table_id:
             raise feishu.FeishuError(-1, f"建「{TABLE_NAME}」表失败：飞书没返回 table_id")
-        self.log(f"🧱 在注册表 base 里建了「{TABLE_NAME}」表（{table_id}）")
+        self.log(f"🧱 在登记表 base 里建了「{TABLE_NAME}」表（{table_id}）")
         self._table_id = table_id
         self._rows = {}
         return table_id

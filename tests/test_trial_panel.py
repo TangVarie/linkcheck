@@ -1481,8 +1481,8 @@ class TestWiring(unittest.TestCase):
 
     def test_the_page_has_the_section_in_the_asked_order(self):
         html = panel_view._trial_section()
-        # 负责人用的一节（2026-12-13）：标题写明，说明第一句先让监控投流别点。
-        self.assertIn("<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>", html)
+        # owner 用的一节（2026-12-13；12-13 夜起写 owner）：标题写明，说明第一句先让监控投流别点。
+        self.assertIn("<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>", html)
         self.assertIn("<p class=intro>监控投流平时不用点这一节。", html)
         order = [html.index(marker) for marker in
                  ("id=trialStatus", "id=trialActs", "id=trialJob", "id=trialReport")]
@@ -1510,11 +1510,13 @@ class TestWiring(unittest.TestCase):
         import pathlib
         text = (pathlib.Path(cli.__file__).resolve().parent / "docs" / "搜索可见试跑.md"
                 ).read_text(encoding="utf-8")
-        walk = text[text.index("## 手把手"):text.index("# 给技术的")]
+        walk = text[text.index("## 手把手"):text.index("# 给 owner 的")]
         self.assertIn("### 第 0 步", walk)
         self.assertLess(walk.index("TIKHUB_API_KEY"), walk.index("### 第 1 步"))
         who = walk[walk.index("### 谁做哪几步"):walk.index("### 第 0 步")]
-        self.assertIn("技术", who)
+        # 第 0 步是 owner 做的（团队里没有技术，12-13 夜起这份文档通篇是「发给 owner / owner 看了回话」）。
+        self.assertIn("| **owner** |", who)
+        self.assertNotIn("技术", who)
         step7 = walk[walk.index("### 第 7 步"):walk.index("### 第 8 步")]
         self.assertIn("灰的", step7)
 

@@ -91,7 +91,7 @@ COL_BLUE_WORD_EXCLUDES = "蓝词排除词"
 # 关着的表一切照旧——老表不会因为多了一个新功能就集体变红。
 # 开关在面板上点（「加表 / 改配置」→ 这张表的「参数」→「搜索检查」，见 set_search_check）：
 # 老的注册表里没有这一列，保存时会自己建上。在飞书里手工勾也照样认。
-# 巡查本身不因它多发请求。2026-12 起 sweep 收尾有日检：负责人设了每月上限
+# 巡查本身不因它多发请求。2026-12 起 sweep 收尾有日检：owner 设了每月上限
 # （SEARCH_VISIBILITY_MONTHLY_CAP_YUAN）才查，查开了这个开关的表，钱算在那个上限里；没设就和以前
 # 一样，只有人在面板上（或命令行里）亲手起的试跑才发搜索请求。
 COL_SEARCH_CHECK = "搜索检查"
@@ -179,13 +179,13 @@ def read(table: feishu.Bitable) -> list[Entry]:
     meta = table.fields_meta()
     if meta is None:
         raise RegistryError(
-            "读不到注册表的字段列表。多半是应用没被加进这张表："
+            "读不到登记表的字段列表。多半是应用没被加进这张表："
             "表格右上角「…」→「添加文档应用」，权限给「可编辑」")
     if not looks_like_registry(meta):
         raise RegistryError(
-            f"FEISHU_REGISTRY 指向的表不像注册表——缺 "
+            f"面板接的那张表不像登记表——缺 "
             f"{'、'.join(n for n in _SIGNATURE if n not in meta)} 这几列。"
-            "填成业务表了？机器绝不会往一张认不出来的表里写东西")
+            "多半是接成了业务表；截图发 owner。机器不会往认不出来的表里写东西")
 
     wanted = [c for c in (COL_LABEL, COL_TARGET, COL_ENABLED, COL_NOTE,
                           COL_STATUS, COL_FIRST_RUN, *THRESHOLD_COLUMNS,
@@ -269,7 +269,7 @@ def add(table: feishu.Bitable, *, label: str, target: str, note: str = "",
     """
     meta = table.fields_meta()
     if not looks_like_registry(meta):
-        raise RegistryError("目标表不像注册表，拒绝写入")
+        raise RegistryError("面板接的那张表不像登记表，没往里写：截图发 owner")
     fields: dict[str, Any] = {COL_LABEL: label, COL_TARGET: target,
                               COL_ENABLED: enabled}
     if note:
@@ -463,9 +463,9 @@ def apply_overrides(base, entry: Entry, *, log=None):
     excludes, exclude_problems = read_blue_word_excludes(entry)
     if log:
         for problem in override.problems:
-            log(f"⚠ 注册表里「{entry.label}」的阈值有问题：{problem}")
+            log(f"⚠ 登记表里「{entry.label}」的阈值有问题：{problem}")
         for problem in exclude_problems:
-            log(f"⚠ 注册表里「{entry.label}」的{problem}")
+            log(f"⚠ 登记表里「{entry.label}」的{problem}")
     search_check = bool(getattr(entry, "search_check", False))
     if not override.any and not excludes and not search_check:
         return base
@@ -544,7 +544,7 @@ def set_blue_word_excludes(table: feishu.Bitable, record_id: str,
     """
     meta = table.fields_meta()
     if meta is None:
-        raise RegistryError("读不到注册表的字段列表，没写")
+        raise RegistryError("读不到登记表的字段列表，没写")
     made: list[str] = []
     info = meta.get(COL_BLUE_WORD_EXCLUDES)
     if info is None:
@@ -553,7 +553,7 @@ def set_blue_word_excludes(table: feishu.Bitable, record_id: str,
         table.create_field({"field_name": COL_BLUE_WORD_EXCLUDES, "type": 1})
         made.append(COL_BLUE_WORD_EXCLUDES)
     elif info.get("type") not in (None, 1):
-        raise RegistryError(f"注册表里「{COL_BLUE_WORD_EXCLUDES}」这一列不是文本列，没写——"
+        raise RegistryError(f"登记表里「{COL_BLUE_WORD_EXCLUDES}」这一列不是文本列，没写——"
                             "在飞书里把它改回文本列再保存")
     table.batch_update([{"record_id": record_id,
                          "fields": {COL_BLUE_WORD_EXCLUDES: "、".join(words) or None}}])
@@ -569,7 +569,7 @@ def set_search_check(table: feishu.Bitable, record_id: str, on: bool) -> list[st
     """
     meta = table.fields_meta()
     if meta is None:
-        raise RegistryError("读不到注册表的字段列表，没写")
+        raise RegistryError("读不到登记表的字段列表，没写")
     made: list[str] = []
     info = meta.get(COL_SEARCH_CHECK)
     if info is None:
@@ -578,7 +578,7 @@ def set_search_check(table: feishu.Bitable, record_id: str, on: bool) -> list[st
         table.create_field({"field_name": COL_SEARCH_CHECK, "type": 7})
         made.append(COL_SEARCH_CHECK)
     elif info.get("type") not in (None, 7):
-        raise RegistryError(f"注册表里「{COL_SEARCH_CHECK}」这一列不是复选框，没写——"
+        raise RegistryError(f"登记表里「{COL_SEARCH_CHECK}」这一列不是复选框，没写——"
                             "在飞书里把它改回复选框再保存")
     table.batch_update([{"record_id": record_id, "fields": {COL_SEARCH_CHECK: bool(on)}}])
     return made
@@ -599,7 +599,7 @@ def set_thresholds(table: feishu.Bitable, record_id: str,
         return []
     meta = table.fields_meta()
     if meta is None:
-        raise RegistryError("读不到注册表的字段列表，没写")
+        raise RegistryError("读不到登记表的字段列表，没写")
     made = []
     for column in list(fields):
         if column in meta:

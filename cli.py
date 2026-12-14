@@ -11,7 +11,7 @@
     python3 cli.py chats               # 列出应用所在的群和 chat_id（给新建表开群编辑权限用）
     python3 cli.py search-trial --dry-run   # 搜索可见试跑：先看会查什么、花多少（不花钱）
     python3 cli.py search-trial             # 真跑一轮（手工起，有硬上限，见 docs/搜索可见试跑.md；
-                                            # 负责人和运营不用命令行，在面板「搜索可见试跑」那一栏点）
+                                            # 照着点的同事和运营不用命令行，在面板「搜索可见试跑」那一栏点）
 
 sweep 收尾顺手做搜索可见日检（设了 SEARCH_VISIBILITY_MONTHLY_CAP_YUAN 才做，见 docs/面板.md）。
 
@@ -387,11 +387,11 @@ def _entries_or_raise(app_id: str, app_secret: str, *,
     try:
         entries = registry_mod.read(registry)
     except Exception as exc:                                    # noqa: BLE001
-        print(f"⚠ 读不到注册表（{exc}）")
+        print(f"⚠ 读不到登记表（{exc}）")
         if os.environ.get("FEISHU_TABLES", "").strip() or \
                 os.environ.get("FEISHU_APP_TOKEN", "").strip():
             print("  退回环境变量里的表清单。**这份清单可能是旧的**——"
-                  "在注册表里停用过的表会在这一轮复活并花钱，注意看下面刷了哪些表")
+                  "在登记表里停用过的表会在这一轮复活并花钱，注意看下面刷了哪些表")
             # 上一次读到的逐表阈值一并丢掉。cron 每轮是全新进程，读不到注册表
             # 就是「没有逐表覆盖」；面板是常驻的，留着上一次的会让它和 cron
             # 用不同的口径算同一张表——而面板正是用来看这件事的。
@@ -403,7 +403,7 @@ def _entries_or_raise(app_id: str, app_secret: str, *,
 
     for entry in entries:
         if entry.problem:
-            print(f"⚠ 注册表里「{entry.label or entry.record_id}」这一行有问题，"
+            print(f"⚠ 登记表里「{entry.label or entry.record_id}」这一行有问题，"
                   f"本轮跳过：{entry.problem}")
     _REGISTRY_ROWS.clear()
     _REGISTRY_ROWS.update({e.table_id: e for e in entries if e.usable})
@@ -413,7 +413,7 @@ def _entries_or_raise(app_id: str, app_secret: str, *,
                              for e in entries if not e.enabled]
     usable = registry_mod.to_targets(entries)
     if not usable and not allow_empty:
-        raise NoTables(f"注册表里没有一张可用的表（共 {len(entries)} 行，"
+        raise NoTables(f"登记表里没有一张可用的表（共 {len(entries)} 行，"
                        "要么没勾「启用」，要么配置有误）。本轮拒跑")
     return usable
 
@@ -1657,7 +1657,7 @@ def cmd_init_registry() -> int:
         sys.exit("失败：飞书没返回 app_token")
     print(f"OK（{base['app_token']}）")
 
-    print("② 建注册表数据表 …", end=" ", flush=True)
+    print("② 建登记表数据表 …", end=" ", flush=True)
     table_id = workspace.create_table(
         base["app_token"], "被监控的表", registry_mod.REGISTRY_FIELDS)
     if not table_id:
@@ -1773,8 +1773,8 @@ def cmd_serve(selected: list[str] | None = None) -> int:
         print(f"面板要看 {len(tables)} 张表："
               f"{'、'.join(label for label, _ in tables)}")
     else:
-        print("⚠ 注册表里还没有可用的表。面板照常启动——"
-              "到「项目」页上加第一张")
+        print("⚠ 登记表里还没有可用的表。面板照常启动——"
+              "到面板「加表 / 改配置」那一节的「owner 用的设置」里加第一张")
 
     # 「老帖继续查」名单存在「面板设置」里：启动时建好那张表的读写，每次取数只读那一个键
     # （不走缓存：面板上刚点的，下一次取数就看得到）。没配注册表就没有名单。

@@ -157,7 +157,7 @@ def downstream_note(missing) -> str:
     if not missing:
         return ""
     return (f"ℹ 给下游数据仓库用的列还没建：{'、'.join(missing)}。不影响巡查，这几格不写而已；"
-            "想要的话在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」，一次就建上")
+            "想要的话在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」，一次就建上")
 
 
 def search_columns(settings: Settings) -> list[tuple]:
@@ -200,7 +200,7 @@ def _search_problems(settings: Settings, meta: dict) -> list[str]:
         if info is None:
             problems.append(
                 f"这张表开了「搜索检查」，但缺「{name}」这一列——没有它一个词都查不了。"
-                "巡查不受影响；在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能建上"
+                "巡查不受影响；在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能建上"
                 f"（或者在飞书里手工加一列同名的{type_label.split('或')[0]}列）。")
         elif info.get("type") not in allowed:
             problems.append(
@@ -290,19 +290,19 @@ def schema_problems(settings: Settings, meta: dict) -> list[str]:
     gaps = [c.name for c in _maintenance_missing(meta)]
     if gaps:
         problems.append(
-            f"投流维护的列缺了：{'、'.join(gaps)}。人工列，巡查不受影响；在面板下面「加表 / 改配置」那一节的「负责人用的设置」里"
+            f"投流维护的列缺了：{'、'.join(gaps)}。人工列，巡查不受影响；在面板下面「加表 / 改配置」那一节的「owner 用的设置」里"
             "点这张表的「补齐缺的列」就能建上（空的多选，选项填的时候自己长出来）。")
     business = [c.name for c in _business_missing(meta)]
     if business:
         problems.append(
             f"标准业务列缺了：{'、'.join(business)}。人工列，机器不读不写、巡查不受影响；"
-            "表要统一，在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能建上。表里有叫法相近的列"
+            "表要统一，在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能建上。表里有叫法相近的列"
             "（比如用的是「正文」不是「文案」），补齐时会先问你改名还是另建。")
     boost = [c.name for c in _boost_missing(meta)]
     if boost:
         problems.append(
             f"投流和封面文案的列缺了：{'、'.join(boost)}。人工列，机器不写、巡查不读（策略面板只读其中几列），巡查不受影响；"
-            "在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能建上。")
+            "在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能建上。")
     return problems
 
 
@@ -641,7 +641,7 @@ def _readout_problems(meta) -> list[str]:
                 "建完会告诉你怎么挂）" if readout.DATA_COLUMN in names else "")
         problems.append(
             f"截图读数的列缺了：{'、'.join(names)}。这四列每张表都要有——巡查不受影响，"
-            "但截图里的曝光 / 阅读 / 互动读不出来。在面板下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的"
+            "但截图里的曝光 / 阅读 / 互动读不出来。在面板下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的"
             f"「补齐缺的列」就能建上{tail}。")
     for wrong in wrong_types:
         problems.append(

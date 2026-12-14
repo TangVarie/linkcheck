@@ -19,7 +19,7 @@ from typing import Optional
 from . import rising, strategy
 from .panel_view import _e, _post_cell, _record_link, _safe_href
 
-# 出错的类名不上页面（12-14 前界面小改），放进悬停提示给技术看。
+# 出错的类名不上页面（12-14 前界面小改），放进悬停提示（排查用）。
 FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。"
 # 页面上不露「清单②」这类编号代称，用标题原名（12-13 交接前）；「不等于实际投没投」只在这里说一次（rising.BOOST_NOTE）。
 SUB = ("在冒头 = 机器在这一篇上记了起量时间；快到线 = 还没爆、离这张表的爆贴线不到 {line} 条。"

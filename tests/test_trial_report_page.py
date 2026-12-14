@@ -1,5 +1,5 @@
 """监控面板「搜索可见试跑」第 4 步（12-14 前界面小改）：报告在页面上不露「#」「**」，
-「（给技术看）」那几行收进默认关着的一栏，报告后面跟一句下一步；「复制报告」复制的是去掉符号的同一份字。
+「（给 owner 看）」那几行收进默认关着的一栏，报告后面跟一句下一步；「复制报告」复制的是去掉符号的同一份字。
 报告文字本身（命令行也写的 report.md）不改，这里只管页面怎么画。"""
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ SAMPLE = "\n".join([
     "- K01：这个词翻了 3 页",
     "  全部：4 篇，搜到 2 篇",
     "",
-    "（给技术看）结果条目的类型：note 60",
-    "（给技术看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
+    "（给 owner 看）结果条目的类型：note 60",
+    "（给 owner 看）翻页用的值是在 data.data.meta.paging 那一层找到的。",
     "",
     "## 名次稳不稳（和第一轮比）",
     "",
@@ -70,8 +70,8 @@ class TestTrialReportOnPage(unittest.TestCase):
         self.assertNotIn("**", html)
         for line in html.split("\n"):
             self.assertFalse(line.startswith("#"), line)
-        self.assertNotIn("给技术看", html)
-        self.assertNotIn("\n\n\n", html, "技术那几行挪走之后不留两个空行")
+        self.assertNotIn("给 owner 看", html)
+        self.assertNotIn("\n\n\n", html, "排查那几行挪走之后不留两个空行")
         self.assertIn("- K01：这个词翻了 3 页\n  全部：4 篇，搜到 2 篇", html, "列表和缩进照旧")
 
     def test_tech_lines_go_to_the_fold_under_their_round(self):
@@ -86,11 +86,22 @@ class TestTrialReportOnPage(unittest.TestCase):
         self.assertTrue(text.startswith("搜索可见试跑报告（2026-12-12 10:00）\n"))
         self.assertNotIn("**", text)
         self.assertNotIn("#", text)
-        self.assertNotIn("给技术看", text)
+        self.assertNotIn("给 owner 看", text)
         self.assertIn("拿这张表的每一篇帖子", text)
         head, tech = text.split("排查用的细节（", 1)
-        self.assertIn("名次稳不稳", head, "技术那几行接在最后，不夹在中间")
+        self.assertIn("名次稳不稳", head, "排查那几行接在最后，不夹在中间")
         self.assertIn("翻页用的值是在 data.data.meta.paging 那一层找到的。", tech)
+
+    def test_old_reports_with_the_earlier_mark_still_fold(self):
+        # 12-13 夜起报告里写「（给 owner 看）」；之前存下的老报告是旧写法，页面照样收进折叠，不用重出。
+        old = json.dumps(SAMPLE.replace("（给 owner 看）", "（给技术看）"), ensure_ascii=False)
+        html = _run(f"trialReportParts({old}).main.map(trialReportLine).join('\\n')")
+        self.assertNotIn("给技术看", html)
+        self.assertNotIn("\n\n\n", html)
+        text = _run(f"trialTechText(trialReportParts({old}).tech)")
+        self.assertEqual(text, "综合排序前 3 页（first）：\n结果条目的类型：note 60\n"
+                               "翻页用的值是在 data.data.meta.paging 那一层找到的。")
+        self.assertNotIn("给技术看", _run(f"trialCopyText({old})"))
 
     def test_report_without_tech_lines_has_no_fold(self):
         plain = json.dumps("# 搜索可见试跑报告（2026-12-12）\n\n## 先回答那个问题\n\n一句话。\n",

@@ -14,7 +14,7 @@
 不放——放租约要写飞书，闹钟多半正是飞书卡住时响的），没查完的下一轮巡查接着查。
 这一步出任何错都只打一行（只有类名和个数），**不改巡查的退出码和结果**。
 
-## 钱：每月上限只有负责人设，先记账再发
+## 钱：每月上限只有 owner 设，先记账再发
 
 * 上限只有一个变量：`SEARCH_VISIBILITY_MONTHLY_CAP_YUAN`（元，北京时间的自然月）。
   没设、空着、0、看不懂 = 关。不加任何必填的变量。
@@ -33,7 +33,7 @@
   用满了就是「今天的请求次数用满了」，今天查完。只有一个词回 400、今天又已经拿到过页的不算不通
   （多半是 TikHub 不认这个词），照旧算一遍。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
-  每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个负责人
+  每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个 owner
   开了日检就要删掉的功能，在花钱的路上多加一处竞争，不值。试跑只有人亲手点才花钱。
 
 ## 两边同时跑不会花两份钱
@@ -880,7 +880,7 @@ class _DayRun:
             _write_mark(self.settings_store, self.day, done=False, capped=state.data["capped"],
                         misses=self.misses, now=self.now(), unpublished=state.data["unpublished"])
             return Outcome("capped")
-        # 走到这儿还记着「本月上限到了」= 负责人把上限调高了：那一条不再算，下一次存账本时清掉。
+        # 走到这儿还记着「本月上限到了」= owner 把上限调高了：那一条不再算，下一次存账本时清掉。
         state.data["capped"] = {}
         try:
             days = self._read()
@@ -1267,10 +1267,10 @@ def view(text: Optional[str], *, cap: Optional[float], problem: str, feishu_base
             pass                               # 手里这一份是旧的、正在重读：不拿它报警
         elif cap is not None and age > STALE_HOURS * 3600 and not capped_now:
             stale = (f"日检超过 {STALE_HOURS} 小时没写新结果：可能没在跑，或者一直没查成。"
-                     "截图告诉技术")
+                     "截图发 owner")
         elif cap is None and not problem and age <= STALE_HOURS * 3600:
             stale = (f"面板这边没看到每月上限，可是 {STALE_HOURS} 小时内机器还写过结果：两边的设置可能对不上，"
-                     "找技术核对")
+                     "截图发 owner")
     return {"enabled": cap is not None, "cap": cap, "problem": bool(problem), "store": store,
             "loading": loading, "read_error": read_error, "refreshing": refreshing,
             "read_at": int(read_at) if read_at else None, "now": int(now), "day": day,

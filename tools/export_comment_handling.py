@@ -592,7 +592,7 @@ def main(argv: list[str]) -> int:
             print("--competitors 里没有能用的名字（逗号分隔，每个至少 2 个字）")
             return 2
     if not os.environ.get("FEISHU_REGISTRY", "").strip():
-        print("没配 FEISHU_REGISTRY：留痕和攒负面记录都在注册表 base 里，读不到")
+        print("没配 FEISHU_REGISTRY：留痕和攒负面记录都在登记表 base 里，读不到")
         return 2
     settings = cli.build_settings()
     tables = cli._tables(selected)

@@ -391,7 +391,7 @@ def conflicts(diff: schema.SchemaDiff, meta: Optional[dict], *,
         if existing in protected:
             found.can_rename = False
             found.why_not = (f"面板「哪一条」那一栏读的就是「{existing}」这一列，"
-                             "改了名那一栏会空掉——要改名先找技术把面板这边一起改")
+                             "改了名那一栏会空掉——面板这边要跟着改。要改名，先截图发 owner")
         elif column.accepts and code not in column.accepts:
             found.can_rename = False
             found.why_not = (f"「{existing}」是「{found.existing_type}」，这一列要「{column.type_label}」，"
@@ -743,10 +743,10 @@ SRC_STORED = "列的先后按面板上存的默认顺序建，第一列「{x}」
 SRC_STANDARD = "列的先后是标准顺序"
 TAIL_LINE = "{names}飞书只能等表建好再补，排在最后"
 RETRY_NOTE = ("飞书没收第一次的建表请求（{msg}），按原来的办法又建了一次：标准顺序，"
-              "默认视图没改名。这条截图发给工程")
+              "默认视图没改名。这条截图发 owner")
 RETRY_HELD = ("表没建成：飞书没收第一次的建表请求（{msg}），{why}，第一次的表可能其实建上了，"
               "所以没再建，免得多出一张。这个 base 在应用自己的云空间里，表建好才给人开权限，"
-              "人在飞书里找不到它；这条截图发给工程，工程用应用自己的权限按 base 名和尾 6 位查")
+              "人在飞书里找不到它；这条截图发 owner，owner 用应用自己的权限按 base 名和尾 6 位查")
 HELD_FOUND = "可新建的 base「{base}」（…{tag}）里除了飞书自带的默认表，还有表{found}"
 HELD_UNREAD = "想再建一次之前查不了新建的 base「{base}」（…{tag}）里有没有这张表（{exc}）"
 HELD_NO_DEFAULT = "读到的表里没有这个 base 自带的那张默认表，这份列表信不过"
@@ -1217,7 +1217,7 @@ def create_monitored_table(workspace: feishu.Workspace, settings: Settings,
       还有别的表（不管叫什么，都可能是第一次建上的）、读不出来、或者读到的里面连那张
       默认表都没有（这份列表信不过），不重发，报错（「表没建成」打头、带第一次的错误码）
       点名这个 base，说第一次的表可能已经在里面了。这时 base 还没给人开权限（`share_table`
-      在表建好之后），人找不到它，报错里叫人截图给工程。
+      在表建好之后），人找不到它，报错里叫人截图发 owner。
 
     结果里多三样：`order_source`（"stored" / "standard"，以实际发出去的为准）、
     `order_notes`（给人看的几句：按什么顺序建的、存的顺序读到了什么、最后 5 列）、

@@ -289,7 +289,7 @@ class TestPortalOverHttp(unittest.TestCase):
         self.assertIn("id=s-todo", html)
         # 侧栏按多久用一次分组；不叫「运营」，不和运营面板撞名。
         groups = re.findall(r"<div class=grp>([^<]+)</div>", html)
-        self.assertEqual([g for g in groups if g != "每周"], ["每天", "设置", "查数", "负责人用"])
+        self.assertEqual([g for g in groups if g != "每周"], ["每天", "设置", "查数", "owner 用"])
         self.assertNotIn("<div class=grp>运营</div>", html)
         self.assertNotIn("系统与配置", html)
 

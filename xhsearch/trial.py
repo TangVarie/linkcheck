@@ -232,13 +232,13 @@ class TrialStore:
         if doubled:
             raise visibility.StateError(
                 f"试跑的账本在{STORE_NAME}里有重复的行（{'、'.join(doubled)}），"
-                "说不清哪一行算数，不能用。找技术看一下那张表")
+                "说不清哪一行算数，不能用。截图发 owner")
         manifest_text = (texts.get(self._manifest_key) or "").strip()
         if not manifest_text:
             if parts:
                 raise visibility.StateError(
                     f"试跑的账本只存了一半：{STORE_NAME}里有账本的分段，却没有清单"
-                    f"（{self._manifest_key}）。不能当成没花过钱重新开始。找技术看一下那张表")
+                    f"（{self._manifest_key}）。不能当成没花过钱重新开始。截图发 owner")
             return state
         try:
             manifest = json.loads(manifest_text)
@@ -257,7 +257,7 @@ class TrialStore:
         except (ValueError, KeyError, TypeError) as exc:
             raise visibility.StateError(
                 f"试跑的账本读不懂（{STORE_NAME}：{exc}）——存了一半，或者被人改过。"
-                "里面记着已经花了多少，不能当它不存在。找技术看一下那张表") from exc
+                "里面记着已经花了多少，不能当它不存在。截图发 owner") from exc
         state.adopt(data, STORE_NAME)
         state._slot = slot
         state._generation = int(manifest.get("gen") or 0)

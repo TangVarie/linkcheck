@@ -211,7 +211,7 @@ h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);fon
 h2[id]{scroll-margin-top:72px}
 h2 .n{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t3);
   font-variant-numeric:tabular-nums}
-/* 标题后面的「（负责人用）」：正文字体、小一档、灰，不走显示字体（那几个字不在子集里） */
+/* 标题后面的「（owner 用）」：正文字体、小一档、灰，不走显示字体（那几个字不在子集里） */
 h2 .h2-who{font-family:var(--f-sans);font-size:var(--sm);font-weight:600;color:var(--t3)}
 /* 手机上标题后半句排不下就整句换到下一行（2026-12-13）：h2 是 flex，不换行的话长的后半句
  * 占一栏、把标题挤断（390px 上「加表 / 改配置」会断成「加表 / 改配」+ 单独一个「置」）。 */
@@ -580,7 +580,7 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .proj .acts button{height:36px;padding:0 12px}
 .proj .acts button[data-act=remove]{color:var(--danger-deep)}
 .proj.off .who{opacity:.6}
-/* 「负责人用的设置」（M-3，2026-12-13）：默认关着。外面 #projects 只有名字、状态和「启用」；
+/* 「owner 用的设置」（M-3，2026-12-13）：默认关着。外面 #projects 只有名字、状态和「启用」；
  * 里面 #projectsOwner 是带全部按钮的那份清单，再下面是加表那一块。 */
 .owner-set{margin-top:16px}
 .owner-set>summary{font-weight:600}
@@ -2271,7 +2271,7 @@ _SCRIPT = r"""
   // 提示和确认的话和那一栏一样。不再自动查的老帖（data-old，只有勾着「是否巡查」的行才会是）、
   // 认得出是小红书 / 抖音哪一篇的（data-keep-ok）给「继续查这一篇」；过了归档线、在名单上的
   // （data-keep-key，只有 kept 的行带）给「停止继续查」。还没满 30 天就在名单上的不给：在「老帖
-  // 继续查」那一栏里停。没接注册表、名单读不到时抽屉上没有 data-keep=on（见 panel_view.keep_usable），
+  // 继续查」那一栏里停。没接登记表、名单读不到时抽屉上没有 data-keep=on（见 panel_view.keep_usable），
   // 两个都不给。名单满了不在这里拦：和贴链接那条路一样，加的时候服务端说「最多继续查 20 篇」。
   function keepButton(tr){
     if (!drawer || drawer.dataset.keep !== "on") return "";
@@ -3122,7 +3122,7 @@ _SCRIPT = r"""
 
   // ---- 项目管理（「加表 / 改配置」那一节）----
   // 两份清单（2026-12-13 第二轮 M-3）：list 在外面，成员看的，只有名字、状态和停用的那张旁边的「启用」；
-  // ownerList 在「负责人用的设置」折叠里，带补齐缺的列 / 停用 / 参数 / 移除和参数表单。
+  // ownerList 在「owner 用的设置」折叠里，带补齐缺的列 / 停用 / 参数 / 移除和参数表单。
   // 两份都挂同一套点击处理（wireProjects），按钮的 data-act 和接口都没变。
   var list = document.getElementById("projects");
   var ownerList = document.getElementById("projectsOwner");
@@ -3241,7 +3241,7 @@ _SCRIPT = r"""
       "<div class='out thrOut'></div>" + excludesForm(e) + searchCheckForm(e) + "</div>";
   }
   // 搜索检查：这张表参不参加「搜索可见试跑」和每天的日检。和数字参数分开存，用不着先算。
-  // 勾上本身不发请求，但负责人设了每月上限的话，日检每天会按这张表的词花钱（2026-12 起），
+  // 勾上本身不发请求，但 owner 设了每月上限的话，日检每天会按这张表的词花钱（2026-12 起），
   // 所以这里不再写「不花钱」。
   function searchCheckForm(e){
     return "<div class=schk style='margin-top:16px;padding-top:12px;border-top:1px solid var(--hl)'>" +
@@ -3250,7 +3250,7 @@ _SCRIPT = r"""
       "> 搜索检查（搜索可见试跑）</label>" +
       "<div class=muted style='font-size:12px;max-width:560px;margin:4px 0 8px'>" +
       "勾上 = 这张表参加搜索可见试跑：试跑会读这张表「搜索关键词」那一列里写的词。" +
-      "负责人设了每月上限的话，每天北京时间 11:00 以后巡查收尾时还会按这张表的前 15 个词查一遍" +
+      "owner 设了每月上限的话，每天北京时间 11:00 以后巡查收尾时还会按这张表的前 15 个词查一遍" +
       "（每个词一天约 3 次请求、每次约 <span class=num>¥0.07</span>，算在每月上限里；结果在策略面板）。" +
       "没设上限就只有下面「搜索可见试跑」那一栏里你点了确认才花钱。巡查本身不受影响。" +
       "</div><div><button type=button data-search-save>保存搜索检查</button></div>" +
@@ -3286,14 +3286,14 @@ _SCRIPT = r"""
     return "<span class='chip g'>巡查中</span>";
   }
   // 外面这份（成员看的）：只有名字、状态，停用的那张旁边一个「启用」。飞书表的链接
-  // （带表的编号）不放这里，放在折叠里负责人那份（2026-12-13 复核：成员这边只说人话）。
+  // （带表的编号）不放这里，放在折叠里 owner 那份（2026-12-13 复核：成员这边只说人话）。
   function memberRow(e){
     return "<div class='proj" + (e.enabled ? "" : " off") + "'>" +
       "<div class=who><b>" + esc(e.label) + "</b> " + projChip(e) + "</div>" +
       (e.enabled ? "" : "<div class=acts><button type=button data-act=enable data-rec='" + attr(e.record_id) + "' data-on='1'>启用</button></div>") +
       "<div class='out rowOut' style='flex-basis:100%'></div></div>";
   }
-  // 折叠里这份：负责人用的全部按钮和表的链接。「启用」在外面那份里，这里只给开着的表出「停用」。
+  // 折叠里这份：owner 用的全部按钮和表的链接。「启用」在外面那份里，这里只给开着的表出「停用」。
   function ownerRow(e){
     return "<div class='proj" + (e.enabled ? "" : " off") + "'>" +
       "<div class=who><b>" + esc(e.label) + "</b> " + projChip(e) +
@@ -3316,7 +3316,7 @@ _SCRIPT = r"""
       entriesCache = j.entries; renderShare();
       if (!j.entries.length) {
         list.className = "empty";
-        list.textContent = "登记表还是空的。负责人在下面「负责人用的设置」里加第一张。";
+        list.textContent = "登记表还是空的。owner 在下面「owner 用的设置」里加第一张。";
         clearOwner(); return;
       }
       list.className = "";
@@ -3451,7 +3451,7 @@ _SCRIPT = r"""
           // 拖列的提示不算没做完：不拖也不影响巡查。
           tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
                j.ok && !steps.length && !pending.length ? "ok" : "");
-          // **不重画清单。** 补列不改注册表里的任何一行，而 load() 会整个重画、
+          // **不重画清单。** 补列不改登记表里的任何一行，而 load() 会整个重画、
           // 把刚写进这一行的结果（连同挂捷径的步骤和要粘的指令）一起冲掉——
           // 人还没看清就没了。按钮放开：没建成的修好了，再点一次就补上。
           b.disabled = false;
@@ -3503,7 +3503,7 @@ _SCRIPT = r"""
     }).catch(function(err){ say(esc(errText(err)), ""); });
   });
   // ---- 新建表给谁开权限 ----
-  // 群可编辑：面板上从应用所在的群里勾选，存在注册表 base 里，不用碰部署。
+  // 群可编辑：面板上从应用所在的群里勾选，存在登记表 base 里，不用碰部署。
   // 可管理：**只显示数量**。它来自后台环境变量 FEISHU_TABLE_MANAGERS——面板口令
   // 是运营共用的，管理权限不能是面板上点一下就给自己的东西，管理员是谁也不该
   // 从面板上看出来（服务端根本不把手机号 / 邮箱送到浏览器）。
@@ -4213,9 +4213,11 @@ _SCRIPT = r"""
     box.innerHTML = html;
   }
   // 报告文字（12-14 前界面小改）：存的是命令行也用的那份 Markdown（report.md），页面上不露「#」「**」：
-  // 「# 」「## 」开头的行画成加粗的标题，成对的 ** 画成加粗；「（给技术看）」开头的几行收进下面一栏，
-  // 默认关着。老报告也照这样画，不用重出。「复制报告」复制的是去掉符号的同一份字，技术那几行接在最后。
-  var TRIAL_TECH_MARK = "（给技术看）";
+  // 「# 」「## 」开头的行画成加粗的标题，成对的 ** 画成加粗；「（给 owner 看）」开头的几行收进下面一栏，
+  // 默认关着。老报告也照这样画，不用重出。「复制报告」复制的是去掉符号的同一份字，排查那几行接在最后。
+  // 12-13 起报告里这几行打头写「（给 owner 看）」；之前存下的老报告还是改字以前的写法。这个式子两种都认，
+  // 老报告不用重出；它只拿来认行，不上页面。
+  var TRIAL_TECH_MARK = /^（给(?: owner |技术)看）/;
   var TRIAL_TECH_TITLE = "排查用的细节（平时不用看；报告看着不对劲时，整段截图发 owner）";
   var TRIAL_NEXT = "点上面的「复制报告」，把整段发给 owner；后面几轮要不要跑、这张表要不要每天查，等 owner 看了回话。";
   function trialReportParts(text){
@@ -4223,10 +4225,11 @@ _SCRIPT = r"""
     String(text || "").replace(/\s+$/, "").split("\n").forEach(function(line){
       var head = /^#{1,3} +(.*)$/.exec(line);
       if (head) section = head[1].replace(/\*\*/g, "");
-      if (line.indexOf(TRIAL_TECH_MARK) === 0) tech.push({section: section, text: line.slice(TRIAL_TECH_MARK.length)});
+      var mark = TRIAL_TECH_MARK.exec(line);
+      if (mark) tech.push({section: section, text: line.slice(mark[0].length)});
       else main.push(line);
     });
-    // 技术那几行原来前面有一个空行，挪走之后把多出来的连续空行收成一个。
+    // 排查那几行原来前面有一个空行，挪走之后把多出来的连续空行收成一个。
     main = main.filter(function(line, i){ return line.trim() || (i > 0 && main[i - 1].trim()); });
     return {main: main, tech: tech};
   }
@@ -4343,7 +4346,7 @@ _SCRIPT = r"""
         b.disabled = true; trialSay("在建缺的列…", "muted");
         post("build", {app_token: b.dataset.app, table_id: b.dataset.tbl}).then(function(j){
           var held = (j.pending || []).length;
-          trialSay(esc(j.summary) + (held ? "\n表里有叫法相近的列，到上面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」选怎么处理。" : ""),
+          trialSay(esc(j.summary) + (held ? "\n表里有叫法相近的列，到上面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」选怎么处理。" : ""),
                    j.ok && !held ? "ok" : ""); loadTrial();
         }).catch(function(err){ trialSay(esc(errText(err)), ""); b.disabled = false; });
         return;
@@ -4594,7 +4597,7 @@ def _icon(name: str, cls: str = "icon") -> str:
 
 
 # 读飞书没读成时各页顶上那一句（监控、策略、流量看板、数据大库、素人发帖共用；12-14 前界面小改）：
-# 不露错误原话（放进悬停提示给技术看），只说下面的数是哪一份、你要做什么。
+# 不露错误原话（放进悬停提示，排查用），只说下面的数是哪一份、你要做什么。
 READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，看清上面那个时刻。"
                "过几分钟刷新这一页还这样，截图发 owner。")
 
@@ -4604,7 +4607,7 @@ READ_FAILED = ("上一次读飞书没读成，下面还是之前读到的数，�
 FIRST_READ = "正在读飞书，第一次要几秒，好了自动出来。"
 FIRST_READ_RELOAD_MS = 4000
 # 第一次就没读成（手里一份数都没有）时那一句：不重开（重开拿到的还是同一个错，页面只会每几秒闪一下、一直闪下去），
-# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示给技术看。
+# 也不摆 READ_FAILED（那句说「下面还是之前读到的数」，可下面一个数都没有）。错误原话照旧放进悬停提示（排查用）。
 FIRST_READ_FAILED = "第一次读飞书没读成，过几分钟再开这一页；还这样截图发 owner。"
 
 
@@ -5474,10 +5477,10 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
 CHECK_SUMMARY = "体检：{n} 处要补（不影响巡查）"
 # 「各项目」标题下面那一行，有这种卡才出。那一节的标题和侧栏一样叫「加表 / 改配置」（2026-12-13
 # 第二轮统一，以前 h2 叫「项目」），这里和体检原文（schema.py）、停用那句一个叫法。
-# 「补齐缺的列」收在那一节的「负责人用的设置」折叠里，句子里要说出来，不然展开前找不到。
+# 「补齐缺的列」收在那一节的「owner 用的设置」折叠里，句子里要说出来，不然展开前找不到。
 # 字段类型不对的那几种这样补不了，原文里写着怎么办，所以说「多数」。
 CHECK_NOTE = ("{n} 个项目的表有几处要补，不影响巡查：点卡片上的「体检」看，"
-              "多数在下面「加表 / 改配置」那一节的「负责人用的设置」里点这张表的「补齐缺的列」就能补上。")
+              "多数在下面「加表 / 改配置」那一节的「owner 用的设置」里点这张表的「补齐缺的列」就能补上。")
 
 
 def _patrol_unaffected(problem: str) -> bool:
@@ -5599,14 +5602,14 @@ def _run_row(run, offset_hours: float) -> str:
             # 熔断作废了一批结论：不能被「备用通道顶上了」这种黄字盖掉。
             badge += f" {_BREAKER_CHIP}"
     elif run.error:
-        # 错误名（KeyError 一类）不上页面，放进悬停提示给技术看。
+        # 错误名（KeyError 一类）不上页面，放进悬停提示（排查用）。
         badge = f"<span class='chip r' title='{_e(run.error)}'>中途出错停了</span>"
     elif run.breaker_tripped:
         badge = _BREAKER_CHIP
     elif run.channels_dead:
         badge = "<span class='chip r'>通道全倒</span>"
     elif run.exit_code:
-        # 「退出码 N」不上页面（12-14 前界面小改），放进悬停提示给技术看。
+        # 「退出码 N」不上页面（12-14 前界面小改），放进悬停提示（排查用）。
         badge = f"<span class='chip a' title='退出码 {run.exit_code}'>没正常结束</span>"
     elif run.stopped:
         badge = "<span class='chip a'>被终止</span>"
@@ -5763,7 +5766,7 @@ def _runs_section(runs, log_error: str, offset_hours: float) -> str:
     if isinstance(log_error, Loading):
         return (f"<h2 id=s-runs>运行历史</h2><div class=empty>{_icon('inbox')}"
                 f"{_e(log_error)}</div>")
-    # 读不到的原因（钥匙、限流一类）是给技术的，放进悬停提示；页面上只说怎么办。
+    # 读不到的原因（钥匙、限流一类）是排查用的，放进悬停提示；页面上只说怎么办。
     note = (f"<div class=note title='{_e(log_error)}'>{_icon('alert-triangle')}"
             "<span>运行记录这次没读到。过几分钟刷新再看；一直这样，截图发 owner。</span></div>"
             if log_error else "")
@@ -5792,17 +5795,17 @@ def _projects_section(config) -> str:
 
     成员只用「启用」（2026-12-13 第二轮 M-3）：外面一张短清单，每张表一行名字和状态，
     停用的那张旁边一个「启用」。其余操作（补齐缺的列、停用、参数、移除、加表、新建、
-    协作者、默认列顺序）都收进默认关着的「负责人用的设置」——按钮和接口一个没改，只是挪了地方。
+    协作者、默认列顺序）都收进默认关着的「owner 用的设置」——按钮和接口一个没改，只是挪了地方。
     标题后半句和「搜索可见试跑」一样单独一个 span、不走显示字体（那几个字不在子集里）。
     """
     patch = ("自动补选项：<b>已开</b>" if getattr(config, "allow_option_patch", False)
              else "自动补选项：<b>关</b>（缺选项只给清单；要打开，截图发 owner）")
-    return f"""<h2 id=s-manage>加表 / 改配置<span class=h2-who>（负责人用；成员只点「启用」）</span></h2>
+    return f"""<h2 id=s-manage>加表 / 改配置<span class=h2-who>（owner 用；成员只点「启用」）</span></h2>
 <p class=sub>下面是登记了的表。停用的那张旁边有「启用」，点了就回到巡查里。
-其余操作（参数、补齐缺的列、停用、移除、加表）都在最下面「负责人用的设置」里。</p>
+其余操作（参数、补齐缺的列、停用、移除、加表）都在最下面「owner 用的设置」里。</p>
 <div id=projects><div class=sk style='margin:16px 0;width:70%'></div><div class=sk style='margin:16px 0;width:55%'></div><div class=sk style='margin:16px 0;width:62%'></div></div>
 <details class=owner-set id=ownerSet>
-<summary>负责人用的设置</summary>
+<summary>owner 用的设置</summary>
 <p class=sub>「移除」只是不再监控，<b>不动你飞书表里的任何数据</b>。{patch}</p>
 <div id=projectsOwner></div>
 <div class=addbox>
@@ -5834,15 +5837,15 @@ def _trial_section(daily_html: str = "") -> str:
     顺序是给第一次用的人排的：先看现在的情况（不花钱）→ 空跑（不花钱）→ 真跑
     （会花钱，先看最多花多少再点确认）→ 看报告。上限这些数由服务端给，这里不写死。
 
-    这一节是负责人用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
-    侧栏也放在最后一组「负责人用」。「（负责人用）」单独一个 span、不走显示字体——
-    「负责用」三个字不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
+    这一节是 owner 用的（2026-12-13）：标题后面写明，整节排在页面最底下（运行历史后面），
+    侧栏也放在最后一组「owner 用」。「（owner 用）」单独一个 span、不走显示字体——
+    「owner」几个字母和「用」字都不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT），混排会一半一半。
     """
-    return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（负责人用）</span></h2>
+    return """<h2 id=s-trial>搜索可见试跑<span class=h2-who>（owner 用）</span></h2>
 <p class=intro>监控投流平时不用点这一节。只回答一个问题：我们的帖子发出去三天，在表里写的那些词下面，
 搜索结果的前几页里<b>看不看得见</b>。它<b>不会自己跑</b>：只有你在这里点了才查。
 会花钱的只有「跑…」那几个按钮，点了先告诉你最多花多少，你再点一次确认才开始；
-其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」那一节的「负责人用的设置」里点要试的表的
+其余按钮都不花钱。<b>从上往下按第 1 步到第 4 步做</b>；开始之前，先在上面「加表 / 改配置」那一节的「owner 用的设置」里点要试的表的
 「参数」勾上「搜索检查」，再让运营把要查的词填进那张飞书表的「搜索关键词」列（一个标签一个词，
 几张表加起来最多 15 个）。</p>
 """ + daily_html + """
@@ -6335,7 +6338,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
 COST_LINE = ("会花钱的：勾「排队刷新」（飞书里勾、这里点「排队刷新」都算）；「老帖继续查」名单上的帖（停之前每轮都扣）；"
              "「加表 / 改配置」里「启用」一张表、改「参数」（之后每轮按它花）；"
              "选了单个项目再展开每日汇报，会自动做一次 AI 归纳（点「重新生成」再做一次）；"
-             "备用通道、搜索可见试跑（负责人用）。其余按钮不花钱。")
+             "备用通道、搜索可见试跑（owner 用）。其余按钮不花钱。")
 # 「复制汇报」旁边那行小字：复制不用展开，但内容特征、竞品、注意点要展开了才看得到、填得上。
 DAILY_COPY_HINT = "要带上内容特征、竞品、注意点，先点「展开看」。"
 
@@ -6552,7 +6555,7 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     「哪儿有事」的地方——收着的时候也能一眼看出待办有多少。
 
     按多久用一次分五组（2026-12-13，原来是「日常 / 系统与配置」两组，每周贴的搜索指数
-    藏在配置里）：每天 / 每周 / 设置 / 查数 / 负责人用。侧栏顺序和页面上各节的顺序
+    藏在配置里）：每天 / 每周 / 设置 / 查数 / owner 用。侧栏顺序和页面上各节的顺序
     不一样（余额、运行历史在页面下半截），所以高亮按各节标题在页面上的位置算（_SCRIPT 里 paint）。
     """
     daily = [
@@ -6591,7 +6594,7 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
     return (f"<nav><div class=grp>每天</div>{links_for(daily)}{week}"
             f"<div class=grp>设置</div>{links_for(setup)}"
             f"<div class=grp>查数</div>{lookup}"
-            f"<div class=grp>负责人用</div>{links_for(owner_only)}</nav>")
+            f"<div class=grp>owner 用</div>{links_for(owner_only)}</nav>")
 
 
 # 「最急」那一格：带红档原因的行（_REASON_CLASS 里值为 r 的那几样）。

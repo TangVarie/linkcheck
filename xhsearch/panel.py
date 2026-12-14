@@ -1395,7 +1395,7 @@ class Projects:
         entries = {e.record_id: e for e in self.list()}
         entry = entries.get(record_id)
         if entry is None:
-            raise registry.RegistryError("注册表里没有这一行")
+            raise registry.RegistryError("登记表里没有这一行")
         old = registry.apply_overrides(self.settings, entry)
         after = registry.Entry(label=entry.label,
                                thresholds={**entry.thresholds, **values})
@@ -1489,7 +1489,7 @@ class Projects:
         """改这张表的「搜索检查」开关（搜索可见试跑、每天的日检读不读它）。
 
         只写登记表那一格；老的登记表没有这一列就先建上。勾上本身不发请求，但会花钱：
-        负责人设了每月上限（search_daily.ENV）的话，每天 11:00 以后巡查收尾时会按这张表的
+        owner 设了每月上限（search_daily.ENV）的话，每天 11:00 以后巡查收尾时会按这张表的
         「搜索关键词」查一遍（search_daily.py，算在每月上限里）；没设就只有人在「搜索可见试跑」
         那一栏亲手点了才发。
         """
@@ -1513,12 +1513,12 @@ class Projects:
         return trial_mod.TrialStore(self._store(), log=self.log)
 
     def set_enabled(self, record_id: str, enabled: bool) -> None:
-        self.log(f"📋 {'启用' if enabled else '停用'} 注册表行 {record_id}")
+        self.log(f"📋 {'启用' if enabled else '停用'} 登记表行 {record_id}")
         registry.set_enabled(self._registry(), record_id, enabled)
 
     def remove(self, record_id: str) -> None:
         """从注册表删一行 = 不再监控。**业务表和它的数据一个字都不动。**"""
-        self.log(f"📋 移除注册表行 {record_id}（业务表数据不动）")
+        self.log(f"📋 移除登记表行 {record_id}（业务表数据不动）")
         registry.remove(self._registry(), record_id)
 
 

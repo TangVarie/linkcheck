@@ -155,7 +155,7 @@ class TestRead(unittest.TestCase):
         business = meta_for(("反馈链接", "流量状态", "是否巡查"))
         with self.assertRaises(registry.RegistryError) as ctx:
             registry.read(FakeTable([], meta=business))
-        self.assertIn("不像注册表", str(ctx.exception))
+        self.assertIn("不像登记表", str(ctx.exception))
 
 
 class TestWrites(unittest.TestCase):
@@ -182,9 +182,10 @@ class TestWrites(unittest.TestCase):
 
     def test_add_refuses_a_table_that_is_not_a_registry(self):
         table = FakeTable([], meta=meta_for(("反馈链接", "流量状态")))
-        with self.assertRaises(registry.RegistryError):
+        with self.assertRaises(registry.RegistryError) as ctx:
             registry.add(table, label="甲", target="bascnA:tbl1", client_token="u")
         self.assertEqual(table.created, [], "认不出来就一个字都不写")
+        self.assertIn("截图发 owner", str(ctx.exception))   # 会回到页面上：说清下一步
 
     def test_set_enabled_touches_only_that_column(self):
         table = FakeTable([])
