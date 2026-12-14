@@ -81,6 +81,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Optional
 
+from . import balance as balance_mod
 from . import feishu, links, protocol, providers, transport
 from .rows import SORT_DEFAULT, SORT_LATEST, STATUS_GONE, STATUS_SUSPECT, Row
 
@@ -462,11 +463,29 @@ class State:
     """
 
     NAME = TRIAL_NAME
+    _FLOAT_KEYS = frozenset({
+        "yuan", "reserved_yuan", "free_yuan", "unknown_yuan", "confirmed_yuan",
+        "day_free_yuan", "day_unknown_yuan", "day_confirmed_yuan", "day_reserved_yuan",
+    })
+    _SPLIT_DEFAULTS = (
+        ("reserved_calls", 0),
+        ("reserved_yuan", 0.0),
+        ("free_calls", 0),
+        ("free_yuan", 0.0),
+        ("unknown_calls", 0),
+        ("unknown_yuan", 0.0),
+        ("confirmed_calls", 0),
+        ("confirmed_yuan", 0.0),
+    )
 
     def __init__(self, path: Path):
         self.path = Path(path)
         self.data: dict[str, Any] = {
             "version": STATE_VERSION, "trial": self.NAME, "calls": 0, "yuan": 0.0,
+            "reserved_calls": 0, "reserved_yuan": 0.0,
+            "free_calls": 0, "free_yuan": 0.0,
+            "unknown_calls": 0, "unknown_yuan": 0.0,
+            "confirmed_calls": 0, "confirmed_yuan": 0.0,
             "keywords": {}, "pages": {}, "rounds": {}, "failures": [], "balance": [],
             "top": {},
         }
@@ -494,12 +513,34 @@ class State:
                 or data.get("version") != STATE_VERSION:
             raise StateError(f"进度文件不是这次试跑的（{where}）"
                              + (f"，{remedy}" if remedy else ""))
+        has_split = any(k in data for k, _d in self._SPLIT_DEFAULTS)
         data.setdefault("rounds", {})     # 早先存的进度文件没有这一项
         data.setdefault("top", {})        # 2026-11-25 之前存的也没有这一项
+        for key, default in self._SPLIT_DEFAULTS:
+            data.setdefault(key, default)
         for key, default in self.data.items():
-            if not isinstance(data.get(key), type(default)) \
-                    and not (key == "yuan" and isinstance(data.get(key), int)):
+            val = data.get(key)
+            if isinstance(default, bool):
+                ok = isinstance(val, bool)
+            elif key in self._FLOAT_KEYS:
+                ok = isinstance(val, (int, float)) and not isinstance(val, bool)
+            elif isinstance(default, int):
+                ok = isinstance(val, int) and not isinstance(val, bool)
+            else:
+                ok = isinstance(val, type(default))
+            if not ok:
                 raise StateError(f"进度文件里「{key}」的形状不对（{where}）")
+        if not has_split and (int(data.get("calls") or 0) > 0 or float(data.get("yuan") or 0.0) > 0.0):
+            # 旧版账本未记录分项状态：不伪造供应商确认回执，已占用金额如实归入结果未知（待核）。
+            legacy_calls = max(0, int(data.get("calls") or 0))
+            legacy_free = (
+                max(0, int(data.get("day_free") or 0))
+                if isinstance(data.get("day_free"), int) and not isinstance(data.get("day_free"), bool)
+                else 0
+            )
+            data["free_calls"] = min(legacy_calls, legacy_free)
+            data["unknown_calls"] = max(0, legacy_calls - data["free_calls"])
+            data["unknown_yuan"] = round(max(0.0, float(data.get("yuan") or 0.0)), 6)
         self.data = data
 
     def save(self) -> None:
@@ -512,6 +553,19 @@ class State:
         os.replace(tmp, self.path)
 
     # —— 账本 ——
+
+    @staticmethod
+    def _add_amount(current: Any, delta: float) -> float:
+        minor = balance_mod.to_minor_amount(current) + balance_mod.to_minor_amount(delta, is_charge=delta > 0)
+        return round(balance_mod.from_minor_amount(minor), 6)
+
+    @staticmethod
+    def _sub_amount(current: Any, delta: float) -> float:
+        minor = max(
+            0,
+            balance_mod.to_minor_amount(current) - balance_mod.to_minor_amount(delta, is_charge=delta > 0),
+        )
+        return round(balance_mod.from_minor_amount(minor), 6)
 
     @property
     def calls(self) -> int:
@@ -532,16 +586,69 @@ class State:
 
     def charge(self, price: float) -> None:
         self.data["calls"] = self.calls + 1
-        self.data["yuan"] = round(self.yuan + price, 6)
+        self.data["yuan"] = self._add_amount(self.yuan, price)
+        self.data["reserved_calls"] = int(self.data.get("reserved_calls") or 0) + 1
+        self.data["reserved_yuan"] = self._add_amount(self.data.get("reserved_yuan", 0.0), price)
 
     def refund(self, price: float) -> None:
         self.data["calls"] = max(0, self.calls - 1)
-        self.data["yuan"] = round(max(0.0, self.yuan - price), 6)
+        self.data["yuan"] = self._sub_amount(self.yuan, price)
+        self.data["reserved_calls"] = max(0, int(self.data.get("reserved_calls") or 0) - 1)
+        self.data["reserved_yuan"] = self._sub_amount(self.data.get("reserved_yuan", 0.0), price)
 
     def waive(self, price: float) -> None:
         """TikHub 写明这一次不扣费（`not_charged`）：只退钱，次数照算。和 `refund` 不一样——
         请求真的到了对方那边，按次数的上限（试跑 280 次、日检每个词一天 6 次）还得管着重试。"""
-        self.data["yuan"] = round(max(0.0, self.yuan - price), 6)
+        self.data["yuan"] = self._sub_amount(self.yuan, price)
+        self.data["reserved_calls"] = max(0, int(self.data.get("reserved_calls") or 0) - 1)
+        self.data["reserved_yuan"] = self._sub_amount(self.data.get("reserved_yuan", 0.0), price)
+        self.data["free_calls"] = int(self.data.get("free_calls") or 0) + 1
+        self.data["free_yuan"] = self._add_amount(self.data.get("free_yuan", 0.0), price)
+
+    def settle_confirmed(self, price: float) -> None:
+        """响应确认进入供应商计费层（HTTP 2xx 且无免单声明）：从在途预留转入确认实扣。"""
+        self.data["reserved_calls"] = max(0, int(self.data.get("reserved_calls") or 0) - 1)
+        self.data["reserved_yuan"] = self._sub_amount(self.data.get("reserved_yuan", 0.0), price)
+        self.data["confirmed_calls"] = int(self.data.get("confirmed_calls") or 0) + 1
+        self.data["confirmed_yuan"] = self._add_amount(self.data.get("confirmed_yuan", 0.0), price)
+
+    def settle_unknown(self, price: float) -> None:
+        """请求已发出但未获确认计费回执（超时/连接中断/限流/未写明免单的错误）：预算保留占用，账目单列待核。"""
+        self.data["reserved_calls"] = max(0, int(self.data.get("reserved_calls") or 0) - 1)
+        self.data["reserved_yuan"] = self._sub_amount(self.data.get("reserved_yuan", 0.0), price)
+        self.data["unknown_calls"] = int(self.data.get("unknown_calls") or 0) + 1
+        self.data["unknown_yuan"] = self._add_amount(self.data.get("unknown_yuan", 0.0), price)
+
+    def kept_pages_count(self, round_prefix: str = "") -> int:
+        """账本里有效入库（非 unreadable）的页数。"""
+        prefix = f"{round_prefix}|" if round_prefix and not round_prefix.endswith("|") else round_prefix
+        return sum(
+            1 for k, v in self.data["pages"].items()
+            if (not prefix or str(k).startswith(prefix)) and isinstance(v, dict) and not unreadable(v)
+        )
+
+    def cost_ledger(
+        self,
+        *,
+        kept_items: Optional[int] = None,
+        service: str = "linkcheck.search_trial",
+    ) -> dict[str, Any]:
+        """导出标准化费用与覆盖分类账（CNY，不含词原文、笔记 ID 或任何密钥）。"""
+        kept = self.kept_pages_count() if kept_items is None else max(0, int(kept_items))
+        return balance_mod.build_spend_ledger(
+            attempts=self.calls,
+            reserved=self.data.get("reserved_yuan", 0.0),
+            reserved_calls=int(self.data.get("reserved_calls") or 0),
+            explicit_free=int(self.data.get("free_calls") or 0),
+            explicit_free_amount=self.data.get("free_yuan", 0.0),
+            unknown_pending=self.data.get("unknown_yuan", 0.0),
+            unknown_pending_calls=int(self.data.get("unknown_calls") or 0),
+            confirmed_spend=self.data.get("confirmed_yuan", 0.0),
+            confirmed_calls=int(self.data.get("confirmed_calls") or 0),
+            kept_items=kept,
+            currency=balance_mod.CURRENCY_CNY,
+            service=service,
+        ).to_dict()
 
     # —— 词的编号 ——
 
@@ -769,20 +876,90 @@ def _send_once(request: providers.Request, timeout: float) -> transport.Response
 @dataclass
 class RunResult:
     round: str
-    fetched: int = 0          # 这次新拿到的页
+    fetched: int = 0          # 这次新拿到的页（有效入库）
     reused: int = 0           # 进度文件里已经有、没再花钱的页
     failed: int = 0           # 这次没拿到的页
     requests: int = 0         # 这次发出去的 HTTP 请求（进账的，TikHub 写明不扣费的也算一次）
-    yuan: float = 0.0         # 这次记的钱（TikHub 写明不扣费的不在里面）
+    yuan: float = 0.0         # 这次记的钱（实扣 + 结果未知待核；TikHub 写明不扣费的不在里面）
     todo: int = 0             # 这一轮还没拿到的页（停下来时）
     stopped: str = ""         # 非空 = 中途停了，原因
     free: int = 0             # 这次的请求里，TikHub 在 HTTP 400 的回答里写明不扣费、没记钱的
     failed_400: int = 0       # 这次没拿到的页里，回的是 HTTP 400 的
     no_session: int = 0       # 这次第 1 页有笔记、却没给翻页的值（留下了，后面的页翻不了）的词
+    free_yuan: float = 0.0    # 明确免单已退回的预留金额（不计为节省）
+    unknown_calls: int = 0    # 结果未知（超时/中断/未写明免单的非 2xx）的请求数（待核）
+    unknown_yuan: float = 0.0
+    confirmed_calls: int = 0  # 确认进入供应商计费层（HTTP 2xx 且无免单声明）的请求数（实扣）
+    confirmed_yuan: float = 0.0
 
     @property
     def clean(self) -> bool:
         return not self.stopped and not self.failed
+
+    def cost_ledger(self, *, service: str = "linkcheck.search_trial") -> dict[str, Any]:
+        return balance_mod.build_spend_ledger(
+            attempts=self.requests,
+            reserved=0.0,
+            reserved_calls=0,
+            explicit_free=self.free,
+            explicit_free_amount=self.free_yuan,
+            unknown_pending=self.unknown_yuan,
+            unknown_pending_calls=self.unknown_calls,
+            confirmed_spend=self.confirmed_yuan,
+            confirmed_calls=self.confirmed_calls,
+            kept_items=self.fetched,
+            currency=balance_mod.CURRENCY_CNY,
+            service=service,
+        ).to_dict()
+
+
+def record_balance_reconciliation(
+    round_name: str,
+    result: RunResult,
+    *,
+    at: int,
+    balance_delta_usd: Optional[float] = None,
+    balance_before_usd: Optional[float] = None,
+    balance_after_usd: Optional[float] = None,
+    usd_to_cny: Optional[float] = None,
+) -> dict[str, Any]:
+    """生成试跑/日检单轮的共享账户余额对账条目（保留旧字段，附加去重归因，零密钥、零原始余额）。"""
+    if balance_delta_usd is None and (balance_before_usd is None or balance_after_usd is None):
+        raise ValueError("either balance_delta_usd or both balance_before_usd/balance_after_usd required")
+    rate = providers.usd_to_cny() if usd_to_cny is None else float(usd_to_cny)
+    recon = balance_mod.reconcile_shared_balance(
+        balance_delta=balance_delta_usd,
+        balance_before=balance_before_usd,
+        balance_after=balance_after_usd,
+        local_ledger=result.cost_ledger(service="linkcheck.search_trial"),
+        account_currency=balance_mod.CURRENCY_USD,
+        usd_to_cny=rate,
+        shared_account=True,
+        window_end=int(at),
+    )
+    drop_val = (
+        float(balance_delta_usd)
+        if balance_delta_usd is not None
+        else float(balance_before_usd) - float(balance_after_usd)
+    )
+    return {
+        "round": round_name,
+        "requests": result.requests,
+        "drop_usd": round(drop_val, 4),
+        "at": int(at),
+        "currency": balance_mod.CURRENCY_USD,
+        "confirmed_spend_usd": round(float(recon["local_confirmed_spend"]), 4),
+        "unknown_pending_usd": round(float(recon["local_unknown_pending"]), 4),
+        "explicit_free": int(recon["local_explicit_free"]),
+        "kept_items": int(recon["local_kept_items"]),
+        "external_or_unattributed_usd": (
+            None if recon["external_or_unattributed_spend"] is None
+            else round(float(recon["external_or_unattributed_spend"]), 4)
+        ),
+        "total_deduplicated_usd": round(float(recon["total_deduplicated_spend"]), 4),
+        "pending_status": recon["pending_status"],
+        "status": recon["status"],
+    }
 
 
 # TikHub 回 400 时自己写的「这一次不扣费」（2026-11-28、2026-12-09 见过的原文是「请求失败，请重试……
@@ -1004,10 +1181,20 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                 # 多存一次是几趟飞书，5 分钟就更早用完。这中间断了，账上多记这一次的钱，往多了记。
                 out.requests += 1
                 out.free += 1
+                out.free_yuan = State._add_amount(out.free_yuan, price)
                 state.waive(price)
+            elif 200 <= response.status < 300:
+                out.requests += 1
+                out.yuan = State._add_amount(out.yuan, price)
+                out.confirmed_calls += 1
+                out.confirmed_yuan = State._add_amount(out.confirmed_yuan, price)
+                state.settle_confirmed(price)
             else:
                 out.requests += 1
-                out.yuan += price
+                out.yuan = State._add_amount(out.yuan, price)
+                out.unknown_calls += 1
+                out.unknown_yuan = State._add_amount(out.unknown_yuan, price)
+                state.settle_unknown(price)
             if isinstance(result, protocol.Ok):
                 return result
             if result.kind in protocol.FATAL:
@@ -1574,12 +1761,25 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
     unread["条目类型"] = dict(sorted(unread["条目类型"].items()))
 
     day3 = (rounds.get("first") or {}).get("按帖龄", {}).get(AGE_BANDS[0]) or _blank()
+    ledger = state.cost_ledger(service="linkcheck.search_trial")
     report = {
         "试跑": TRIAL_NAME,
         "生成时间": datetime.fromtimestamp(now if now is not None else time.time(),
                                         tz=tz).strftime("%Y-%m-%d %H:%M"),
-        "花费": {"已发请求": state.calls, "已记金额": round(state.yuan, 2),
-               "次数上限": MAX_CALLS, "金额上限": MAX_YUAN, "计划次数": PLANNED_CALLS},
+        "花费": {
+            "已发请求": state.calls,
+            "已记金额": round(state.yuan, 2),
+            "确认实扣": round(float(ledger["confirmed_spend"]), 2),
+            "结果未知待核": round(float(ledger["unknown_pending"]), 2),
+            "明确免单次数": int(ledger["explicit_free"]),
+            "预留金额": round(float(ledger["reserved"]), 2),
+            "有效入库页数": int(ledger["kept_items"]),
+            "币种": str(ledger["currency"]),
+            "次数上限": MAX_CALLS,
+            "金额上限": MAX_YUAN,
+            "计划次数": PLANNED_CALLS,
+        },
+        "cost_ledger": ledger,
         "词": (len(numbered) if current is None
               else sum(1 for _n, d in numbered if d in current)),
         "帖子": len(merged),
@@ -1779,17 +1979,30 @@ def _counts(bucket: dict[str, int]) -> str:
 def render_report(report: dict[str, Any]) -> str:
     """报告 → 给人看的文字。"""
     spend = report["花费"]
+    ledger = report.get("cost_ledger") or {}
     answer = report["回答"]
     lines = [
         f"# 搜索可见试跑报告（{report['生成时间']}）",
         "",
         f"花费：发了 {spend['已发请求']} 次请求，按多了算 ¥{spend['已记金额']:.2f}"
         f"（上限 {spend['次数上限']} 次 / ¥{spend['金额上限']:.0f}，计划 {spend['计划次数']} 次）。",
+    ]
+    if ledger:
+        lines.append(
+            f"费用分类账（{ledger.get('currency', 'CNY')}）："
+            f"尝试 {int(ledger.get('attempts', 0))} 次 · "
+            f"预留 ¥{float(ledger.get('reserved', 0.0)):.2f} · "
+            f"明确免单 {int(ledger.get('explicit_free', 0))} 次（不计节省） · "
+            f"结果未知（待核）¥{float(ledger.get('unknown_pending', 0.0)):.2f} · "
+            f"供应商确认实扣 ¥{float(ledger.get('confirmed_spend', 0.0)):.2f} · "
+            f"有效入库 {int(ledger.get('kept_items', 0))} 页。"
+        )
+    lines.append(
         f"词 {report['词']} 个"
         + (f"（账本里另有 {report['表里已经删掉的词']} 个编过号、表里已经删掉的词）"
            if report.get("表里已经删掉的词") else "")
-        + f"，帖子 {report['帖子']} 篇。",
-    ]
+        + f"，帖子 {report['帖子']} 篇。"
+    )
     read = report.get("读表")
     if read:
         skipped = "、".join(f"{k} {v} 行" for k, v in read["没进试跑的行"].items()) or "没有"
@@ -1954,11 +2167,29 @@ def render_report(report: dict[str, Any]) -> str:
                          "不是词或表的问题。隔一个小时以上再补；补之前可以先看监控面板「搜索可见试跑」上面"
                          "「今天的日检拿没拿到页」那一句。")
     if report["余额对账"]:
-        lines += ["", "## 余额对账（看失败的页收没收钱）", "",
-                  "同一时间巡查与外部语料抓取也在共用同一个余额，所以这个差只能当参考。"]
+        lines += [
+            "",
+            "## 余额对账（看失败的页收没收钱）",
+            "",
+            "同一时间巡查与外部语料抓取也在共用同一个余额，所以这个差只能当参考；"
+            "跨服务按账户对账时共享余额差只计一次，不与分项实扣重复相加，各服务不互传密钥。",
+        ]
         for item in report["余额对账"]:
-            lines.append(f"- {item.get('round')}：发了 {item.get('requests')} 次请求，"
-                         f"余额少了 ${item.get('drop_usd')}")
+            line = (
+                f"- {item.get('round')}：发了 {item.get('requests')} 次请求，"
+                f"余额少了 ${item.get('drop_usd')}"
+            )
+            if "confirmed_spend_usd" in item:
+                ext = item.get("external_or_unattributed_usd")
+                ext_part = "" if ext is None else f"，共享账户他方或未归因差额 ${ext}"
+                line += (
+                    f"（本轮实扣 ${item.get('confirmed_spend_usd')}，"
+                    f"待核 ${item.get('unknown_pending_usd')}，"
+                    f"明确免单 {item.get('explicit_free', 0)} 次，"
+                    f"有效入库 {item.get('kept_items', 0)} 页{ext_part}，"
+                    f"状态：{item.get('pending_status', '已结清')}）"
+                )
+            lines.append(line)
     return "\n".join(lines) + "\n"
 
 

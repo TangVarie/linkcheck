@@ -1568,7 +1568,10 @@ def send_with_retry(
         elif in_doubt_retained:
             unanswered_calls += 1
             if ticket is not None:
-                ticket.commit()
+                try:
+                    ticket.commit(in_doubt=True)
+                except TypeError:
+                    ticket.commit()
         else:
             waived_calls += 1
             if ticket is not None:
