@@ -942,7 +942,8 @@ def _call(
                     # 同一平台的评论接口每行都正常，和它共用一个计数就永远数不到门槛；停整个
                     # 平台又会把好好的评论也推到少字段的备胎上。不停的话，网页接口改版时开着
                     # 备胎的部署每行都付两家的钱（Codex 审查）。
-                    if isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE:
+                    if (isinstance(web, protocol.Ok) or web.kind is protocol.Failure.GONE
+                            or web.code == providers.RESTRICTED):
                         watch.clear(name, WEB_DETAIL_WATCH)
                     elif web_billed and web.code in providers.CONTRACT_CODES:
                         if watch.strike(name, WEB_DETAIL_WATCH) and index < len(order) - 1:
@@ -1041,7 +1042,10 @@ def _web_detail(name: str, api_key: str, call: ToolCall, first: protocol.Err, pr
     if unanswered and provider.bills_failed_lookups:
         spend.yuan += unanswered * price
         spend.unanswered += unanswered
-    if isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE:
+    if (isinstance(result, protocol.Ok) or result.kind is protocol.Failure.GONE
+            or result.code == providers.RESTRICTED):
+        # 「当前笔记暂时无法浏览」也是一个回答（数据通道看不到这篇），不是网页接口坏了：
+        # 原样交回去，诊断照它说，不接「主接口和网页接口都不行」那句。
         return result, result, billed
     if result.kind in (protocol.Failure.AUTH, protocol.Failure.QUOTA,
                        protocol.Failure.RATE_LIMIT):
@@ -1451,6 +1455,12 @@ def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
                 snapshot.unreachable = (
                     f"评论接口照常回答，详情接口却查不到这篇笔记（{answer.message}）"
                     "——笔记可能已删除或对外不可见，别人打不开")
+        elif answer.code == providers.RESTRICTED:
+            # 数据通道看不到、别人打得开（2026-12-14 实测）：不打风控中、不算查不到，
+            # 这一轮可见性算没查成（原结论照旧），诊断照原话说清楚。
+            snapshot.hidden_note_check = f"{answer.message}；这一轮确认不了这篇对外还看不看得到"
+            snapshot.visibility_inconclusive = True
+            snapshot.visibility_restricted = True
         else:
             snapshot.hidden_note_check = (
                 f"想用详情接口确认这篇对外还看不看得到，没查成（{answer.kind.value}/"

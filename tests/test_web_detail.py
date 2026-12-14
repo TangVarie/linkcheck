@@ -175,10 +175,11 @@ class TestOrder(WebDetailTest):
         self.assertAlmostEqual(report.cost_yuan, TIKHUB_XHS)   # 两个 400 都不扣费
 
     def test_web_no_token_is_not_gone(self):
-        """token 不认（300031）：这一轮没查成，不算查不到。"""
+        """没带 / 不认 xsec_token（300031「未传 xsec_token」）：这一轮没查成，不算查不到。
+        同一个码的另一句「当前笔记暂时无法浏览」是数据通道看不到这篇，见 test_restricted_not_risk。"""
         report = self.run_three(comments=tikhub_one_author_comment,
                                 detail=lambda: tikhub_err(400, "请求失败，请重试"),
-                                web=lambda: web_code(300031, "当前笔记暂时无法浏览"))
+                                web=lambda: web_code(300031, "未传 xsec_token"))
         [outcome] = report.outcomes
         self.assertFalse(outcome.suspect)
         self.assertIn("no_xsec_token", self.reason(outcome))

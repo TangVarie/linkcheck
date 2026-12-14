@@ -187,6 +187,10 @@ class Snapshot:
     # 这一轮 detail 对「这篇对外还在不在」给了回答（查得到，或查不到笔记）。同篇另一行
     # 取来的结果里没有这个回答时，挂着「查不到」结论的行不吃它（runner._needs_own_look）。
     visibility_answered: bool = False
+    # 这一轮 detail 只说「这篇我这边看不到」（providers.RESTRICTED：「当前内容存在限制无法展示」
+    # /「当前笔记暂时无法浏览」），别人其实打得开（2026-12-14 实测）。不打风控中；行上已经挂着
+    # 风控中的，诊断提醒一句（以前凭这句打过），打得开就摘。
+    visibility_restricted: bool = False
     # 小红书「最新」排序那一页（Settings.latest_comments_over）。只拿来查负面：
     # 置顶、评论状态、评论区快照说的都是默认排序那一屏，不看它。
     # None = 这一轮没取（没开、评论数没超门槛，或者没取到——没取到时
@@ -1425,6 +1429,11 @@ def decide(
     # 查不到笔记（unreachable）那一句由 runner 放在诊断最前面，这里不写。
     if snapshot.hidden_note_check:
         verdict.notes.append(snapshot.hidden_note_check)
+    if snapshot.visibility_restricted and t.risk in (current_tags or []):
+        # 2026-12-14 以前这句会被当成「对外不可见」打风控中，那批是误报（客服都打得开）。
+        # 机器不摘（风控中只人摘，config.Tags.sticky），说清楚让人去点一下。
+        verdict.notes.append(f"行上挂着「{t.risk}」：要是以前凭上面这句打的（2026-12-14 前会这样打），"
+                             f"点开链接看一眼，打得开就把「{t.risk}」摘掉")
 
     # —— 关键词命中：任一关键词出现在第一页任一条评论里即算命中 ——
     # 只在真的看到了评论页（有评论、或至少知道评论数）时才下结论：

@@ -1096,7 +1096,20 @@ WEB_DETAIL_GONE = {
     -510001: ("not_visible", "网页详情接口说当前内容无法展示（私密 / 仅自己可见，或被平台限制）"),
 }
 # 没带 xsec_token（或 token 不认）：这一次没查成，不是笔记的事。
+# 同一个码还有另一句「当前笔记暂时无法浏览」：那是数据通道看不到这篇（RESTRICTED），不是 token 的事。
 WEB_DETAIL_NO_TOKEN = 300031
+
+# 详情接口说「这篇我这边看不到」、别人其实打得开的那一类（2026-12-14 实测，见 app_v2 详情那一支）：
+# app_v2 回 model_type=error 占位「当前内容存在限制无法展示」，web_v3 回 300031「当前笔记暂时无法浏览」。
+# 归 UNKNOWN：不打「风控中」、不算查不到、不换备胎、不算接口坏了，这一轮可见性算没查成。
+RESTRICTED = "restricted"
+RESTRICTED_MARKS = ("存在限制", "暂时无法浏览")
+RESTRICTED_TAIL = ("：是数据通道那边看不到这篇，不代表别人打不开（2026-12-14 实测这样回的帖，"
+                   "没登录也打得开），不算风控证据")
+
+
+def _restricted_text(text: Any) -> bool:
+    return isinstance(text, str) and any(mark in text for mark in RESTRICTED_MARKS)
 
 
 def _int_text(value: Any) -> Optional[int]:
@@ -1116,7 +1129,8 @@ def _tikhub_web_detail(inner: dict[str, Any], http_status: int, request_id: str,
 
     * code 0 + success：`data.items[0].note_card` 是笔记本体，互动数在 `interact_info`；
     * -510000 / -510001：看不到（WEB_DETAIL_GONE）；
-    * 300031：没带 / 不认 xsec_token —— UNKNOWN，不算失效；
+    * 300031「当前笔记暂时无法浏览」：数据通道看不到这篇、别人打得开 —— RESTRICTED（UNKNOWN），不算失效；
+    * 300031 别的话（「未传 xsec_token」）：没带 / 不认 xsec_token —— UNKNOWN，不算失效；
     * 别的里层错误：UNKNOWN（行级、这一轮没查成）；形状不认识：TRANSPORT（协议漂移，
       和 app_v2 那一支的 unexpected_shape 同一个归类）。
     """
@@ -1129,6 +1143,10 @@ def _tikhub_web_detail(inner: dict[str, Any], http_status: int, request_id: str,
         short, text = WEB_DETAIL_GONE[code_number]
         return Err(Failure.GONE, short, f"{text}（{inner.get('msg') or code}）",
                    http_status=http_status, request_id=request_id, definitive=True)
+    if code_number == WEB_DETAIL_NO_TOKEN and _restricted_text(inner.get("msg")):
+        return Err(Failure.UNKNOWN, RESTRICTED,
+                   f"网页详情接口回「{str(inner.get('msg'))[:60]}」" + RESTRICTED_TAIL,
+                   http_status=http_status, request_id=request_id)
     if code_number == WEB_DETAIL_NO_TOKEN:
         return Err(Failure.UNKNOWN, "no_xsec_token",
                    "网页详情接口要分享链接里的 xsec_token，这条链接的不认："
@@ -1259,6 +1277,14 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
             return Err(Failure.GONE, "no_note", "详情接口没有返回任何笔记，笔记已不存在或不可见",
                        http_status=http_status, request_id=request_id, definitive=True)
         note = note_list[0] if isinstance(note_list[0], dict) else {}
+        if note.get("model_type") == "error" and _restricted_text(note.get("text")):
+            # 「当前内容存在限制无法展示」：数据通道那边看不到，不是别人打不开。2026-12-14 运营
+            # 拿来 11 条面板报「风控中」的帖，客服都打得开、没登录也能看；同一刻这 11 条里 10 条
+            # app_v2 回这个占位、web_v3 回 300031「当前笔记暂时无法浏览」，公开的对照帖 web_v3
+            # 照常 code 0。所以它不是风控证据，也不是「查不到」：这一轮可见性算没查成。
+            return Err(Failure.UNKNOWN, RESTRICTED,
+                       f"详情接口只回「{note.get('text')}」" + RESTRICTED_TAIL,
+                       http_status=http_status, request_id=request_id)
         if note.get("model_type") == "error":
             # 实测（2026-09-14）：笔记被限制成**仅作者可见**时，笔记没删、评论接口
             # 照常返回（评论、作者 id、排序策略都在），detail 却不给笔记本体，
