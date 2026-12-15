@@ -3352,9 +3352,17 @@ _TIP_SCRIPT = r"""
         var sr = side.getBoundingClientRect();
         if (sr && sr.height > 0) off = Math.max(72, Math.round(sr.height) + 12);
       }
-      var targets = document.querySelectorAll(".strat-page .content h2[id], .ops-project h2[id], .ops-project .share, .ops-project details, .ops-project form");
-      for (var i = 0; i < targets.length; i++) {
-        try { targets[i].style.scrollMarginTop = narrow ? (off + "px") : ""; } catch (e) {}
+      var stratTargets = document.querySelectorAll(".strat-page .content h2[id]");
+      for (var si = 0; si < stratTargets.length; si++) {
+        try { stratTargets[si].style.scrollMarginTop = narrow ? (off + "px") : ""; } catch (e) {}
+      }
+      var jump = document.querySelector("#opsJump");
+      var jumpH = jump && jump.getBoundingClientRect ? Math.round(jump.getBoundingClientRect().height) : 0;
+      var opsOff = Math.max(off, 56 + jumpH + 12);
+      if (narrow && typeof window !== "undefined" && window.innerWidth <= 900) opsOff = Math.max(opsOff, 184);
+      var opsTargets = document.querySelectorAll(".ops-project h2[id], .ops-project .share, .ops-project details, .ops-project form");
+      for (var oi = 0; oi < opsTargets.length; oi++) {
+        try { opsTargets[oi].style.scrollMarginTop = narrow ? (opsOff + "px") : ""; } catch (e) {}
       }
     } catch (e) {}
   }
