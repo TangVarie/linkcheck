@@ -2501,7 +2501,7 @@ _TIP_SCRIPT = r"""
     var newTotal = newFoldEl ? (parseInt(newFoldEl.textContent, 10) || 0) : 0;
     if (!newTotal) { var ntm = rawText.match(/(\d+)\s*篇新帖/); if (ntm) newTotal = parseInt(ntm[1], 10) || 0; }
 
-    // ---- parse due list（保留原节点的 <a>/title，避免丢里程碑链接与全文提示） ----
+    // ---- parse due list（保留原节点的链接与 title，避免丢里程碑链接与全文提示） ----
     function dueParts(li){
       var red = !!(li.querySelector && li.querySelector(".bad")) || (li.className || "").indexOf("bad") >= 0;
       var root = li.cloneNode(true);
