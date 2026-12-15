@@ -3,7 +3,16 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
-## 12-15 前端质感升级第二批（D-227，最新）
+## 12-15 面板全宽层级与触感动效（D-229，最新）
+
+- **U1 设计闸白名单（`tests/test_design.py`）**：`test_no_shadows` 改受控阴影 Token 白名单；渐变豁免 `tactile-btn` 键面 Token；按压断言改为 `translateY(1px)` + 按压底色 + 内凹阴影；`tests/test_period_view.py` `.pc-svg` 期望改 `max-width:none`。
+- **U2 全宽层级（`panel_view.py`）**：`.content` 放宽 1680px；移除 `.lede` / `.strat-decide` / `.strat-answer` / `.pc-say` 的 44em 限宽，正文降为 400 常规体；`.pc` 独立白卡 + Token 阴影，`.pc-cards` 去 880px 上限，`.pc-svg` / `.pc-days` 去 560px 死限，宽屏（>=1100px）`.pc` 指标卡与图左右并排；`_TIP_SCRIPT` 首帧增强策略页头为三栏决断驾驶舱（SSR 标签串不变）、数字/状态 `.stat-pill` 四级语义胶囊、长口径 `.inline-caveat` 与块①～⑤ `.sub` 收进 `计算口径` `.sub-pop`；`/ops` `.addbox` 经脚本非破坏性 `.ops-cols` 左右双栏。
+- **U3 触感按钮**：`:root` 增 `--btn-face-*`（`/* tactile-btn */` 顶光微渐变）与 `--shadow-btn-*` / `--shadow-well` / `--shadow-card*` / `--shadow-float`；默认次按钮、`.primary`、`.tertiary`、`.ghost`、`.link` 五级键面；按下 `translateY(1px)` + 按压底色/内凹阴影；`.seg` 凹槽与滑块阴影；卡片 `a.card` / `.pc` / `.addbox` 悬停 -2px、箭头 `→` 右推 3px。
+- **U4 弹性入场**：`:root` 增动效变量 `--m-*` / `--ease-bounce` / `--ease-enter` / `--ease-recede` / `--spring-dialog`；全站 `<details>` 由脚本包 `.fold-anim > .fold-inner` 平滑 `0fr -> 1fr`；首屏卡片/KPI/折块按 `--i` 错峰 `m-rise`；`.bw-pop` 挤压回弹、`dialog.bw-dialog` 弹簧 + `body[data-modal-open]` 主画布退让、抽屉/顶部状态条/悬停提示入场；`prefers-reduced-motion` 降级；`?motion=tune` 挂载 `#bwMotionTuner` 调参台（挤压/偏移/回弹/展开时长/错峰、0.25x 慢放、重播、恢复默认、复制 Token）。
+- **U5 连续性**：`@view-transition { navigation: auto }` + 顶栏 `bw-topbar`；工作台首页入口卡点击绑定 `bw-page-surface` / `bw-page-title`，目标面板 `h1` 绑定 `bw-page-title` 做共享元素生长过渡。
+- 验证：`tests/test_design.py`（82）、`test_period_view.py`、`test_strategy_layout.py`、`test_rising_view.py`、`test_directions_view.py`、`test_after_burst_view.py` 共 294 项通过；`_TIP_SCRIPT` 经 `node --check`；服务端 SSR HTML 原始标签串 / 14 个视图快照 / CSP / 算费诚实性未动；0 迁移、0 付费请求、0 新依赖。
+
+## 12-15 前端质感升级第二批（D-227）
 
 - **S2 双色图标与五类语义空态（`xhsearch/panel_view.py`、`ops_view.py`、`period_view.py`、`search_daily_view.py`）**：`_ICON_PATHS` 全部 19 枚（原 17 + 新增 `lock` / `sync`）重写为 `viewBox="0 0 16 16"` 无 `<defs>` / `<mask>` / `<clipPath>` 的纯 `<path>` 双色面性图标，`_icon()` 保持确定性；`:root` / `[data-theme=dark]` / 跟随系统深色块的 `--icon-b` Token 与 `#todoEmpty` 青面 `rgba(0,0,0,.20)`；中性 `.empty` 用 `--t3` 低透明双色层；侧栏图标轻抬与主题开关日 / 月微旋（仅 `transform`）。空态：`#todoEmpty` 保留青面与原文案，策略页清零改为紧凑 `.empty.compact`；`/monitor` `#scopeEmpty` 改为 DOM 构造 `search` 图标 + 动态筛选说明 + 「清空筛选」按钮（`aria-live=polite`），`/data` / `/people` 带条件空结果用 `search` 图标 + 「重置筛选条件」链接（`.empty-act`，保留既有 `</div>` 断言），列顺序无匹配行追加 `data-co=clear-filter` 幽灵按钮（`#colOrderMatch` 文案不变）；`period_view` 未建表用 `table`、`search_daily_view` 未开日检用 `search`、无权限 / 未接登记表用 `lock`；`_first_read_empty(error)` 追加带 `sync` 图标的「刷新再试」按钮（`history.go(0)`，过既有不重载 / 文案断言）。
 - **S3 列顺序 `drag-ripple`（`panel_view.py`）**：保留 `draggable=true` 与 `.drag-over` 类名契约；`.col-order-list.co-grabbing` 光标抓取态，被拖行 `.dragging` `translateX(6px) scale(.95)` / `opacity:.55`（`240ms var(--ease-over)`）；`#colOrderList` 内 `.col-order-line` 落点细线（`scaleX` + `translateY`），两侧行按 `8 * 0.7^n` px 反向波纹避让与 `24*n ms` 错峰；松手 / 上下移 / `Alt+ArrowUp` / `Alt+ArrowDown` FLIP 落位并保持焦点，`Escape` 取消并清理偏移；无布局尺寸的离线沙箱自动降级直出。

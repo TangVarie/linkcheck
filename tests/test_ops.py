@@ -1587,6 +1587,76 @@ class TestScript(unittest.TestCase):
 
 
 
+@unittest.skipUnless(shutil.which("node"), "没装 node")
+class TestProjectHeadRefreshKeepsFindings(unittest.TestCase):
+    """D-229 Codex P2：项目头局部刷新（regions.head）不得把 findings 的 details.fold 当成旧头删掉。"""
+
+    def test_project_head_refresh_does_not_drop_findings_fold(self):
+        script = ops_view._OPS_SCRIPT
+        start = script.index("function applyRegions(")
+        end = script.index("function setBusy(", start)
+        fn = script[start:end]
+        program = r"""
+        function Node(tag, cls, text){ this.tagName = String(tag).toUpperCase(); this.className = cls || "";
+          this.children = []; this.parentNode = null; this.textContent = text || ""; }
+        Node.prototype.appendChild = function(c){ if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; };
+        Node.prototype.removeChild = function(c){ var i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; } return c; };
+        Node.prototype.insertBefore = function(c, ref){ if (c.parentNode) c.parentNode.removeChild(c);
+          var i = this.children.indexOf(ref); if (i < 0) i = this.children.length;
+          c.parentNode = this; this.children.splice(i, 0, c); return c; };
+        Object.defineProperty(Node.prototype, "nextSibling", {get: function(){
+          if (!this.parentNode) return null; var a = this.parentNode.children; return a[a.indexOf(this) + 1] || null; }});
+        Object.defineProperty(Node.prototype, "firstChild", {get: function(){ return this.children[0] || null; }});
+        var document = { createElement: function(tag){ var n = new Node(tag);
+          Object.defineProperty(n, "innerHTML", {set: function(v){ this.children = []; this.appendChild(new Node("p", "new-head", v)); }});
+          return n; } };
+        function mkAddbox(code, enhanced){
+          var box = new Node("div", "addbox");
+          var say = new Node("p", "out", "say"); say.id = "say-" + code; box.appendChild(say);
+          box.appendChild(new Node("div", "head old-head", "old"));
+          if (enhanced) {
+            var cols = new Node("div", "ops-cols");
+            var left = new Node("div", "ops-col");
+            var right = new Node("div", "ops-col");
+            right.appendChild(new Node("div", "share", "files"));
+            right.appendChild(new Node("details", "fold plain", "findings-" + code));
+            cols.appendChild(left); cols.appendChild(right); box.appendChild(cols);
+          } else {
+            box.appendChild(new Node("details", "fold plain", "findings-" + code));
+          }
+          return box;
+        }
+        var boxes = {"DEMO": mkAddbox("DEMO", true), "DEMO2": mkAddbox("DEMO2", false)};
+        function byId(id){ var m = /^say-(.+)$/.exec(id); if (!m || !boxes[m[1]]) return null;
+          return boxes[m[1]].children[0]; }
+        function boxByCode(code){ return boxes[code] || null; }
+        function canApplyHead(){ return true; }
+        function bindRoot(){}
+        function canApplySlot(){ return true; }
+        function snapshotEditStates(){ return {}; }
+        function restoreEditStates(){}
+        __FN__
+        function textAll(n){ return (n.textContent || "") + "|" + n.children.map(textAll).join(""); }
+        function summary(box){ return {kids: box.children.map(function(c){ return c.className || c.tagName; }),
+          text: textAll(box)}; }
+        var ok1 = applyRegions({code: "DEMO", head: "新头"}, null, 1, {});
+        var ok2 = applyRegions({code: "DEMO2", head: "新头"}, null, 1, {});
+        var out = {ok1: ok1, ok2: ok2, one: summary(boxes.DEMO), two: summary(boxes.DEMO2)};
+        console.log(JSON.stringify(out));
+        """.replace("__FN__", fn)
+        got = json.loads(run_node_program(program).stdout)
+        self.assertTrue(got["ok1"] and got["ok2"], got)
+        self.assertEqual(got["one"]["kids"], ["out", "new-head", "ops-cols"], got)
+        self.assertIn("findings-DEMO", got["one"]["text"])
+        self.assertNotIn("old", got["one"]["text"])
+        self.assertEqual(got["two"]["kids"], ["out", "new-head", "fold plain"], got)
+        self.assertIn("findings-DEMO2", got["two"]["text"])
+        self.assertNotIn("old", got["two"]["text"])
+        # 增强器必须把直属 details.fold 收进右列，并在 boundary 判定中兜底认 fold
+        self.assertIn('querySelectorAll(":scope > details.fold")', panel_view._TIP_SCRIPT)
+        self.assertIn('cls.indexOf(" fold ") >= 0', fn)
+
+
 class TestZeroInfo1213(OpsCase):
     """owner 12-13「0 信息的情况也都需要能处理」：交文件、看卡时每种没成都说清为什么、下一步做什么。"""
 
