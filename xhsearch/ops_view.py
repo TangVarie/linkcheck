@@ -1636,9 +1636,21 @@ _OPS_SCRIPT = r"""
     if (box && typeof regions.head === "string" && document.createElement && canApplyHead(box, regions, rev, reqSeq, meta)) {
       var sayNode = byId("say-" + regions.code);
       var firstShare = box.querySelector ? box.querySelector("div.share") : null;
-      if (sayNode && firstShare && sayNode.parentNode === box && firstShare.parentNode === box) {
+      // D-229: enhancement wraps node/metric/files/finding .share into .ops-cols; the head
+      // refresh boundary is the first direct child that is either the original .share or .ops-cols.
+      var boundary = null;
+      if (sayNode && sayNode.parentNode === box && firstShare) {
+        var kids = box.children || [];
+        for (var bi = 0; bi < kids.length; bi++) {
+          var ch = kids[bi];
+          if (ch === sayNode || !ch.className) continue;
+          var cls = " " + ch.className + " ";
+          if (cls.indexOf(" share ") >= 0 || cls.indexOf(" ops-cols ") >= 0) { boundary = ch; break; }
+        }
+      }
+      if (sayNode && boundary && sayNode.parentNode === box && boundary.parentNode === box) {
         var cur = sayNode.nextSibling;
-        while (cur && cur !== firstShare) {
+        while (cur && cur !== boundary) {
           var nxt = cur.nextSibling;
           box.removeChild(cur);
           cur = nxt;
@@ -1647,7 +1659,7 @@ _OPS_SCRIPT = r"""
         if ("innerHTML" in tmp) {
           tmp.innerHTML = regions.head;
           while (tmp.firstChild) {
-            box.insertBefore(tmp.firstChild, firstShare);
+            box.insertBefore(tmp.firstChild, boundary);
           }
           bindRoot(box);
           applied = true;

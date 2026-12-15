@@ -123,6 +123,13 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
+  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
+  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
+  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
+  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
+  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
+  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
+  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -139,6 +146,13 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
+  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
+  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
+  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
+  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
+  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
+  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
+  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -1656,7 +1670,7 @@ ul.strat-due.strat-due-list{padding-left:0}
 @keyframes m-toast-out{to{opacity:0;transform:translateY(-8px) scale(.97);visibility:hidden}}
 /* 共享悬停提示（Preset 2f）与确认气泡 / 对话框 / 抽屉退让 */
 #bwTip.on{animation:m-tip calc(140ms * var(--m-speed)) var(--ease-enter) both}
-@keyframes m-tip{from{opacity:0;transform:translateY(4px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes m-tip{from{opacity:0;translate:0 4px;scale:.97}to{opacity:1;translate:0 0;scale:1}}
 .bw-pop{animation:m-pop calc(360ms * var(--m-speed)) var(--ease-bounce) both}
 @keyframes m-pop{from{opacity:.2;transform:translateY(calc(-1 * var(--m-offset))) scale(var(--m-cross),var(--m-squash))}to{opacity:1;transform:none}}
 dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spring-dialog) both}
@@ -2293,9 +2307,18 @@ _TIP_SCRIPT = r"""
     var h1 = header.querySelector("h1");
     var decide = header.querySelector("p.strat-decide");
     if (!h1 || !decide) return;
-    var answers = Array.prototype.slice.call(header.querySelectorAll("p.strat-answer"));
-    var notesHead = answers.length ? answers[0] : null;
-    var otherAnswers = answers.slice(1);
+    var answers = Array.prototype.slice.call(header.querySelectorAll(".strat-answer"));
+    var notesHead = null, otherAnswers = [];
+    for (var qi = 0; qi < answers.length; qi++) {
+      var ansEl = answers[qi];
+      var ansTxt = ansEl.textContent || "";
+      if (!notesHead && (ansEl.querySelector("ul.strat-due")
+          || ansTxt.indexOf("14 天内要到的") >= 0 || ansTxt.indexOf("项目要事") >= 0)) {
+        notesHead = ansEl;
+      } else {
+        otherAnswers.push(ansEl);
+      }
+    }
     var ebs = Array.prototype.slice.call(header.querySelectorAll("p.eb")).filter(function(p){
       return p !== header.querySelector("p.eb") && !p.querySelector("button[data-copy]");
     });
@@ -2452,6 +2475,15 @@ _TIP_SCRIPT = r"""
             animEl.setAttribute("data-open", "1");
           }
         });
+        // 程序化打开 / 关闭（章节跳转 reveal、resolvedList、trialFold 等）也要同步动画状态
+        if (typeof MutationObserver !== "undefined") {
+          try {
+            var mo = new MutationObserver(function(){
+              animEl.setAttribute("data-open", det.open ? "1" : "0");
+            });
+            mo.observe(det, {attributes: true, attributeFilter: ["open"]});
+          } catch (e) {}
+        }
       })(d, sum, anim);
     }
   }
