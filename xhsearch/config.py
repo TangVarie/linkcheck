@@ -89,6 +89,16 @@ class FieldNames:
     # 字并标明截没截），外加这一页是哪一刻看到的。**不带昵称和 IP 属地**。
     # 和「评论区快照」同写同不写；格式见 analyze.format_records 和 docs/表结构.md。
     comment_records: str = "评论区明细"
+    # —— 读者评论拆分（2026-12-15 加，W-66，只给下游数据仓库，见 schema.downstream_columns）——
+    # 按 D-155 口径把本轮可见评论（第 1 页 + 可选额外翻页，含露出的楼中楼，按平台评论 ID 去重）拆成：
+    #   * 填了「评论关键词」：读者评论拆分="已拆分"，同时写本轮可见评论数、素人评论数、路人评论数、贴主评论数
+    #     （命中关键词 = 素人；未命中且带作者标记 = 贴主；其余 = 路人）；
+    #   * 没填「评论关键词」：读者评论拆分="分不出"，只写本轮可见评论数，不写素人/路人/贴主评论数（不算路人）。
+    comment_split_status: str = "读者评论拆分"
+    seen_comment_count: str = "本轮可见评论数"
+    seeded_comment_count: str = "素人评论数"
+    passerby_comment_count: str = "路人评论数"
+    author_comment_count: str = "贴主评论数"
     negative_status: str = "负面状态"         # 单选，由「负面词」命中驱动直接覆盖：
                                               # 有负面 / 无负面；没填负面词的行不碰
     negative_digest: str = "负面评论快照"     # 只放命中负面词的那几条，每条标出命中的是哪个词。
@@ -999,3 +1009,11 @@ class Settings:
     # 节点硬上限 60 秒，默认 45 由此而来）；Railway 独立服务跑批量时
     # cli 会用环境变量 SOFT_DEADLINE_SECONDS（默认 0 = 不限）覆盖。
     soft_deadline_seconds: float = 45.0
+
+    # 评论默认排序最多拿几页（W-66，2026-12-15 加）。**默认 1 = 不翻页（0 元新增成本）**。
+    # 设为 > 1 时，必须同时设正数的 `comment_extra_monthly_cap_yuan`（按北京时间自然月封顶，默认 0 = 关），
+    # 第 1 页成功后钉死同一家通道向后翻页（不跨供应商传 cursor，每页单独走定点数预算预留）；
+    # 置顶、评论状态、评论区快照和蓝词仍只看第 1 页，多翻回的评论只进「评论区明细」与读者评论拆分列。
+    comment_max_pages: int = 1
+    comment_extra_monthly_cap_yuan: float = 0.0
+    comment_extra_state_path: str = ""

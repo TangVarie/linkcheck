@@ -493,6 +493,13 @@ def build_settings() -> Settings:
         "HIDDEN_COMMENTS_DETAIL", settings.hidden_comments_detail)
     # 小红书每次巡查都查一次对外可见性（见 config.Settings.visibility_check）。
     settings.visibility_check = _bool_env("VISIBILITY_CHECK", settings.visibility_check)
+    # 评论默认排序多翻页开关（W-66，默认 1 = 不翻页、0 元新增成本；> 1 还要配正数的每月上限才生效）。
+    settings.comment_max_pages = _numeric_env(
+        "COMMENT_MAX_PAGES", int, settings.comment_max_pages, minimum=1, maximum=50)
+    settings.comment_extra_monthly_cap_yuan = _numeric_env(
+        "COMMENT_EXTRA_MONTHLY_CAP_YUAN", float, settings.comment_extra_monthly_cap_yuan,
+        minimum=0.0, maximum=5000.0)
+    settings.comment_extra_state_path = os.environ.get("COMMENT_EXTRA_STATE_PATH", "").strip()
     # 「发布时间」空着时，按链接 ID 推发布时刻的保守量（天）。默认 14，照顾定时发布；
     # 改之前先跑 tools/check_id_time.py 看你们的表里 ID 时间和发布时间最多差几天。
     settings.refresh.inferred_publish_margin_days = _numeric_env(
@@ -742,7 +749,8 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
                    estimate_seen: set | None = None,
                    before_scan=None,
                    negatives=None,
-                   kept: "keep.Book | None" = None):
+                   kept: "keep.Book | None" = None,
+                   comment_extra_budget: runner.CommentExtraBudget | None = None):
     """在一张表上执行 mode 的**刷新阶段**（读表 + 打上游），不写回。
 
     返回（退出码, 找到的 record_id, 待刷行数, 预估元, 待写回材料）。
@@ -939,6 +947,7 @@ def _refresh_table(mode: str, record_ids: list[str] | None, settings: Settings,
         share=share,
         watch=watch,
         negatives=negatives,
+        comment_extra_budget=comment_extra_budget,
     )
     return 0, found, len(row_list), yuan, (report, fields_meta)
 
@@ -1364,6 +1373,15 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     disabled: set[str] = runner.Disabled()
     # 硬预算同理是整次运行的，不是每张表各领一份。
     budget = runner.RunBudget(settings.budget)
+    comment_extra_budget = None
+    if mode != "estimate" and settings.comment_max_pages > 1 and settings.comment_extra_monthly_cap_yuan > 0:
+        store = None if settings.comment_extra_state_path else _panel_store(log=lambda _m: None)
+        fallback_path = (
+            "" if (settings.comment_extra_state_path or store is not None)
+            else os.path.join(os.path.dirname(runlock.default_path()), "comment_extra_budget.json")
+        )
+        comment_extra_budget = runner.CommentExtraBudget.from_settings(
+            settings, settings_store=store, default_state_path=fallback_path)
     # 同一篇内容一轮只付一次钱：跨表也算（复查表和项目表里重复登记的那种）。
     share = runner.FetchShare()
     # 「收了钱、回的东西认不出来」的连续次数同样跨表数，否则每张表三五行永远数不到门槛。
@@ -1476,7 +1494,7 @@ def _run_locked(mode: str, record_ids: list[str] | None,
                     mode, record_ids, per_table, api_keys, table, now,
                     quiet_missing=multi, deadline=deadline, disabled=disabled,
                     budget=budget, stop=stop, share=share, watch=watch,
-                    estimate_seen=estimate_seen, kept=kept, **journal_kwargs)
+                    estimate_seen=estimate_seen, kept=kept, comment_extra_budget=comment_extra_budget, **journal_kwargs)
             except feishu.FeishuError as exc:
                 # 一张表的表级故障（权限被收回、表被删、分页残缺）不该拖垮其余表的巡查。
                 print(f"❌ 这张表读写失败（表级错误）：{exc}；继续处理其余表")

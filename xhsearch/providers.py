@@ -412,6 +412,58 @@ def _sdx_shape_error(platform: str, purpose: str, data: dict[str, Any]) -> Optio
     return None
 
 
+def _sdx_extract_next_page(data: dict[str, Any], *, api_key: str = "") -> Optional[dict[str, Any]]:
+    """SocialDataX 评论页的下一页令牌（多翻页开关打开时才会被 runner 消费）。"""
+    if data.get("has_more") not in (True, 1):
+        return None
+    tok = data.get("next_page_token")
+    if isinstance(tok, str) and tok.strip() and not (api_key and api_key in tok):
+        return {"page_token": tok.strip()}
+    cur = data.get("cursor")
+    if isinstance(cur, str) and cur.strip() and cur.strip() != "{}" and not (api_key and api_key in cur):
+        return {"cursor": cur.strip()}
+    if isinstance(cur, int) and not isinstance(cur, bool) and cur > 0:
+        return {"cursor": cur}
+    return None
+
+
+def _tikhub_xhs_next_page(core: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """TikHub 小红书评论页的翻页游标（兼容 JSON 字符串、字典与不透明游标串；空 `{}` 视为无有效游标）。"""
+    if core.get("has_more") is not True:
+        return None
+    raw = core.get("cursor")
+    if isinstance(raw, dict):
+        cur = str(raw.get("cursor") or "").strip()
+        if not cur:
+            return None
+        idx = raw.get("index")
+        out: dict[str, Any] = {"cursor": cur}
+        if isinstance(idx, int) and not isinstance(idx, bool) and idx > 0:
+            out["index"] = idx
+        return out
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text or text == "{}":
+            return None
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return None
+            if not isinstance(parsed, dict):
+                return None
+            cur = str(parsed.get("cursor") or "").strip()
+            if not cur:
+                return None
+            idx = parsed.get("index")
+            out = {"cursor": cur}
+            if isinstance(idx, int) and not isinstance(idx, bool) and idx > 0:
+                out["index"] = idx
+            return out
+        return {"cursor": text}
+    return None
+
+
 def _sdx_parse(platform: str, purpose: str, http_status: int, content_type: str,
                body: str, request_id: str = "", api_key: str = "") -> Result:
     result = parse_response(http_status, content_type, body, request_id)
@@ -446,6 +498,10 @@ def _sdx_parse(platform: str, purpose: str, http_status: int, content_type: str,
         caps = XHS_COMMENT_CAPABILITIES.get(SOCIALDATAX)
         if platform == "xhs" and purpose == "comments" and caps is not None:
             result.data["_capabilities"] = caps
+        if purpose == "comments":
+            next_page = _sdx_extract_next_page(result.data, api_key=api_key)
+            if next_page:
+                result.data["_next_page"] = next_page
         return result
     # 形状不符：记成行级失败并把脱敏后的片段带上，方便对着 request_id 找厂商。
     #
@@ -517,10 +573,12 @@ def _tikhub_build(api_key: str, platform: str, purpose: str, arguments: dict[str
             # 分享链接走 share_text，长链短链都吃。
             params["share_text"] = args["url"]
         if purpose == "comments":
-            params["index"] = 0
-            # 只取第一页，永远不翻页。对方文档说 default 排序「翻页时会丢失或
-            # 重复评论」——那是分页场景的问题，对我们不成立。而综合排序才是
-            # 运营眼里的评论区，也是置顶评论出现的那一屏。
+            if args.get("cursor"):
+                params["cursor"] = str(args["cursor"]).strip()
+                params["index"] = max(1, int(args.get("index") or 1))
+            else:
+                params["index"] = 0
+            # 默认只取第一页（COMMENT_MAX_PAGES=1）；显式开启多翻页时才传 cursor 和递增的 index。
             # 「最新」那一页是 latest_v2（按时间倒序，对方 OpenAPI 的枚举）。
             sort = args.get("sort", "default")
             params["sort_strategy"] = TIKHUB_SORTS.get(sort, sort)
@@ -542,7 +600,7 @@ def _tikhub_build(api_key: str, platform: str, purpose: str, arguments: dict[str
         elif args.get("url"):
             params["aweme_id"] = args["url"]
         if purpose == "comments":
-            params["cursor"] = 0
+            params["cursor"] = max(0, int(args.get("cursor") or 0))
             # 对方文档明写「count 请保持默认，否则会出现 BUG」。
             params["count"] = 20
 
@@ -1266,6 +1324,8 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
             # 而不是让整行炸在 KeyError 上）。
             **({"_capabilities": XHS_COMMENT_CAPABILITIES[TIKHUB]}
                if TIKHUB in XHS_COMMENT_CAPABILITIES else {}),
+            **({"_next_page": nxt}
+               if (nxt := _tikhub_xhs_next_page(core)) is not None else {}),
         }, request_id=request_id)
 
     if platform == "xhs" and purpose == REPLIES:
@@ -1348,9 +1408,19 @@ def _tikhub_normalize(platform: str, purpose: str, payload: dict[str, Any],
 
     if platform == "douyin" and purpose == "comments":
         comments = inner.get("comments") if isinstance(inner.get("comments"), list) else []
+        dy_cur = inner.get("cursor")
+        dy_next = (
+            {"cursor": dy_cur}
+            if inner.get("has_more") in (True, 1)
+            and isinstance(dy_cur, int) and not isinstance(dy_cur, bool) and dy_cur > 0
+            else None
+        )
         # 实测 total 是实打实的整数，不像 SocialDataX 那边是 integer|null。
-        return Ok({"items": _douyin_comment_items(comments), "comment_count": inner.get("total")},
-                  request_id=request_id)
+        return Ok({
+            "items": _douyin_comment_items(comments),
+            "comment_count": inner.get("total"),
+            **({"_next_page": dy_next} if dy_next is not None else {}),
+        }, request_id=request_id)
 
     if platform == "douyin" and purpose == REPLIES:
         # 抖音楼中楼那一页：和评论页同一个信封（data.comments）。没有回复时上游给

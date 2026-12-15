@@ -16,12 +16,16 @@
 from __future__ import annotations
 
 import copy
+import json
+import os
+import tempfile
 import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Iterable, Optional
 
@@ -723,6 +727,210 @@ def _format_cap_yuan(cap: float) -> str:
     if abs(round(safe, 2) - safe) < 1e-6:
         return f"{safe:.2f}"
     return f"{safe:.3f}"
+
+
+COMMENT_EXTRA_STORE_KEY = "comments.extra_pages.monthly"
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+class CommentExtraTicket:
+    """评论多翻页（W-66）按北京时间自然月硬上限的预留凭证（整数纳元定点运算，幂等确认/退还）。"""
+
+    __slots__ = ("_budget", "month", "minor_yuan", "_done")
+
+    def __init__(self, budget: "CommentExtraBudget", month: str, minor_yuan: int):
+        self._budget = budget
+        self.month = month
+        self.minor_yuan = minor_yuan
+        self._done = False
+
+    def commit(self) -> None:
+        if not self._done:
+            self._done = True
+
+    def refund(self) -> bool:
+        if self._done:
+            return False
+        self._done = True
+        return self._budget._refund(self.month, self.minor_yuan)
+
+
+class CommentExtraBudget:
+    """评论多翻页的北京时间自然月预算账本（W-66）。
+
+    * 默认 `cap_yuan <= 0` 时失败关闭（`reserve` 恒返回 `None`），一页都不多翻；
+    * 全程使用 `_YUAN_SCALE = 10^9` 纳元整数定点累加，避免浮点漂移；
+    * 先预留并落盘（配置了 `state_path` 或 `settings_store` 时），再允许发起网络请求；
+      若落盘失败则当场回滚内存预留并返回 `None`（失败关闭，不发无账请求）；
+    * 仅当请求本地未发出或供应商明确免单时才 `refund`，超时 / 结果未知一律按已扣费保留。
+    """
+
+    def __init__(
+        self,
+        cap_yuan: float,
+        *,
+        state_path: str = "",
+        settings_store: Any = None,
+    ):
+        self.cap_yuan = max(0.0, float(cap_yuan or 0.0))
+        self.cap_minor = _to_minor_yuan(self.cap_yuan, is_charge=False)
+        self.state_path = str(state_path or "").strip()
+        self.settings_store = settings_store
+        self._lock = threading.Lock()
+        self._months_minor: dict[str, int] = {}
+        self._loaded = False
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        settings_store: Any = None,
+        default_state_path: str = "",
+    ) -> "CommentExtraBudget":
+        path = settings.comment_extra_state_path or default_state_path
+        return cls(
+            settings.comment_extra_monthly_cap_yuan,
+            state_path=path,
+            settings_store=settings_store if not path else None,
+        )
+
+    @staticmethod
+    def beijing_month(now: Optional[datetime] = None) -> str:
+        moment = now or datetime.now(timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(_BEIJING_TZ).strftime("%Y-%m")
+
+    def _parse_months(self, payload: Any) -> dict[str, int]:
+        if not isinstance(payload, dict):
+            return {}
+        raw = payload.get("months_minor")
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, int] = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                out[k] = v
+        return out
+
+    def _load_locked(self) -> None:
+        if self._loaded:
+            return
+        if self.state_path:
+            p = Path(self.state_path)
+            if p.exists():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                self._months_minor = self._parse_months(data)
+        elif self.settings_store is not None:
+            raw = self.settings_store.read_one(COMMENT_EXTRA_STORE_KEY)
+            if raw:
+                self._months_minor = self._parse_months(json.loads(raw))
+        self._loaded = True
+
+    def _persist_file_locked(self) -> None:
+        p = Path(self.state_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(p.parent, 0o700)
+        except OSError:
+            pass
+        keep = dict(sorted(self._months_minor.items())[-12:])
+        content = json.dumps({"v": 1, "months_minor": keep}, ensure_ascii=False, separators=(",", ":"))
+        fd, tmp_name = tempfile.mkstemp(prefix=".comment_extra_", dir=str(p.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+                fh.flush()
+            os.replace(tmp_name, p)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def reserve(self, yuan: float, *, now: Optional[datetime] = None) -> Optional[CommentExtraTicket]:
+        if self.cap_minor <= 0:
+            return None
+        need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
+        if need_minor <= 0:
+            return CommentExtraTicket(self, self.beijing_month(now), 0)
+        month = self.beijing_month(now)
+        with self._lock:
+            if self.settings_store is not None and not self.state_path:
+                allowed = False
+
+                def _change(current: Any) -> Any:
+                    nonlocal allowed
+                    months = self._parse_months(current)
+                    used = months.get(month, 0)
+                    if used + need_minor > self.cap_minor:
+                        allowed = False
+                        return current if isinstance(current, dict) else {"v": 1, "months_minor": months}
+                    months[month] = used + need_minor
+                    keep = dict(sorted(months.items())[-12:])
+                    self._months_minor = dict(keep)
+                    self._loaded = True
+                    allowed = True
+                    return {"v": 1, "months_minor": keep}
+
+                try:
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
+                except Exception:  # noqa: BLE001
+                    return None
+                return CommentExtraTicket(self, month, need_minor) if allowed else None
+
+            try:
+                self._load_locked()
+            except Exception:  # noqa: BLE001
+                return None
+            used = self._months_minor.get(month, 0)
+            if used + need_minor > self.cap_minor:
+                return None
+            self._months_minor[month] = used + need_minor
+            if self.state_path:
+                try:
+                    self._persist_file_locked()
+                except Exception:  # noqa: BLE001
+                    self._months_minor[month] = used
+                    return None
+            return CommentExtraTicket(self, month, need_minor)
+
+    def _refund(self, month: str, minor_yuan: int) -> bool:
+        if minor_yuan <= 0:
+            return True
+        with self._lock:
+            if self.settings_store is not None and not self.state_path:
+                def _change(current: Any) -> Any:
+                    months = self._parse_months(current)
+                    months[month] = max(0, months.get(month, 0) - minor_yuan)
+                    keep = dict(sorted(months.items())[-12:])
+                    self._months_minor = dict(keep)
+                    return {"v": 1, "months_minor": keep}
+
+                try:
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            self._months_minor[month] = max(0, self._months_minor.get(month, 0) - minor_yuan)
+            if self.state_path:
+                try:
+                    self._persist_file_locked()
+                except Exception:  # noqa: BLE001
+                    return False
+            return True
+
+    def spent_yuan(self, *, now: Optional[datetime] = None) -> float:
+        month = self.beijing_month(now)
+        with self._lock:
+            try:
+                self._load_locked()
+            except Exception:  # noqa: BLE001
+                return 0.0
+            return _from_minor_yuan(self._months_minor.get(month, 0))
 
 
 class AttemptTicket:
@@ -2184,6 +2392,7 @@ def _fetch_one(
     hidden_check: Optional[Callable[[], bool]] = None,
     recheck_visibility: bool = False,
     row_budget: Optional[RowReservation] = None,
+    comment_extra_budget: Optional[CommentExtraBudget] = None,
 ) -> _Fetched:
     """跑完一行需要的全部调用。
 
@@ -2232,7 +2441,9 @@ def _fetch_one(
                                retry_rate_limit=retry_rate_limit,
                                gone_check=gone_check, hidden_check=hidden_check,
                                recheck_visibility=recheck_visibility,
-                               row_budget=row_budget)
+                               row_budget=row_budget,
+                               now=now,
+                               comment_extra_budget=comment_extra_budget)
         # 展开出的作品 ID 在交给同篇行**之前**就填上：等着的行（for_sibling 照抄）
         # 一拿到就醒，晚一步填，它抄到的就是空的——日报里同一篇会被记成两篇。
         fetched.expanded_id, fetched.expanded_url = expanded_id, expanded_url
@@ -2280,6 +2491,8 @@ def _fetch_calls(
     hidden_check: Optional[Callable[[], bool]] = None,
     recheck_visibility: bool = False,
     row_budget: Optional[RowReservation] = None,
+    now: Optional[datetime] = None,
+    comment_extra_budget: Optional[CommentExtraBudget] = None,
 ) -> _Fetched:
     """真正发请求的那一段：评论页 → （可选）detail，带限流退避和失败分类。
 
@@ -2297,20 +2510,21 @@ def _fetch_calls(
     out = _Fetched()
     guard = lock or threading.Lock()
 
-    def attempt(c: ToolCall) -> protocol.Result:
+    def _attempt_with_spend(
+        c: ToolCall,
+        *,
+        pinned_provider: str = "",
+    ) -> tuple[protocol.Result, _Spend]:
         spend = _Spend()
-        # 「降级」的基准是**此刻真正可用**的第一家，而不是配置里写的主通道：
-        # 只配了备胎 key 的部署（完全合法）每一次成功调用都不是降级，
-        # 报成降级会让运营按手册去查一个不存在的主通道故障。
-        #
-        # disabled 必须一起传进来：主通道在本轮早些时候已经被判死之后，
-        # 后面每一行都直接走备胎，那不是「这一行发生了降级」。漏传它会让
-        # 降级次数被持续高估——而降级率正是判断主通道健康度的那个指标。
-        # 契约看门狗只停了这一步的那家同理（_order）：停了以后详情直接走备胎，不是降级。
-        candidates = _order(c, keys, settings, disabled)
+        # 评论第 2..N 页钉死第 1 页那一家供应商（游标格式不跨厂商通用，绝不半途降级到另一家）。
+        call_disabled = (
+            disabled | (set(providers.REGISTRY) - {pinned_provider})
+            if pinned_provider else disabled
+        )
+        candidates = _order(c, keys, settings, call_disabled)
         expected = candidates[0] if candidates else ""
         result = _call(c, keys, settings, deadline=deadline, timeout=timeout,
-                       disabled=disabled, spend=spend, watch=watch,
+                       disabled=call_disabled, spend=spend, watch=watch,
                        row_budget=row_budget)
         # 多线程共享 tally / 报表计数：加锁——「读-改-写」在线程间会丢更新，
         # 账目哪怕只差一次也会让人怀疑整张账。
@@ -2330,9 +2544,13 @@ def _fetch_calls(
                 out.producing_provider = spend.producing_provider
             for name, count in spend.tally.items():
                 tally[name] = tally.get(name, 0) + count
-        if spend.provider and expected and spend.provider != expected:
+        if not pinned_provider and spend.provider and expected and spend.provider != expected:
             out.failovers += 1
-        return result
+        return result, spend
+
+    def attempt(c: ToolCall) -> protocol.Result:
+        res, _ = _attempt_with_spend(c)
+        return res
 
     def done(error: Optional[protocol.Err] = None) -> _Fetched:
         out.error = error
@@ -2342,6 +2560,9 @@ def _fetch_calls(
     # 循环后拿它做可见性判断（_check_visibility），不再多发一次——它说「查不到」时
     # 下面不定罪、直接跳过，所以先留一份。
     planned_detail: Optional[protocol.Result] = None
+    page1_comment_call: Optional[ToolCall] = None
+    page1_comment_data: Optional[dict[str, Any]] = None
+    page1_provider = ""
     for call in calls:
         if call.reply_pages:
             # 展开楼中楼：评论页（和「最新」那一页）已经回来了，按这一轮的评论挑。
@@ -2362,7 +2583,7 @@ def _fetch_calls(
                     protocol.Failure.UNKNOWN, "deadline", "已到软截止，本行留给下一轮"))
             break  # 评论已到手，detail 放弃：按已有数据完成本行
 
-        result = attempt(call)
+        result, call_spend = _attempt_with_spend(call)
 
         if (retry_rate_limit and isinstance(result, protocol.Err)
                 and result.kind is protocol.Failure.RATE_LIMIT):
@@ -2383,7 +2604,7 @@ def _fetch_calls(
                         protocol.Failure.UNKNOWN, "deadline",
                         "限流等待中到达软截止，本行留给下一轮"))
                 break  # 评论已到手：detail 放弃，按已有数据完成本行
-            result = attempt(call)
+            result, call_spend = _attempt_with_spend(call)
 
         if call.platform == "xhs" and call.purpose == "detail":
             planned_detail = result
@@ -2458,13 +2679,143 @@ def _fetch_calls(
                 out.snapshot.latest_author_reported = page.author_reported
         elif call.purpose == "comments":
             out.snapshot = analyze.read_comment_page(call.platform, result.data)
+            page1_comment_call = call
+            page1_comment_data = result.data
+            page1_provider = call_spend.producing_provider or call_spend.provider
         elif out.snapshot is not None:
             analyze.merge_detail(out.snapshot, result.data)
 
     if out.snapshot is not None:
         _check_visibility(out.snapshot, calls, attempt, deadline, hidden_check,
                           planned=planned_detail, recheck=recheck_visibility)
+        if (page1_comment_call is not None
+                and page1_comment_data is not None
+                and settings.comment_max_pages > 1):
+            _fetch_extra_comment_pages(
+                out.snapshot,
+                page1_comment_call,
+                page1_comment_data,
+                page1_provider,
+                _attempt_with_spend,
+                keys=keys,
+                settings=settings,
+                deadline=deadline,
+                disabled=disabled,
+                row_budget=row_budget,
+                comment_extra_budget=comment_extra_budget,
+                now=now,
+            )
     return out
+
+
+def _fetch_extra_comment_pages(
+    snapshot: analyze.Snapshot,
+    base_call: ToolCall,
+    page1_data: dict[str, Any],
+    page1_provider: str,
+    attempt_with_spend: Callable[..., tuple[protocol.Result, _Spend]],
+    *,
+    keys: dict[str, str],
+    settings: Settings,
+    deadline: Optional[float],
+    disabled: set[str],
+    row_budget: Optional[RowReservation],
+    comment_extra_budget: Optional[CommentExtraBudget],
+    now: Optional[datetime],
+) -> None:
+    """开启评论多翻页（W-66，默认关）时，在第 1 页同一家供应商上向后翻到上限或游标耗尽。
+
+    铁律：
+    * `comment_max_pages <= 1` 或未设正数月上限（`comment_extra_monthly_cap_yuan <= 0`）一律不发请求；
+    * 游标只在 `page1_provider` 自己内部有效，绝不跨供应商续翻；
+    * 每一页先过自然月定点数预算预留（`CommentExtraBudget`）+ 单轮硬预算追加（`row_budget.top_up`），再发网络请求；
+    * 第 2..N 页只进 `snapshot.extra_comments` / `extra_replies`（供评论区明细与读者评论拆分列使用），
+      不改 `snapshot.comments`（置顶、评论状态、评论区快照、蓝词保持第 1 页口径不变）；
+    * 额外页报错或额度到顶只停在已拿到的页，绝不把已成功的第 1 页拖成整行失败。
+    """
+    max_pages = min(max(1, int(settings.comment_max_pages or 1)), 50)
+    if max_pages <= 1 or settings.comment_extra_monthly_cap_yuan <= 0:
+        return
+    if comment_extra_budget is None or comment_extra_budget.cap_minor <= 0:
+        return
+    if not snapshot.comments or snapshot.unreachable:
+        return
+    if not page1_provider or not keys.get(page1_provider):
+        return
+    if (page1_provider in disabled
+            or providers.scoped(page1_provider, base_call.platform, "comments") in disabled):
+        return
+
+    seen_comment_ids: set[str] = {
+        c.comment_id for c in [*snapshot.comments, *snapshot.replies] if c.comment_id
+    }
+    visible_loaded = len(snapshot.comments) + len(snapshot.replies)
+    if snapshot.comment_count is not None and visible_loaded >= snapshot.comment_count:
+        return
+
+    provider = providers.get_provider(page1_provider)
+    unit_yuan = provider.yuan_per_call(base_call.platform, "comments")
+    seen_cursors: set[str] = set()
+    current_data = page1_data
+
+    for page_num in range(2, max_pages + 1):
+        next_args = current_data.get("_next_page") if isinstance(current_data, dict) else None
+        if not isinstance(next_args, dict) or not next_args:
+            break
+        cursor_sig = json.dumps(next_args, sort_keys=True, ensure_ascii=False)
+        if cursor_sig in seen_cursors:
+            break
+        seen_cursors.add(cursor_sig)
+
+        if deadline is not None and time.monotonic() >= deadline:
+            snapshot.extra_comment_error = "评论多翻页在软截止前停下，保留已拿到的前几页"
+            break
+
+        monthly_ticket = comment_extra_budget.reserve(unit_yuan, now=now)
+        if monthly_ticket is None:
+            snapshot.extra_comment_error = "评论多翻页已达本月预算上限，保留已拿到的前几页"
+            break
+
+        if row_budget is not None and not row_budget.top_up(1, unit_yuan, record_stop=False):
+            monthly_ticket.refund()
+            snapshot.extra_comment_error = "本轮预算不足以继续翻评论页，保留已拿到的前几页"
+            break
+
+        merged_args = {**base_call.arguments, **next_args}
+        if base_call.platform == "xhs" and "cursor" in next_args and "index" not in next_args:
+            merged_args["index"] = page_num - 1
+        page_call = ToolCall(base_call.platform, "comments", merged_args)
+        result, spend = attempt_with_spend(page_call, pinned_provider=page1_provider)
+
+        if spend.requests == 0 or (
+            spend.confirmed_calls == 0 and spend.unanswered == 0 and spend.explicit_free_calls > 0
+        ):
+            monthly_ticket.refund()
+        else:
+            monthly_ticket.commit()
+
+        if isinstance(result, protocol.Err):
+            snapshot.extra_comment_error = f"评论第 {page_num} 页未取到（{result.code}），保留前 {page_num - 1} 页"
+            break
+
+        extra_page = analyze.read_comment_page(base_call.platform, result.data)
+        if not extra_page.comments:
+            break
+        page_ids = [c.comment_id for c in [*extra_page.comments, *extra_page.replies] if c.comment_id]
+        if page_ids and all(cid in seen_comment_ids for cid in page_ids):
+            break
+
+        snapshot.extra_comments.extend(extra_page.comments)
+        snapshot.extra_replies.extend(extra_page.replies)
+        snapshot.extra_author_reported = (
+            snapshot.extra_author_reported and extra_page.author_reported
+        )
+        snapshot.extra_pages_fetched += 1
+        seen_comment_ids.update(page_ids)
+        visible_loaded += len(extra_page.comments) + len(extra_page.replies)
+        current_data = result.data
+        if snapshot.comment_count is not None and visible_loaded >= snapshot.comment_count:
+            break
 
 
 def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
@@ -2861,6 +3212,7 @@ def refresh(
     share: Optional[FetchShare] = None,
     watch: Optional[ContractWatch] = None,
     negatives: Optional[Any] = None,
+    comment_extra_budget: Optional[CommentExtraBudget] = None,
 ) -> RunReport:
     """刷新一批行。不写回，只算结果——写回由调用方决定时机。
 
@@ -2947,6 +3299,10 @@ def refresh(
     crashed_row_spend: dict[int, tuple[int, float]] = {}
     if budget is None:
         budget = RunBudget(settings.budget)
+    if (comment_extra_budget is None
+            and settings.comment_max_pages > 1
+            and settings.comment_extra_monthly_cap_yuan > 0):
+        comment_extra_budget = CommentExtraBudget.from_settings(settings)
     # 抖音短链 → aweme_id 的缓存，一轮一份（跨表共享没有意义：同一条短链
     # 出现在两张表里的概率可以忽略，而 Resolver 的统计是按表报的）。
     resolver = shortlink.Resolver(timeout=min(timeout, shortlink.TIMEOUT_SECONDS),
@@ -3204,6 +3560,17 @@ def refresh(
                 fields[f.comment_records] = analyze.format_records(
                     snapshot, observed_at_ms=int(checked_at.timestamp() * 1000),
                     seed_keywords=row.seed_keywords)
+                # 读者评论拆分五列（W-66，只给下游数据仓库；老表未建时由 write_back 安静跳过）。
+                split = analyze.count_reader_comments(snapshot, seed_keywords=row.seed_keywords)
+                fields[f.comment_split_status] = split.status
+                fields[f.seen_comment_count] = split.seen
+                if split.status == analyze.SPLIT_OK:
+                    assert split.seeded is not None and split.passerby is not None and split.author is not None
+                    fields[f.seeded_comment_count] = split.seeded
+                    fields[f.passerby_comment_count] = split.passerby
+                    fields[f.author_comment_count] = split.author
+                if snapshot.extra_comment_error:
+                    _append_note(fields, f.failure_reason, snapshot.extra_comment_error)
 
         # —— 数据整理过时提醒：评论数比整理那一刻涨了一大截 → 需重新整理 ——
         # 只在这一轮真的量到了评论数时判（失败路径不碰这三格），而且表里
@@ -3426,6 +3793,7 @@ def refresh(
                     retry_rate_limit=not single_attempt, gone_check=gone_check,
                     hidden_check=hidden_check, recheck_visibility=recheck_visibility,
                     row_budget=row_budget,
+                    comment_extra_budget=comment_extra_budget,
                 )
                 if _needs_own_look(row, fetched, settings):
                     # 拿到的是同篇另一行（可能是前一张表）取的、没有 detail 回答的结果：
@@ -3437,6 +3805,7 @@ def refresh(
                         retry_rate_limit=not single_attempt, gone_check=gone_check,
                         hidden_check=hidden_check, recheck_visibility=recheck_visibility,
                         row_budget=row_budget,
+                        comment_extra_budget=comment_extra_budget,
                     )
         except _Abort as exc:
             if row_budget is not None:

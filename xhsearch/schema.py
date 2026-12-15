@@ -92,6 +92,21 @@ def expected_schema(settings: Settings) -> list[tuple]:
          "发布时刻、作者 / 置顶 / 命中关键词标记、赞数、父评论 ID、截短的正文，和这一页是"
          "哪一刻看到的），给下游数据仓库用，不带昵称。普通文本字段，别手改。"
          "老表缺了不算问题（见 downstream_columns）"),
+        (f.comment_split_status, (1,), "文本", None,
+         "机器写（W-66）：这一行有没有填「评论关键词」按 D-155 拆出素人与路人（已拆分 / 分不出）。"
+         "给下游数据仓库用，老表缺了不算问题（见 downstream_columns）"),
+        (f.seen_comment_count, (2,), "数字", None,
+         "机器写（W-66）：本轮实际看到并去重后的评论条数（含露出的楼中楼及开启多翻页后的额外页）。"
+         "给下游数据仓库用，老表缺了不算问题（见 downstream_columns）"),
+        (f.seeded_comment_count, (2,), "数字", None,
+         "机器写（W-66）：本轮可见评论中命中「评论关键词」的素人条数；没填关键词的行不写。"
+         "给下游数据仓库用，老表缺了不算问题（见 downstream_columns）"),
+        (f.passerby_comment_count, (2,), "数字", None,
+         "机器写（W-66）：本轮可见评论中排除命中「评论关键词」与贴主后的路人条数；没填关键词的行不写（不算路人）。"
+         "给下游数据仓库用，老表缺了不算问题（见 downstream_columns）"),
+        (f.author_comment_count, (2,), "数字", None,
+         "机器写（W-66）：本轮可见评论中未命中「评论关键词」的贴主自评/回复条数；没填关键词的行不写。"
+         "给下游数据仓库用，老表缺了不算问题（见 downstream_columns）"),
         (f.negative_status, (3,), "单选", settings.negative_status.machine_written(),
          "由「负面词」命中驱动，机器直接覆盖；没填负面词的行不碰这一列"),
         (f.negative_digest, (1,), "文本", None, None),
@@ -144,7 +159,15 @@ def downstream_columns(settings: Settings) -> tuple[str, ...]:
     * 新建的表自带（它们在 `expected_schema` 里）。
     """
     f = settings.fields
-    return (f.count_observed_at, f.comment_records)
+    return (
+        f.count_observed_at,
+        f.comment_records,
+        f.comment_split_status,
+        f.seen_comment_count,
+        f.seeded_comment_count,
+        f.passerby_comment_count,
+        f.author_comment_count,
+    )
 
 
 def downstream_missing(settings: Settings, meta) -> list[str]:

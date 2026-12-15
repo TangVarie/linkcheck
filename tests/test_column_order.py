@@ -178,9 +178,9 @@ class TestEffectiveOrder(unittest.TestCase):
     def test_standard_is_create_order_plus_the_five_tail_columns(self):
         order = provision.effective_order(self.settings)
         self.assertEqual(list(order.names), standard_names())
-        self.assertEqual(len(order.names), 60)
+        self.assertEqual(len(order.names), 65)
         self.assertEqual(order.tail, TAIL)
-        self.assertEqual(len(order.full()), 65)
+        self.assertEqual(len(order.full()), 70)
         self.assertEqual(order.source, "standard")
         self.assertEqual(order.notes, ())
 
@@ -201,7 +201,7 @@ class TestEffectiveOrder(unittest.TestCase):
 
     def test_order_json_marks_tail_and_first_column_types(self):
         rows = provision.order_json(provision.effective_order(self.settings))
-        self.assertEqual(len(rows), 65)
+        self.assertEqual(len(rows), 70)
         self.assertEqual(rows[0], {"name": "素人编号", "type": "文本", "tail": False,
                                    "can_be_first": True})
         by_name = {r["name"]: r for r in rows}
@@ -401,9 +401,9 @@ class TestCreateUsesTheOrder(unittest.TestCase):
             elif call[0] == "create_formula_field":
                 added.append(call[1][2])
         self.assertEqual(added, self.tail)
-        self.assertEqual(made["built"][:60], list(order.names))
+        self.assertEqual(made["built"][:65], list(order.names))
         self.assertEqual(made["built"][-5:], self.tail)
-        self.assertEqual(made["columns"], 65)
+        self.assertEqual(made["columns"], 70)
 
     def test_result_has_source_notes_and_tail_line(self):
         order = provision.effective_order(self.settings, stored_with("发布时间"))
@@ -444,7 +444,7 @@ class TestCreateUsesTheOrder(unittest.TestCase):
         self.assertEqual(made["view_name"], "")
         self.assertEqual(made["order_source"], "standard")
         self.assertEqual(made["order_notes"][0], provision.SRC_STANDARD)
-        self.assertEqual(made["built"][:60], standard_names())
+        self.assertEqual(made["built"][:65], standard_names())
 
     def test_a_network_error_is_not_retried(self):
         """不知道建没建上（网络断了、回包不是 JSON），重发可能多出一张表。"""
@@ -922,7 +922,7 @@ class TestProjectsColumnOrder(unittest.TestCase):
 
     def create(self, store):
         projects = self.projects(store)
-        made = {"columns": 65, "app_token": "bascnNEW", "table_id": "tblNEW",
+        made = {"columns": 70, "app_token": "bascnNEW", "table_id": "tblNEW",
                 "order_source": "stored"}
         with mock.patch.object(provision, "create_monitored_table", return_value=made) as created:
             self.assertIs(projects.create("甲"), made)
@@ -1042,7 +1042,7 @@ class TestProjectsColumnOrder(unittest.TestCase):
     def test_state_marks_the_tail_and_gives_the_base(self):
         state = self.projects(FakeStore(stored_text(
             stored_with("发布时间"), at=5, previous={"at": 3, "order": None}))).column_order_state()
-        self.assertEqual(len(state["columns"]), 65)
+        self.assertEqual(len(state["columns"]), 70)
         self.assertEqual([c["name"] for c in state["columns"] if c["tail"]], list(TAIL))
         self.assertEqual(state["columns"][0]["name"], "发布时间")
         self.assertEqual((state["source"], state["base"], state["has_previous"],

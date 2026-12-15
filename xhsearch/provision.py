@@ -634,6 +634,12 @@ FULL_LAYOUT: tuple = (
     "comment_digest",
     # 评论区快照的机器可读版（2026-11-15 加，机器写）：挨着快照。
     "comment_records",
+    # 读者评论拆分五列（2026-12-15 加，W-66，只给下游数据仓库）：紧挨评论区明细。
+    "comment_split_status",
+    "seen_comment_count",
+    "seeded_comment_count",
+    "passerby_comment_count",
+    "author_comment_count",
     "comment_count",
     # 评论数是哪一刻量到的（2026-11-15 加，机器写）：夹在评论数和最近检查时间中间，
     # 两个时刻并排，一眼看得出「查过」和「量到」不是同一回事。
@@ -774,7 +780,7 @@ class ColumnOrder:
 
     names: tuple          # 建表时一次带上的列，按发出去的先后；names[0] 是索引列
     tail: tuple           # 建完再补的那 5 列，顺序固定
-    types: dict           # 列名 → 类型码（全部 65 列）
+    types: dict           # 列名 → 类型码（全部 70 列）
     source: str = "standard"   # "stored"：和标准顺序不一样（面板上存过、而且用上了）
     notes: tuple = ()     # 读存的顺序时跳过 / 补上 / 换掉了什么，给人看
 

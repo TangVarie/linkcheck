@@ -214,6 +214,13 @@ class Snapshot:
     replies_author_reported: bool = True
     # 发这条帖子的账号 ID（抖音，detail 回填，见 merge_detail）。空 = 这一轮不知道贴主是谁。
     post_author_ids: tuple[str, ...] = ()
+    # 评论默认排序多翻页（Settings.comment_max_pages > 1，默认关）带回的第 2..N 页评论及露出的楼中楼：
+    # 只进「评论区明细」与读者评论拆分五列；置顶、评论状态、评论区快照和蓝词仍只看第 1 页。
+    extra_comments: list[CommentView] = field(default_factory=list)
+    extra_replies: list[CommentView] = field(default_factory=list)
+    extra_author_reported: bool = True
+    extra_pages_fetched: int = 0
+    extra_comment_error: str = ""
 
     @property
     def pinned(self) -> Optional[CommentView]:
@@ -631,8 +638,11 @@ def format_records(snapshot: Snapshot, *, observed_at_ms: int,
     **不带昵称、不带 IP 属地**：下游用不着，个人信息能不多存就不多存。
     """
     needles = [n for n in (_normalize(k) for k in (seed_keywords or [])) if n]
-    author_reliable = (snapshot.author_reported if snapshot.platform == "xhs"
-                       else bool(snapshot.post_author_ids))
+    author_reliable = (
+        (snapshot.author_reported and snapshot.extra_author_reported)
+        if snapshot.platform == "xhs"
+        else bool(snapshot.post_author_ids)
+    )
 
     def record(comment: CommentView) -> dict[str, Any]:
         text = re.sub(r"\s+", " ", comment.content or "").strip()
@@ -651,7 +661,20 @@ def format_records(snapshot: Snapshot, *, observed_at_ms: int,
             "tr": int(cut),
         }
 
-    records = [record(c) for c in [*snapshot.comments, *snapshot.replies]]
+    pool_comments = [*snapshot.comments, *snapshot.extra_comments,
+                     *snapshot.replies, *snapshot.extra_replies]
+    if snapshot.extra_comments or snapshot.extra_replies:
+        deduped: list[CommentView] = []
+        seen_cids: set[str] = set()
+        for c in pool_comments:
+            cid = c.comment_id if _UPSTREAM_COMMENT_ID_RE.match(c.comment_id or "") else ""
+            if cid:
+                if cid in seen_cids:
+                    continue
+                seen_cids.add(cid)
+            deduped.append(c)
+        pool_comments = deduped
+    records = [record(c) for c in pool_comments]
     out: dict[str, Any] = {
         "v": RECORDS_VERSION,
         "t": int(observed_at_ms),
@@ -674,6 +697,80 @@ def format_records(snapshot: Snapshot, *, observed_at_ms: int,
         out["more"] += 1
         text = dump()
     return text
+
+
+# ---------- 读者评论拆分（W-66，按 D-155 口径与 truth-vault 一字不差）----------
+SPLIT_OK = "已拆分"
+SPLIT_UNAVAILABLE = "分不出"
+_UPSTREAM_COMMENT_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
+
+
+def _strip_highlight_tag(text: str) -> str:
+    return HIGHLIGHT_RE.sub(lambda m: m.group(1).strip(), text or "")
+
+
+@dataclass(frozen=True)
+class ReaderCommentCounts:
+    """本轮可见评论的素人 / 路人 / 贴主拆分结果（与 TV sync_comments_from_raw_extra.parse_records 对齐）。"""
+
+    status: str
+    seen: int
+    seeded: Optional[int] = None
+    passerby: Optional[int] = None
+    author: Optional[int] = None
+
+
+def count_reader_comments(
+    snapshot: Snapshot,
+    *,
+    seed_keywords: Optional[list[str]] = None,
+) -> ReaderCommentCounts:
+    """对本轮可见评论（第 1 页 + 可选额外页，含露出的楼中楼）去重并按 D-155 口径拆数。
+
+    * 去重与空正文过滤对齐 TV `parse_records`：压缩空白并剥去 `#词[搜索高亮]#` 外壳后为空的条目不计；
+      带合法平台评论 ID（`^[0-9A-Za-z_-]{1,64}$`）的按首次出现去重。
+    * 填了「评论关键词」：命中任一关键词 = 素人；未命中且 `by_post_author` 为真 = 贴主；其余 = 路人；
+      `status = "已拆分"`，且 `seeded + passerby + author == seen` 恒成立。
+    * 没填「评论关键词」（或全是空串/标点）：`status = "分不出"`，只给 `seen`，
+      `seeded` / `passerby` / `author` 均为 `None`（不写进表，绝不把未标关键词的混算成路人）。
+    """
+    needles = [n for n in (_normalize(k) for k in (seed_keywords or [])) if n]
+    seen_ids: set[str] = set()
+    seen = 0
+    seeded = 0
+    author = 0
+    passerby = 0
+
+    for comment in [*snapshot.comments, *snapshot.extra_comments,
+                    *snapshot.replies, *snapshot.extra_replies]:
+        compact = re.sub(r"\s+", " ", comment.content or "").strip()
+        cleaned = _strip_highlight_tag(compact).strip()
+        if not cleaned:
+            continue
+        cid = comment.comment_id if _UPSTREAM_COMMENT_ID_RE.match(comment.comment_id or "") else ""
+        if cid:
+            if cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+        seen += 1
+        if not needles:
+            continue
+        if _hits_seed(comment.content, needles) or _hits_seed(cleaned, needles):
+            seeded += 1
+        elif by_post_author(comment, snapshot):
+            author += 1
+        else:
+            passerby += 1
+
+    if not needles:
+        return ReaderCommentCounts(status=SPLIT_UNAVAILABLE, seen=seen)
+    return ReaderCommentCounts(
+        status=SPLIT_OK,
+        seen=seen,
+        seeded=seeded,
+        passerby=passerby,
+        author=author,
+    )
 
 
 # 小红书评论正文里的「蓝词」标记：被平台变成搜索超链接的词，原文长这样
