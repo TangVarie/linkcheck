@@ -1537,7 +1537,8 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .jump-links :focus-visible{outline-offset:-3px}
 #opsCount{font:600 var(--sm) var(--f-num);color:var(--t3);margin-left:auto;white-space:nowrap}
 .ops-project>h2{font-size:var(--d3);line-height:1.3;margin:24px 0 8px}
-.ops-project :is(h2[id],.share,details,form),.strat-page .content h2[id]{scroll-margin-top:72px}
+.ops-project :is(h2[id],.share,details,form){scroll-margin-top:144px}
+.strat-page .content h2[id]{scroll-margin-top:72px}
 .ops-project>.sub{margin-top:4px}
 #workClear{color:var(--primary);background:var(--tint-primary)}
 #trialFold{margin-top:12px}
