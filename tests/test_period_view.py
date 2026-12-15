@@ -951,7 +951,7 @@ class TestBlockDesignRules(unittest.TestCase):
                                (".pc-surge", "fill:var(--accent)"),
                                (".pc-t", "font-size:var(--mi)"), (".pc-t", "font-family:var(--f-num)"),
                                (".pc-t", "fill:var(--t3)"), (".pc-svg", "width:100%"),
-                               (".pc-svg", "max-width:560px")):
+                               (".pc-svg", "max-width:none")):
             with self.subTest(selector=selector, want=want):
                 rule = re.search(r"(?m)^" + re.escape(selector) + r"\{([^}]*)\}", css).group(1)
                 self.assertIn(want, rule)

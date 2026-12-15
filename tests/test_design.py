@@ -556,10 +556,19 @@ class TestFlatRules(unittest.TestCase):
         self.assertRegex(self.css, r"\.workbench,\.login,\.top-status\{overflow:clip\}")
 
     def test_no_shadows(self):
-        found = [v for v in re.findall(r"box-shadow\s*:\s*([^;}]+)", self.css)
-                 if v.strip() not in ("none", "inherit")
-                 and "shadow-sheet" not in v]
-        self.assertEqual(found, [], f"阴影仅抽屉一档：{found}")
+        """阴影走受控 Token 白名单（D-229 U1/U3）：只允许 :root 定义的阴影 Token。"""
+        allowed = ("--shadow-sheet", "--shadow-card", "--shadow-card-hover", "--shadow-float",
+                   "--shadow-btn-primary", "--shadow-btn-primary-hover", "--shadow-btn-press",
+                   "--shadow-btn-sec", "--shadow-btn-sec-hover", "--shadow-btn-sec-press", "--shadow-well")
+        found = []
+        for v in re.findall(r"box-shadow\s*:\s*([^;}]+)", self.css):
+            val = v.strip()
+            if val in ("none", "inherit"):
+                continue
+            if any(f"var({tok})" in val for tok in allowed):
+                continue
+            found.append(val)
+        self.assertEqual(found, [], f"阴影只允许受控 Token：{found}")
 
     def test_no_backdrop_filter(self):
         self.assertNotIn("backdrop-filter", self.css, "毛玻璃零豁免")
@@ -568,7 +577,8 @@ class TestFlatRules(unittest.TestCase):
         """渐变的唯一豁免是骨架屏微光——判据和设计系统那个机器闸一致：
         看命中行前后有没有 skeleton / shimmer / 骨架 的标记。
         D-226 另允许横向滚动边缘遮罩（mask-image / -webkit-mask-image 的透明度渐变，
-        不是色板背景渐变）：声明属性名必须是 mask-image / -webkit-mask-image。"""
+        不是色板背景渐变）：声明属性名必须是 mask-image / -webkit-mask-image。
+        D-229 U3 另允许 tactile-btn 触感键面微顶光 Token（:root / 深色块内的 180deg 微渐变）。"""
         lines = panel_view._STYLE.splitlines()
         for i, line in enumerate(lines):
             if "gradient(" not in line:
@@ -577,8 +587,8 @@ class TestFlatRules(unittest.TestCase):
                 continue
             ctx = "\n".join(lines[max(0, i - 3):i + 1]).lower()
             self.assertTrue("骨架" in ctx or "shimmer" in ctx
-                            or "skeleton" in ctx,
-                            f"非骨架屏的渐变：{line.strip()}")
+                            or "skeleton" in ctx or "tactile-btn" in ctx,
+                            f"非骨架屏 / 非触感 Token 的渐变：{line.strip()}")
 
 
 class TestNoEmojiIcons(unittest.TestCase):
@@ -977,11 +987,13 @@ class TestV61Grammar(unittest.TestCase):
         self.assertLessEqual(weights, {"400", "600", "700", "800", "900"}, f"粗细：{sorted(weights)}")
 
     def test_buttons_press_with_scale_and_a_darker_fill_together(self):
-        """CRAFT §二：按下要两件事一起变——缩到 .97，底色同时到加深档。"""
+        """D-229 U3：按下是物理下沉 1px + 按压态键面 / 内凹阴影一起切换。"""
         rule = re.search(r"(?m)^button:active:not\(:disabled\)\{([^}]+)\}", self.css)
         self.assertIsNotNone(rule)
-        self.assertIn("scale(.97)", rule.group(1))
-        self.assertIn("background:", rule.group(1))
+        body = rule.group(1)
+        self.assertIn("translateY(1px)", body)
+        self.assertIn("background:", body)
+        self.assertIn("box-shadow:", body)
 
     def test_filled_buttons_never_hard_code_white_text(self):
         """[ONFILL]：主色 / 危险色填充上的字走 --on-primary / --on-danger——深色模式下亮青上
