@@ -2849,11 +2849,11 @@ _SCRIPT = r"""
     if (t.closest("#rowDrawer .drawer-close")) { closeDrawer(); return; }
     var tr = t.closest("#todos tr[data-rec]");
     if (!tr) return;
-    if (t.closest("button.detail")) { openDrawer(tr, t.closest("button.detail")); return; }
+    if (t.closest("button.detail")) { openDrawer(tr); return; }
     // 点行里的链接、按钮、勾选框是在用它们；拖选文字是在复制。都不算「点这一行」。
     if (t.closest("a, button, input, label, select, summary")) return;
     if (window.getSelection && String(window.getSelection())) return;
-    openDrawer(tr, tr.querySelector ? tr.querySelector("button.detail") : null);
+    openDrawer(tr);
   });
   document.addEventListener("keydown", function(ev){
     if (ev.key === "Escape" && drawer && !drawer.hidden) closeDrawer();

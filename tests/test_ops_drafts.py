@@ -5,8 +5,10 @@
 
 import base64
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -315,7 +317,18 @@ class TestOpsDraftPreservationScript(unittest.TestCase):
             .replace("__STORED__", "{}")
             .replace("__TREE__", json.dumps(tree_of(html_text or ai_page()), ensure_ascii=False))
         )
-        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True, timeout=30)
+        node = shutil.which("node")
+        if len(program.encode("utf-8")) > 110000:
+            # 单个命令行参数在 Linux 上限 128KB / Windows 上限 32KB：超长脚本改走临时文件，语义不变
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
+                fh.write(program)
+                path = fh.name
+            try:
+                done = subprocess.run([node, path], capture_output=True, text=True, check=True, timeout=30)
+            finally:
+                os.unlink(path)
+        else:
+            done = subprocess.run([node, "-e", program], capture_output=True, text=True, check=True, timeout=30)
         got = json.loads(done.stdout.strip().splitlines()[-1])
         self.assertNotIn("crash", got, got.get("crash"))
         return got

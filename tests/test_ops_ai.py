@@ -13,6 +13,8 @@
 import html.parser
 import io
 import json
+import os
+import tempfile
 import re
 import shutil
 import subprocess
@@ -1135,8 +1137,17 @@ class TestDraftScript(unittest.TestCase):
                    .replace("__REPLIES__", json.dumps(replies, ensure_ascii=False))
                    .replace("__STORED__", json.dumps(stored or {}, ensure_ascii=False))
                    .replace("__TREE__", json.dumps(tree_of(ai_page()), ensure_ascii=False)))
-        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True,
-                              timeout=30)
+        node = shutil.which("node")
+        if len(program.encode("utf-8")) > 30000:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
+                fh.write(program)
+                path = fh.name
+            try:
+                done = subprocess.run([node, path], capture_output=True, text=True, check=True, timeout=30)
+            finally:
+                os.unlink(path)
+        else:
+            done = subprocess.run([node, "-e", program], capture_output=True, text=True, check=True, timeout=30)
         got = json.loads(done.stdout.strip().splitlines()[-1])
         self.assertNotIn("crash", got, got.get("crash"))
         return got
