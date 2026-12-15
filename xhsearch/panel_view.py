@@ -2433,6 +2433,12 @@ _TIP_SCRIPT = r"""
           right.appendChild(sh); moved++;
         }
       }
+      // 发现区块是 box 直属的 details.fold.plain（不在 .share 里）：一并移入右列，跟在文件块下面，
+      // 既符合「右列 = 文件 + 发现」，也保证项目头局部刷新不会把它当成旧头清掉。
+      var folds = box.querySelectorAll(":scope > details.fold");
+      for (var fi = 0; fi < folds.length; fi++) {
+        right.appendChild(folds[fi]); moved++;
+      }
       if (moved >= 2 && left.children.length && right.children.length) {
         var cols = bwMake("div", "ops-cols");
         cols.appendChild(left); cols.appendChild(right);
