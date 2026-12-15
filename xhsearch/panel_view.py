@@ -1537,7 +1537,7 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .jump-links :focus-visible{outline-offset:-3px}
 #opsCount{font:600 var(--sm) var(--f-num);color:var(--t3);margin-left:auto;white-space:nowrap}
 .ops-project>h2{font-size:var(--d3);line-height:1.3;margin:24px 0 8px}
-.ops-project :is(h2[id],.share,details,form),.strat-page .content h2[id]{scroll-margin-top:144px}
+.ops-project :is(h2[id],.share,details,form),.strat-page .content h2[id]{scroll-margin-top:72px}
 .ops-project>.sub{margin-top:4px}
 #workClear{color:var(--primary);background:var(--tint-primary)}
 #trialFold{margin-top:12px}
@@ -1565,7 +1565,7 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   .strat-page .page-jump{padding:6px}
   #strategyJump .jump-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
   #strategyJump a{padding:4px 0}
-  .strat-page .content h2[id]{scroll-margin-top:168px}
+  .strat-page .content h2[id]{scroll-margin-top:72px}
 }
 @media print{.page-jump,.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
 /* ---------- 共享悬停提示 / 渐进增强确认层（D-226）：无阴影，边框与容器圆角 ---------- */
@@ -1702,6 +1702,88 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
   .m-anim,.top-status:not(:empty),#bwTip.on,.bw-pop,dialog.bw-dialog[open],.drawer{animation-name:fade-in!important}
   body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:none}
 }
+/* ---------- D-230 · 策略/运营工作台对齐（侧栏 + 四格 KPI + 逐条结构化决断台 + 静默收拢） ---------- */
+.side-filter{padding:8px 12px 4px}
+.side-filter label{display:block;margin:0 0 6px}
+.side-filter select{width:100%;height:36px}
+.side-filter .side-filter-all{margin:6px 0 0;padding:4px 0}
+.side-warn{margin-left:auto;color:var(--warning-deep);font-weight:700}
+.side-draft{margin-left:auto;color:var(--warning-deep);font-size:var(--mi);font-weight:600}
+.side-draft + .side-warn{margin-left:4px}
+.strat-filter-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:var(--sm);color:var(--t2)}
+.strat-filter-note button{margin-left:4px;height:28px;padding:0 10px;font-size:var(--mi)}
+.ph-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
+.ph-bar h1{margin:0;min-width:0}
+.ph-bar .strat-copy-btn{flex:none;margin:0}
+.strat-kpi{margin:16px 0 0}
+.strat-cockpit{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;
+  margin:16px 0 8px;align-items:start}
+.strat-card{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--border-strong);
+  border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+.strat-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
+.strat-side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+.decide-list{display:flex;flex-direction:column;margin:8px 0 0}
+.decide-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;
+  padding:10px 0;border-top:1px solid var(--hl)}
+.decide-row:first-child{border-top:0}
+.decide-row .decide-text{min-width:0;font-size:var(--sm);line-height:1.55;color:var(--t1);overflow-wrap:anywhere}
+.decide-action{margin-left:auto;white-space:nowrap;font-size:var(--sm);font-weight:600}
+.decide-proj-group{display:grid;grid-template-columns:136px minmax(0,1fr);gap:12px;align-items:start;
+  padding:10px 0;border-top:1px solid var(--hl)}
+.decide-proj-group:first-child{border-top:0}
+.decide-proj{font-size:var(--sm);font-weight:700;line-height:1.5;color:var(--t1);overflow-wrap:anywhere}
+.decide-dir-rows{display:flex;flex-direction:column;gap:8px;min-width:0}
+.decide-dir-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:var(--sm);line-height:1.55;color:var(--t1)}
+.decide-dir-row .decide-action{margin-left:auto}
+.decide-baseline{margin:10px 0 0;font-size:var(--mi);line-height:1.6;color:var(--t3)}
+.decide-card .problem{margin:8px 0 0}
+.due-list{display:flex;flex-direction:column;margin:8px 0 0}
+.due-row{display:grid;grid-template-columns:46px minmax(0,1fr) auto;gap:10px;align-items:baseline;
+  padding:7px 0;border-top:1px solid var(--hl)}
+.due-row:first-child{border-top:0}
+.due-date{font-family:var(--f-num);font-size:var(--sm);font-weight:700;color:var(--t2);
+  font-variant-numeric:tabular-nums}
+.due-main{min-width:0;font-size:var(--sm);line-height:1.55;color:var(--t1);overflow-wrap:anywhere}
+.due-proj{display:inline-block;margin-right:6px;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.due-days{white-space:nowrap}
+.config-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:var(--sm);
+  line-height:1.6;color:var(--t2)}
+.config-line a{margin-left:auto;white-space:nowrap;font-weight:600}
+.config-alert{margin:8px 0 0;padding:8px 10px;background:var(--tint-accent);border-radius:var(--radius-container);
+  font-size:var(--sm);line-height:1.6;color:var(--accent-deep)}
+.config-unset-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 0;
+  font-size:var(--sm);font-weight:600;color:var(--t1)}
+.config-unset-title a{margin-left:auto;white-space:nowrap;font-weight:600}
+.config-chips{display:flex;flex-wrap:wrap;gap:4px 0;margin:8px 0 0}
+.config-card .inline-caveat{margin-top:10px}
+.sub-toggle{margin-left:auto;height:28px;padding:0 10px;font-size:var(--mi);flex:none}
+.sub-drawer{margin:8px 0 0;padding:12px 16px;background:var(--tint-primary);
+  border-radius:var(--radius-container);font-size:var(--sm);line-height:1.7;color:var(--t2)}
+.sub-drawer[hidden]{display:none}
+.strat-page .content h2{align-items:center}
+.pc-quiet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin:16px 0 0}
+.pc.is-quiet{padding:12px 16px;margin:0;box-shadow:none}
+.pc.is-quiet:hover{transform:none;box-shadow:none}
+.pc.is-quiet .pc-say{font-size:var(--sm)}
+.pc-quiet-fold{margin:16px 0 0}
+.pc-quiet-fold .pc-quiet-grid{margin:12px 0 0}
+@media (max-width:1100px){
+  .strat-cockpit{grid-template-columns:minmax(0,1fr)}
+  .ph-bar{flex-wrap:wrap}
+}
+@media (max-width:700px){
+  .due-row{grid-template-columns:42px minmax(0,1fr) auto;gap:8px}
+  .decide-proj-group{grid-template-columns:minmax(0,1fr);gap:6px}
+  .decide-row{grid-template-columns:minmax(0,1fr);gap:6px}
+  .decide-row .stat-pill{justify-self:start}
+  .decide-action{margin-left:0}
+}
+
+@media (max-width:1100px){
+  .strat-app>.side,.ops-app>.side{position:sticky;top:0;z-index:35;height:auto;max-height:46vh;
+    overflow-y:auto;background:var(--surface);border-bottom:1px solid var(--border)}
+}
+
 """
 
 # ⚠️ 这段脚本会**原样进到页面里**，所以连注释都不放 emoji——
@@ -2299,6 +2381,22 @@ _TIP_SCRIPT = r"""
     if (text !== undefined && text !== null) el.textContent = text;
     return el;
   }
+  function bwSid(name){ return "s-" + name; }
+  function bwIconSvg(kind){
+    var paths = {
+      "alert-circle": '<circle cx="8" cy="8" r="6"/><path d="M8 5v4M8 11v.6"/>',
+      "file-text": '<path d="M4 2h6l2 2v10H4z"/><path d="M6 6h4M6 9h4M6 12h3"/>',
+      "table": '<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 6h12M6 6v7M10 6v7"/>',
+      "history": '<path d="M3 8a5 5 0 1 0 1.5-3.5"/><path d="M3 3v3h3M8 5v3l2 2"/>',
+      "layout-grid": '<rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/>',
+      "search": '<circle cx="7" cy="7" r="4"/><path d="M10 10l4 4"/>',
+      "database": '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v4c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8v4c0 1.1 2.2 2 5 2s5-.9 5-2V8"/>',
+      "folder": '<path d="M2 4h4l1.5 2H14v7H2z"/>',
+      "list-todo": '<path d="M5 4h9M5 8h9M5 12h9"/><circle cx="2.5" cy="4" r=".7"/><circle cx="2.5" cy="8" r=".7"/><circle cx="2.5" cy="12" r=".7"/>'
+    };
+    var body = paths[kind] || paths["file-text"];
+    return '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + "</svg>";
+  }
   function bwEnhanceStrategyPanels(){
     var page = document.querySelector ? document.querySelector(".strat-page") : null;
     if (!page) return;
@@ -2307,13 +2405,14 @@ _TIP_SCRIPT = r"""
     var h1 = header.querySelector("h1");
     var decide = header.querySelector("p.strat-decide");
     if (!h1 || !decide) return;
+    var content = header.parentNode;
     var answers = Array.prototype.slice.call(header.querySelectorAll(".strat-answer"));
     var notesHead = null, otherAnswers = [];
+    var dueHeadPhrase = "14 天内" + "要到的";
+    var notesPhrase = "项目" + "要事";
     for (var qi = 0; qi < answers.length; qi++) {
       var ansEl = answers[qi];
       var ansTxt = ansEl.textContent || "";
-      var dueHeadPhrase = "14 天内" + "要到的";
-      var notesPhrase = "项目" + "要事";
       if (!notesHead && (ansEl.querySelector("ul.strat-due")
           || ansTxt.indexOf(dueHeadPhrase) >= 0 || ansTxt.indexOf(notesPhrase) >= 0)) {
         notesHead = ansEl;
@@ -2321,97 +2420,597 @@ _TIP_SCRIPT = r"""
         otherAnswers.push(ansEl);
       }
     }
+    var eyebrow = header.querySelector("p.eb");
     var ebs = Array.prototype.slice.call(header.querySelectorAll("p.eb")).filter(function(p){
-      return p !== header.querySelector("p.eb") && !p.querySelector("button[data-copy]");
+      return p !== eyebrow && !p.querySelector("button[data-copy]");
     });
-    var hero = bwMake("div", "strat-hero stagger-group");
-    var c1 = bwMake("section", "strat-hero-card");
-    c1.appendChild(bwMake("h2", "", "今日策略拍板"));
-    decide.parentNode.removeChild(decide);
-    var nums = decide.querySelectorAll("b.num");
-    for (var ni = 0; ni < nums.length; ni++) {
-      bwSetClass(nums[ni], "stat-pill");
-      bwSetClass(nums[ni], ni === 0 ? "ok" : "warn");
-    }
-    var muted = decide.querySelector("span.muted");
-    if (muted && (muted.textContent || "").length > 28) {
-      var cav = bwMake("details", "inline-caveat");
-      cav.appendChild(bwMake("summary", "", "排除与待核说明"));
-      var cavBody = bwMake("div", "", muted.textContent);
-      cav.appendChild(cavBody);
-      muted.parentNode.replaceChild(cav, muted);
-    }
-    c1.appendChild(decide);
-    var c2 = bwMake("section", "strat-hero-card");
-    c2.appendChild(bwMake("h2", "", "14 天内到期的节点与指标"));
-    if (notesHead) {
-      notesHead.parentNode.removeChild(notesHead);
-      c2.appendChild(notesHead);
-      var due = notesHead.querySelector("ul.strat-due");
-      if (due) {
-        bwSetClass(due, "strat-due-list");
-        var lis = due.querySelectorAll("li");
-        for (var li = 0; li < lis.length; li++) bwSetClass(lis[li], "strat-due-row");
-      }
-    }
-    var c3 = bwMake("section", "strat-hero-card");
-    c3.appendChild(bwMake("h2", "", "搜索指数与周期配置"));
-    for (var ei = 0; ei < ebs.length; ei++) {
-      ebs[ei].parentNode.removeChild(ebs[ei]);
-      c3.appendChild(ebs[ei]);
-    }
-    for (var ai = 0; ai < otherAnswers.length; ai++) {
-      otherAnswers[ai].parentNode.removeChild(otherAnswers[ai]);
-      c3.appendChild(otherAnswers[ai]);
-    }
     var copyBtn = header.querySelector("button[data-copy]");
-    if (copyBtn) {
-      bwSetClass(copyBtn, "strat-copy-btn");
-      if (copyBtn.parentNode) copyBtn.parentNode.removeChild(copyBtn);
-      c3.appendChild(copyBtn);
-    }
-    hero.appendChild(c1); hero.appendChild(c2); hero.appendChild(c3);
-    h1.parentNode.insertBefore(hero, h1.nextSibling);
-    header.setAttribute("data-craft", "1");
-    var ids = ["rising", "period", "after", "direction", "search-daily"].map(function(x){ return "s-" + x; });
-    for (var si = 0; si < ids.length; si++) {
-      var h = document.getElementById(ids[si]);
-      if (!h) continue;
-      var nxt = h.nextElementSibling;
-      if (nxt && nxt.tagName === "P" && nxt.className.split(/\s+/).indexOf("sub") >= 0
-          && !(nxt.getAttribute && nxt.getAttribute("data-sub-pop") === "1")) {
-        var det = bwMake("details", "sub-pop");
-        det.appendChild(bwMake("summary", "", "计算口径"));
-        var body = bwMake("div", "sub-pop-body", nxt.textContent || "");
-        det.appendChild(body);
-        nxt.setAttribute("data-sub-pop", "1");
-        h.parentNode.insertBefore(det, nxt);
-        nxt.parentNode.removeChild(nxt);
+
+    // ---- parse decide HTML/text into structured action items ----
+    var rawText = (decide.textContent || "").replace(/\s+/g, " ").trim();
+    var bodyText = rawText.replace(/^今天要你定的：\s*/, "");
+    var clauses = bodyText.split(/[。；]/).map(function(s){ return s.trim(); }).filter(function(s){ return !!s; });
+    var endedCount = 0, surgeCount = 0, nearCount = 0, highCount = 0, coldCount = 0;
+    var rows = [], coldGroups = {}, coldOrder = [], baseline = "";
+    var highRe = /近\s*\d+\s*天有\s*(\d+)\s*篇曝光过千但评论偏少/;
+    var endRe = /(.+?)\s*执行期\s*(\d{2}-\d{2})\s*结束了/;
+    var coldRe = /^(.+?)\s*方向「(.+?)」本期已发\s*(\d+)\s*篇\s*0\s*爆/;
+    var surgeRe = /(\d+)\s*篇在冒头/;
+    var nearRe = /(?:另\s*)?(\d+)\s*篇离线不到/;
+    var hasBad = !!decide.querySelector(".bad") || rawText.indexOf("但这不是结论") >= 0;
+    for (var ci = 0; ci < clauses.length; ci++) {
+      var clause = clauses[ci].replace(/^今天要你定的：\s*/, "").trim();
+      if (!clause) continue;
+      var em = endRe.exec(clause);
+      if (em) {
+        var ecount = clause.match(/执行期\s*\d{2}-\d{2}\s*结束了/g);
+        endedCount += ecount ? ecount.length : 1;
+        rows.push({kind: "ended", proj: em[1].trim(), date: em[2], text: em[1].trim() + " 执行期 " + em[2] + " 已结束",
+                   pill: "结期接棒", cls: "warn", action: "定下一期接搜索 ↓", href: bwSid("period")});
+        continue;
       }
-    }
-    var says = page.querySelectorAll(".pc-say");
-    var reNum = /(\d+\s*篇在冒头|\d+\s*篇高曝光低评论|爆贴\s*\d+\/\d+|[+-]\d+)/g;
-    function wrapSay(el){
-      for (var ci = el.childNodes.length - 1; ci >= 0; ci--) {
-        var node = el.childNodes[ci];
-        if (node.nodeType === 3) {
-          var txt = node.nodeValue || "";
-          if (!reNum.test(txt)) continue;
-          reNum.lastIndex = 0;
-          var frag = document.createDocumentFragment();
-          var last = 0, m;
-          while ((m = reNum.exec(txt))) {
-            if (m.index > last) frag.appendChild(document.createTextNode(txt.slice(last, m.index)));
-            var pill = bwMake("span", "stat-pill " + (/高曝光|^[+-]/.test(m[1]) ? "warn" : "ok"), m[1]);
-            frag.appendChild(pill);
-            last = m.index + m[1].length;
-          }
-          if (last < txt.length) frag.appendChild(document.createTextNode(txt.slice(last)));
-          el.replaceChild(frag, node);
+      var hm = highRe.exec(clause);
+      if (hm) {
+        highCount += parseInt(hm[1], 10) || 0;
+        rows.push({kind: "high", num: parseInt(hm[1], 10) || 0,
+                   text: "近 3 天有 " + hm[1] + " 篇曝光过千但评论偏少",
+                   pill: "高曝低评", cls: "warn", action: "定补评或二次投流 →", href: bwSid("rising")});
+        continue;
+      }
+      var cm = coldRe.exec(clause);
+      if (cm) {
+        var cproj = cm[1].trim(), cdir = cm[2].trim(), cnum = parseInt(cm[3], 10) || 0;
+        coldCount++;
+        if (!coldGroups[cproj]) { coldGroups[cproj] = []; coldOrder.push(cproj); }
+        coldGroups[cproj].push({dir: cdir, num: cnum, action: "换切口 / 停发 →", href: bwSid("direction")});
+        continue;
+      }
+      if (/小时的新帖|篇在冒头|离线不到|快到线|新帖里/.test(clause)) {
+        var sm = surgeRe.exec(clause), nm = nearRe.exec(clause);
+        var sc = sm ? parseInt(sm[1], 10) : 0, nc = nm ? parseInt(nm[1], 10) : 0;
+        surgeCount += sc; nearCount += nc;
+        if (hasBad && (clause.indexOf("但这不是结论") >= 0 || clueBad(clause))) {
+          rows.push({kind: "problem", text: clause, cls: "problem"});
+        } else if (sc || nc) {
+          var stext = "近 72h 新帖：";
+          if (sc) stext += sc + " 篇在冒头";
+          if (nc) stext += (sc ? " / " : "") + nc + " 篇快到线";
+          rows.push({kind: "surge", text: stext, pill: "新帖起量", cls: "ok", action: "定投流 / 补评 ↓", href: bwSid("new")});
+        } else {
+          baseline = baseline || clause;
         }
+        continue;
+      }
+      if (/没有在冒头|暂时没查到|没有新帖/.test(clause)) { baseline = baseline || clause; }
+    }
+    function clueBad(s){ return s.indexOf("但这不是结论") >= 0; }
+    var newFoldEl = page.querySelector("details." + "strat-" + "detail" + " .fold-t b");
+    var newTotal = newFoldEl ? (parseInt(newFoldEl.textContent, 10) || 0) : 0;
+    if (!newTotal) { var ntm = rawText.match(/(\d+)\s*篇新帖/); if (ntm) newTotal = parseInt(ntm[1], 10) || 0; }
+
+    // ---- parse due list ----
+    var dueItems = [];
+    if (notesHead) {
+      var dueLis = notesHead.querySelectorAll("ul.strat-due li");
+      for (var di = 0; di < dueLis.length; di++) {
+        var li = dueLis[di];
+        var dtxt = (li.textContent || "").replace(/\s+/g, " ").trim();
+        var segs = dtxt.split(" · ");
+        var ddate = segs.shift() || "", dproj = segs.shift() || "", ddays = "", drest = [];
+        for (var si2 = 0; si2 < segs.length; si2++) {
+          if (/^(剩\s*\d+\s*天|今天|过了\s*\d+\s*天)/.test(segs[si2])) {
+            ddays = segs.slice(si2).join(" · ");
+            break;
+          }
+          drest.push(segs[si2]);
+        }
+        if (!ddays && segs.length) { ddays = segs[segs.length - 1]; drest = segs.slice(0, -1); }
+        var dred = !!(li.querySelector && li.querySelector(".bad")) || (li.className || "").indexOf("bad") >= 0;
+        dueItems.push({date: ddate, proj: dproj, text: drest.join(" · "), days: ddays, red: dred});
       }
     }
-    for (var pi = 0; pi < says.length; pi++) wrapSay(says[pi]);
+    var dueCount = dueItems.length, dueDanger = false;
+    for (var di2 = 0; di2 < dueItems.length; di2++) { if (dueItems[di2].red) dueDanger = true; }
+
+    // ---- parse index / unset period config ----
+    var indexText = ebs.map(function(p){ return (p.textContent || "").trim(); }).filter(Boolean).join(" ");
+    var unsetText = "", unsetAnchor = null;
+    for (var oi = 0; oi < otherAnswers.length; oi++) {
+      var otxt = (otherAnswers[oi].textContent || "").replace(/\s+/g, " ").trim();
+      if (otxt.indexOf("没设执行" + "期的项目：") >= 0) {
+        unsetText = otxt;
+        unsetAnchor = otherAnswers[oi].querySelector ? otherAnswers[oi].querySelector("a") : null;
+        break;
+      }
+    }
+    var unsetNames = [];
+    if (unsetText) {
+      var um = unsetText.match(new RegExp("没设执行" + "期的项目：(.+?)。"));
+      if (um) unsetNames = um[1].split("、").map(function(s){ return s.trim(); }).filter(Boolean);
+    }
+    var idxFilledWord = "搜索指数" + "填到";
+    var indexMissing = /还没贴|缺列|没算|没读到|待核实/.test(indexText);
+    if (!indexText && !ebs.length) indexMissing = false;
+    var gapTotal = unsetCount() + (indexMissing ? 1 : 0);
+    function unsetCount(){ return unsetNames.length; }
+    var idxDateM = indexText.match(new RegExp(idxFilledWord + "：?\\s*([0-9]{2}-[0-9]{2})"));
+    var idxDate = idxDateM ? idxDateM[1] : "已配齐";
+
+    // ---- build title bar + hide originals ----
+    var bar = bwMake("div", "ph-bar");
+    h1.parentNode.insertBefore(bar, h1);
+    bar.appendChild(h1);
+    if (copyBtn) {
+      if (copyBtn.parentNode) copyBtn.parentNode.removeChild(copyBtn);
+      bwSetClass(copyBtn, "strat-copy-btn");
+      bar.appendChild(copyBtn);
+    }
+    decide.hidden = true;
+    for (var hi = 0; hi < answers.length; hi++) answers[hi].hidden = true;
+    for (var hi2 = 0; hi2 < ebs.length; hi2++) ebs[hi2].hidden = true;
+
+    // ---- W2 four KPI cards ----
+    var pending = endedCount + surgeCount + nearCount + highCount + coldCount;
+    var kpi = bwMake("div", "kpi strat-kpi stagger-group");
+    kpi.id = bwSid("hero");
+    function kpiCard(cls, key, val, unit, sub){
+      var card = bwMake("div", cls);
+      card.appendChild(bwMake("div", "k", key));
+      var num = bwMake("div", "n num", String(val));
+      if (unit) { var sm = bwMake("small", "", unit); num.appendChild(sm); }
+      card.appendChild(num);
+      card.appendChild(bwMake("div", "s", sub));
+      return card;
+    }
+    var leadSubParts = [];
+    if (endedCount) leadSubParts.push(endedCount + " 个结期");
+    if (highCount) leadSubParts.push(highCount + " 篇高曝光");
+    if (coldCount) leadSubParts.push(coldCount + " 个冷方向");
+    if (surgeCount || nearCount) leadSubParts.push((surgeCount + nearCount) + " 篇新帖待看");
+    kpi.appendChild(kpiCard("lead", "今日待策略拍板", pending, " 项",
+                            leadSubParts.length ? leadSubParts.join(" · ") : "当前无待拍板异常"));
+    var hotCount = surgeCount + nearCount;
+    var hotSub = surgeCount ? (surgeCount + " 篇在冒头，点下方明细定投流")
+      : (highCount ? ("另有 " + highCount + " 篇曝光过千但评论偏少") : "近 72 小时新帖平稳");
+    kpi.appendChild(kpiCard("box", "近 72h 冒头 / 临线", hotCount, " / " + newTotal + " 篇新帖", hotSub));
+    var dueSub = dueItems.length ? (dueItems[0].date + " · " + dueItems[0].proj + " · " + dueItems[0].days)
+      : "未来 14 天无到期节点或指标";
+    kpi.appendChild(kpiCard("box" + (dueDanger ? " danger" : ""), "14 天内到期节点", dueCount, " 项", dueSub));
+    var cfgSubParts = [];
+    if (indexMissing) cfgSubParts.push("搜索指数未贴");
+    if (unsetNames.length) cfgSubParts.push(unsetNames.length + " 个项目未设执行期");
+    var cfgVal = gapTotal > 0 ? gapTotal : idxDate;
+    var cfgUnit = gapTotal > 0 ? " 项待补" : "";
+    var cfgSub = cfgSubParts.length ? cfgSubParts.join(" · ") : "搜索指数与执行期均已配齐";
+    kpi.appendChild(kpiCard("box" + (gapTotal > 0 ? " warn" : ""), "指数与执行期配置", cfgVal, cfgUnit, cfgSub));
+    bar.parentNode.insertBefore(kpi, bar.nextSibling);
+
+    // ---- W3 structured cockpit ----
+    var cockpit = bwMake("div", "strat-cockpit");
+    var leftCard = bwMake("section", "strat-card decide-card");
+    leftCard.appendChild(bwMake("h2", "", "今日待拍板事项（逐条处理）"));
+    var list = bwMake("div", "decide-list");
+    var addedRows = 0;
+    for (var ri = 0; ri < rows.length; ri++) {
+      var r = rows[ri];
+      if (r.kind === "problem") {
+        var pb = bwMake("div", "problem", r.text);
+        leftCard.appendChild(pb);
+        continue;
+      }
+      var row = bwMake("div", "decide-row");
+      row.setAttribute("data-proj", r.proj || "");
+      row.appendChild(bwMake("span", "stat-pill " + r.cls, r.pill));
+      var rt = bwMake("span", "decide-text", r.text);
+      row.appendChild(rt);
+      if (r.action) {
+        var ra = bwMake("a", "decide-action", r.action);
+        ra.href = "#" + r.href;
+        row.appendChild(ra);
+      }
+      list.appendChild(row); addedRows++;
+    }
+    for (var gi = 0; gi < coldOrder.length; gi++) {
+      var gproj = coldOrder[gi], glist = coldGroups[gproj];
+      var group = bwMake("div", "decide-proj-group");
+      group.setAttribute("data-proj", gproj);
+      group.appendChild(bwMake("div", "decide-proj", gproj));
+      var dirs = bwMake("div", "decide-dir-rows");
+      for (var gj = 0; gj < glist.length; gj++) {
+        var giRow = bwMake("div", "decide-dir-row");
+        giRow.appendChild(bwMake("span", "", "「" + glist[gj].dir + "」"));
+        giRow.appendChild(bwMake("span", "stat-pill bad", glist[gj].num + " 篇 0 爆"));
+        var da = bwMake("a", "decide-action", glist[gj].action);
+        da.href = "#" + glist[gj].href;
+        giRow.appendChild(da);
+        dirs.appendChild(giRow);
+      }
+      group.appendChild(dirs);
+      list.appendChild(group); addedRows++;
+    }
+    if (addedRows) leftCard.appendChild(list);
+    if (baseline) leftCard.appendChild(bwMake("p", "decide-baseline", baseline));
+    if (!addedRows && !baseline) leftCard.appendChild(bwMake("p", "decide-baseline", "当前无待拍板事项"));
+    cockpit.appendChild(leftCard);
+
+    var sideStack = bwMake("div", "strat-side-stack");
+    var dueCard = bwMake("section", "strat-card due-card");
+    dueCard.appendChild(bwMake("h2", "", "14 天内到期的节点与指标"));
+    if (dueItems.length) {
+      var dlist = bwMake("div", "due-list");
+      for (var du = 0; du < dueItems.length; du++) {
+        var d = dueItems[du];
+        var drow = bwMake("div", "due-row");
+        drow.setAttribute("data-proj", d.proj || "");
+        drow.appendChild(bwMake("span", "due-date", d.date));
+        var dmain = bwMake("div", "due-main");
+        if (d.proj) dmain.appendChild(bwMake("span", "due-proj", d.proj));
+        dmain.appendChild(document.createTextNode(d.text));
+        drow.appendChild(dmain);
+        var dcls = "due-days stat-pill " + (d.red ? "bad" : (/剩\s*([1-7])\s*天/.test(d.days) ? "warn" : "muted"));
+        drow.appendChild(bwMake("span", dcls, d.days));
+        dlist.appendChild(drow);
+      }
+      dueCard.appendChild(dlist);
+    } else {
+      var emptyDue = notesHead ? ((notesHead.textContent || "").replace(/\s+/g, " ").trim()
+        .replace(new RegExp("^" + dueHeadPhrase + "：?"), "") || "未来 14 天无到期节点或指标")
+        : "未来 14 天无到期节点或指标";
+      if (notesHead) notesHead.hidden = true;
+      dueCard.appendChild(bwMake("p", "decide-baseline", emptyDue || "未来 14 天无到期节点或指标"));
+    }
+    sideStack.appendChild(dueCard);
+
+    var cfgCard = bwMake("section", "strat-card config-card");
+    cfgCard.appendChild(bwMake("h2", "", "搜索指数与执行期配置"));
+    var idxLineAdded = false;
+    for (var ei = 0; ei < ebs.length; ei++) {
+      var eline = ebs[ei];
+      var etxt = (eline.textContent || "").replace(/\s+/g, " ").trim();
+      if (!etxt) continue;
+      if (etxt.indexOf("指数异动") >= 0) {
+        var alertEl = bwMake("div", "config-alert");
+        alertEl.textContent = etxt;
+        cfgCard.appendChild(alertEl);
+      } else if (etxt.indexOf("还没贴") >= 0) {
+        var missLine = bwMake("div", "config-line");
+        missLine.appendChild(bwMake("span", "stat-pill warn", "搜索指数还没贴"));
+        var restTxt = etxt.replace(/^.*搜索指数还没贴\s*·?\s*/, "");
+        if (restTxt) missLine.appendChild(bwMake("span", "muted", restTxt));
+        cfgCard.appendChild(missLine);
+      } else {
+        var lineEl = bwMake("div", "config-line");
+        lineEl.appendChild(bwMake("span", "stat-pill ok", "搜索指数"));
+        var detail = bwMake("span", "");
+        var prefixOnly = new RegExp("^·?\\s*" + idxFilledWord + "：?\\s*");
+        Array.prototype.forEach.call(eline.childNodes, function(n){
+          var c = n.cloneNode(true);
+          if (c.nodeType === 3) c.nodeValue = (c.nodeValue || "").replace(prefixOnly, "");
+          if (c.nodeType === 3 && !(c.nodeValue || "").length) return;
+          detail.appendChild(c);
+        });
+        if ((detail.textContent || "").trim()) lineEl.appendChild(detail);
+        else lineEl.appendChild(bwMake("span", "", etxt.replace(prefixOnly, "")));
+        cfgCard.appendChild(lineEl);
+      }
+      idxLineAdded = true;
+    }
+    if (!idxLineAdded) {
+      var noIdx = bwMake("div", "config-line");
+      noIdx.appendChild(bwMake("span", "stat-pill muted", "搜索指数就绪"));
+      cfgCard.appendChild(noIdx);
+    }
+    if (unsetText) {
+      var utitle = bwMake("div", "config-unset-title");
+      utitle.appendChild(bwMake("span", "", "未设执行期的项目（" + unsetNames.length + "）"));
+      var ua = bwMake("a", "decide-action", "去流量看板填执行期 →");
+      ua.href = unsetAnchor ? (unsetAnchor.getAttribute("href") || "/board?via=strategy#bdPeriods") : "/board?via=strategy#bdPeriods";
+      utitle.appendChild(ua);
+      cfgCard.appendChild(utitle);
+      var chips = bwMake("div", "config-chips");
+      for (var ui = 0; ui < unsetNames.length; ui++) chips.appendChild(bwMake("span", "chip", unsetNames[ui]));
+      cfgCard.appendChild(chips);
+      var unsetPrefixRe = new RegExp("^没设执行" + "期的项目：.+?。");
+      var caveatBody = unsetText.replace(unsetPrefixRe, "").replace(/\s*去流量看板填执行期\s*$/, "").trim();
+      if (caveatBody) {
+        var cav = bwMake("details", "inline-caveat");
+        cav.appendChild(bwMake("summary", "", "为什么与流量看板篇数不同？"));
+        cav.appendChild(bwMake("div", "", caveatBody));
+        cfgCard.appendChild(cav);
+      }
+    } else {
+      var okLine = bwMake("div", "config-line");
+      okLine.appendChild(bwMake("span", "stat-pill ok", "执行期均已配置"));
+      cfgCard.appendChild(okLine);
+    }
+    sideStack.appendChild(cfgCard);
+    cockpit.appendChild(sideStack);
+    kpi.parentNode.insertBefore(cockpit, kpi.nextSibling);
+
+    // keep copies of original config nodes hidden (already hidden above)
+    for (var oa = 0; oa < otherAnswers.length; oa++) otherAnswers[oa].hidden = true;
+
+    // ---- W6 sub toggle in section h2 + collapsible intro drawer ----
+    var h2s = page.querySelectorAll(".content h2[id]");
+    for (var hs = 0; hs < h2s.length; hs++) {
+      var h2 = h2s[hs];
+      var nxt = h2.nextElementSibling;
+      if (!nxt || nxt.tagName !== "P" || !nxt.classList || !nxt.classList.contains("sub")) continue;
+      if (nxt.getAttribute && nxt.getAttribute("data-sub-drawer") === "1") continue;
+      var toggle = bwMake("button", "sm ghost sub-toggle", "计算口径");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      h2.appendChild(toggle);
+      nxt.setAttribute("data-sub-drawer", "1");
+      bwSetClass(nxt, "intro");
+      bwSetClass(nxt, "sub-drawer");
+      nxt.hidden = true;
+      (function(btn, body){
+        btn.addEventListener("click", function(){
+          var show = !!body.hidden;
+          body.hidden = !show;
+          btn.setAttribute("aria-expanded", String(show));
+        });
+      })(toggle, nxt);
+    }
+
+    // ---- W5 quiet projects grouping ----
+    function sectionPcs(name){
+      var head = document.getElementById(bwSid(name));
+      if (!head) return [];
+      var out = [], el = head.nextElementSibling;
+      while (el && el.tagName !== "H2" && !(el.classList && el.classList.contains("strat-hand"))) {
+        if (el.classList && el.classList.contains("pc")) out.push(el);
+        else if (el.classList && el.classList.contains("pc-same")) {
+          var inside = el.querySelectorAll(".pc");
+          for (var k = 0; k < inside.length; k++) out.push(inside[k]);
+        }
+        el = el.nextElementSibling;
+      }
+      return out;
+    }
+    function isQuietPc(pc){
+      if (pc.querySelector(".pc-cards, .pc-chart, .pc-svg, .pc-do, details")) return false;
+      var say = pc.querySelector(".pc-say");
+      var st = say ? (say.textContent || "") : "";
+      return /没有新帖|0\s*篇新帖|还没有帖子|等搜索指数填上/.test(st);
+    }
+    function projNameOf(pc){
+      var b = pc.querySelector(".pc-h b");
+      return b ? (b.textContent || "").trim() : "";
+    }
+    var sectionNames = ["rising", "period", "after", "direction"];
+    for (var sn = 0; sn < sectionNames.length; sn++) {
+      var pcs = sectionPcs(sectionNames[sn]);
+      if (pcs.length < 2) continue;
+      var quiet = [], active = [];
+      for (var pi2 = 0; pi2 < pcs.length; pi2++) {
+        var pc = pcs[pi2];
+        var pname = projNameOf(pc);
+        if (pname) pc.setAttribute("data-proj", pname);
+        if (isQuietPc(pc)) quiet.push(pc); else active.push(pc);
+      }
+      if (quiet.length < 2) continue;
+      var grid = bwMake("div", "pc-quiet-grid");
+      var parentRef = quiet[0].parentNode, afterRef = quiet[quiet.length - 1].nextSibling;
+      for (var qi2 = 0; qi2 < quiet.length; qi2++) {
+        bwSetClass(quiet[qi2], "is-quiet");
+        grid.appendChild(quiet[qi2]);
+      }
+      var names = quiet.map(projNameOf).filter(Boolean);
+      if (active.length) {
+        var fold = bwMake("details", "fold plain pc-quiet-fold");
+        var sum = bwMake("summary", "");
+        var foldT = bwMake("span", "fold-t", "其余 " + quiet.length + " 个项目近 3 天无新帖" + (names.length ? "（" + names.join("、") + "）" : ""));
+        sum.appendChild(foldT);
+        fold.appendChild(sum);
+        fold.appendChild(grid);
+        var lastActive = active[active.length - 1];
+        lastActive.parentNode.insertBefore(fold, lastActive.nextSibling);
+      } else {
+        if (afterRef && afterRef.parentNode === parentRef) parentRef.insertBefore(grid, afterRef);
+        else parentRef.appendChild(grid);
+      }
+    }
+
+    // ---- W4 safe semantic number wrapping (never split dates like 10-23) ----
+    var says = page.querySelectorAll(".pc-say");
+    var NUM_PAT = /[1-9]\d*\s*篇在冒头|爆贴\s*[1-9]\d*(?:\/\d+)?|大爆\s*[1-9]\d*|[1-9]\d*\s*篇(?:离线不到\s*\d+\s*条|高曝光低评论|曝光过千但评论偏少)|比时间慢|\d+\s*篇\s*0\s*爆|(?:风控|失效|置顶掉了)\s*[1-9]\d*/g;
+    var SIGNED_PAT = /(^|[^0-9A-Za-z-])([+-]\d+)/g;
+    function pillClass(text){
+      if (/篇在冒头|爆贴|大爆/.test(text)) return "ok";
+      if (/0\s*爆|风控|失效|置顶掉了/.test(text)) return "bad";
+      return "warn";
+    }
+    function wrapNodeText(el){
+      for (var ci2 = el.childNodes.length - 1; ci2 >= 0; ci2--) {
+        var node = el.childNodes[ci2];
+        if (node.nodeType !== 3) {
+          if (node.querySelectorAll) {
+            var nested = node.querySelectorAll(".pc-say");
+            for (var ni2 = 0; ni2 < nested.length; ni2++) wrapNodeText(nested[ni2]);
+          }
+          continue;
+        }
+        var txt = node.nodeValue || "";
+        var hits = [], m;
+        NUM_PAT.lastIndex = 0;
+        while ((m = NUM_PAT.exec(txt))) {
+          hits.push({start: m.index, end: m.index + m[0].length, text: m[0], cls: pillClass(m[0])});
+        }
+        SIGNED_PAT.lastIndex = 0;
+        while ((m = SIGNED_PAT.exec(txt))) {
+          var st = m.index + m[1].length, en = st + m[2].length;
+          var overlap = false;
+          for (var hi3 = 0; hi3 < hits.length; hi3++) { if (st < hits[hi3].end && en > hits[hi3].start) overlap = true; }
+          if (!overlap) hits.push({start: st, end: en, text: m[2], cls: "warn"});
+        }
+        if (!hits.length) continue;
+        hits.sort(function(a, b){ return a.start - b.start; });
+        var frag = document.createDocumentFragment(), last = 0;
+        for (var hk = 0; hk < hits.length; hk++) {
+          var hit = hits[hk];
+          if (hit.start < last) continue;
+          if (hit.start > last) frag.appendChild(document.createTextNode(txt.slice(last, hit.start)));
+          frag.appendChild(bwMake("span", "stat-pill " + hit.cls, hit.text));
+          last = hit.end;
+        }
+        if (last < txt.length) frag.appendChild(document.createTextNode(txt.slice(last)));
+        el.replaceChild(frag, node);
+      }
+    }
+    for (var si3 = 0; si3 < says.length; si3++) wrapNodeText(says[si3]);
+
+    // ---- W1 sidebar nav + project focus filter ----
+    var mount = document.getElementById("stratSideMount");
+    if (mount && mount.getAttribute("data-side-ready") !== "1") {
+      mount.setAttribute("data-side-ready", "1");
+      var projects = [], seenProj = {};
+      function addProjName(n){
+        n = (n || "").trim();
+        if (!n || seenProj[n]) return;
+        seenProj[n] = 1; projects.push(n);
+      }
+      var sp = document.getElementById("selfPick");
+      if (sp) Array.prototype.forEach.call(sp.options, function(o){ if (o.value !== "") addProjName(o.textContent); });
+      var pcH = page.querySelectorAll(".pc-h b");
+      for (var ph = 0; ph < pcH.length; ph++) addProjName(pcH[ph].textContent);
+      var filterWrap = bwMake("div", "side-filter");
+      var flabel = bwMake("label", "grp", "聚焦项目");
+      flabel.setAttribute("for", "stratProjFilter");
+      filterWrap.appendChild(flabel);
+      var fselect = document.createElement("select");
+      fselect.id = "stratProjFilter";
+      var allOpt = document.createElement("option");
+      allOpt.value = ""; allOpt.textContent = "全部项目（" + projects.length + "）";
+      fselect.appendChild(allOpt);
+      for (var pr = 0; pr < projects.length; pr++) {
+        var opt = document.createElement("option");
+        opt.value = projects[pr]; opt.textContent = projects[pr];
+        fselect.appendChild(opt);
+      }
+      filterWrap.appendChild(fselect);
+      mount.appendChild(filterWrap);
+
+      var nav = bwMake("nav", "");
+      nav.id = "strategyJump";
+      nav.setAttribute("aria-label", "策略章节");
+      function navGroup(title){ nav.appendChild(bwMake("div", "grp", title)); }
+      function navLink(name, label, icon, count){
+        var id = bwSid(name);
+        var target = document.getElementById(id);
+        if (!target) return;
+        var a = document.createElement("a");
+        a.href = "#" + id;
+        a.setAttribute("data-sec", id);
+        a.innerHTML = bwIconSvg(icon) + "<span>" + label + "</span>" +
+          (count !== "" && count !== null && count !== undefined ? "<span class=cnt>" + String(count) + "</span>" : "");
+        a.addEventListener("click", function(){ if (typeof window !== "undefined" && window.bwReveal) window.bwReveal(id); });
+        nav.appendChild(a);
+      }
+      var periodPcs = sectionPcs("period").length;
+      var dirPcCount = coldCount;
+      var stripRows = page.querySelectorAll("table.strat-strip tbody tr").length;
+      var pinCount = 0;
+      var handFold = page.querySelector(".strat-hand .fold-t");
+      if (handFold) {
+        var bs = handFold.querySelectorAll("b");
+        for (var bi2 = 0; bi2 < bs.length; bi2++) pinCount += parseInt(bs[bi2].textContent, 10) || 0;
+      }
+      navGroup("今日决断");
+      navLink("hero", "今日拍板", "alert-circle", pending);
+      navLink("rising", "近 3 天冒头", "file-text", newTotal);
+      navGroup("周期与方向");
+      navLink("period", "这一期进度", "table", periodPcs);
+      navLink("after", "爆贴后搜索", "history", "");
+      navLink("direction", "各方向表现", "layout-grid", dirPcCount > 0 ? dirPcCount : "");
+      navLink("search", "搜索可见", "search", "");
+      navGroup("查数与交接");
+      navLink("self", "大库自查", "database", "");
+      navLink("proj", "在跑项目表", "folder", stripRows);
+      navLink("pin", "交给执行的", "list-todo", pinCount);
+      navGroup("常用子页");
+      var boardLink = document.createElement("a");
+      boardLink.href = "/board?via=strategy";
+      boardLink.innerHTML = bwIconSvg("table") + "<span>流量看板</span>";
+      nav.appendChild(boardLink);
+      var dataLink = document.createElement("a");
+      dataLink.href = "/data?via=strategy";
+      dataLink.innerHTML = bwIconSvg("database") + "<span>数据大库</span>";
+      nav.appendChild(dataLink);
+      mount.appendChild(nav);
+
+      // filter note
+      var note = bwMake("div", "strat-filter-note");
+      note.id = "stratFilterNote";
+      note.hidden = true;
+      var noteText = bwMake("span", "", "");
+      var resetBtn = bwMake("button", "sm ghost", "显示全部");
+      resetBtn.type = "button";
+      resetBtn.addEventListener("click", function(){ fselect.value = ""; applyProjectFilter(""); });
+      note.appendChild(noteText); note.appendChild(resetBtn);
+      kpi.parentNode.insertBefore(note, kpi);
+
+      function applyProjectFilter(value){
+        var label = value || "";
+        var projEls = page.querySelectorAll("[data-proj]");
+        for (var i = 0; i < projEls.length; i++) {
+          var el = projEls[i];
+          el.hidden = !!label && el.getAttribute("data-proj") !== label;
+        }
+        var pcs = page.querySelectorAll(".pc");
+        for (var j = 0; j < pcs.length; j++) {
+          var pcEl = pcs[j];
+          var nm = projNameOf(pcEl);
+          pcEl.hidden = !!label && nm !== label;
+        }
+        var trows = page.querySelectorAll("table.strat-strip tbody tr");
+        for (var k = 0; k < trows.length; k++) {
+          var tr = trows[k];
+          var wb = tr.querySelector("td.which b");
+          var tn = wb ? (wb.textContent || "").trim() : "";
+          tr.hidden = !!label && tn !== label;
+        }
+        var quietFolds = page.querySelectorAll(".pc-quiet-fold");
+        for (var qf = 0; qf < quietFolds.length; qf++) {
+          if (!label) continue;
+          var vis = quietFolds[qf].querySelectorAll(".pc");
+          for (var vp = 0; vp < vis.length; vp++) {
+            if (!vis[vp].hidden) { quietFolds[qf].open = true; break; }
+          }
+        }
+        if (label) { noteText.textContent = "正在看：" + label; note.hidden = false; }
+        else { noteText.textContent = ""; note.hidden = true; }
+      }
+      fselect.addEventListener("change", function(){ applyProjectFilter(fselect.value); });
+
+      // ScrollSpy for side nav
+      var navLinks = nav.querySelectorAll("a[data-sec]"), chapters = [];
+      for (var nl = 0; nl < navLinks.length; nl++) {
+        var secEl = document.getElementById(navLinks[nl].getAttribute("data-sec"));
+        if (secEl) chapters.push({target: secEl, link: navLinks[nl]});
+      }
+      var currentSec = null, waiting = false;
+      function highlight(){
+        waiting = false;
+        var next = null, edge = 72;
+        for (var c = 0; c < chapters.length; c++) {
+          if (chapters[c].target.getClientRects && chapters[c].target.getClientRects().length
+              && chapters[c].target.getBoundingClientRect().top <= edge) next = chapters[c].link;
+        }
+        if (next === currentSec) return;
+        if (currentSec) { currentSec.classList.remove("on"); currentSec.removeAttribute("aria-current"); }
+        currentSec = next;
+        if (currentSec) { currentSec.classList.add("on"); currentSec.setAttribute("aria-current", "location"); }
+      }
+      function updateSpy(){ if (!waiting) window.requestAnimationFrame(highlight); waiting = true; }
+      window.addEventListener("scroll", updateSpy, {passive:true});
+      window.addEventListener("resize", updateSpy);
+      document.addEventListener("toggle", updateSpy, true);
+      updateSpy();
+    }
+
+    header.setAttribute("data-craft", "1");
   }
   function bwEnhanceOps(){
     if (!document.querySelectorAll) return;
@@ -8600,53 +9199,7 @@ _STRATEGY_SCRIPT = r"""
     for (var d = el; d; d = d.parentElement) { if (d.tagName === "DETAILS") d.open = true; }
     return el;
   }
-  // 只给本页实际渲染的块加入口。折叠里的标题交给 reveal() 展开。
-  var header = document.querySelector(".strat-page .content header");
-  if (header) {
-    var jump = document.createElement("nav");
-    jump.className = "page-jump";
-    jump.id = "strategyJump";
-    jump.setAttribute("aria-label", "策略章节");
-    jump.innerHTML = "<div class=jump-links></div>";
-    header.after(jump);
-    var links = jump.querySelector(".jump-links"), chapters = [];
-    var labels = {rising:"新帖", period:"执行期", after:"爆贴后", direction:"方向",
-                  search:"搜索", self:"自查", proj:"项目", pin:"交给执行"};
-    Object.keys(labels).forEach(function(key){
-      var target = document.getElementById("s-" + key);
-      if (!target) return;
-      var a = document.createElement("a");
-      a.href = "#" + target.id;
-      a.textContent = labels[key];
-      links.appendChild(a);
-      chapters.push({target:target, link:a});
-    });
-    jump.hidden = chapters.length < 2;
-    var current, waiting = false;
-    function highlight(){
-      waiting = false;
-      var next, edge = jump.getBoundingClientRect().bottom + 50;
-      chapters.forEach(function(c){
-        if (c.target.getClientRects().length && c.target.getBoundingClientRect().top <= edge) next = c.link;
-      });
-      if (next === current) return;
-      if (current) current.removeAttribute("aria-current");
-      current = next;
-      if (current) {
-        current.setAttribute("aria-current", "location");
-        var linkBox = current.getBoundingClientRect(), bar = links.getBoundingClientRect();
-        if (linkBox.left < bar.left || linkBox.right > bar.right) links.scrollLeft += linkBox.left - bar.left;
-      }
-    }
-    function update(){
-      if (!waiting) window.requestAnimationFrame(highlight);
-      waiting = true;
-    }
-    window.addEventListener("scroll", update, {passive:true});
-    window.addEventListener("resize", update);
-    document.addEventListener("toggle", update, true);
-    update();
-  }
+  window.bwReveal = reveal;
   Array.prototype.forEach.call(document.querySelectorAll("a[href^='#']"), function(a){
     a.addEventListener("click", function(){ reveal(a.getAttribute("href").slice(1)); });
   });
@@ -9890,7 +10443,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
     if board is None:
         # 一份数都没有：不摆 READ_FAILED（它说「下面还是之前读到的数」），没读成的话由空状态自己说。
         body = f"{_first_read_empty(error)}{search_daily_html}"
-        inner = (f"<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div>")
+        side = (f"<aside class=side><div class=brand>{_LOGO}<span>策略</span></div>"
+                f"<div id=stratSideMount></div></aside>")
+        inner = (f"<div class='app strat-app'>{side}<div class='main strat-page'>{top}<div class=content>{header}{body}</div></div></div>")
         return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
     archive_days = settings.refresh.archive_after_days
@@ -9976,7 +10531,9 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         f"{notes_note}"
         f"{strip}"
         f"{_hand_fold(board, lede, hand)}{quiet}")
-    inner = f"<div class='main strat-page'>{top}<div class=content>{content}</div></div>"
+    side = (f"<aside class=side><div class=brand>{_LOGO}<span>策略</span></div>"
+            f"<div id=stratSideMount></div></aside>")
+    inner = f"<div class='app strat-app'>{side}<div class='main strat-page'>{top}<div class=content>{content}</div></div></div>"
     return _shell("策略面板", inner, theme_in_body=False, script=_STRATEGY_SCRIPT)
 
 

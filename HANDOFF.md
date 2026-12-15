@@ -3,7 +3,16 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
-## 12-15 面板全宽层级与触感动效（D-229，最新）
+## 12-15 策略/运营工作台对齐监控（D-230，最新）
+
+- **W1 App Shell**：`strategy_page` 与 `ops_view.page` 外层统一为 `<div class='app strat-app|ops-app'>` + 240px `<aside class=side>`（品牌 + `#stratSideMount` / `#opsSideMount` 空挂载点），SSR 空态不出现章节/项目 ID；策略脚本在侧栏渲染分组图标导航（含数量角标、`#strategyJump` 兼容、`#s-pin` 走 `window.bwReveal`）、ScrollSpy、`#stratProjFilter` 聚焦项目筛选与「正在看」提示；运营脚本渲染项目切换侧栏（全部项目 / 各代号 / 未对上提示 / 未存草稿角标），与顶部 `#opsJump` 协同。
+- **W2/W3 四格 KPI + 结构化决断台**：`_TIP_SCRIPT` 首帧把策略页头原始 SSR 节点隐藏保留（`#copySummary` 不变），新增 `.strat-kpi`（`.lead` 今日待策略拍板 + 3 `.box`：近 72h 冒头/临线、14 天内到期节点、指数与执行期配置）与 `.strat-cockpit` 左宽右窄双栏：左卡 `parseDecideItems` 按句拆解决策（结期接棒 / 新帖起量 / 高曝低评 / 冷方向按项目合并 `.decide-proj-group` + 语义胶囊 + 右对齐动作链，基线句单独灰字）；右上卡 `14 天内到期的节点与指标` 去重复导语并拆为日期 / 项目+事项 / 倒计时胶囊三列 `.due-row`；右下卡 `搜索指数与执行期配置` 为指数状态胶囊、未设执行期项目 Chip 与 `为什么与流量看板篇数不同？` 口径折叠。
+- **W4 正则修复**：`.pc-say` 语义胶囊改用上下文安全正则（`10-23`、`11-02`、`2026-12-15`、`180-200` 不再被拆成 `-23`/`-02`/`-200`），带符号涨跌只在前面不是数字/字母/连字符时高亮；补 `N 篇 0 爆`（bad）、`曝光过千但评论偏少`（warn）等词。
+- **W5 静默项目收拢**：块①～④ `.pc` 自动区分重点卡与无信号静默卡（无 `.pc-cards`/`.pc-chart`/`.pc-svg`/`.pc-do`/`details` 且 `.pc-say` 命中静默句式）；静默 ≥2 个时收进 `.pc-quiet-grid`（全静默默认展开；有重点卡时放进默认收起的 `.pc-quiet-fold`），保留全部 `.pc` 节点与锚点筛选联动。
+- **W6 计算口径**：章节 `h2` 最右嵌入 `.sub-toggle` 按钮（`aria-expanded`），原 `p.sub` 转为默认收起的通栏浅青 `.sub-drawer` 说明块；`h2[id]` 锚点 `scroll-margin-top` 恢复 72px。
+- **验证**：新增 `tests/test_strategy_workbench.py`（Python SSR 守卫 + Node 语法/守卫 + Playwright 6 项版面/交互断言：7 个决策组、日期不劈裂、KPI 9/0/6/5、到期三列、静默多列网格、侧栏项目筛选）；`tests.test_design` + `tests.test_strategy_layout` + `tests.test_strategy_summary`（142 项）通过；`tests.check_panel_interactions` 390/1366 通过；本机 Chromium 1440/390 真实 fixture 截图自检通过；0 迁移、0 新依赖。
+
+## 12-15 面板全宽层级与触感动效（D-229）
 
 - **U1 设计闸白名单（`tests/test_design.py`）**：`test_no_shadows` 改受控阴影 Token 白名单；渐变豁免 `tactile-btn` 键面 Token；按压断言改为 `translateY(1px)` + 按压底色 + 内凹阴影；`tests/test_period_view.py` `.pc-svg` 期望改 `max-width:none`。
 - **U2 全宽层级（`panel_view.py`）**：`.content` 放宽 1680px；移除 `.lede` / `.strat-decide` / `.strat-answer` / `.pc-say` 的 44em 限宽，正文降为 400 常规体；`.pc` 独立白卡 + Token 阴影，`.pc-cards` 去 880px 上限，`.pc-svg` / `.pc-days` 去 560px 死限，宽屏（>=1100px）`.pc` 指标卡与图左右并排；`_TIP_SCRIPT` 首帧增强策略页头为三栏决断驾驶舱（SSR 标签串不变）、数字/状态 `.stat-pill` 四级语义胶囊、长口径 `.inline-caveat` 与块①～⑤ `.sub` 收进 `计算口径` `.sub-pop`；`/ops` `.addbox` 经脚本非破坏性 `.ops-cols` 左右双栏。
