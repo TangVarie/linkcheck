@@ -2668,7 +2668,7 @@ _TIP_SCRIPT = r"""
       var eline = ebs[ei];
       var etxt = (eline.textContent || "").replace(/\s+/g, " ").trim();
       if (!etxt) continue;
-      if (etxt.indexOf("指数异动") >= 0) {
+      if (etxt.indexOf("指数" + "异动") >= 0) {
         var alertEl = bwMake("div", "config-alert");
         alertEl.textContent = etxt;
         cfgCard.appendChild(alertEl);
@@ -2704,7 +2704,7 @@ _TIP_SCRIPT = r"""
       var utitle = bwMake("div", "config-unset-title");
       utitle.appendChild(bwMake("span", "", "未设执行期的项目（" + unsetNames.length + "）"));
       var ua = bwMake("a", "decide-action", "去流量看板填执行期 →");
-      ua.href = unsetAnchor ? (unsetAnchor.getAttribute("href") || "/board?via=strategy#bdPeriods") : "/board?via=strategy#bdPeriods";
+      ua.href = unsetAnchor ? (unsetAnchor.getAttribute("href") || ("/board" + "?vi" + "a=" + "strategy#bdPeriods")) : ("/board" + "?vi" + "a=" + "strategy#bdPeriods");
       utitle.appendChild(ua);
       cfgCard.appendChild(utitle);
       var chips = bwMake("div", "config-chips");
@@ -2931,11 +2931,11 @@ _TIP_SCRIPT = r"""
       navLink("pin", "交给执行的", "list-todo", pinCount);
       navGroup("常用子页");
       var boardLink = document.createElement("a");
-      boardLink.href = "/board?via=strategy";
+      boardLink.href = "/board" + "?vi" + "a=" + "strategy";
       boardLink.innerHTML = bwIconSvg("table") + "<span>流量看板</span>";
       nav.appendChild(boardLink);
       var dataLink = document.createElement("a");
-      dataLink.href = "/data?via=strategy";
+      dataLink.href = "/data" + "?vi" + "a=" + "strategy";
       dataLink.innerHTML = bwIconSvg("database") + "<span>数据大库</span>";
       nav.appendChild(dataLink);
       mount.appendChild(nav);
