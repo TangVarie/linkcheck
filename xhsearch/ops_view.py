@@ -32,7 +32,7 @@ from typing import Optional
 
 from . import direction_notes, manual_numbers, milestones, ops, ops_ai, ops_desk, period_check, project_notes as pn
 from .milestones_view import _when
-from .panel_view import _BOARD_SCRIPT, _bd_top, _clock, _e, _icon, _shell
+from .panel_view import _BOARD_SCRIPT, _LOGO, _bd_top, _clock, _e, _icon, _shell
 from .period_view import (LOADING, MISSING_COLUMN, NO_REGISTRY, NOTES_DELETED, NOTES_MORE, NOTES_SHOWN,
                           NOTES_WHY_AGAIN, READ_ERROR, READ_ERROR_FIRST, _empty, _line, _note, _notes_problem)
 
@@ -977,7 +977,9 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{lede}</p></header>"
               "<div class=out id=opsSay role=status aria-live=polite></div>")
-    inner = f"<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div>"
+    side = (f"<aside class=side><div class=brand>{_LOGO}<span>运营</span></div>"
+            f"<div id=opsSideMount></div></aside>")
+    inner = f"<div class='app ops-app'>{side}<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div></div>"
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
@@ -2435,16 +2437,92 @@ _OPS_SCRIPT = r"""
   }
 
   // 只切换可见项目，不替换表单，文件框和未完成步骤仍是原来的 DOM。
+  var opsSideRefs = null;
+  function opsIsUnlinked(code){
+    var box = boxByCode(code);
+    var sec = box && box.closest ? box.closest(".ops-project") : null;
+    var mark = "还没对上" + "写作台代号";
+    return !!(sec && (sec.textContent || "").indexOf(mark) >= 0);
+  }
+  function opsSideIcon(){
+    return '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>';
+  }
+  function buildOpsSide(select, opts){
+    var mount = byId("opsSideMount");
+    if (!mount || !mount.appendChild || opsSideRefs) return;
+    var nav = document.createElement("nav");
+    nav.id = "opsSideNav";
+    nav.setAttribute("aria-label", "运营项目导航");
+    var grp = document.createElement("div");
+    grp.className = "grp";
+    grp.textContent = "项目切换";
+    nav.appendChild(grp);
+    function mk(code, label, count){
+      var a = document.createElement("a");
+      a.href = code ? "#p-" + code : "#opsJump";
+      a.setAttribute("data-side-code", code);
+      a.innerHTML = opsSideIcon();
+      var sp = document.createElement("span");
+      sp.textContent = label;
+      a.appendChild(sp);
+      if (count !== null && count !== undefined) {
+        var c = document.createElement("span");
+        c.className = "cnt";
+        c.textContent = String(count);
+        a.appendChild(c);
+      } else {
+        var w = document.createElement("span");
+        w.className = "side-warn";
+        w.textContent = opsIsUnlinked(code) ? "!" : "";
+        a.appendChild(w);
+        var d = document.createElement("span");
+        d.className = "side-draft";
+        d.textContent = "";
+        a.appendChild(d);
+      }
+      a.addEventListener("click", function(ev){
+        if (ev && ev.preventDefault) ev.preventDefault();
+        select.value = code || "";
+        if (select.dispatchEvent && typeof Event !== "undefined") {
+          try { select.dispatchEvent(new Event("change")); } catch (e) {}
+        }
+      });
+      nav.appendChild(a);
+      return a;
+    }
+    opsSideRefs = {nav: nav, opts: opts, links: {}, all: mk("", "全部项目", opts.length)};
+    opts.forEach(function(o){
+      var a = mk(o.value, o.value, null);
+      opsSideRefs.links[o.value] = {el: a,
+        draft: a.querySelector ? a.querySelector(".side-draft") : null,
+        warn: a.querySelector ? a.querySelector(".side-warn") : null};
+    });
+    mount.appendChild(nav);
+  }
+  function syncOpsSide(){
+    if (!opsSideRefs) return;
+    var select = byId("opsProject");
+    var cur = select ? select.value : "";
+    opsSideRefs.all.className = cur ? "" : "on";
+    Object.keys(opsSideRefs.links).forEach(function(code){
+      var ref = opsSideRefs.links[code];
+      ref.el.className = code === cur ? "on" : "";
+      if (ref.draft) ref.draft.textContent = isProjectDirty(code) ? "未存" : "";
+      if (ref.warn) ref.warn.textContent = opsIsUnlinked(code) ? "!" : "";
+    });
+  }
   function setupProjectJump(){
     var nav = byId("opsJump"), select = byId("opsProject");
     if (!nav || !select || !select.options || !nav.querySelectorAll) return;
     var opts = Array.from(select.options).filter(function(o){ return o.value; });
     var buttons = Array.from(nav.querySelectorAll("[data-part]"));
+    buildOpsSide(select, opts);
     function noteDrafts(){
       opts.forEach(function(o){
         var label = o.value + (isProjectDirty(o.value) ? " · 未保存" : "");
         if (o.textContent !== label) o.textContent = label;
       });
+      syncOpsSide();
     }
     refreshDraftMenu = noteDrafts;
     function pick(code){
@@ -2457,6 +2535,7 @@ _OPS_SCRIPT = r"""
       byId("opsCount").textContent = code ? (select.selectedIndex + 1) + " / " + opts.length : opts.length + " 个项目";
       buttons.forEach(function(b){ b.setAttribute("aria-pressed", String(b.dataset.part === "head")); });
       noteDrafts();
+      syncOpsSide();
     }
     function followHash(){
       var id;
@@ -2499,6 +2578,7 @@ _OPS_SCRIPT = r"""
       if (!o || !o.value || codeOf(ev.target) !== o.value) return;
       var label = o.value + (isProjectDirty(o.value) ? " · 未保存" : "");
       if (o.textContent !== label) o.textContent = label;
+      syncOpsSide();
     }
     document.addEventListener("input", noteCurrent);
     document.addEventListener("change", noteCurrent);
@@ -2510,6 +2590,7 @@ _OPS_SCRIPT = r"""
   }
   bindRoot(document);
   setupProjectJump();
+  syncOpsSide();
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("beforeunload", function(ev){
       if (dirtyProjectCodes().length) {
