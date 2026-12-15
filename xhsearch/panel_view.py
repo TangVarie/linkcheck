@@ -1645,8 +1645,8 @@ ul.strat-due.strat-due-list{padding-left:0}
 /* 运营面板宽屏双栏（JS 在首帧把节点/指标与资料/发现分列；SSR 标签原样不动） */
 .ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 24px;margin-top:12px}
 .ops-col{min-width:0;display:flex;flex-direction:column;gap:16px}
-.ops-page .addbox{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
-.ops-page .addbox:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+.addbox{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
+.addbox:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
 @media (max-width:1100px){
   .strat-hero{grid-template-columns:minmax(0,1fr)}
   .ops-cols{grid-template-columns:minmax(0,1fr)}
@@ -2414,9 +2414,8 @@ _TIP_SCRIPT = r"""
     for (var pi = 0; pi < says.length; pi++) wrapSay(says[pi]);
   }
   function bwEnhanceOps(){
-    var page = document.querySelector ? document.querySelector(".ops-page") : null;
-    if (!page) return;
-    var boxes = page.querySelectorAll(".addbox");
+    if (!document.querySelectorAll) return;
+    var boxes = document.querySelectorAll(".addbox");
     for (var bi = 0; bi < boxes.length; bi++) {
       var box = boxes[bi];
       if (box.getAttribute("data-cols") === "1") continue;
@@ -2491,7 +2490,7 @@ _TIP_SCRIPT = r"""
   }
   function bwEntranceTargets(){
     if (!document.querySelectorAll) return [];
-    var sel = ".portal-cards > .card, .strat-hero > *, .pc, .ops-page .addbox, .kpi > *, .workbench, .bd-shot, .dl-form";
+    var sel = ".portal-cards > .card, .strat-hero > *, .pc, .addbox, .kpi > *, .workbench, .bd-shot, .dl-form";
     return Array.prototype.slice.call(document.querySelectorAll(sel));
   }
   function bwApplyEntrance(){
