@@ -3,7 +3,15 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
-## 12-15 会议工作流缺口补齐（D-225，最新）
+## 12-15 面板底座升级第一批（D-226，最新）
+
+- **`xhsearch/panel_view.py`**：`_STYLE` 补 `html{scrollbar-gutter:stable}`、`h1,h2,h3{text-wrap:balance}`、动态计数最小宽度（侧栏 `.cnt` / `#dueCost` / `.seg button b`，`min-width:2.5ch;text-align:right`）；`.tabs .tab-name` 常态与激活态统一 600 字重（靠浅底 / 主色 / 左缘条区分），消除切项目时粗体挤动计数；`.top-status[data-state=ok]:hover` / `:focus-within` 暂停淡出；`@supports (corner-shape:superellipse(1.25))` 渐进连续曲率；`.tablewrap[data-fade=right|left|both]` 加 24px 横滚边缘透明度遮罩（`mask-image` / `-webkit-mask-image`，`tests/test_design.py` 渐变守卫仅豁免遮罩声明），`_SCRIPT` 用单个 `ResizeObserver` + 被动 `scroll` 更新 `data-fade`。
+- **交互与动效**：`_SCRIPT` 忙碌按钮 `lockBtnWidth`（取数按钮改字前锁宽、结束清空）；`sayKeep` / `sayStandby` 缺局部容器时优先写 `.top-status`，仅在连 `.top-status` 都不存在的纯函数单测环境保留 `alert()` 回退；共享单实例 `#bwTip` 委托悬停提示（500ms 停驻 / 近 90ms 速度 < 0.1px/ms / 离开后 400ms 内相邻项 0ms 换字 / 60ms 退场 / 16px 安全区 + 56px 顶栏避让 + 24px 迟滞换侧；`focusin` 立即、`Escape` 隐藏；排除 `.todoPick`，不改服务端任何 `title=` 原文）；抽屉关闭（含 Esc）焦点归还触发按钮。
+- **渐进确认层**：页面末尾共享提示脚本提供 `bwAskOr` / `bwCanAsk`；支持 `HTMLDialogElement.showModal` 时，高影响操作（建多维表 / 开 SocialDataX 备用通道 / 批量排队刷新 / 未存草稿跨项目离开或退出 / 重新生成覆盖 / 恢复列顺序等）复用单实例限高 `<dialog>`（`max-height:calc(100vh - 32px)`、吸顶标题栏与底栏、主按钮直写动作动词、Esc 取消还焦点），`/ops` 单行删除改为锚定按钮的 Popconfirm（8px 间距、16px + 56px 顶栏避让、主按钮「删掉这一行」、Esc / 外部点击关闭还焦点）；无 `HTMLDialogElement` 的离线单测沙箱同步回退 `confirm()`，既有切片脚本断言保持通过。
+- **`xhsearch/ops_view.py`**：`setBusy` 同步锁 / 清按钮 `minWidth`；`#opsToast` 保留错误态原位镜像（兼容既有断言）并支持点击直达出错槽位、再点一次收起；跨项目 / 登出 / 离开脏草稿守卫接入共享确认层并提供无对话框回退。
+- 四仓本批 0 数据库迁移、0 新依赖、0 新增付费请求；其余两仓见 DECISIONS D-226（truth-vault/dashboard F1、autowriter F2）。
+
+## 12-15 会议工作流缺口补齐（D-225）
 
 - **P1 数据大库曝光与策略面板高曝光低评论**：监控面板 `/data` 支持 `sort=exposure`（曝光从高到低、无读数排末）、`emin` / `emax` 曝光区间（含端点）、常用快捷筛选「近 3 天高曝光低评论」（`days=3&emin=1000&cmax=19&sort=exposure`）、行内曝光读数与导出 CSV 末尾 `曝光量` 列；策略面板块①新增「高曝光低评论（近 3 天曝光 ≥ 1000、评论未到快到线）」卡片（最多 5 篇）与页首两条确定性行动提示（高曝光低评论帖数；非产品方向本期 ≥ 10 篇 0 爆）；「自己查」追加第五个直达链接「近 3 天高曝光低评论」（带 `via=strategy`）；`/api/strategy` 的 `rising` 新增 `high_exposure_count`（向后兼容）。
 - **P2 监控面板负面待办同屏项目背景**：复用内存「项目要事」快照，只在有「有负面」待办的项目待办分组头部渲染浅灰只读提示条「项目背景（核对负面用） · 方向（MM-DD）：… · 知识（MM-DD）：…」（首行 80 字，完整原文进 `title`；无 `/ops` 或 `/strategy` 链接、不进「复制汇报」）；表未建 / 读取失败安静退化，`/api/overview` 项目摘要新增只读字段 `context_hint`。

@@ -123,13 +123,14 @@ _STYLE = """
 *{box-sizing:border-box}
 *::before,*::after{box-sizing:border-box}
 [hidden]{display:none!important}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;scrollbar-gutter:stable}
 body{margin:0;background:var(--bg);color:var(--t2);font:400 var(--sm)/1.6 var(--f-sans);
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
   transition:background-color var(--t-md) var(--ease-out),color var(--t-md) var(--ease-out)}
 :lang(zh){text-autospace:normal;text-spacing-trim:trim-start}
 ::selection{background:var(--field);color:var(--ink-on-field)}
 p,li{text-wrap:pretty}
+h1,h2,h3{text-wrap:balance}
 /* 文字链：墨字 + 60% 青的下划线，悬停下划线变实（CRAFT §二）。不再用赭石——赭石一屏一个焦点。 */
 a{color:var(--t1);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;
   text-decoration-color:var(--hl2);
@@ -141,6 +142,7 @@ svg{display:block;flex:none}
 :focus-visible{outline:2px solid var(--focus,var(--primary));outline-offset:3px}
 .num{font-family:var(--f-num);font-variant-numeric:tabular-nums lining-nums;font-stretch:108%;
   text-autospace:no-autospace}
+#dueCost{display:inline-block;min-width:2.5ch;text-align:right}
 .muted{color:var(--t3);font-size:var(--mi)}
 .lead-in{margin:0 0 12px}
 .icon{width:16px;height:16px;stroke:currentColor;stroke-width:1.75;fill:none;
@@ -178,7 +180,7 @@ code{padding:1px 6px;background:var(--fill);font:400 var(--mi)/1.6 var(--f-mono)
 .side nav a.on .icon{color:var(--primary)}
 .side nav a.on::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:2px;
   background:var(--primary)}
-.side nav a .cnt{margin-left:auto;font-family:var(--f-num);font-size:var(--mi);font-weight:700;
+.side nav a .cnt{margin-left:auto;min-width:2.5ch;text-align:right;font-family:var(--f-num);font-size:var(--mi);font-weight:700;
   font-variant-numeric:tabular-nums;color:var(--t3)}
 .side nav a.on .cnt{color:var(--primary)}
 .side .foot{margin-top:auto;padding:16px 12px 0;border-top:1px solid var(--hl);font-size:var(--mi);
@@ -249,6 +251,16 @@ h2 .h2-who{font-family:var(--f-sans);font-size:var(--sm);font-weight:600;color:v
 /* 表格自己横向滚动，不把整页撑宽。七列在手机上放不下是必然的，
  * 让页面横滚会把侧栏和顶栏一起推走。 */
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+/* 横向滚动边缘渐隐（透明遮罩，不是背景色渐变）：没有 data-fade 时不生效 */
+.tablewrap[data-fade=right]{
+  -webkit-mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent);
+  mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent)}
+.tablewrap[data-fade=left]{
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 24px);
+  mask-image:linear-gradient(to right,transparent,#000 24px)}
+.tablewrap[data-fade=both]{
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent);
+  mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
 .side,.tabs,.tablewrap{scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 table{width:100%;border-collapse:collapse;background:var(--surface);border-top:2px solid var(--rule)}
 .tablewrap table{min-width:720px}
@@ -491,6 +503,8 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .top-status[data-state=ok]{animation:pop-in var(--t-md) var(--ease-out) both,
   pop-out var(--t-sm) var(--ease-in) 3s forwards}
 .top-status[data-state=error]{font-weight:600;color:var(--danger-deep)}
+.top-status[data-state=ok]:hover,.top-status[data-state=ok]:focus-within{animation-play-state:paused}
+#opsToast[data-state=error]{cursor:pointer}
 
 /* ---------- 待办区：一块白表面，里面是排队条、项目切换、三线表 ---------- */
 .todo-panel{padding:20px 24px 24px;background:var(--surface)}
@@ -517,7 +531,8 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .tabs .tab.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;
   background:var(--primary)}
 .tabs .tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--t1)}
-.tabs .tab.on .tab-name{font-weight:700;color:var(--primary)}
+/* 激活态不换字重（靠浅底、主色字与左缘条区分），避免切项目时称号变宽挤动计数徽标 */
+.tabs .tab.on .tab-name{font-weight:600;color:var(--primary)}
 .tabs .tab-count,.tabs .tab-states,.tabs .tab-latest{font-size:var(--mi);font-weight:400;
   color:var(--t3);white-space:nowrap}
 .tabs .tab-latest{text-align:right;font-family:var(--f-num);font-variant-numeric:tabular-nums}
@@ -824,7 +839,7 @@ tr.resolvedNote button.link{margin-left:8px}
   color:var(--t1);transform:none}
 .seg button[aria-pressed=true]{background:var(--surface);border-color:var(--border-strong);
   color:var(--t1);cursor:default}
-.seg button b{margin-left:6px;font-family:var(--f-num);font-weight:700;font-variant-numeric:tabular-nums}
+.seg button b{margin-left:6px;min-width:2.5ch;text-align:right;font-family:var(--f-num);font-weight:700;font-variant-numeric:tabular-nums}
 .work-summary{padding:0 24px 16px;font-size:var(--mi);color:var(--t3)}
 .daily{border-top:1px solid var(--hl)}
 /* 「每日汇报」直达那一行（2026-12-13，M-6）：在两层折叠外面，「复制汇报」不用展开就点得到；
@@ -941,6 +956,14 @@ tr.resolvedNote button.link{margin-left:8px}
 .chip,.tabs .cnt,.metric-delta,.work-source,code,.sk{border-radius:calc(var(--radius-control) - 4px)}
 .sk.tall{border-radius:var(--radius-container)}
 .drawer{border-radius:var(--radius-container) 0 0 var(--radius-container)}
+/* 渐进式连续曲率圆角（D-226）：尺寸声明一个不动，只在不支持的浏览器外面加一层 */
+@supports (corner-shape:superellipse(1.25)){
+  .kpi>*,.workbench,.todo-panel,.card,.addbox,#projects,#projectsOwner,.empty,.intro,.monitor-help p,
+  .problem,.note,.login,.top-status,.drawer,.card .problem,.card .note,.err,.draft-bar,.fold>summary,
+  .todo-panel #todoEmpty,.share .pick,.col-order-panel,#trialReportText,.seg,.side nav a,.chip,.tabs .cnt,
+  .metric-delta,.work-source,code,.sk,.sk.tall{corner-shape:superellipse(1.25)}
+  .login .field{corner-shape:round}
+}
 @media (max-width:900px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .content{padding:24px 16px 72px}
@@ -1450,14 +1473,380 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   .strat-page .content h2[id]{scroll-margin-top:168px}
 }
 @media print{.page-jump,.side,.top,.drawer,body>.theme-btn{display:none}.app{display:block}}
+/* ---------- 共享悬停提示 / 渐进增强确认层（D-226）：无阴影，边框与容器圆角 ---------- */
+#bwTip{position:fixed;left:0;top:0;z-index:140;display:none;pointer-events:none;max-width:min(340px,calc(100vw - 32px));
+  padding:8px 12px;background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
+  border-radius:var(--radius-container);font-size:var(--mi);line-height:1.5;color:var(--t1);
+  white-space:pre-line;overflow-wrap:anywhere;opacity:0;
+  transition:opacity 140ms var(--ease-out)}
+#bwTip.on{opacity:1}
+dialog.bw-dialog{margin:auto;padding:0;width:min(480px,calc(100vw - 32px));max-width:calc(100vw - 32px);
+  max-height:calc(100vh - 32px);overflow:hidden;border:1px solid var(--border-strong);border-top:2px solid var(--rule);
+  border-radius:var(--radius-container);background:var(--surface);color:var(--t2)}
+dialog.bw-dialog::backdrop{background:var(--scrim)}
+.bw-dialog-inner{display:flex;flex-direction:column;max-height:calc(100vh - 32px)}
+.bw-dialog-head{position:sticky;top:0;flex:none;padding:16px 20px;border-bottom:1px solid var(--hl);background:var(--surface)}
+.bw-dialog-title{margin:0;font-size:var(--body);font-weight:700;line-height:1.4;color:var(--t1)}
+.bw-dialog-body{flex:1;min-height:0;overflow-y:auto;padding:16px 20px;font-size:var(--sm);line-height:1.75;
+  white-space:pre-line;overflow-wrap:anywhere}
+.bw-dialog-acts{position:sticky;bottom:0;flex:none;display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;
+  border-top:1px solid var(--hl);background:var(--surface)}
+.bw-pop{position:fixed;left:0;top:0;z-index:150;width:max-content;max-width:min(300px,calc(100vw - 32px));
+  padding:12px 14px;background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
+  border-radius:var(--radius-container);font-size:var(--sm);line-height:1.6;color:var(--t2)}
+.bw-pop-msg{margin:0 0 10px;white-space:pre-line;overflow-wrap:anywhere}
+.bw-pop-acts{display:flex;justify-content:flex-end;gap:8px}
 """
 
 # ⚠️ 这段脚本会**原样进到页面里**，所以连注释都不放 emoji——
 # `tests/test_design.py` 的「不许拿 emoji 当图标」是按页面字节查的，
 # 它不区分注释和正文，这样最严也最省事。Python 侧的注释不受影响。
+_ASK_JS = r"""
+  // 渐进增强确认层（D-226）：支持 <dialog>.showModal 的浏览器用锚定 Popconfirm / 单实例限高对话框；
+  // 不支持的（含离线单测沙箱）原样回退同步 confirm(text)。文字一律 textContent。
+  var bwDialogEl = null, bwDialogPending = null, bwPopEl = null;
+  function bwSafeFocus(el){
+    if (!el || !el.focus) return;
+    try { el.focus(); } catch (e) {}
+  }
+  function bwTopFloor(){
+    var floor = 16;
+    var bar = document.querySelector ? document.querySelector(".top") : null;
+    if (bar && bar.getBoundingClientRect) {
+      var br = bar.getBoundingClientRect();
+      if (br.bottom > 0) floor = Math.max(floor, Math.min(br.bottom, 64) + 8);
+    }
+    return floor;
+  }
+  function bwPlacePop(pop, trigger){
+    var rect = trigger.getBoundingClientRect();
+    var vw = (typeof window !== "undefined" && window.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 1024;
+    var vh = (typeof window !== "undefined" && window.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 768;
+    var floor = bwTopFloor();
+    var w = pop.offsetWidth || 240, h = pop.offsetHeight || 96;
+    var top = rect.bottom + 8;
+    if (top + h > vh - 16) top = rect.top - h - 8;
+    top = Math.max(floor, Math.min(top, vh - 16 - h));
+    var left = rect.right - w;
+    left = Math.max(16, Math.min(left, vw - 16 - w));
+    pop.style.left = Math.round(left) + "px";
+    pop.style.top = Math.round(top) + "px";
+  }
+  function bwPop(trigger, opts, onYes, onNo){
+    if (bwPopEl && bwPopEl.parentNode) bwPopEl.parentNode.removeChild(bwPopEl);
+    var pop = document.createElement("div");
+    pop.className = "bw-pop";
+    pop.setAttribute("role", "dialog");
+    var msg = document.createElement("p");
+    msg.className = "bw-pop-msg";
+    msg.textContent = opts.text || "";
+    var acts = document.createElement("div");
+    acts.className = "bw-pop-acts";
+    var cancel = document.createElement("button");
+    cancel.type = "button"; cancel.className = "sm"; cancel.textContent = opts.cancel || "取消";
+    var ok = document.createElement("button");
+    ok.type = "button"; ok.className = "sm " + (opts.danger ? "danger" : "primary"); ok.textContent = opts.ok || "继续";
+    acts.appendChild(cancel); acts.appendChild(ok);
+    pop.appendChild(msg); pop.appendChild(acts);
+    document.body.appendChild(pop);
+    function close(refocus, yes){
+      if (bwPopEl !== pop) return;
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", keydown, true);
+      if (pop.parentNode) pop.parentNode.removeChild(pop);
+      bwPopEl = null;
+      if (refocus) bwSafeFocus(trigger);
+      if (yes) { if (onYes) onYes(); } else if (onNo) onNo();
+    }
+    function outside(ev){ if (!pop.contains(ev.target)) close(true, false); }
+    function keydown(ev){ if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(true, false); } }
+    cancel.addEventListener("click", function(){ close(true, false); });
+    ok.addEventListener("click", function(){ close(false, true); });
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", keydown, true);
+    bwPopEl = pop;
+    bwPlacePop(pop, trigger);
+    bwSafeFocus(ok);
+  }
+  function bwAsk(trigger, opts, onYes, onNo){
+    opts = opts || {};
+    var text = String(opts.text || "");
+    if (opts.pop && trigger && trigger.getBoundingClientRect) { bwPop(trigger, opts, onYes, onNo); return; }
+    if (!bwDialogEl) {
+      var dlg = document.createElement("dialog");
+      dlg.className = "bw-dialog";
+      dlg.innerHTML = '<div class="bw-dialog-inner"><div class="bw-dialog-head"><h2 class="bw-dialog-title"></h2></div><div class="bw-dialog-body"></div><div class="bw-dialog-acts"><button type="button" data-bw-cancel>取消</button><button type="button" class="primary" data-bw-ok></button></div></div>';
+      document.body.appendChild(dlg);
+      dlg.addEventListener("click", function(ev){
+        var t = ev.target;
+        if (t && t.closest && t.closest("[data-bw-cancel]")) { dlg.close("cancel"); return; }
+        if (t && t.closest && t.closest("[data-bw-ok]")) { dlg.close("ok"); return; }
+        if (t === dlg) dlg.close("cancel");
+      });
+      dlg.addEventListener("close", function(){
+        var p = bwDialogPending; bwDialogPending = null;
+        if (!p) return;
+        bwSafeFocus(p.trigger);
+        if (dlg.returnValue === "ok") { if (p.onYes) p.onYes(); }
+        else if (p.onNo) p.onNo();
+      });
+      bwDialogEl = dlg;
+    }
+    var d = bwDialogEl;
+    d.querySelector(".bw-dialog-title").textContent = opts.title || "请确认";
+    d.querySelector(".bw-dialog-body").textContent = text;
+    var ok = d.querySelector("[data-bw-ok]");
+    var cancel = d.querySelector("[data-bw-cancel]");
+    ok.textContent = opts.ok || "继续";
+    ok.className = opts.danger ? "danger" : "primary";
+    cancel.textContent = opts.cancel || "取消";
+    bwDialogPending = {onYes: onYes, onNo: onNo, trigger: trigger};
+    d.returnValue = "";
+    try { d.showModal(); } catch (e) {
+      bwDialogPending = null;
+      if (confirm(text)) { if (onYes) onYes(); } else if (onNo) onNo();
+      return;
+    }
+    bwSafeFocus(opts.danger ? cancel : ok);
+  }
+  function bwCanAsk(){
+    return typeof document !== "undefined" && typeof HTMLDialogElement !== "undefined" &&
+      !!HTMLDialogElement.prototype && typeof HTMLDialogElement.prototype.showModal === "function" &&
+      !!document.createElement && !!document.body;
+  }
+  function bwAskOr(trigger, opts, onYes, onNo){
+    if (!bwCanAsk()) {
+      if (confirm(String((opts && opts.text) || opts || ""))) { if (onYes) onYes(); } else if (onNo) onNo();
+      return;
+    }
+    bwAsk(trigger, opts, onYes, onNo);
+  }
+"""
+
+_TIP_SCRIPT = r"""
+(function(){
+  __ASK_JS__
+  if (typeof window !== "undefined") { window.bwAsk = bwAsk; window.bwAskOr = bwAskOr; window.bwCanAsk = bwCanAsk; }
+  if (typeof document === "undefined" || !document.body || !document.createElement) return;
+  var tip = document.createElement("div");
+  tip.id = "bwTip";
+  tip.setAttribute("role", "tooltip");
+  tip.setAttribute("aria-hidden", "true");
+  document.body.appendChild(tip);
+  var savedTitle = typeof WeakMap === "function" ? new WeakMap() : null;
+  var samples = [], active = null, pending = null, openTimer = 0, closeTimer = 0, hideTimer = 0;
+  var lastHideAt = -1e12, visible = false, side = "top";
+
+  function norm(v){ return String(v || "").replace(/\s+/g, " ").trim(); }
+  function textOf(el){
+    var explicit = norm(el.getAttribute("data-tip"));
+    if (explicit) return explicit;
+    return norm(el.getAttribute("data-bw-title") || el.getAttribute("title"));
+  }
+  function triggerOf(target){
+    if (!target || !target.closest) return null;
+    if (target.closest("#bwTip")) return null;
+    if (target.closest(".todoPick")) return null;
+    var found = target.closest("[data-tip], [title]");
+    if (!found) return null;
+    var tag = found.tagName ? found.tagName.toLowerCase() : "";
+    if (tag === "title" || tag === "script" || tag === "style") return null;
+    return found;
+  }
+  function canShow(el, text){
+    if (!text) return false;
+    if (el.hasAttribute("data-tip")) return true;
+    var content = norm(el.textContent);
+    if (content && content === text) {
+      return el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1;
+    }
+    return true;
+  }
+  function rememberTitle(el){
+    if (!savedTitle || savedTitle.has(el)) return;
+    var original = el.getAttribute("title");
+    if (original !== null) {
+      savedTitle.set(el, original);
+      el.setAttribute("data-bw-title", original);
+      el.removeAttribute("title");
+    }
+  }
+  function restoreTitle(el){
+    if (!savedTitle) return;
+    var original = savedTitle.get(el);
+    if (original === undefined) return;
+    savedTitle.delete(el);
+    if (!el.isConnected) return;
+    if (!el.hasAttribute("title")) el.setAttribute("title", original);
+    el.removeAttribute("data-bw-title");
+  }
+  function clearTimer(which){
+    if (which === "open" && openTimer) { clearTimeout(openTimer); openTimer = 0; }
+    if (which === "close" && closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+    if (which === "hide" && hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+  }
+  function speed(){
+    var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    while (samples.length && samples[0].t < now - 90) samples.shift();
+    if (samples.length < 2) return 0;
+    var a = samples[0], b = samples[samples.length - 1], dt = b.t - a.t;
+    if (dt <= 0) return 0;
+    return Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)) / dt;
+  }
+  function topFloor(){
+    var floor = 16;
+    var bar = document.querySelector ? document.querySelector(".top") : null;
+    if (bar && bar.getBoundingClientRect) {
+      var br = bar.getBoundingClientRect();
+      if (br.bottom > 0) floor = Math.max(floor, Math.min(br.bottom, 56) + 8);
+    }
+    return floor;
+  }
+  function position(el, initial){
+    var rect = el.getBoundingClientRect();
+    var w = tip.offsetWidth || 0, h = tip.offsetHeight || 0;
+    var vw = (typeof window !== "undefined" && window.innerWidth) || 1024;
+    var vh = (typeof window !== "undefined" && window.innerHeight) || 768;
+    var floor = topFloor();
+    var aboveTop = rect.top - h - 8, belowTop = rect.bottom + 8;
+    var fitsAbove = aboveTop >= floor, fitsBelow = belowTop + h <= vh - 16;
+    var nextSide = side;
+    if (initial) nextSide = fitsAbove ? "top" : fitsBelow ? "bottom" : (belowTop > vh - rect.top ? "top" : "bottom");
+    else if (side === "top") nextSide = fitsAbove ? "top" : fitsBelow ? "bottom" : "top";
+    else if (!fitsBelow) nextSide = fitsAbove ? "top" : "bottom";
+    else nextSide = fitsAbove && aboveTop >= floor + 24 ? "top" : "bottom";
+    side = nextSide;
+    var top = side === "top" ? aboveTop : belowTop;
+    top = Math.max(floor, Math.min(top, vh - 16 - h));
+    var left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(16, Math.min(left, vw - 16 - w));
+    tip.style.transform = "translate3d(" + Math.round(left) + "px," + Math.round(top) + "px,0)";
+  }
+  function show(el){
+    var text = textOf(el);
+    if (!canShow(el, text)) { hideNow(); return; }
+    clearTimer("close"); clearTimer("hide");
+    if (active && active !== el) restoreTitle(active);
+    rememberTitle(el);
+    active = el; pending = null;
+    tip.textContent = text;
+    tip.setAttribute("aria-hidden", "false");
+    if (!visible) {
+      visible = true; side = "top";
+      tip.style.transitionDuration = "";
+      tip.style.display = "block";
+      position(el, true);
+      tip.classList.remove("on");
+      void tip.offsetWidth;
+      tip.classList.add("on");
+    } else {
+      position(el, false);
+    }
+  }
+  function hideNow(){
+    clearTimer("open"); clearTimer("hide"); pending = null;
+    if (!visible) { if (active) restoreTitle(active); active = null; return; }
+    visible = false;
+    lastHideAt = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    tip.setAttribute("aria-hidden", "true");
+    tip.style.transitionDuration = "60ms";
+    tip.classList.remove("on");
+    var leaving = active; active = null;
+    if (leaving) restoreTitle(leaving);
+    clearTimer("hide");
+    hideTimer = setTimeout(function(){ hideTimer = 0; if (!visible) tip.style.display = "none"; }, 70);
+  }
+  function scheduleHide(){
+    if (!visible && !pending) return;
+    clearTimer("open");
+    if (!visible) { pending = null; return; }
+    clearTimer("close");
+    closeTimer = setTimeout(function(){ closeTimer = 0; if (visible) hideNow(); }, 60);
+  }
+  function scheduleOpen(el, delay){
+    clearTimer("open"); clearTimer("close");
+    pending = el;
+    openTimer = setTimeout(function(){
+      openTimer = 0;
+      if (pending !== el) return;
+      if (delay > 0 && speed() >= 0.1) { scheduleOpen(el, 500); return; }
+      show(el);
+    }, delay);
+  }
+  document.addEventListener("pointerover", function(ev){
+    var target = triggerOf(ev.target);
+    if (!target) return;
+    if (target === active && (visible || pending === target)) return;
+    if (!canShow(target, textOf(target))) {
+      if (pending || visible) { clearTimer("open"); pending = null; if (visible) scheduleHide(); }
+      return;
+    }
+    var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    if (visible || now - lastHideAt < 400) { show(target); return; }
+    scheduleOpen(target, 500);
+  }, true);
+  document.addEventListener("pointerout", function(ev){
+    var related = ev.relatedTarget;
+    var cur = active || pending;
+    if (!cur) return;
+    if (related === cur) return;
+    if (related && cur.contains && cur.contains(related)) return;
+    scheduleHide();
+  }, true);
+  document.addEventListener("pointermove", function(ev){
+    var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+    samples.push({x: ev.clientX, y: ev.clientY, t: now});
+    while (samples.length && samples[0].t < now - 90) samples.shift();
+    if (pending && speed() >= 0.1) scheduleOpen(pending, 500);
+    if (visible && active) position(active, false);
+  }, true);
+  document.addEventListener("focusin", function(ev){
+    var target = triggerOf(ev.target);
+    if (!target) return;
+    clearTimer("close");
+    show(target);
+  }, true);
+  document.addEventListener("focusout", function(ev){
+    var related = ev.relatedTarget;
+    if (active && related && active.contains && active.contains(related)) return;
+    var target = triggerOf(ev.target);
+    if (target && active === target) scheduleHide();
+  }, true);
+  document.addEventListener("keydown", function(ev){
+    if (ev.key === "Escape" && (visible || pending)) hideNow();
+  }, true);
+  document.addEventListener("pointerdown", function(){
+    if (visible || pending) hideNow();
+  }, true);
+  window.addEventListener("scroll", function(){ if (visible && active) position(active, false); }, true);
+  window.addEventListener("resize", function(){ if (visible && active) position(active, false); });
+})();
+""".replace("__ASK_JS__", _ASK_JS)
+
 _SCRIPT = r"""
 (function(){
   var token = document.body.dataset.csrf || "";
+
+  // 确认层（D-226）由页面末尾的提示脚本提供；没有它时（离线单测沙箱）同步回退 confirm。
+  function bwCanAsk(){
+    return typeof window !== "undefined" && typeof window.bwCanAsk === "function" && window.bwCanAsk();
+  }
+  function bwAskOr(trigger, opts, onYes, onNo){
+    if (bwCanAsk()) { window.bwAskOr(trigger, opts, onYes, onNo); return; }
+    if (confirm(String((opts && opts.text) || opts || ""))) { if (onYes) onYes(); } else if (onNo) onNo();
+  }
+
+  // 忙碌按钮锁宽（D-226）：改字/禁用前量一次原宽写 minWidth，完成清掉，避免同行按钮被挤动。
+  function lockBtnWidth(btn, on){
+    if (!btn || !btn.style) return;
+    if (on) {
+      if (!btn._lockedW && btn.offsetWidth) btn._lockedW = btn.offsetWidth;
+      if (btn._lockedW) btn.style.minWidth = btn._lockedW + "px";
+    } else {
+      btn.style.minWidth = "";
+      btn._lockedW = 0;
+    }
+  }
 
   // 报错给人看的那一句。fetch 本身没发出去（断网、服务在重启、CSP 拦了）时
   // 浏览器只给「TypeError: Failed to fetch」，运营看不懂；服务端回的 JSON 不是
@@ -1568,6 +1957,7 @@ _SCRIPT = r"""
     refreshStatus.dataset.state = state || "";
   }
   if (btn) btn.addEventListener("click", function(){
+    lockBtnWidth(btn, true);
     btn.disabled = true; btn.textContent = "取数中…"; refreshSay("正在重新读飞书…", "busy");
     var requestEpoch = overviewEpoch;
     fetch("/api/refresh", {method:"POST", headers:{"X-Panel-Token": token}})
@@ -1579,7 +1969,7 @@ _SCRIPT = r"""
       }).catch(function(err){
         btn.disabled = false; btn.textContent = "重新取数";
         refreshSay("没更新成：" + errText(err) + "。下面还是刚才那份数，过一会儿再点一次。", "error");
-      });
+      }).then(function(){ lockBtnWidth(btn, false); });
   });
   // ---- 待办：按项目分页 ----
   // 每个项目一个 tab。tab 上的数字是这一页里当前没被筛掉的行数。
@@ -1859,49 +2249,52 @@ _SCRIPT = r"""
     if (!rows.length) return;
     var cur = activeTab();
     var who = cur ? "「" + (cur.dataset.project || "") + "」" : "";
-    if (!confirm("给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
+    var askQueue = "给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
                  "面板不发付费请求——机器五分钟内接手，" +
-                 "花费和你在飞书里手工勾完全一样。")) return;
-    btnQ.disabled = true;
-    if (qOut) qOut.textContent = "勾选中…";
-    fetch("/api/queue", {method: "POST",
-      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
-      body: JSON.stringify({rows: rows})})
-      .then(function(r){ return r.json().then(function(j){
-        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-        return j; }); })
-      .then(function(j){
-        // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见
-        // _todo_table）。这是页面上唯一能分开「同样的错」和「还没刷回来」的
-        // 信号：标记在，这一行看到的就还是旧结果；标记没了、「最近检查」变新，
-        // 才是这次刷回来的结论。
-        // 只标服务端说**真勾上了**的那些 record_id。按「我勾了哪些」标是错的：
-        // 被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书。
-        var queuedRecords = j.queued_records || [];
-        for (var m = 0; m < picks.length; m++) {
-          var tr2 = rowsOf(picks[m]);
-          if (!tr2 || queuedRecords.indexOf(tr2.dataset.rec) < 0) continue;
-          var cell = tr2.querySelector("td.when");
-          if (cell && !cell.querySelector(".chip")) {
-            var chip = document.createElement("span");
-            chip.className = "chip"; chip.textContent = "排队中";
-            cell.appendChild(document.createTextNode(" "));
-            cell.appendChild(chip);
+                 "花费和你在飞书里手工勾完全一样。";
+    function goQueue(){
+      btnQ.disabled = true;
+      if (qOut) qOut.textContent = "勾选中…";
+      fetch("/api/queue", {method: "POST",
+        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify({rows: rows})})
+        .then(function(r){ return r.json().then(function(j){
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          return j; }); })
+        .then(function(j){
+          // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见
+          // _todo_table）。这是页面上唯一能分开「同样的错」和「还没刷回来」的
+          // 信号：标记在，这一行看到的就还是旧结果；标记没了、「最近检查」变新，
+          // 才是这次刷回来的结论。
+          // 只标服务端说**真勾上了**的那些 record_id。按「我勾了哪些」标是错的：
+          // 被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书。
+          var queuedRecords = j.queued_records || [];
+          for (var m = 0; m < picks.length; m++) {
+            var tr2 = rowsOf(picks[m]);
+            if (!tr2 || queuedRecords.indexOf(tr2.dataset.rec) < 0) continue;
+            var cell = tr2.querySelector("td.when");
+            if (cell && !cell.querySelector(".chip")) {
+              var chip = document.createElement("span");
+              chip.className = "chip"; chip.textContent = "排队中";
+              cell.appendChild(document.createTextNode(" "));
+              cell.appendChild(chip);
+            }
           }
-        }
-        var msg = j.queued
-          ? "已勾 " + j.queued + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
-          : "一行都没勾上。";
-        if (j.skipped && j.skipped.length) msg += " 没勾的：" + j.skipped.join("；") + "。";
-        if (j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
-        if (qOut) qOut.textContent = msg;
-        // 交完就把勾清掉。留着的话按钮重新变可点、数字还是原来那个，
-        // 看着像没成功，运营会再点一次——不会翻倍花钱，但会白白再跑一次全量取数。
-        for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-        for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
-        sync();
-      })
-      .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
+          var msg = j.queued
+            ? "已勾 " + j.queued + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
+            : "一行都没勾上。";
+          if (j.skipped && j.skipped.length) msg += " 没勾的：" + j.skipped.join("；") + "。";
+          if (j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
+          if (qOut) qOut.textContent = msg;
+          // 交完就把勾清掉。留着的话按钮重新变可点、数字还是原来那个，
+          // 看着像没成功，运营会再点一次——不会翻倍花钱，但会白白再跑一次全量取数。
+          for (var k = 0; k < picks.length; k++) picks[k].checked = false;
+          for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
+          sync();
+        })
+        .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
+    }
+    bwAskOr(btnQ, {text: askQueue, ok: "排队刷新", title: "排队刷新"}, goQueue);
   });
 
   // 「转交执行」：勾着的已失效 / 风控中的行拼成一段名单，这些行一起进入「正在处理」。
@@ -2284,7 +2677,7 @@ _SCRIPT = r"""
     if (tr === drawerRow) { if (state === "resolved") closeDrawer(); else fillDrawer(tr); }
   }
   // ---- 行详情抽屉：点「详情」或点这一行，在右侧看完整信息；Esc 或「关闭」收起。 ----
-  var drawer = document.getElementById("rowDrawer"), drawerRow = null;
+  var drawer = document.getElementById("rowDrawer"), drawerRow = null, drawerTrigger = null;
   // 转交评论区：handoffTexts 是这一页里拼过的转交单（表/行 → 文字），关了抽屉再打开还在；
   // accumulating 是负面评论攒着的表（开了最新评论或展开楼中楼），这类表的验收要人看。
   var handoffTexts = {}, accumulating = {};
@@ -2421,8 +2814,9 @@ _SCRIPT = r"""
       setTimeout(function(){ handoffCopy.textContent = "复制转交单"; }, 1800);
     }).catch(manual);
   });
-  function openDrawer(tr){
+  function openDrawer(tr, trigger){
     if (!drawer) return;
+    if (drawerRow !== tr) drawerTrigger = trigger || (tr.querySelector ? tr.querySelector("button.detail") : null) || tr;
     if (drawerRow) drawerRow.classList.remove("in-drawer");
     // 换了一行：两个下拉回到默认，免得带着上一行选的去转交这一行。
     if (drawerRow !== tr) ["handoffWant", "handoffCause"].forEach(function(id){
@@ -2438,6 +2832,10 @@ _SCRIPT = r"""
     drawer.hidden = true;
     if (drawerRow) drawerRow.classList.remove("in-drawer");
     drawerRow = null;
+    var back = drawerTrigger; drawerTrigger = null;
+    if (back && document.contains && document.contains(back) && back.focus) {
+      try { back.focus(); } catch (e) {}
+    }
   }
   // 抽屉开着的那一行不在眼前了：被重画换掉（后台同步）、收进已处理、被筛选或搜索滤掉、
   // 或者切到了别的项目。抽屉跟着关，不然里面的切换条还能改一行看不见的帖子。
@@ -2451,11 +2849,11 @@ _SCRIPT = r"""
     if (t.closest("#rowDrawer .drawer-close")) { closeDrawer(); return; }
     var tr = t.closest("#todos tr[data-rec]");
     if (!tr) return;
-    if (t.closest("button.detail")) { openDrawer(tr); return; }
+    if (t.closest("button.detail")) { openDrawer(tr, t.closest("button.detail")); return; }
     // 点行里的链接、按钮、勾选框是在用它们；拖选文字是在复制。都不算「点这一行」。
     if (t.closest("a, button, input, label, select, summary")) return;
     if (window.getSelection && String(window.getSelection())) return;
-    openDrawer(tr);
+    openDrawer(tr, tr.querySelector ? tr.querySelector("button.detail") : null);
   });
   document.addEventListener("keydown", function(ev){
     if (ev.key === "Escape" && drawer && !drawer.hidden) closeDrawer();
@@ -3168,8 +3566,13 @@ _SCRIPT = r"""
     if (draftButton) draftButton.addEventListener("click", function(){
       if (!workProject.value) return;
       var filled = reportFeatures.value.trim() || reportCompetitors.value.trim();
-      if (filled && !confirm("重新生成会用 AI 结果替换这两栏里已有的内容（AI 没给的项保持不动）。\n\n" +
-                            "要保留现在这些字就先取消，自己复制一份。")) return;
+      if (filled) {
+        bwAskOr(draftButton, {text: "重新生成会用 AI 结果替换这两栏里已有的内容（AI 没给的项保持不动）。\n\n" +
+                              "要保留现在这些字就先取消，自己复制一份。", ok: "重新生成", title: "重新生成"}, function(){
+          requestDraft(true);
+        });
+        return;
+      }
       requestDraft(true);
     });
     // 「每日汇报」直达（侧栏那一项、折叠外那一行的「展开看」）：两层折叠都打开，滚到汇报那一块。
@@ -3489,64 +3892,71 @@ _SCRIPT = r"""
         }
         return;
       }
-      if (act === "remove" && !confirm("不再监控「" + b.dataset.label + "」？\n\n只是从清单里去掉，飞书表和里面的数据一个字都不动。")) return;
-      b.disabled = true;
-      var body = act === "build" ? {app_token: b.dataset.app, table_id: b.dataset.tbl}
-               : act === "enable" ? {record_id: b.dataset.rec, enabled: b.dataset.on === "1"}
-               : {record_id: b.dataset.rec};
-      if (act === "build" && b.dataset.resolve) {
-        var cbox = b.closest(".conflicts");
-        body.decisions = cbox ? conflictChoices(cbox) : {};
-        body.placed = carriedPlaced[b.dataset.tbl] || [];
-      }
-      // 报错要显示在**出错的那一行旁边**。原来一律写进下面「加一张表」那个框，
-      // 清单一长就跑到屏幕外，表现成「点了没反应」。
-      var row = b.closest(".proj");
-      var rowOut = row ? row.querySelector(".rowOut") : null;
-      function tell(html, cls){
-        if (rowOut) { rowOut.innerHTML = "<div class='" + (cls || "") + "'>" + html + "</div>"; }
-        else { say(html, cls); }
-      }
-      post(act, body).then(function(j){
-        if (act === "build") {
-          var built = [esc(j.summary)];
-          if (j.renamed && j.renamed.length) built.push("改了名：\n· " + j.renamed.map(function(r){
-            return "「" + esc(r.from) + "」→「" + esc(r.to) + "」"; }).join("\n· "));
-          if (j.failures && j.failures.length) built.push("没成的：\n· " + j.failures.map(esc).join("\n· "));
-          if (j.waiting && j.waiting.length) built.push("这次没建：\n· " + j.waiting.map(esc).join("\n· "));
-          if (j.skipped_options && j.skipped_options.length) built.push("这几处要去飞书手工补（补选项会整体覆盖，默认不代劳）：\n· " + j.skipped_options.map(esc).join("\n· "));
-          var pending = j.pending || [];
-          var stepItems = mergeSteps(b.dataset.resolve ? carriedSteps[b.dataset.tbl] : [], j.manual_steps);
-          if (pending.length) carriedSteps[b.dataset.tbl] = stepItems;
-          else delete carriedSteps[b.dataset.tbl];
-          var steps = manualLines(stepItems);
-          if (steps.length) built.push(steps.join("\n"));
-          var placed = mergeLines(b.dataset.resolve ? carriedPlaced[b.dataset.tbl] : [], j.created);
-          if (pending.length) carriedPlaced[b.dataset.tbl] = placed;
-          else delete carriedPlaced[b.dataset.tbl];
-          var placement = j.placement || [];
-          if (placement.length) built.push(esc(PLACEMENT_HEADER) + "\n· " + placement.map(esc).join("\n· "));
-          if (j.order_notes && j.order_notes.length) built.push(j.order_notes.map(esc).join("\n"));
-          // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
-          // 拖列的提示不算没做完：不拖也不影响巡查。
-          tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
-               j.ok && !steps.length && !pending.length ? "ok" : "");
-          // **不重画清单。** 补列不改登记表里的任何一行，而 load() 会整个重画、
-          // 把刚写进这一行的结果（连同挂捷径的步骤和要粘的指令）一起冲掉——
-          // 人还没看清就没了。按钮放开：没建成的修好了，再点一次就补上。
-          b.disabled = false;
-          return;
+      function runProjectAct(){
+        b.disabled = true;
+        var body = act === "build" ? {app_token: b.dataset.app, table_id: b.dataset.tbl}
+                 : act === "enable" ? {record_id: b.dataset.rec, enabled: b.dataset.on === "1"}
+                 : {record_id: b.dataset.rec};
+        if (act === "build" && b.dataset.resolve) {
+          var cbox = b.closest(".conflicts");
+          body.decisions = cbox ? conflictChoices(cbox) : {};
+          body.placed = carriedPlaced[b.dataset.tbl] || [];
         }
-        if (act === "enable" || act === "remove") {
-          // 表清单变了。服务端在回包之前已经按新清单重取过一遍（_run_action），
-          // 但这一页是按旧清单渲染的：停用的表的待办、KPI、侧栏计数都还挂着。
-          // 不重载的话，运营会对着一张已经不在监控中的表勾「排队刷新」。
-          tell("已" + (act === "remove" ? "移除" : (b.dataset.on === "1" ? "启用" : "停用")) + "，页面按新的表清单重载中…", "muted");
-          location.reload();
-          return;
+        // 报错要显示在**出错的那一行旁边**。原来一律写进下面「加一张表」那个框，
+        // 清单一长就跑到屏幕外，表现成「点了没反应」。
+        var row = b.closest(".proj");
+        var rowOut = row ? row.querySelector(".rowOut") : null;
+        function tell(html, cls){
+          if (rowOut) { rowOut.innerHTML = "<div class='" + (cls || "") + "'>" + html + "</div>"; }
+          else { say(html, cls); }
         }
-        load();
-      }).catch(function(err){ tell(esc(errText(err)), ""); b.disabled = false; });
+        post(act, body).then(function(j){
+          if (act === "build") {
+            var built = [esc(j.summary)];
+            if (j.renamed && j.renamed.length) built.push("改了名：\n· " + j.renamed.map(function(r){
+              return "「" + esc(r.from) + "」→「" + esc(r.to) + "」"; }).join("\n· "));
+            if (j.failures && j.failures.length) built.push("没成的：\n· " + j.failures.map(esc).join("\n· "));
+            if (j.waiting && j.waiting.length) built.push("这次没建：\n· " + j.waiting.map(esc).join("\n· "));
+            if (j.skipped_options && j.skipped_options.length) built.push("这几处要去飞书手工补（补选项会整体覆盖，默认不代劳）：\n· " + j.skipped_options.map(esc).join("\n· "));
+            var pending = j.pending || [];
+            var stepItems = mergeSteps(b.dataset.resolve ? carriedSteps[b.dataset.tbl] : [], j.manual_steps);
+            if (pending.length) carriedSteps[b.dataset.tbl] = stepItems;
+            else delete carriedSteps[b.dataset.tbl];
+            var steps = manualLines(stepItems);
+            if (steps.length) built.push(steps.join("\n"));
+            var placed = mergeLines(b.dataset.resolve ? carriedPlaced[b.dataset.tbl] : [], j.created);
+            if (pending.length) carriedPlaced[b.dataset.tbl] = placed;
+            else delete carriedPlaced[b.dataset.tbl];
+            var placement = j.placement || [];
+            if (placement.length) built.push(esc(PLACEMENT_HEADER) + "\n· " + placement.map(esc).join("\n· "));
+            if (j.order_notes && j.order_notes.length) built.push(j.order_notes.map(esc).join("\n"));
+            // 还有手动步骤没做、还有相近的列没选时不标绿：列建好了，但表还没齐。
+            // 拖列的提示不算没做完：不拖也不影响巡查。
+            tell(built.join("\n\n") + (pending.length ? conflictForm(pending, b.dataset.app, b.dataset.tbl) : ""),
+                 j.ok && !steps.length && !pending.length ? "ok" : "");
+            // **不重画清单。** 补列不改登记表里的任何一行，而 load() 会整个重画、
+            // 把刚写进这一行的结果（连同挂捷径的步骤和要粘的指令）一起冲掉——
+            // 人还没看清就没了。按钮放开：没建成的修好了，再点一次就补上。
+            b.disabled = false;
+            return;
+          }
+          if (act === "enable" || act === "remove") {
+            // 表清单变了。服务端在回包之前已经按新清单重取过一遍（_run_action），
+            // 但这一页是按旧清单渲染的：停用的表的待办、KPI、侧栏计数都还挂着。
+            // 不重载的话，运营会对着一张已经不在监控中的表勾「排队刷新」。
+            tell("已" + (act === "remove" ? "移除" : (b.dataset.on === "1" ? "启用" : "停用")) + "，页面按新的表清单重载中…", "muted");
+            location.reload();
+            return;
+          }
+          load();
+        }).catch(function(err){ tell(esc(errText(err)), ""); b.disabled = false; });
+      }
+      if (act === "remove") {
+        bwAskOr(b, {text: "不再监控「" + b.dataset.label + "」？\n\n只是从清单里去掉，飞书表和里面的数据一个字都不动。",
+                    ok: "移除", title: "不再监控", danger: true}, runProjectAct);
+        return;
+      }
+      runProjectAct();
     });
   }
   if (list) {
@@ -3688,27 +4098,30 @@ _SCRIPT = r"""
   if (btnCreate) btnCreate.addEventListener("click", function(){
     var name = document.getElementById("addLabel").value.trim();
     if (!name) { say("先填个项目名", ""); return; }
-    if (!confirm("新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，按标准业务表的结构建齐（业务列 + 巡查列，六十多列），建完按配置给人和群开权限。")) return;
-    btnCreate.disabled = true;
-    say("建表中…", "muted");
-    post("create", {name: name, template: "full"}).then(function(j){
-      var c = j.created;
-      document.getElementById("addTarget").value = c.target;
-      var lines = ["建好了：<a href='" + attr(safeUrl(c.url)) + "' target=_blank rel='noopener noreferrer'>打开它</a>（" + c.columns + " 列）",
-                   "链接已经填进上面的输入框，点「体检一下」再加进清单。"];
-      if (c.shared && c.shared.length) lines.push("协作者：" + c.shared.map(esc).join("；"));
-      // 按什么顺序建的、存的顺序读到了什么、最后那 5 列（见 provision.create_monitored_table）。
-      (c.order_notes || []).forEach(function(n){ lines.push(esc(n)); });
-      var bad = (c.share_failures || []).concat(c.column_failures || []);
-      if (bad.length) lines.push("没成的：\n· " + bad.map(esc).join("\n· "));
-      if (c.skipped_columns && c.skipped_columns.length) lines.push("没建的列：" + c.skipped_columns.map(esc).join("；"));
-      var manual = manualLines(c.manual_steps);
-      lines = lines.concat(manual);
-      if (c.note) lines.push(esc(c.note));
-      // 还有手动步骤没做时不标成「全好了」的绿色：表是建好了，但还没好用。
-      say(lines.join("\n"), (bad.length || manual.length) ? "" : "ok");
-      btnCreate.disabled = false;
-    }).catch(function(err){ say(esc(errText(err)), ""); btnCreate.disabled = false; });
+    function goCreate(){
+      btnCreate.disabled = true;
+      say("建表中…", "muted");
+      post("create", {name: name, template: "full"}).then(function(j){
+        var c = j.created;
+        document.getElementById("addTarget").value = c.target;
+        var lines = ["建好了：<a href='" + attr(safeUrl(c.url)) + "' target=_blank rel='noopener noreferrer'>打开它</a>（" + c.columns + " 列）",
+                     "链接已经填进上面的输入框，点「体检一下」再加进清单。"];
+        if (c.shared && c.shared.length) lines.push("协作者：" + c.shared.map(esc).join("；"));
+        // 按什么顺序建的、存的顺序读到了什么、最后那 5 列（见 provision.create_monitored_table）。
+        (c.order_notes || []).forEach(function(n){ lines.push(esc(n)); });
+        var bad = (c.share_failures || []).concat(c.column_failures || []);
+        if (bad.length) lines.push("没成的：\n· " + bad.map(esc).join("\n· "));
+        if (c.skipped_columns && c.skipped_columns.length) lines.push("没建的列：" + c.skipped_columns.map(esc).join("；"));
+        var manual = manualLines(c.manual_steps);
+        lines = lines.concat(manual);
+        if (c.note) lines.push(esc(c.note));
+        // 还有手动步骤没做时不标成「全好了」的绿色：表是建好了，但还没好用。
+        say(lines.join("\n"), (bad.length || manual.length) ? "" : "ok");
+        btnCreate.disabled = false;
+      }).catch(function(err){ say(esc(errText(err)), ""); btnCreate.disabled = false; });
+    }
+    bwAskOr(btnCreate, {text: "新建一张监控表「" + name + "」？\n\n会在应用自己的空间里建一个多维表格，按标准业务表的结构建齐（业务列 + 巡查列，六十多列），建完按配置给人和群开权限。",
+                        ok: "新建表", title: "新建监控表"}, goCreate);
   });
   // ---- 搜索指数（每周一贴）：建表 / 重新建一张 / 开权限 ----
   // 三个都走 POST /api/projects/manual_table（manual_numbers.create）：表和权限都在了就什么都不做。
@@ -3724,12 +4137,15 @@ _SCRIPT = r"""
   document.querySelectorAll("button[data-manual-create]").forEach(function(b){
     b.addEventListener("click", function(){
       var mode = b.getAttribute("data-manual-create") || "";
-      if (!confirm(manualAsk[mode] || manualAsk[""])) return;
-      var out = document.getElementById("manualOut");
-      b.disabled = true;
-      if (out) out.textContent = mode === "share" ? "开权限中…" : "建表中…";
-      post("manual_table", {}).then(function(){ location.reload(); })
-        .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+      function goManual(){
+        var out = document.getElementById("manualOut");
+        b.disabled = true;
+        if (out) out.textContent = mode === "share" ? "开权限中…" : "建表中…";
+        post("manual_table", {}).then(function(){ location.reload(); })
+          .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+      }
+      bwAskOr(b, {text: manualAsk[mode] || manualAsk[""], ok: mode === "share" ? "开权限" : "建表",
+                  title: mode === "share" ? "给表开权限" : "建「搜索指数」表"}, goManual);
     });
   });
   // ---- 项目要事：建表 / 重新建一张（period_view.notes_section）----
@@ -3742,12 +4158,14 @@ _SCRIPT = r"""
   document.querySelectorAll("button[data-notes-create]").forEach(function(b){
     b.addEventListener("click", function(){
       var mode = b.getAttribute("data-notes-create") || "";
-      if (!confirm(notesAsk[mode] || notesAsk[""])) return;
-      var out = document.getElementById("notesOut");
-      b.disabled = true;
-      if (out) out.textContent = "建表中…";
-      post("notes_table", {}).then(function(){ location.reload(); })
-        .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+      function goNotes(){
+        var out = document.getElementById("notesOut");
+        b.disabled = true;
+        if (out) out.textContent = "建表中…";
+        post("notes_table", {}).then(function(){ location.reload(); })
+          .catch(function(err){ if (out) out.textContent = errText(err); b.disabled = false; });
+      }
+      bwAskOr(b, {text: notesAsk[mode] || notesAsk[""], ok: "建表", title: "建「项目要事」表"}, goNotes);
     });
   });
   // ---- 新建表 / 补列的默认列顺序 ----
@@ -4015,44 +4433,54 @@ _SCRIPT = r"""
     if (action === "save" && !ctl.canSave) return;
     if (action === "standard" && !ctl.canStandard) return;
     if (action === "previous" && !ctl.canPrevious) return;
-    if ((action === "standard" || action === "previous") && ctl.dirty &&
-        !confirm("当前有没保存的调整，确定放弃？")) return;
-    var payload = {base: colOrderState.base, action: action};
-    if (action === "save") payload.order = colOrderDraft.map(function(c){ return c.name; });
-    var seq = ++colOrderSeq;
-    colOrderBusy = true;
-    syncColOrderControls();
-    renderColOrderList();
-    colOrderSay(action === "save" ? "保存中…" : "处理中…", "muted");
-    postColumnOrder(payload).then(function(j){
-      if (seq !== colOrderSeq) return;
-      colOrderBusy = false;
-      applyColumnOrderState(j);
-      var first = (j.columns && j.columns[0]) ? j.columns[0].name : "";
-      var lines = [];
-      if (action === "save") {
-        lines.push(j.source === "stored"
-          ? "存好了：之后新建的表和补列按这份顺序（第 1 列「" + esc(first) + "」）。"
-          : "存好了：和标准顺序一样，之后新建的表和补列按标准顺序。");
-      } else if (action === "standard") {
-        lines.push("已恢复标准顺序。之后新建的表和补列按标准顺序；上一份留着，随时可恢复。");
-      } else {
-        lines.push("已恢复上一份默认列顺序（第 1 列「" + esc(first) + "」）。再点一次可换回来。");
-      }
-      if (j.notes && j.notes.length) lines.push(j.notes.map(esc).join("\n"));
-      colOrderMsg = lines.join("\n");
-      colOrderMsgCls = "ok";
-      renderColOrder();
-    }).catch(function(err){
-      if (seq !== colOrderSeq) return;
-      colOrderBusy = false;
+    function go(){
+      var payload = {base: colOrderState.base, action: action};
+      if (action === "save") payload.order = colOrderDraft.map(function(c){ return c.name; });
+      var seq = ++colOrderSeq;
+      colOrderBusy = true;
       syncColOrderControls();
       renderColOrderList();
-      var extra = err && err.status === 409
-        ? "（你的调整还在下面，点「重新读取」拿到最新版后再排。）"
-        : "";
-      colOrderSay(esc(errText(err) + extra), "");
-    });
+      colOrderSay(action === "save" ? "保存中…" : "处理中…", "muted");
+      postColumnOrder(payload).then(function(j){
+        if (seq !== colOrderSeq) return;
+        colOrderBusy = false;
+        applyColumnOrderState(j);
+        var first = (j.columns && j.columns[0]) ? j.columns[0].name : "";
+        var lines = [];
+        if (action === "save") {
+          lines.push(j.source === "stored"
+            ? "存好了：之后新建的表和补列按这份顺序（第 1 列「" + esc(first) + "」）。"
+            : "存好了：和标准顺序一样，之后新建的表和补列按标准顺序。");
+        } else if (action === "standard") {
+          lines.push("已恢复标准顺序。之后新建的表和补列按标准顺序；上一份留着，随时可恢复。");
+        } else {
+          lines.push("已恢复上一份默认列顺序（第 1 列「" + esc(first) + "」）。再点一次可换回来。");
+        }
+        if (j.notes && j.notes.length) lines.push(j.notes.map(esc).join("\n"));
+        colOrderMsg = lines.join("\n");
+        colOrderMsgCls = "ok";
+        renderColOrder();
+      }).catch(function(err){
+        if (seq !== colOrderSeq) return;
+        colOrderBusy = false;
+        syncColOrderControls();
+        renderColOrderList();
+        var extra = err && err.status === 409
+          ? "（你的调整还在下面，点「重新读取」拿到最新版后再排。）"
+          : "";
+        colOrderSay(esc(errText(err) + extra), "");
+      });
+    }
+    if ((action === "standard" || action === "previous") && ctl.dirty) {
+      var askText = "当前有没保存的调整，确定放弃？";
+      if (typeof bwAskOr === "function") {
+        bwAskOr(null, {text: askText, ok: action === "standard" ? "恢复标准顺序" : "恢复上一份",
+                       title: action === "standard" ? "恢复标准顺序" : "恢复上一份"}, go);
+        return;
+      }
+      if (!confirm(askText)) return;
+    }
+    go();
   }
   function clearColOrderDragMarks(){
     if (!colOrderBox) return;
@@ -4100,8 +4528,14 @@ _SCRIPT = r"""
       }
       if (act === "reload") {
         if (colOrderBusy) return;
-        if (colOrderState && colOrderDirty(colOrderState, colOrderDraft) &&
-            !confirm("当前有没保存的调整，重新读取会放弃它们，确定？")) return;
+        if (colOrderState && colOrderDirty(colOrderState, colOrderDraft)) {
+          var reloadAsk = "当前有没保存的调整，重新读取会放弃它们，确定？";
+          if (typeof bwAskOr === "function") {
+            bwAskOr(b, {text: reloadAsk, ok: "重新读取", title: "重新读取"}, loadColumnOrder);
+            return;
+          }
+          if (!confirm(reloadAsk)) return;
+        }
         loadColumnOrder();
         return;
       }
@@ -4498,7 +4932,14 @@ _SCRIPT = r"""
     var input = document.getElementById("keepLink"), btn = document.getElementById("btnKeep");
     var status = document.getElementById("keepStatus");
     // box：话写在哪。详情抽屉里点的写在抽屉里（底下这一栏的状态行被抽屉挡着），见 boxOf。
-    function sayKeep(msg, box){ box = box || status; if (box) box.textContent = msg; else if (msg) alert(msg); }
+    function sayKeep(msg, box){
+      box = box || status;
+      if (box) { box.textContent = msg; return; }
+      if (!msg) return;
+      var top = document.querySelector ? document.querySelector(".top-status") : null;
+      if (top) { top.textContent = msg; top.setAttribute("data-state", "error"); return; }
+      alert(msg);
+    }
     function boxOf(b){ return b.closest("#rowDrawer") ? document.getElementById("drawerError") : null; }
     function postKeep(body){
       return fetch("/api/keep", {method: "POST",
@@ -4514,11 +4955,24 @@ _SCRIPT = r"""
       var ask = {preview: true}; for (var k in target) ask[k] = target[k];
       button.disabled = true; sayKeep("在对…", box);
       postKeep(ask).then(function(j){
-        if (!confirm("继续查这一篇？\n\n" + (j.confirm || ""))) { button.disabled = false; sayKeep("", box); return null; }
-        return postKeep(target).then(function(k){
-          sayKeep((k.already ? "早就在名单上了" : "加上了") + "，页面重载中…", box);
-          location.reload();
-        });
+        var askText = "继续查这一篇？\n\n" + (j.confirm || "");
+        function go(){
+          return postKeep(target).then(function(k){
+            sayKeep((k.already ? "早就在名单上了" : "加上了") + "，页面重载中…", box);
+            location.reload();
+          });
+        }
+        if (typeof bwAskOr === "function") {
+          return new Promise(function(resolve, reject){
+            bwAskOr(button, {text: askText, ok: "继续查", title: "继续查这一篇"}, function(){
+              go().then(resolve, reject);
+            }, function(){
+              button.disabled = false; sayKeep("", box); resolve(null);
+            });
+          });
+        }
+        if (!confirm(askText)) { button.disabled = false; sayKeep("", box); return null; }
+        return go();
       }).catch(function(err){ button.disabled = false; sayKeep("没加上：" + errText(err), box); });
     }
     if (btn && input) {
@@ -4537,11 +4991,19 @@ _SCRIPT = r"""
     document.addEventListener("click", function(e){
       var b = e.target.closest ? e.target.closest("button[data-keep-stop]") : null;
       if (!b) return;
-      if (!confirm("停止继续查这一篇？\n\n从下一轮起机器不再查它（已经开跑的那一轮可能还会查一次）。")) return;
-      var box = boxOf(b);
-      b.disabled = true;
-      postKeep({stop: b.dataset.keepStop}).then(function(){ sayKeep("停了，页面重载中…", box); location.reload(); })
-        .catch(function(err){ b.disabled = false; sayKeep("没停成：" + errText(err), box); });
+      var stopText = "停止继续查这一篇？\n\n从下一轮起机器不再查它（已经开跑的那一轮可能还会查一次）。";
+      function stopNow(){
+        var box = boxOf(b);
+        b.disabled = true;
+        postKeep({stop: b.dataset.keepStop}).then(function(){ sayKeep("停了，页面重载中…", box); location.reload(); })
+          .catch(function(err){ b.disabled = false; sayKeep("没停成：" + errText(err), box); });
+      }
+      if (typeof bwAskOr === "function") {
+        bwAskOr(b, {text: stopText, ok: "停止继续查", title: "停止继续查", danger: true}, stopNow);
+        return;
+      }
+      if (!confirm(stopText)) return;
+      stopNow();
     });
   })();
 
@@ -4554,22 +5016,64 @@ _SCRIPT = r"""
     var on = b.dataset.standby === "on";
     // 报错说在卡片的状态行里；万一按钮不在卡片里，退回弹窗。
     var status = b.closest("#standbyBox") ? document.getElementById("standbyStatus") : null;
-    function sayStandby(msg){ if (status) status.textContent = msg; else if (msg) alert(msg); }
-    if (on && !confirm("打开 SocialDataX 备用通道？\n\n打开后 5 分钟内生效：TikHub 失败的请求改走 SocialDataX，每次扣它一次积分；小红书走它的那几轮不判置顶、不扫蓝词。\n\nTikHub 恢复了记得回来关掉。")) return;
-    b.disabled = true;
-    fetch("/api/standby", {method: "POST",
-      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
-      body: JSON.stringify({enabled: on})})
-      .then(function(r){ return r.json().then(function(j){
-        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-        if (status) status.textContent = (j.enabled ? "已打开" : "已关掉") + "，页面重载中…";
-        location.reload();
-      }); })
-      .catch(function(err){ b.disabled = false; sayStandby("没改成：" + errText(err)); });
+    function sayStandby(msg){
+      if (status) { status.textContent = msg; return; }
+      if (!msg) return;
+      var top = document.querySelector ? document.querySelector(".top-status") : null;
+      if (top) { top.textContent = msg; top.setAttribute("data-state", "error"); return; }
+      alert(msg);
+    }
+    function goStandby(){
+      b.disabled = true;
+      fetch("/api/standby", {method: "POST",
+        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify({enabled: on})})
+        .then(function(r){ return r.json().then(function(j){
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          if (status) status.textContent = (j.enabled ? "已打开" : "已关掉") + "，页面重载中…";
+          location.reload();
+        }); })
+        .catch(function(err){ b.disabled = false; sayStandby("没改成：" + errText(err)); });
+    }
+    if (on) {
+      var standbyAsk = "打开 SocialDataX 备用通道？\n\n打开后 5 分钟内生效：TikHub 失败的请求改走 SocialDataX，每次扣它一次积分；小红书走它的那几轮不判置顶、不扫蓝词。\n\nTikHub 恢复了记得回来关掉。";
+      if (typeof bwAskOr === "function") {
+        bwAskOr(b, {text: standbyAsk, ok: "打开备用通道", title: "打开备用通道", danger: true}, goStandby);
+        return;
+      }
+      if (!confirm(standbyAsk)) return;
+    }
+    goStandby();
   });
+
+  // ---- 宽表横向滚动边缘渐隐：单个 ResizeObserver + 被动 scroll 监听所有 .tablewrap ----
+  function updateTableFade(el){
+    if (!el) return;
+    var over = el.scrollWidth - el.clientWidth;
+    if (over <= 1) { el.removeAttribute("data-fade"); return; }
+    var left = el.scrollLeft > 1, right = el.scrollLeft < over - 1;
+    if (left && right) el.setAttribute("data-fade", "both");
+    else if (left) el.setAttribute("data-fade", "left");
+    else if (right) el.setAttribute("data-fade", "right");
+    else el.removeAttribute("data-fade");
+  }
+  (function initTableFade(){
+    var wraps = document.querySelectorAll ? document.querySelectorAll(".tablewrap") : [];
+    if (!wraps || !wraps.length) return;
+    var ro = (typeof ResizeObserver !== "undefined") ? new ResizeObserver(function(entries){
+      for (var i = 0; i < entries.length; i++) updateTableFade(entries[i].target);
+    }) : null;
+    Array.prototype.forEach.call(wraps, function(el){
+      if (ro) ro.observe(el);
+      if (el.addEventListener) el.addEventListener("scroll", function(){ updateTableFade(el); }, {passive: true});
+      updateTableFade(el);
+    });
+    if (typeof window !== "undefined" && window.addEventListener) {
+      window.addEventListener("resize", function(){ Array.prototype.forEach.call(wraps, updateTableFade); });
+    }
+  })();
 })();
 """
-
 # 待办原因的配色。红 = 可能已经出事，黄 = 要跟进，其余中性。
 _REASON_CLASS = {
     "风控中": "r", "已失效": "r", "刷新失败": "r",
@@ -5001,7 +5505,7 @@ def _shell(title: str, body: str, *, csrf: str = "", theme_in_body: bool = True,
         "<meta name=color-scheme content='light dark'>"
         f"<title>{_e(title)}</title><style>{_FONT_FACES}{_STYLE}</style></head>"
         f"<body data-csrf=\"{_e(csrf)}\">{theme_btn}{body}"
-        f"<script>{_SCRIPT if script is None else script}</script></body></html>"
+        f"<script>{( _SCRIPT if script is None else script) + _TIP_SCRIPT}</script></body></html>"
     )
 
 

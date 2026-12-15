@@ -1116,6 +1116,14 @@ _NAME_TEXT = json.dumps({
 _OPS_SCRIPT = r"""
 (function(){
   var token = document.body.dataset.csrf || "";
+  // 确认层（D-226）由页面末尾的提示脚本提供；没有它时（离线单测沙箱）同步回退 confirm。
+  function bwCanAsk(){
+    return typeof window !== "undefined" && typeof window.bwCanAsk === "function" && window.bwCanAsk();
+  }
+  function bwAskOr(trigger, opts, onYes, onNo){
+    if (bwCanAsk()) { window.bwAskOr(trigger, opts, onYes, onNo); return; }
+    if (confirm(String((opts && opts.text) || opts || ""))) { if (onYes) onYes(); } else if (onNo) onNo();
+  }
   var KEY = "linkcheck.ops.say";
   var MAX = 10 * 1024 * 1024;
   var DRAFT = __DRAFT_TEXT__;
@@ -1130,8 +1138,24 @@ _OPS_SCRIPT = r"""
   };
   var top = document.getElementById("opsSay");
   var toast = document.getElementById("opsToast");
+  var toastJumped = false;
+  if (toast && toast.addEventListener) {
+    toast.addEventListener("click", function(){
+      if (!lastError || !toast.getAttribute || toast.getAttribute("data-state") !== "error") return;
+      if (toastJumped) {
+        toastJumped = false;
+        toast.textContent = ""; mark(toast, "");
+        return;
+      }
+      toastJumped = true;
+      openUp(lastError);
+      if (lastError.scrollIntoView) lastError.scrollIntoView({block: "center", behavior: "smooth"});
+      if (lastError.focus) { try { lastError.focus({preventScroll: true}); } catch (e) { lastError.focus(); } }
+    });
+  }
   var said = [];          // 这一页上写过的结果（成功的、没成的）：下一次操作开始时清掉
   var activeCode = "";
+  var lastError = null;
   function byId(id){ return id ? document.getElementById(id) : null; }
   function hasNode(root, target){
     var cur = target;
@@ -1166,10 +1190,14 @@ _OPS_SCRIPT = r"""
   function fresh(){
     said.forEach(function(el){ el.textContent = ""; mark(el, ""); });
     said = [];
+    lastError = null;
+    toastJumped = false;
     if (toast) { toast.textContent = ""; mark(toast, ""); }
   }
   function fail(el, text, keepScroll){
     el = el || top;
+    lastError = el;
+    toastJumped = false;
     tell(el, text, "error");
     openUp(el);
     if (!keepScroll) show(el);
@@ -1637,6 +1665,13 @@ _OPS_SCRIPT = r"""
       }
     }
     if (btn) {
+      if (on) {
+        if (!btn._opsW && btn.offsetWidth) btn._opsW = btn.offsetWidth;
+        if (btn._opsW && btn.style) btn.style.minWidth = btn._opsW + "px";
+      } else if (btn.style) {
+        btn.style.minWidth = "";
+        btn._opsW = 0;
+      }
       btn._opsBusy = on;
       btn.disabled = on;
     }
@@ -1985,15 +2020,21 @@ _OPS_SCRIPT = r"""
       if (btn && btn._opsBusy) return;
       var action = form.getAttribute("data-ops"), body = fields(form);
       var done = (form.getAttribute("data-done")) || "";
+      function goSubmit(){
+        if (action === "upload") {
+          submitUploadForm(form);
+          return;
+        }
+        post("/api/ops/" + action, body, out, btn, done, {form: form, action: action, fp: formFp(form)});
+      }
       if (action === "desk_code") {
         var c = codeOf(form) || body.code || "";
-        if (c && isProjectDirty(c, form) && !confirm(DIRTY_MSG.desk.replace("{code}", c))) return;
+        if (c && isProjectDirty(c, form)) {
+          bwAskOr(btn, {text: DIRTY_MSG.desk.replace("{code}", c), ok: "继续切换", title: "未保存的草稿", danger: true}, goSubmit);
+          return;
+        }
       }
-      if (action === "upload") {
-        submitUploadForm(form);
-        return;
-      }
-      post("/api/ops/" + action, body, out, btn, done, {form: form, action: action, fp: formFp(form)});
+      goSubmit();
     });
   }
   function bindRoot(root){
@@ -2004,8 +2045,11 @@ _OPS_SCRIPT = r"""
       b._opsBound = true;
       b.addEventListener("click", function(){
         if (b._opsBusy || b.disabled) return;
-        if (!confirm(b.getAttribute("data-confirm") || "删掉这一行？")) return;
-        post("/api/ops/delete", {record_id: b.getAttribute("data-ops-delete")}, outOf(b), b, doneOf(b), {action: "delete"});
+        var askText = b.getAttribute("data-confirm") || "删掉这一行？";
+        function goDelete(){
+          post("/api/ops/delete", {record_id: b.getAttribute("data-ops-delete")}, outOf(b), b, doneOf(b), {action: "delete"});
+        }
+        bwAskOr(b, {text: askText, ok: "删掉这一行", title: "删掉这一行", danger: true, pop: true}, goDelete);
       });
     });
     Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-resend]"), function(b){
@@ -2030,9 +2074,11 @@ _OPS_SCRIPT = r"""
       b.addEventListener("click", function(){
         if (b._opsBusy || b.disabled) return;
         var mode = b.getAttribute("data-notes-create") || "";
-        if (!confirm(notesAsk[mode] || notesAsk[""])) return;
         var url = mode === "both" ? "/api/ops/tables_create" : "/api/projects/notes_table";
-        post(url, {}, outOf(b), b, "opsSay", {action: "notes_table"});
+        bwAskOr(b, {text: notesAsk[mode] || notesAsk[""], ok: mode === "both" ? "两张表一起建" : "建表",
+                    title: mode === "both" ? "建「搜索指数」和「项目要事」表" : "建「项目要事」表"}, function(){
+          post(url, {}, outOf(b), b, "opsSay", {action: "notes_table"});
+        });
       });
     });
     Array.prototype.forEach.call(root.querySelectorAll("button[data-ops-draft]"), function(b){
@@ -2047,9 +2093,16 @@ _OPS_SCRIPT = r"""
       f._opsBound = true;
       f.addEventListener("submit", function(ev){
         var codes = dirtyProjectCodes();
-        if (codes.length && !confirm(DIRTY_MSG.logout.replace("{codes}", codes.join("、")))) {
-          ev.preventDefault();
+        if (!codes.length) return;
+        var askText = DIRTY_MSG.logout.replace("{codes}", codes.join("、"));
+        if (typeof bwCanAsk !== "function" || !bwCanAsk()) {
+          if (!confirm(askText)) ev.preventDefault();
+          return;
         }
+        ev.preventDefault();
+        bwAsk(f, {text: askText, ok: "退出登录", title: "未保存的草稿", danger: true}, function(){
+          if (f.requestSubmit) f.requestSubmit(); else if (f.submit) f.submit();
+        });
       });
     });
     Array.prototype.forEach.call(root.querySelectorAll("a[href]"), function(a){
@@ -2059,21 +2112,35 @@ _OPS_SCRIPT = r"""
         var href = a.getAttribute ? (a.getAttribute("href") || "") : "";
         var tgt = a.getAttribute ? (a.getAttribute("target") || "") : "";
         if (!href || tgt === "_blank") return;
+        var canDialog = (typeof bwCanAsk === "function" && bwCanAsk());
+        function leaveTo(){
+          if (href.charAt(0) === "#") { if (location) location.hash = href; }
+          else if (location) location.href = href;
+        }
         if (href.indexOf("#p-") === 0 || href.indexOf("#up-") === 0) {
           var dest = href.slice(href.indexOf("#up-") === 0 ? 4 : 3);
           try { dest = decodeURIComponent(dest); } catch (e) {}
           var other = dirtyProjectCodes(dest);
-          if (other.length && !confirm(DIRTY_MSG.project.replace("{codes}", other.join("、")).replace("{target}", dest))) {
-            ev.preventDefault();
-            focusFirstDirty(other[0]);
+          if (!other.length) return;
+          var askText = DIRTY_MSG.project.replace("{codes}", other.join("、")).replace("{target}", dest);
+          if (!canDialog) {
+            if (!confirm(askText)) { ev.preventDefault(); focusFirstDirty(other[0]); }
+            return;
           }
+          ev.preventDefault();
+          bwAsk(a, {text: askText, ok: "切过去", title: "未保存的草稿"}, leaveTo, function(){ focusFirstDirty(other[0]); });
           return;
         }
         if (href.charAt(0) === "#") return;
         var allDirty = dirtyProjectCodes();
-        if (allDirty.length && !confirm(DIRTY_MSG.leave.replace("{codes}", allDirty.join("、")))) {
-          ev.preventDefault();
+        if (!allDirty.length) return;
+        var leaveText = DIRTY_MSG.leave.replace("{codes}", allDirty.join("、"));
+        if (!canDialog) {
+          if (!confirm(leaveText)) ev.preventDefault();
+          return;
         }
+        ev.preventDefault();
+        bwAsk(a, {text: leaveText, ok: "离开这一页", title: "未保存的草稿"}, leaveTo);
       });
     });
   }

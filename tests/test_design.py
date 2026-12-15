@@ -566,10 +566,14 @@ class TestFlatRules(unittest.TestCase):
 
     def test_the_only_gradient_is_the_skeleton_shimmer(self):
         """渐变的唯一豁免是骨架屏微光——判据和设计系统那个机器闸一致：
-        看命中行前后有没有 skeleton / shimmer / 骨架 的标记。"""
+        看命中行前后有没有 skeleton / shimmer / 骨架 的标记。
+        D-226 另允许横向滚动边缘遮罩（mask-image / -webkit-mask-image 的透明度渐变，
+        不是色板背景渐变）：声明属性名必须是 mask-image / -webkit-mask-image。"""
         lines = panel_view._STYLE.splitlines()
         for i, line in enumerate(lines):
             if "gradient(" not in line:
+                continue
+            if re.search(r"^\s*-?(?:webkit-)?mask-image\s*:.*gradient\(", line):
                 continue
             ctx = "\n".join(lines[max(0, i - 3):i + 1]).lower()
             self.assertTrue("骨架" in ctx or "shimmer" in ctx
