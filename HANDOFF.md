@@ -3,6 +3,12 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
+## 12-15 会议工作流缺口补齐（D-225，最新）
+
+- **P1 数据大库曝光与策略面板高曝光低评论**：监控面板 `/data` 支持 `sort=exposure`（曝光从高到低、无读数排末）、`emin` / `emax` 曝光区间（含端点）、常用快捷筛选「近 3 天高曝光低评论」（`days=3&emin=1000&cmax=19&sort=exposure`）、行内曝光读数与导出 CSV 末尾 `曝光量` 列；策略面板块①新增「高曝光低评论（近 3 天曝光 ≥ 1000、评论未到快到线）」卡片（最多 5 篇）与页首两条确定性行动提示（高曝光低评论帖数；非产品方向本期 ≥ 10 篇 0 爆）；「自己查」追加第五个直达链接「近 3 天高曝光低评论」（带 `via=strategy`）；`/api/strategy` 的 `rising` 新增 `high_exposure_count`（向后兼容）。
+- **P2 监控面板负面待办同屏项目背景**：复用内存「项目要事」快照，只在有「有负面」待办的项目待办分组头部渲染浅灰只读提示条「项目背景（核对负面用） · 方向（MM-DD）：… · 知识（MM-DD）：…」（首行 80 字，完整原文进 `title`；无 `/ops` 或 `/strategy` 链接、不进「复制汇报」）；表未建 / 读取失败安静退化，`/api/overview` 项目摘要新增只读字段 `context_hint`。
+- 新增单测：`tests/test_board_exposure.py`、`tests/test_rising_high_exposure.py`、`tests/test_monitor_project_context.py`；既有全量 unittest、三面板无互跳与 `test_owner_words_guard` 通过。
+
 ## 12-15 收口与已合更新（D-221 / D-223）
 
 - **12-14 / 12-15 主线整合已落齐**：

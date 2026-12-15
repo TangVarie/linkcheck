@@ -130,7 +130,9 @@ SORT_COMMENTS = "comments"
 SORT_PUBLISH = "publish"
 SORT_CHECKED = "checked"
 SORT_DIRECTION = "direction"
-SORTS = {SORT_COMMENTS: "评论数从高到低", SORT_PUBLISH: "发布时间从新到旧",
+SORT_EXPOSURE = "exposure"
+SORTS = {SORT_COMMENTS: "评论数从高到低", SORT_EXPOSURE: "按曝光量从高到低",
+         SORT_PUBLISH: "发布时间从新到旧",
          SORT_CHECKED: "最近检查从新到旧", SORT_DIRECTION: "方向（同方向评论数从高到低）"}
 # 巡查状态那一格空着（还没查过、或者表里缺那一列）。
 BLANK_STATUS = "（空）"
@@ -457,6 +459,8 @@ class Post:
     directions: tuple = ()          # 「方向」：这几行的并集（显示的那一行在前）；空着 = 空
     directions_known: bool = True   # 假 = 这张表没有「方向」那一列（不是空着）
     surge_ms: Optional[int] = None  # 「起量时间」：这几行里最早的那个
+    exposure: Optional[int] = None  # 「曝光量」截图读数（四舍五入取整）；None = 没读到
+    screenshot: bool = False        # 「相关截图」有内容（没读出曝光时页面上写「截图没读出」）
 
     def has(self, cat: str) -> bool:
         if cat == CAT_ALL:
@@ -524,6 +528,9 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
                 if value not in seen_dirs:
                     seen_dirs.append(value)
         surges = [r.surge_ms for r in chosen if r.surge_ms is not None]
+        exposures = [r.exposure for r in chosen if r.exposure is not None]
+        exposure = rep.exposure if rep.exposure is not None else (max(exposures) if exposures else None)
+        screenshot = any(r.screenshot for r in chosen)
         statuses = {row.refresh_status for row in chosen}
         risk = bool(tags.risk) and tags.risk in seen_tags
         super_hot = bool(tags.super_hot) and tags.super_hot in seen_tags
@@ -550,7 +557,9 @@ def posts_of(project: summary.ProjectSnapshot, settings: Settings) -> list[Post]
             prep=any(t in seen_tags for t in PREP_TAGS),
             boost=any(t in seen_tags for t in BOOST_TAGS),
             directions=tuple(seen_dirs), directions_known=directions_known,
-            surge_ms=min(surges) if surges else None))
+            surge_ms=min(surges) if surges else None,
+            exposure=int(round(exposure)) if exposure is not None else None,
+            screenshot=screenshot))
     return out
 
 
@@ -750,6 +759,8 @@ class Query:
     cat: str = ""                   # 看板的分类（CATS）
     cmin: Optional[int] = None      # 评论数大于
     cmax: Optional[int] = None      # 评论数小于
+    emin: Optional[int] = None      # 曝光量大于等于
+    emax: Optional[int] = None      # 曝光量小于等于
     platform: str = ""              # xhs / douyin
     watched: str = ""               # "1" 只看勾了巡查的，"0" 只看没勾的
     text: str = ""                  # 素人编号、撰稿人、内容、链接里包含
@@ -808,6 +819,14 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
             if value is None:
                 problems.append(f"评论数{word}那一格要填整数，没用上")
         counts.append(value)
+    exposures = []
+    for key, word in (("emin", "大于等于"), ("emax", "小于等于")):
+        value = None
+        if one(key):
+            value = _int(one(key), 0, 10**9)
+            if value is None:
+                problems.append(f"曝光量{word}那一格要填整数，没用上")
+        exposures.append(value)
     cat = one("cat")
     if cat and cat not in CATS:
         problems.append("看板分类看不懂，没用上")
@@ -824,7 +843,8 @@ def parse_query(params: dict) -> tuple[Query, list[str]]:
     return Query(tables=many("t"), start=start, end=end, days=days, statuses=many("st"),
                  tags=many("tag"), dirs=many("dir", MAX_DIRECTION), cat="" if cat == CAT_ALL else cat,
                  cmin=counts[0],
-                 cmax=counts[1], platform=platform, watched=watched,
+                 cmax=counts[1], emin=exposures[0], emax=exposures[1],
+                 platform=platform, watched=watched,
                  text=one("q")[:MAX_TEXT], sort=sort), problems
 
 
@@ -843,6 +863,9 @@ def query_params(query: Query) -> list[tuple[str, str]]:
         if value:
             out.append((key, value))
     for key, value in (("cmin", query.cmin), ("cmax", query.cmax)):
+        if value is not None:
+            out.append((key, str(value)))
+    for key, value in (("emin", query.emin), ("emax", query.emax)):
         if value is not None:
             out.append((key, str(value)))
     if query.sort != SORT_COMMENTS:
@@ -872,6 +895,9 @@ def direction_values(post: Post) -> tuple:
 
 
 def _sort_key(query: Query):
+    if query.sort == SORT_EXPOSURE:
+        return lambda p: (p.exposure is None, -(p.exposure or 0), -(p.comment_count or 0),
+                          -(p.publish_ms or 0))
     if query.sort == SORT_PUBLISH:
         return lambda p: (p.publish_ms is None, -(p.publish_ms or 0), -(p.comment_count or 0))
     if query.sort == SORT_CHECKED:
@@ -928,6 +954,12 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
             if query.cmax is not None and not (post.comment_count is not None
                                                and post.comment_count < query.cmax):
                 continue
+            if query.emin is not None and not (post.exposure is not None
+                                               and post.exposure >= query.emin):
+                continue
+            if query.emax is not None and not (post.exposure is not None
+                                               and post.exposure <= query.emax):
+                continue
             if text and not any(text in (v or "").lower() for v in
                                 (post.persona, post.writer, post.label, post.post_url,
                                  post.project)):
@@ -954,7 +986,7 @@ def search(overview: summary.Overview, settings: Settings, query: Query, *,
 # 「方向」「起量时间」是 2026-12 加的，**只往末尾追加**：已有的导入模板按列的位置对，插在中间会错位。
 CSV_HEAD = ("项目", "素人编号", "撰稿人", "内容", "平台", "帖子链接", "发布时间", "发布时间来源",
             "评论数", "巡查状态", "流量状态", "置顶状态", "是否巡查", "最近检查时间", "表里几行",
-            "表里这一行", "方向", "起量时间")
+            "表里这一行", "方向", "起量时间", "曝光量")
 
 
 def safe_cell(value: Any) -> str:
@@ -971,7 +1003,8 @@ def post_cells(post: Post) -> list[str]:
             "" if post.comment_count is None else str(post.comment_count),
             post.refresh_status, "、".join(post.tags), post.pin_status,
             "是" if post.watched else "否（状态停在最后一次检查）", stamp(post.checked_ms),
-            str(post.rows), post.record_url, "、".join(post.directions), stamp(post.surge_ms)]
+            str(post.rows), post.record_url, "、".join(post.directions), stamp(post.surge_ms),
+            "" if post.exposure is None else str(post.exposure)]
 
 
 def _csv(head: tuple, rows: list) -> str:
@@ -1032,4 +1065,5 @@ def post_json(post: Post) -> dict:
             "tags": list(post.tags), "pin_status": post.pin_status, "watched": post.watched,
             "dead": post.dead, "risk": post.risk, "hot": post.hot, "super_hot": post.super_hot,
             "prep": post.prep, "boost": post.boost, "directions": list(post.directions),
-            "directions_known": post.directions_known, "surge_ms": post.surge_ms}
+            "directions_known": post.directions_known, "surge_ms": post.surge_ms,
+            "exposure": post.exposure, "screenshot": post.screenshot}

@@ -3636,6 +3636,23 @@ class PanelHandler(BaseHTTPRequestHandler):
                 overview = self.deps.brand_views.annotate(overview)
         return overview, error, fetched_at
 
+    def _monitor_context(self, overview) -> dict:
+        """监控面板待办用的项目背景：从「项目要事」内存快照里取每个项目最新方向 / 知识，0 额外请求、不抛。"""
+        try:
+            if overview is None:
+                return {}
+            feed = getattr(self.deps, "manual", None)
+            notes_view = getattr(feed, "notes_view", None)
+            if not callable(notes_view):
+                return {}
+            labels = [p.label for p in getattr(overview, "projects", ()) or ()]
+            closed = list(getattr(overview, "disabled_tables", None) or [])
+            return direction_notes.monitor_context(notes_view(), labels, int(time.time() * 1000),
+                                                   closed=closed)
+        except Exception as exc:                                # noqa: BLE001
+            self.log_message("监控面板项目背景算不出来：%s", type(exc).__name__)
+            return {}
+
     def _page(self) -> str:
         for feed in (self.deps.logs, getattr(self.deps, "table_logs", None), self.deps.balances):
             if feed is not None and feed.enabled:
@@ -3658,6 +3675,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             keep_enabled=bool(self.deps.keeping and self.deps.keeping.enabled),
             risk_tag=(self.deps.settings or Settings()).tags.risk,
             csrf=csrf_token(self.deps.config, self._session_token()),
+            project_context=self._monitor_context(overview),
             **self._search_daily_brief(overview),
             **self._manual_section(overview, paste=self._paste_reminder()))
 
@@ -3921,7 +3939,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             settings=self.deps.settings or Settings(),
             search_daily_html=search_daily_view.section(self._search_daily_view()),
             period_html=period_html, period_head=period_head, ended=ended, periods=periods,
-            direction_html=direction_html, rising_html=rising_html, after_html=after_html,
+            direction_html=direction_html, by_direction=by_direction,
+            rising_html=rising_html, after_html=after_html,
             summary_blocks=summary_blocks, notes_head=notes_head, notes_note=notes_note,
             notes_rows=notes_rows, notes_fold=notes_fold, notes_comment=notes_comment,
             notes_summary=notes_summary, index_head=index_head)
@@ -4917,13 +4936,16 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _overview_payload(self) -> dict:
         overview, error, fetched_at = self._view()
         todos = overview.todos() if overview else []
+        contexts = self._monitor_context(overview)
         payload = {
             "error": error,
             "fetched_at": fetched_at,
             "incomplete": bool(overview and overview.incomplete),
             "partial": bool(overview and overview.partial),
             "coverage_note": overview.coverage_note if overview else "",
-            "projects": [_project_json(p) for p in (overview.projects if overview else [])],
+            "projects": [_project_json(p, (contexts[p.label].text
+                                           if p.label in contexts else None))
+                         for p in (overview.projects if overview else [])],
             "todos": [_todo_json(t) for t in todos],
             "resolved": [_todo_json(t) for t in (overview.resolved if overview else [])],
             "archived_todos": [_todo_json(t) for t in (overview.archived_todos() if overview else [])],
@@ -5028,9 +5050,10 @@ def _keep_confirm_text(found: summary.FoundPost) -> str:
             "；默认档位下小红书一篇约 ¥0.7/月，开了最新评论约 ¥1.4；抖音约 ¥0.15")
 
 
-def _project_json(p: summary.ProjectSnapshot) -> dict:
+def _project_json(p: summary.ProjectSnapshot, context_hint: str | None = None) -> dict:
     return {
         "label": p.label, "table_id": p.table_id, "app_token": p.app_token,
+        "context_hint": context_hint,
         "table_url": p.table_url, "error": p.error,
         "incomplete": p.incomplete, "complete": p.complete,
         "incomplete_reason": p.incomplete_reason,

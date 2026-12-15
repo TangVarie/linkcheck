@@ -23,8 +23,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from . import board as board_mod, channels as channels_mod, keep as keep_mod, panel_fonts, \
-    people as people_mod, strategy as strategy_mod, summary
+from . import board as board_mod, channels as channels_mod, directions as directions_mod, \
+    keep as keep_mod, panel_fonts, people as people_mod, rising as rising_mod, \
+    strategy as strategy_mod, summary
 from .config import Settings, Tags
 
 _STYLE = """
@@ -493,6 +494,7 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 
 /* ---------- 待办区：一块白表面，里面是排队条、项目切换、三线表 ---------- */
 .todo-panel{padding:20px 24px 24px;background:var(--surface)}
+.todo-ctx{background:var(--fill);color:var(--t2);font-size:var(--mi);line-height:1.6;padding:8px 12px;margin:0 0 8px;border-radius:var(--radius-control);white-space:normal}
 .queuebar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 20px}
 .queuebar .queue-help{font-size:var(--mi);color:var(--t3)}
 /* 「转交执行」拼出来的名单：排队条下面一块只读文本框 + 复制按钮。 */
@@ -1093,7 +1095,7 @@ ul.strat-others{margin:0;padding-left:20px;max-width:60em;font-size:var(--sm);li
   color:var(--t2)}
 ul.strat-others li{margin:4px 0}
 ul.strat-others b{color:var(--t1)}
-/* 「自己查（数据大库）」：下拉框选项目，后面一排四个链接跟着换；没设执行期的灰字跟在后面（12-13 改，
+/* 「自己查（数据大库）」：下拉框选项目，后面一排五个链接跟着换；没设执行期的灰字跟在后面（12-13 改，
  * 原来一个项目一行）。 */
 .strat-self{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0;max-width:60em;
   font-size:var(--sm);line-height:1.8;color:var(--t2)}
@@ -5475,10 +5477,28 @@ def _resolved_list(rows, offset_hours: float) -> str:
         f"<tbody>{body}</tbody></table></div></details>")
 
 
+def _todo_context_hint(ctx) -> str:
+    """监控面板负面待办分组头部的一条浅灰只读项目背景（无链接、纯文本；完整原文放 title）。"""
+    if not ctx:
+        return ""
+    if isinstance(ctx, dict):
+        text = str(ctx.get("text") or "")
+        title = str(ctx.get("title") or text)
+    elif isinstance(ctx, str):
+        text = title = ctx
+    else:
+        text = str(getattr(ctx, "text", "") or "")
+        title = getattr(ctx, "title", None)
+        title = str(title() if callable(title) else (title or text))
+    if not text:
+        return ""
+    return f"<div class=todo-ctx role=note title='{_e(title)}'>{_e(text)}</div>"
+
+
 def _todo_table(todos, offset_hours: float, show_digest: bool,
                 project_order=(), *, folded=(), resolved=(),
                 resolvable: bool = False, keep: Optional[bool] = None,
-                risk_tag: str = Tags.risk) -> str:
+                risk_tag: str = Tags.risk, project_context=None) -> str:
     """待办：**每个项目一个 tab**，页内按严重度排序。
 
     原来是所有项目拉平成一张长表。跨表视角是这个面板存在的理由，但表一多
@@ -5552,11 +5572,13 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
         else:
             main = ("<div class=tab-empty>这个项目在管的行眼下都没事。"
                     "底下收着的是不再自动查的老帖，问题还没处理。</div>")
+        has_negative = any("有负面" in (getattr(t, "reasons", ()) or ()) for t in [*items, *old])
+        hint = _todo_context_hint((project_context or {}).get(label)) if has_negative else ""
         panels.append(
             f"<div class=tabpanel id='todos-{tid}' role=tabpanel data-tab='{tid}' "
             f"aria-labelledby='tab-{tid}' "
             f"data-project='{_e(label)}'{'' if first else ' hidden'}>"
-            f"{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable, keep=keep)}</div>")
+            f"{hint}{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable, keep=keep)}</div>")
     # #todos 包住所有 tab 页：脚本里「所有待办行」仍然是 `#todos tbody tr`，
     # 「新」标记、筛选、勾选计数都不用知道有几页。
     return (f"""<div class=queuebar id=queueBar>
@@ -6459,7 +6481,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                   resolvable: bool = False, reports=None,
                   standby=None, streak=None, trouble=None, keep_enabled: bool = False,
                   risk_tag: str = Tags.risk, manual_html: str = "",
-                  manual_count: str = "", search_daily_html: str = "") -> str:
+                  manual_count: str = "", search_daily_html: str = "",
+                  project_context=None) -> str:
     # resolvable = 面板接上了注册表、「已解决」有地方存（见 panel.Resolutions）。
     # risk_tag = 配置里的风控标签名（Settings.tags.risk），「转交执行」按它数行。
     # manual_html / manual_count = 「搜索指数（每周一贴）」那一块和它要改的处数（period_view.monitor_section）；
@@ -6639,7 +6662,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                  project_order=[p.label for p in projects],
                  folded=overview.archived_todos(), resolved=overview.resolved,
                  resolvable=resolvable, keep=keep_on if keep_enabled else None,
-                 risk_tag=risk_tag)}</div>
+                 risk_tag=risk_tag, project_context=project_context)}</div>
 
     {_keep_section(overview, offset_hours, keep_enabled)}
 
@@ -6949,7 +6972,7 @@ _STRATEGY_SCRIPT = r"""
     var target = reveal(location.hash.slice(1));
     if (target) target.scrollIntoView();
   }
-  // 「自己查（数据大库）」：选一个项目，四个链接换成那个项目的（服务端放在 <option> 的 data-href0～3 上），
+  // 「自己查（数据大库）」：选一个项目，五个链接换成那个项目的（服务端放在 <option> 的 data-href0～4 上），
   // 后面那句灰字换成它的 data-note。打开页面时也跑一次：浏览器「后退」回来会记着上次选的项目。
   var selfPick = document.getElementById("selfPick");
   function pickSelf(){
@@ -7789,7 +7812,7 @@ def _ended_text(ended) -> str:
     return f"{items} → 定下一期拿什么接搜索 <a href='#s-period'>看这一期 ↓</a>"
 
 
-def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> str:
+def _strat_decide_base(board: "strategy_mod.Board", settings: Settings, ended=()) -> str:
     """h1 下面第一句：今天要策略定的事（12-10 策略面板改版第 1 步：第一屏先放策略自己的决定，
     派给执行的在最下面折起来的那一块）。
 
@@ -7866,6 +7889,42 @@ def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=()) -> 
                 f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
     return (f"<p class=strat-decide>今天要你定的：没有。近 {hours} 小时 {len(rows)} 篇新帖，"
             f"没有在冒头或{strategy_mod.REASON_NEAR}的。</p>")
+
+
+HIGH_EXPOSURE_ALERT = "近 {days} 天有 {n} 篇曝光过千但评论偏少 → 定加不加评论或二次投流"
+COLD_DIRECTION_ALERT = "{label} 方向「{name}」本期已发 {n} 篇 0 爆 → 定换切口或停发"
+COLD_DIRECTION_MIN_POSTS = 10
+
+
+def _strat_hints(board: "strategy_mod.Board", by_direction=None) -> list:
+    """页首确定性行动提示（样本够才触发）：高曝光低评论帖、本期已发 >= 10 篇 0 爆的非产品方向。"""
+    hints = []
+    valid_rows, _excluded = strategy_mod.partition_new_posts(board.new_posts)
+    high = [r for r in valid_rows if not rising_mod.is_rising(r) and not rising_mod.is_near(r)
+            and r.exposure is not None and r.exposure >= rising_mod.HIGH_EXPOSURE_MIN]
+    if high:
+        hints.append(HIGH_EXPOSURE_ALERT.format(days=rising_mod.window_days(), n=len(high)))
+    if by_direction is not None:
+        for project in getattr(by_direction, "projects", ()):
+            if project.mode not in directions_mod.COUNTED:
+                continue
+            for tally in project.tallies:
+                if tally.kind == directions_mod.PRODUCT:
+                    continue
+                if tally.posts >= COLD_DIRECTION_MIN_POSTS and tally.hot == 0:
+                    hints.append(COLD_DIRECTION_ALERT.format(label=project.label, name=tally.name,
+                                                             n=tally.posts))
+    return hints
+
+
+def _strat_decide(board: "strategy_mod.Board", settings: Settings, ended=(), by_direction=None) -> str:
+    """今天要你定的那一句 + 两条确定性行动提示（有才接，没有时和原来一字不差）。"""
+    html = _strat_decide_base(board, settings, ended)
+    hints = _strat_hints(board, by_direction)
+    if not hints:
+        return html
+    extra = " " + _e("；".join(hints))
+    return html[:-4] + extra + "</p>" if html.endswith("</p>") else html + extra
 
 
 # 原来在页头小标里的两句，12-14 前界面小改挪到页底。
@@ -8020,19 +8079,19 @@ def _hand_fold(board: "strategy_mod.Board", lede: str, inner: str) -> str:
 
 
 def _self_section(board: "strategy_mod.Board", periods: Optional[dict], settings: Settings) -> str:
-    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：四个链接跳到数据大库、条件带好
+    """策略面板「自己查（数据大库）」（2026-12 第 2 步 2a）：五个链接跳到数据大库、条件带好
     （strategy.self_queries）。periods = 流量看板存着的各项目执行期（{table_id: board.Period}，和
     「这一期做出来没有」同一份）；None = 还没读到，「本期」都按最近 30 天，说一句。只是普通链接：不发请求、
     不读飞书。默认展开。项目条空着 = 整块不放（项目条那里已经说了）。
 
-    12-13 交接前改成一个下拉框选项目 + 一排四个链接（原来一个项目一行四个链接，项目多就是一大片）：每个项目的
-    四条链接、「没设执行期」那句灰字由服务端放在 <option> 的 data-href0～3、data-note 上，_STRATEGY_SCRIPT 按选中的
+    12-13 交接前改成一个下拉框选项目 + 一排五个链接（原来一个项目一行四条链接，项目多就是一大片）：每个项目的
+    五条链接、「没设执行期」那句灰字由服务端放在 <option> 的 data-href0～4、data-note 上，_STRATEGY_SCRIPT 按选中的
     换；不开脚本时链接是项目条第一个项目的。"""
     if not board.projects:
         return ""
     days = board_mod.DEFAULT_DAYS
     tags = settings.tags
-    sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾两列是方向、起量时间）。"
+    sub = ("<p class=sub>点过去是数据大库，条件已经带好，在那边还能改、能导出（CSV 末尾三列是方向、起量时间、曝光量）。"
            f"「本期」是流量看板上这张表的执行期；爆贴 = 流量状态是「{_e(tags.hot)}」或「{_e(tags.super_hot)}」；"
            f"差一点到线 = 评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条；"
            "掉了 = 疑似受限 / 已失效 / 刷新失败，或风控中。")
@@ -8060,6 +8119,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   settings: Optional[Settings] = None, offset_hours: float = 8.0,
                   search_daily_html: str = "", period_html: str = "", period_head: str = "",
                   ended=(), periods: Optional[dict] = None, direction_html: str = "",
+                  by_direction=None,
                   rising_html: str = "", after_html: str = "", summary_blocks=(),
                   notes_head: str = "", notes_note: str = "", notes_rows: Optional[dict] = None,
                   notes_fold: str = "", notes_comment: str = "", notes_summary=(), index_head: str = "") -> str:
@@ -8110,7 +8170,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
            f"{_THEME_BTN}"
            "<form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>"
            "</span></div>")
-    decide = _strat_decide(board, settings, ended) if board is not None else ""
+    decide = _strat_decide(board, settings, ended, by_direction) if board is not None else ""
     # 「要交给执行的：…」那句不在页头了（12-14 前界面小改）：同样的数在最下面「交给执行的」折叠条上。
     answer = (decide + notes_head) if board is not None else ""
     # 「复制小结」（PR-5b）：按钮接在小标那一行末尾（不在标题和第一句中间另占一行），复制下面那个藏着的 textarea，
@@ -8638,7 +8698,7 @@ def _dl_picks(name: str, values: list, chosen: tuple, labels: Optional[dict] = N
 
 # 查询串里算作同一个条件的几个键（表单上是同一栏的两格）：日期的「从 / 到」、评论数的「大于 / 小于」；
 # 素人发帖「最近一次发帖在这一天之前」和「或者：至少几天没发」也只算一个（填了天数就不看日期那一格）。
-_COND_PAIRS = {"to": "from", "cmax": "cmin", "idle": "before"}
+_COND_PAIRS = {"to": "from", "cmax": "cmin", "emax": "emin", "idle": "before"}
 # 查询串里不算条件的键（12-13 夜复核）：排序（一篇都不筛掉，也谈不上放宽）；素人发帖的 who（点人进来的
 # 「只看这个人」，「改条件」里没有这一格、改不了，页面上「某某 发的：」已经写着）。
 _NOT_CONDS = ("sort", "who")
@@ -8697,6 +8757,11 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         "aria-label=评论数大于><span>小于</span>"
         f"<input type=number name=cmax min=0 value='{'' if query.cmax is None else query.cmax}' "
         "aria-label=评论数小于></div></div>"
+        "<div class=two-col><span class=lbl>曝光量（截图读数）</span><div class=pair><span>曝光量 ≥</span>"
+        f"<input type=number name=emin min=0 value='{'' if query.emin is None else query.emin}' "
+        "aria-label=曝光量大于等于><span>曝光量 ≤</span>"
+        f"<input type=number name=emax min=0 value='{'' if query.emax is None else query.emax}' "
+        "aria-label=曝光量小于等于></div></div>"
         f"<div class=wide><span class=lbl>巡查状态（任一）</span>"
         f"{_dl_picks('st', found.statuses, query.statuses)}</div>"
         f"<div class=wide><span class=lbl>流量状态（任一）</span>"
@@ -8739,6 +8804,12 @@ def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
         published += "<span class=muted title='表里没填发布时间，按链接 ID 推的（最早可能）'>（推的）</span>"
     count = ("<span class=muted>—</span>" if post.comment_count is None
              else f"<span class=num>{post.comment_count}</span>")
+    if post.exposure is not None:
+        exposure = f"<span class=num>{post.exposure}</span>"
+    elif post.screenshot:
+        exposure = "<span class=muted>截图没读出</span>"
+    else:
+        exposure = "<span class=muted>—</span>"
     tags = "".join(f"<span class=chip>{_e(t)}</span>" for t in post.tags) or "<span class=muted>—</span>"
     direction = _direction_text(post.directions, post.directions_known)
     checked = _e(_clock(post.checked_ms, now_ms, offset_hours))
@@ -8749,6 +8820,7 @@ def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
             f"<td class=c-label title='{_e(label)}'>{_e(short) or '<span class=muted>—</span>'}</td>"
             f"<td>{_post_cell(post.post_url)}</td><td class=nowrap>{published}</td>"
             f"<td class='right nowrap'>{count}</td>"
+            f"<td class='right nowrap'>{exposure}</td>"
             f"<td class=nowrap>{_e(post.refresh_status) or '<span class=muted>—</span>'}</td>"
             f"<td class=c-tags>{tags}</td><td class=c-dir>{direction}</td>"
             f"<td class=nowrap>{_e(post.pin_status) or '<span class=muted>—</span>'}</td>"
@@ -8798,7 +8870,9 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
              f"<a href='{q([('cmin', str(board_mod.NEAR_CMIN)), ('cmax', str(board_mod.NEAR_CMAX))])}'>"
              f"差一点到线的（评论 {board_mod.NEAR_CMIN + 1}～{board_mod.NEAR_CMAX - 1} 条）</a>"
              f"<a href='{q([('tag', tags.hot), ('tag', tags.super_hot), ('sort', board_mod.SORT_DIRECTION)])}'>"
-             f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}，按方向排</a></p>")
+             f"所有项目的{_e(tags.hot)}、{_e(tags.super_hot)}，按方向排</a>"
+             f"<a href='{q([('days', '3'), ('emin', '1000'), ('cmax', '19'), ('sort', 'exposure')])}'>"
+             "近 3 天高曝光低评论</a></p>")
     posts = found.posts
     per: dict = {}
     for post in posts:
@@ -8819,7 +8893,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
         summary_line = (f"<div class=dl-sumrow>{summary_line}"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
         head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
-                "<th class=right>评论数</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
+                "<th class=right>评论数</th><th class=right>曝光量</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
                 "<th>最近检查</th></tr>")
         rows = "".join(_dl_row(p, now_ms, offset_hours) for p in posts[:board_mod.DISPLAY_LIMIT])
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"

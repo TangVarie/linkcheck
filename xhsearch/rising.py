@@ -114,6 +114,12 @@ NEAR_GAP = "差 {g} 条"
 # 快到线那张卡最多列几篇，多的写「另 k 篇见明细」（明细 = 清单②）。
 NEAR_SHOWN = 5
 NEAR_MORE = "另 {k} 篇见明细"
+# 高曝光低评论（2026-12-15 加）：近 3 天有效新帖里既不在冒头也不在快到线、曝光读数到线的帖。
+HIGH_EXPOSURE_MIN = 1000
+HIGH_EXPOSURE_SHOWN = 5
+CARD_HIGH_EXPOSURE = "高曝光低评论（近 {days} 天曝光 ≥ {min}、评论未到快到线）"
+HIGH_EXPOSURE_LINE = "曝光 {n}"
+HIGH_EXPOSURE_MORE = "另 {k} 篇见明细"
 # 投流记录（第 4 步 4a）。句子后面那半句（`boost_half`）：只说表里有没有记，不说投没投。{day} 是 MM-DD。
 BOOST_LAST = "本项目最近一次投流记录：{day}。"
 BOOST_NONE = "本项目表里没有投流记录。"
@@ -215,6 +221,7 @@ class ProjectRising:
     sentence: str = ""
     rising: list = field(default_factory=list)
     near: list = field(default_factory=list)
+    high_exposure: list = field(default_factory=list)
     new_count: int = 0
     direction_cards: list = field(default_factory=list)
     directions_failed: bool = False
@@ -361,6 +368,10 @@ def _project(line: strategy.ProjectLine, rows: list, settings: Settings,
         )
         project.rising = sorted((r for r in valid_rows if is_rising(r)), key=_order)
         project.near = sorted((r for r in valid_rows if is_near(r)), key=_order)
+        project.high_exposure = sorted(
+            (r for r in valid_rows if not is_rising(r) and not is_near(r)
+             and r.exposure is not None and r.exposure >= HIGH_EXPOSURE_MIN),
+            key=lambda r: (-(r.exposure or 0), -(r.comment_count or 0), r.record_id))
     project.mode = _mode(project, rows, valid_rows, settings, line.error)
     tallies = _tallies(dproject)
     if project.mode == MODE_RISING:
@@ -464,6 +475,15 @@ def _near_line(row: strategy.NewRow) -> CardLine:
     return CardLine(" · ".join(x for x in (row.persona or NO_PERSONA, count, gap, _line_text(row)) if x))
 
 
+def _high_exposure_line(row: strategy.NewRow, now_ms: int) -> CardLine:
+    """高曝光低评论的一篇：素人编号 · 曝光 N · c 条评论 · 第 d 天 · 方向。"""
+    count = COMMENTS.format(c=row.comment_count) if row.comment_count is not None else NO_COUNT
+    exposure = HIGH_EXPOSURE_LINE.format(n=int(round(row.exposure or 0)))
+    return CardLine(" · ".join(x for x in (row.persona or NO_PERSONA, exposure, count,
+                                            day_text(row, now_ms), _line_text(row)) if x),
+                    "", row.record_url, row.post_url)
+
+
 def cards(project: ProjectRising, now_ms: int) -> list:
     """卡片（纯文本，页面转义），有在冒头或快到线的才有：① 在冒头的帖（全列）；② 这个方向这一期（块④的数；
     块④没算出来写一句；都没有就不出）；③ 快到线的帖（最多列 NEAR_SHOWN 篇，多的写「另 k 篇见明细」）；④ 投流记录
@@ -488,6 +508,12 @@ def cards(project: ProjectRising, now_ms: int) -> list:
             lines.append(CardLine(small=NEAR_MORE.format(k=more)))
         out.append(Card(CARD_NEAR.format(days=days, n=n, m=len(project.near), line=strategy.NEAR_LINE),
                         tuple(lines)))
+    if project.high_exposure:
+        lines = [_high_exposure_line(r, now_ms) for r in project.high_exposure[:HIGH_EXPOSURE_SHOWN]]
+        more = len(project.high_exposure) - HIGH_EXPOSURE_SHOWN
+        if more > 0:
+            lines.append(CardLine(small=HIGH_EXPOSURE_MORE.format(k=more)))
+        out.append(Card(CARD_HIGH_EXPOSURE.format(days=days, min=HIGH_EXPOSURE_MIN), tuple(lines)))
     if out and project.boosts is not None:
         out.append(_boost_card(project))
     return out
@@ -534,6 +560,7 @@ def project_json(project: ProjectRising, now_ms: int) -> dict:
     return {"project": project.label, "table_id": project.table_id, "mode": project.mode,
             "sentence": project.sentence, "rising_count": len(project.rising),
             "near_count": len(project.near), "new_count": project.new_count,
+            "high_exposure_count": len(project.high_exposure),
             "caveats": list(project.caveats), "posts": posts, "boosts": boosts.as_json(project.boosts)}
 
 

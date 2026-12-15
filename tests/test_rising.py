@@ -684,7 +684,8 @@ class TestJson(unittest.TestCase):
                               now_ms=NOW_MS)
         (item,) = rising.as_json(result)
         self.assertEqual(set(item), {"project", "table_id", "mode", "sentence", "rising_count", "near_count",
-                                     "new_count", "caveats", "posts", "boosts"})
+                                     "new_count", "high_exposure_count", "caveats", "posts", "boosts"})
+        self.assertEqual(item["high_exposure_count"], 0)
         self.assertEqual((item["project"], item["table_id"], item["mode"]), (LABEL, TABLE, rising.MODE_RISING))
         self.assertEqual((item["rising_count"], item["near_count"], item["new_count"]), (1, 1, 3))
         self.assertEqual(item["sentence"], result.projects[0].sentence)

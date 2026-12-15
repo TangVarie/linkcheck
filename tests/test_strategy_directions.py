@@ -127,7 +127,7 @@ class TestSelfQueries(unittest.TestCase):
     def test_with_a_period(self):
         got = strategy.self_queries("tblDEMO", PERIOD, Settings())
         self.assertEqual([name for name, _ in got],
-                         ["本期爆贴按方向", "差一点到线的", "近 7 天按方向", "本期掉了的"])
+                         ["本期爆贴按方向", "差一点到线的", "近 7 天按方向", "本期掉了的", "近 3 天高曝光低评论"])
         span = [("from", "2026-12-01"), ("to", "2026-12-20")]
         # 末尾都带 via=strategy（2026-12-13）：点过去的数据大库顶栏是「回策略面板」那一套。
         via = ("via", "strategy")
@@ -136,6 +136,7 @@ class TestSelfQueries(unittest.TestCase):
             [("t", "tblDEMO"), *span, ("cmin", "29"), ("cmax", "50"), via],
             [("t", "tblDEMO"), ("days", "7"), ("sort", "direction"), via],
             [("t", "tblDEMO"), *span, ("cat", "drop"), via],
+            [("t", "tblDEMO"), ("days", "3"), ("cmax", "19"), ("emin", "1000"), ("sort", "exposure"), via],
         ])
 
     def test_without_a_period_is_the_last_30_days(self):

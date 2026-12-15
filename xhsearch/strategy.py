@@ -951,6 +951,10 @@ SELF_NEAR = "差一点到线的"
 SELF_RECENT_DAYS = 7
 SELF_RECENT = f"近 {SELF_RECENT_DAYS} 天按方向"
 SELF_DROP = "本期掉了的"
+SELF_HIGH_EXPOSURE_DAYS = 3
+SELF_HIGH_EXPOSURE_MIN = 1000
+SELF_HIGH_EXPOSURE_CMAX = 19
+SELF_HIGH_EXPOSURE = f"近 {SELF_HIGH_EXPOSURE_DAYS} 天高曝光低评论"
 
 
 def self_queries(table_id: str, period: Optional[board_mod.Period],
@@ -975,6 +979,9 @@ def self_queries(table_id: str, period: Optional[board_mod.Period],
         (SELF_RECENT, board_mod.Query(tables=tables, days=SELF_RECENT_DAYS,
                                       sort=board_mod.SORT_DIRECTION)),
         (SELF_DROP, board_mod.Query(tables=tables, cat=board_mod.CAT_DROP, **span)),
+        (SELF_HIGH_EXPOSURE, board_mod.Query(tables=tables, days=SELF_HIGH_EXPOSURE_DAYS,
+                                             emin=SELF_HIGH_EXPOSURE_MIN, cmax=SELF_HIGH_EXPOSURE_CMAX,
+                                             sort=board_mod.SORT_EXPOSURE)),
     )
     via = board_mod.via_params(board_mod.VIA_STRATEGY)
     return [(name, board_mod.query_params(query) + via) for name, query in queries]

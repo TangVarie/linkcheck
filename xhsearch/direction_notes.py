@@ -21,6 +21,7 @@ from datetime import date
 from typing import Any, Optional
 
 from . import board, milestones as ms
+from . import period_check
 from . import project_notes as pn
 
 READY = ms.READY
@@ -168,3 +169,91 @@ def recent_json(result: Optional[Result]) -> dict:
         items = [{"date": n.day.isoformat(), "code": n.code, "kind": n.kind, "text": n.text,
                   "link": ms.safe_link(n.link)} for n in result.recent]
     return {"days": RECENT_DAYS, "items": items}
+
+
+# ---------- 监控面板：核对负面评论时的项目背景（2026-12-15 加） ----------
+
+MONITOR_CONTEXT_MAX = 80
+MONITOR_CONTEXT_PREFIX = "项目背景（核对负面用）"
+
+
+def monitor_brief(text: Any) -> str:
+    """监控面板提示条上摆的那一句：第一行非空文字、空白并成一个空格，超过 80 字截断加「…」。全空是空串。"""
+    for line in str(text or "").splitlines():
+        line = " ".join(line.split())
+        if line:
+            return line if len(line) <= MONITOR_CONTEXT_MAX else line[:MONITOR_CONTEXT_MAX] + "…"
+    return ""
+
+
+@dataclass(frozen=True)
+class MonitorNote:
+    date: str
+    brief: str
+    full: str
+
+
+@dataclass(frozen=True)
+class MonitorContext:
+    direction: Optional[MonitorNote] = None
+    knowledge: Optional[MonitorNote] = None
+
+    @property
+    def text(self) -> str:
+        parts = [MONITOR_CONTEXT_PREFIX]
+        if self.direction is not None:
+            parts.append(f"方向（{self.direction.date}）：{self.direction.brief}")
+        if self.knowledge is not None:
+            parts.append(f"知识（{self.knowledge.date}）：{self.knowledge.brief}")
+        return " · ".join(parts)
+
+    def title(self) -> str:
+        parts = []
+        if self.direction is not None:
+            parts.append(f"方向（{self.direction.date}）：{self.direction.full}")
+        if self.knowledge is not None:
+            parts.append(f"知识（{self.knowledge.date}）：{self.knowledge.full}")
+        return "；".join(parts)
+
+
+def _monitor_note(note: pn.Note) -> MonitorNote:
+    return MonitorNote(date=period_check.mmdd(note.day), brief=monitor_brief(note.text),
+                       full=str(note.text or "").strip())
+
+
+def monitor_context(snapshot: Any, labels: list, now_ms: int, closed=()) -> dict:
+    """「项目要事」内存快照 → {项目名: MonitorContext}（每个项目最新一条方向与最新一条知识，未来日期不算）。
+    表没建、读失败、空表、没有可用行都安静回 {}；不抛、不读飞书。"""
+    try:
+        if snapshot is None or getattr(snapshot, "state", "") != READY:
+            return {}
+        if getattr(snapshot, "missing", ()):
+            return {}
+        rows = getattr(snapshot, "rows", None) or ()
+        if not rows:
+            return {}
+        today = period_check.beijing_today(now_ms)
+        found = pn.sheet(rows, labels, today, closed=closed)
+        past = [n for n in found.notes
+                if n.day <= today and n.kind in (pn.DIRECTION, pn.KNOWLEDGE)]
+        if not past:
+            return {}
+        latest: dict = {}
+        for note in past:
+            key = (note.code, note.kind)
+            if key not in latest or (note.day, note.row) > (latest[key].day, latest[key].row):
+                latest[key] = note
+        out: dict = {}
+        for code, names in period_check.codes_of(labels).items():
+            direction = latest.get((code, pn.DIRECTION))
+            knowledge = latest.get((code, pn.KNOWLEDGE))
+            if direction is None and knowledge is None:
+                continue
+            ctx = MonitorContext(
+                direction=_monitor_note(direction) if direction is not None else None,
+                knowledge=_monitor_note(knowledge) if knowledge is not None else None)
+            for label in names:
+                out[label] = ctx
+        return out
+    except Exception:  # noqa: BLE001 — 监控面板读不到项目背景时安静退化为空
+        return {}
