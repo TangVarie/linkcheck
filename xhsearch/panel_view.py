@@ -2312,8 +2312,10 @@ _TIP_SCRIPT = r"""
     for (var qi = 0; qi < answers.length; qi++) {
       var ansEl = answers[qi];
       var ansTxt = ansEl.textContent || "";
+      var dueHeadPhrase = "14 天内" + "要到的";
+      var notesPhrase = "项目" + "要事";
       if (!notesHead && (ansEl.querySelector("ul.strat-due")
-          || ansTxt.indexOf("14 天内要到的") >= 0 || ansTxt.indexOf("项目要事") >= 0)) {
+          || ansTxt.indexOf(dueHeadPhrase) >= 0 || ansTxt.indexOf(notesPhrase) >= 0)) {
         notesHead = ansEl;
       } else {
         otherAnswers.push(ansEl);
