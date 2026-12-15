@@ -253,6 +253,8 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
         state = "还没查完，下一轮巡查接着查"
     # 今天发了几次请求、花了多少、哪些不扣费：12-13 交接前起不写在策略面板（钱的事归监控面板，见 _day_money）。
     text = f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
+    if today.get("provider") == "socialdatax":
+        text += "来源为 SocialDataX。"
     if today.get("note"):
         text += _e(today["note"]) + "。"
     lead = ""
@@ -401,6 +403,9 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
               + (f"，<span class=num>{first}</span> 个只给了第 1 页" if first else "")
               + (f"，<span class=num>{part}</span> 个只拿到一部分" if part else "")
               + (f"，<span class=num>{none}</span> 个一页没拿到" if none else "") + "。")
+    if today.get("provider") == "socialdatax":
+        return (f"<div class=note>{title}{cached}{when}{state}。{counts}"
+                "本次日检使用 SocialDataX。手动试跑使用 TikHub，翻页情况和排名可能不同。</div>")
     first_text = ("「只给了第 1 页」是搜索那边给了第 1 页、没给翻页要用的值，后面的页翻不了，"
                   "日检、试跑都只看得到前 20 位；不是不通，也不会再补。") if first else ""
     head = f"{title}{cached}{when}{state}。{counts}{free_text}{first_text}"

@@ -652,7 +652,7 @@ class State:
             kept_items=kept,
             currency=balance_mod.CURRENCY_CNY,
             service=service,
-            provider=providers.TIKHUB,
+            provider=self.data.get("month_provider", providers.TIKHUB),
         ).to_dict()
 
     # —— 词的编号 ——
@@ -765,6 +765,9 @@ class State:
             "keys": list(data.get("item_keys") or []),
             "sid": {k: str(data[k]) for k in SESSION_KEYS if data.get(k)},
         }
+        if "page_token" in data:
+            record["sdx"] = True
+            record["sid"] = {"page_token": data["page_token"]} if data["page_token"] else {}
         if nosid:
             record["nosid"] = True
         at_ = data.get("session_at")
@@ -835,6 +838,8 @@ def unreadable(page: dict[str, Any]) -> bool:
 def sessionless(page: dict[str, Any]) -> bool:
     """这一页有笔记、却没给翻页要回传的两个会话值里的任何一个——后面的页翻不了。
     只对第 1 页有意义。两种形状都认：归一化后的和进度文件里的（`sid`）。"""
+    if "page_token" in page:
+        return bool(page.get("notes")) and not page["page_token"]
     if "ids" in page:
         return bool(page.get("ids")) and not page.get("sid")
     return bool(page.get("notes")) and not any(page.get(k) for k in SESSION_KEYS)
@@ -897,6 +902,8 @@ class RunResult:
     confirmed_calls: int = 0  # 确认进入供应商计费层（HTTP 2xx 且无免单声明）的请求数（实扣）
     confirmed_yuan: float = 0.0
 
+    provider: str = providers.TIKHUB
+
     @property
     def clean(self) -> bool:
         return not self.stopped and not self.failed
@@ -915,7 +922,7 @@ class RunResult:
             kept_items=self.fetched,
             currency=balance_mod.CURRENCY_CNY,
             service=service,
-            provider=providers.TIKHUB,
+            provider=self.provider,
         ).to_dict()
 
 
@@ -1062,7 +1069,8 @@ def plan(round_: Round, digests: list[str], state: State,
             record = state.page(round_.name, digest, page)
             if record is not None:
                 have += 1
-                ended = not record.get("ids") or (page == 1 and first_only(round_, record))
+                ended = (not record.get("sid") if record.get("sdx") else
+                         not record.get("ids") or (page == 1 and first_only(round_, record)))
             elif not ended:
                 need += 1
     return need, have
@@ -1081,7 +1089,7 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
               timeout: float = 30.0, pace: Optional[float] = None,
               guard: Optional[Callable[[], str]] = None,
               budget: Optional[int] = None, refresh_stale: bool = False,
-              stale_at: Optional[float] = None) -> RunResult:
+              stale_at: Optional[float] = None, search_provider: str = providers.TIKHUB) -> RunResult:
     """跑一轮。`keywords` 是按编号排好的 [(词的原文, 哈希)]。
 
     `refresh_stale`（试跑传 True）：第 1 页放久了、后面还有页要补的词（`stale_first`），
@@ -1103,14 +1111,14 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
     日志里**不出现词的原文**（只说 K 几）、不出现地址、不出现对方回的错误正文
     ——这条命令可能跑在日志公开的地方。
     """
-    provider = providers.get_provider(providers.TIKHUB)
+    provider = providers.get_provider(search_provider)
     price = provider.yuan_per_call("xhs", providers.SEARCH)
     # 在调用时才取默认值，不绑在参数上——绑死了测试就换不掉，一个限流用例能睡 5 秒。
     send = send or _send_once
     sleep = sleep or time.sleep
     clock = clock or time.time
     pace = PACE_SECONDS if pace is None else pace
-    out = RunResult(round_.name)
+    out = RunResult(round_.name, provider=provider.name)
     selection, chosen, left = select(round_, [digest for _word, digest in keywords], state)
     keywords = [(word, digest) for word, digest in keywords if digest in chosen]
     # 这一轮是哪一刻跑的、定下来查哪几个词：报告按记下的这份词来算，没查到的词
@@ -1177,7 +1185,8 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
             result = provider.parse("xhs", providers.SEARCH, response.status,
                                     response.content_type, response.body,
                                     response.request_id, api_key)
-            free[0] = not unreached and not_charged(response)
+            sdx = provider.name == providers.SOCIALDATAX
+            free[0] = not unreached and not sdx and not_charged(response)
             if unreached:
                 # 建连失败：对方根本没收到，这一次不算。
                 state.refund(price)
@@ -1190,7 +1199,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                 out.free += 1
                 out.free_yuan = State._add_amount(out.free_yuan, price)
                 state.waive(price)
-            elif 200 <= response.status < 300:
+            elif 200 <= response.status < 300 and (not sdx or isinstance(result, protocol.Ok)):
                 out.requests += 1
                 out.yuan = State._add_amount(out.yuan, price)
                 out.confirmed_calls += 1
@@ -1205,8 +1214,8 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
             if isinstance(result, protocol.Ok):
                 return result
             if result.kind in protocol.FATAL:
-                out.stopped = ("TikHub 的 Key 不对或被拦了" if result.kind is protocol.Failure.AUTH
-                               else "TikHub 余额不够了")
+                out.stopped = (f"{provider.label} 的 Key 不对或被拦了" if result.kind is protocol.Failure.AUTH
+                               else f"{provider.label} 余额不够了")
                 state.note_failure(round_.name, digest, page, result.kind.value,
                                    result.http_status, clock())
                 return None
@@ -1240,6 +1249,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                 log(f"  K{number:02d} 第 1 页重拿到了：后面 {dropped} 页是上一次搜索翻的，扔掉，"
                     "用新给的翻页值重拿")
 
+        used_tokens: set[str] = set()
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
             if page == 1 and stale_first(round_, digest, state, stale_at):
@@ -1297,6 +1307,14 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                     log(f"  K{number:02d} 第 {page} 页返回了 {count} 条，却一条笔记 ID 都认不出来，"
                         "这一页不算数（不是到底了）；这个词记成没查全")
                     break
+                if provider.name == providers.SOCIALDATAX:
+                    token = result.data.get("page_token")
+                    if token and token in used_tokens:
+                        out.failed += 1
+                        state.note_failure(round_.name, digest, page, "repeated_cursor", None, clock())
+                        state.save()
+                        log(f"  K{number:02d} 第 {page} 页重复返回同一翻页令牌，未计入排名")
+                        break
                 if page == 1 and round_.pages > 1 and sessionless(result.data):
                     # 有笔记、却没给翻页用的会话值（2026-12-09 两个新词各三次都这样）：后面的页翻不了。
                     # 这一页**留下**，这个词这一轮只看第 1 页；不算失败，再跑也不再为它发请求——
@@ -1323,6 +1341,14 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                 out.fetched += 1
             else:
                 out.reused += 1
+            if record.get("sdx"):
+                # 过滤广告等卡片后即使是空页，也要按新令牌继续。
+                session = dict(record.get("sid") or {})
+                token = session.get("page_token")
+                if not token or token in used_tokens:
+                    break
+                used_tokens.add(token)
+                continue
             if page == 1:
                 session = dict(record.get("sid") or {})
             if not record.get("ids"):
@@ -1405,7 +1431,7 @@ def listing(round_: Round, digest: str, state: State) -> Listing:
         ids = [str(i) for i in record.get("ids") or []]
         ads = set(record.get("ads") or [])
         out.sizes.append(len(ids))
-        if not ids:
+        if not ids and not record.get("sdx"):
             out.ended = out.complete = True
             return out
         for index, note_id in enumerate(ids):
@@ -1414,6 +1440,10 @@ def listing(round_: Round, digest: str, state: State) -> Listing:
             elif note_id not in seen:
                 seen.add(note_id)
                 out.organic.append(note_id)
+        if record.get("sdx") and not record.get("sid") and page < round_.pages:
+            # 厂商的空令牌也可能表示无法翻页，缺席的笔记不得判成没搜到。
+            out.first_only = page == 1
+            return out
         if page == 1 and first_only(round_, record):
             # 第 1 页上的照常排档；不在第 1 页上的说不准（后面的页翻不了），是「没查全」。
             out.first_only = True

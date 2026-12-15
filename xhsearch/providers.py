@@ -306,7 +306,7 @@ def _handles_everything(platform: str, purpose: str, arguments: dict[str, Any]) 
 def _sdx_can_handle(platform: str, purpose: str, arguments: dict[str, Any]) -> bool:
     """SocialDataX 不接楼中楼：它那边一次真实调用都还没发过（docs/供应商对比.md），
     楼中楼的字段更没人见过。降到它那一轮就不展开，由 runner 说一声。
-    搜索也不接：它有搜索端点，但我们一次都没调过，这家也还没过验收。"""
+    搜索也不接：它有搜索端点，只在日检显式选择时使用，不在一次排名中途换源。"""
     return purpose not in (REPLIES, SEARCH, DETAIL_WEB)
 
 
@@ -363,6 +363,12 @@ class Provider:
 def _sdx_build(api_key: str, platform: str, purpose: str, arguments: dict[str, Any]) -> Request:
     args = dict(arguments)
     args.pop(SHARE_URL, None)   # 只给 TikHub 网页详情用，不往 SocialDataX 的请求体里塞
+    if platform == "xhs" and purpose == SEARCH:
+        # 日检显式选用，不加入巡查的自动降级列表。续页只认前一页的不透明令牌。
+        body = {"keyword": args["keyword"], "sort_type": TIKHUB_SEARCH_SORTS[args["sort"]]}
+        if args.get("page_token"):
+            body["page_token"] = args["page_token"]
+        return Request("POST", endpoint(platform, purpose), headers(api_key), build_body(body))
     # 抽象参数 → SocialDataX 的参数名
     if platform == "xhs" and purpose == "comments":
         sort = args.pop("sort", "default")
@@ -416,6 +422,19 @@ def _sdx_parse(platform: str, purpose: str, http_status: int, content_type: str,
                 http_status=result.http_status, request_id=result.request_id,
                 definitive=result.definitive,
             )
+        return result
+    if platform == "xhs" and purpose == SEARCH:
+        rows = result.data.get("items")
+        token = result.data.get("next_page_token")
+        if not isinstance(rows, list) or not isinstance(token, str) or (api_key and api_key in token):
+            return Err(Failure.UNKNOWN, "search_shape", "搜索结果或分页字段异常", http_status=http_status)
+        notes = []
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("note_id"), str)
+                    or not row["note_id"].strip() or not isinstance(row.get("is_ad"), bool)):
+                return Err(Failure.UNKNOWN, "search_shape", "搜索结果缺少笔记编号或广告标记", http_status=http_status)
+            notes.append({"note_id": row["note_id"], "ad": row["is_ad"]})
+        result.data = {"notes": notes, "items": len(notes), "page_token": token}
         return result
     problem = _sdx_shape_error(platform, purpose, result.data)
     if problem is None:
@@ -995,6 +1014,13 @@ def _search_session(inner: dict[str, Any], core: dict[str, Any],
                 out[name] = str(value)
                 spot = spot or where
                 break
+    # app_v2 在响应信封用 searchId/sessionId，续页请求仍是下划线参数。
+    # 一对必须来自同一层，不能拿卡片或请求回显里的 sessionId 拼接。
+    if len(out) < 2:
+        for holder, where in ((inner, "data"), (core, "data.data")):
+            if all(_session_value(holder.get(k)) for k in ("searchId", "sessionId")):
+                return {"search_id": str(holder["searchId"]),
+                        "search_session_id": str(holder["sessionId"]), "session_at": where}
     if out:
         out["session_at"] = spot
         return out

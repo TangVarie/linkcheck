@@ -1285,8 +1285,9 @@ def _search_daily_body(settings: Settings, api_keys: dict[str, str]) -> None:
     store = _panel_store(log=lambda _message: None)
     tables = _search_daily_tables() if registry_read else None
     _arm_daily_alarm(search_daily.HARD_STOP_SECONDS)
+    source = os.environ.get("SEARCH_DAILY_PROVIDER", "").strip().lower() or providers.TIKHUB
     search_daily.run_day(cap=cap, settings_store=store, tables=tables, settings=settings,
-                         api_key=api_keys.get(providers.TIKHUB, ""),
+                         api_key=api_keys.get(source, ""), search_provider=source,
                          stop=_SIGNALLED.is_set, log=print)
 
 
