@@ -2541,9 +2541,14 @@ _TIP_SCRIPT = r"""
       return {red: red, segs: segs};
     }
     function segText(seg){ return (seg || []).map(function(n){ return n.textContent || ""; }).join("").trim(); }
-    var dueItems = [];
+    var dueItems = [], dueUnknown = false, dueMessage = "";
     if (notesHead) {
       var dueLis = notesHead.querySelectorAll("ul.strat-due li");
+      var dueHeadText = (notesHead.textContent || "").replace(/\s+/g, " ").trim();
+      if (!dueLis.length && /这次没读到|这次没算出来|没算出来/.test(dueHeadText)) {
+        dueUnknown = true;
+        dueMessage = dueHeadText;
+      }
       for (var di = 0; di < dueLis.length; di++) {
         var li = dueLis[di];
         var parts = dueParts(li);
@@ -2648,6 +2653,7 @@ _TIP_SCRIPT = r"""
     if (coldCount) leadSubParts.push(coldCount + " 个冷方向");
     if (surgeCount || nearCount) leadSubParts.push((surgeCount + nearCount) + " 篇新帖待看");
     if (warningRows) leadSubParts.push(warningRows + " 条待核提示");
+    if (dueUnknown) leadSubParts.push("节点指标待核实");
     kpi.appendChild(kpiCard("lead", "今日待策略拍板", pending, " 项",
                             leadSubParts.length ? leadSubParts.join(" · ") : "当前无待拍板异常"));
     var hotCount = surgeCount + nearCount;
@@ -2657,7 +2663,9 @@ _TIP_SCRIPT = r"""
     kpi.appendChild(kpiCard("box" + (hasWarning ? " warn" : ""), "近 72h 冒头 / 临线", hotCount, " / " + newTotal + " 篇新帖", hotSub));
     var dueSub = dueItems.length ? (dueItems[0].date + " · " + dueItems[0].proj + " · " + dueItems[0].days)
       : "未来 14 天无到期节点或指标";
-    kpi.appendChild(kpiCard("box" + (dueDanger ? " danger" : ""), "14 天内到期节点", dueCount, " 项", dueSub));
+    var dueVal = dueCount, dueUnit = " 项", dueCls = "box" + (dueDanger ? " danger" : "");
+    if (dueUnknown) { dueVal = "—"; dueUnit = " 待核实"; dueSub = dueMessage || "到期节点指标待核实"; dueCls = "box warn"; }
+    kpi.appendChild(kpiCard(dueCls, "14 天内到期节点", dueVal, dueUnit, dueSub));
     var cfgSubParts = [];
     if (indexUnknown) cfgSubParts.push("搜索指数待核实");
     else if (indexMissing) cfgSubParts.push(idxInfo.label);
