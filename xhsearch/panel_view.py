@@ -2449,12 +2449,17 @@ _TIP_SCRIPT = r"""
     for (var ci = 0; ci < clauses.length; ci++) {
       var clause = clauses[ci].replace(/^今天要你定的：\s*/, "").trim();
       if (!clause) continue;
-      var em = endRe.exec(clause);
-      if (em) {
-        var ecount = clause.match(/执行期\s*\d{2}-\d{2}\s*结束了/g);
-        endedCount += ecount ? ecount.length : 1;
-        rows.push({kind: "ended", proj: em[1].trim(), date: em[2], text: em[1].trim() + " 执行期 " + em[2] + " 已结束",
-                   pill: "结期接棒", cls: "warn", action: "定下一期接搜索 ↓", href: bwSid("period")});
+      var endAllRe = /([^、]+?)\s*执行期\s*(\d{2}-\d{2})\s*结束了/g;
+      var em, endMatches = [];
+      while ((em = endAllRe.exec(clause))) endMatches.push({proj: em[1].trim(), date: em[2]});
+      if (endMatches.length) {
+        endedCount += endMatches.length;
+        for (var emi = 0; emi < endMatches.length; emi++) {
+          var emx = endMatches[emi];
+          rows.push({kind: "ended", proj: emx.proj, date: emx.date,
+                     text: emx.proj + " 执行期 " + emx.date + " 已结束",
+                     pill: "结期接棒", cls: "warn", action: "定下一期接搜索 ↓", href: bwSid("period")});
+        }
         continue;
       }
       var hm = highRe.exec(clause);
@@ -2484,6 +2489,11 @@ _TIP_SCRIPT = r"""
           if (sc) stext += sc + " 篇在冒头";
           if (nc) stext += (sc ? " / " : "") + nc + " 篇快到线";
           rows.push({kind: "surge", text: stext, pill: "新帖起量", cls: "ok", action: "定投流 / 补评 ↓", href: bwSid("new")});
+          if (/未计入结论|没读全|读不到|还没有评论数|缺「|先别算|待核实|暂按|刷新失败|可能不止这些/.test(clause)) {
+            var caveatM = clause.match(/（([^）]*)）/);
+            rows.push({kind: "problem", text: caveatM ? caveatM[1] : clause, cls: "problem"});
+            warningRows++;
+          }
         } else {
           baseline = baseline || clause;
         }
@@ -2582,7 +2592,21 @@ _TIP_SCRIPT = r"""
       }
     }
     var idxFilledWord = "搜索指数" + "填到";
-    var indexMissing = /还没贴|还没建|找不到|在读|没读|缺列|没算|待核实/.test(indexText);
+    function indexStatus(etxt){
+      var s = etxt || "";
+      if (s.indexOf("搜索指数还没贴") >= 0) return {missing: true, label: "搜索指数还没贴"};
+      if (s.indexOf("搜索指数表还没建") >= 0) return {missing: true, label: "搜索指数表还没建"};
+      if (s.indexOf("搜索指数表找不到了") >= 0) return {missing: true, label: "搜索指数表找不到了"};
+      if (s.indexOf("搜索指数在读") >= 0) return {missing: true, label: "搜索指数表在读"};
+      if (s.indexOf("搜索指数这一趟没读到") >= 0) return {missing: true, label: "搜索指数没读到"};
+      if (s.indexOf("搜索指数表缺列") >= 0) return {missing: true, label: "搜索指数表缺列，没算"};
+      if (s.indexOf(idxFilledWord) >= 0) return {missing: false, label: "搜索指数"};
+      if (s.indexOf("搜索指数") < 0) return {missing: false, label: "搜索指数"};
+      if (/还没贴|表还没建|找不到了|在读|没读到|状态待核实/.test(s)) return {missing: true, label: "搜索指数状态待核实"};
+      return {missing: false, label: "搜索指数"};
+    }
+    var idxInfo = indexStatus(indexText);
+    var indexMissing = !!idxInfo.missing;
     if (!indexText && !ebs.length) indexMissing = false;
     var gapTotal = unsetTotal + (indexMissing ? 1 : 0);
     var idxDateM = indexText.match(new RegExp(idxFilledWord + "：?\\s*([0-9]{2}-[0-9]{2})"));
@@ -2631,7 +2655,7 @@ _TIP_SCRIPT = r"""
       : "未来 14 天无到期节点或指标";
     kpi.appendChild(kpiCard("box" + (dueDanger ? " danger" : ""), "14 天内到期节点", dueCount, " 项", dueSub));
     var cfgSubParts = [];
-    if (indexMissing) cfgSubParts.push("搜索指数未贴");
+    if (indexMissing) cfgSubParts.push(idxInfo.label);
     if (unsetTotal) cfgSubParts.push(unsetTotal + " 个项目未设执行期");
     var cfgVal = gapTotal > 0 ? gapTotal : idxDate;
     var cfgUnit = gapTotal > 0 ? " 项待补" : "";
@@ -2731,14 +2755,8 @@ _TIP_SCRIPT = r"""
         var alertEl = bwMake("div", "config-alert");
         alertEl.textContent = etxt;
         cfgCard.appendChild(alertEl);
-      } else if (/还没贴|还没建|找不到|在读|没读|缺列|没算|待核实/.test(etxt)) {
-        var missLabel = "搜索指数状态待核实";
-        if (etxt.indexOf("还没贴") >= 0) missLabel = "搜索指数还没贴";
-        else if (etxt.indexOf("还没建") >= 0) missLabel = "搜索指数表还没建";
-        else if (etxt.indexOf("找不到") >= 0) missLabel = "搜索指数表找不到了";
-        else if (etxt.indexOf("在读") >= 0) missLabel = "搜索指数表在读";
-        else if (etxt.indexOf("没读") >= 0) missLabel = "搜索指数没读到";
-        else if (etxt.indexOf("缺列") >= 0 || etxt.indexOf("没算") >= 0) missLabel = "搜索指数表缺列，没算";
+      } else if (indexStatus(etxt).missing) {
+        var missLabel = indexStatus(etxt).label;
         var missLine = bwMake("div", "config-line");
         missLine.appendChild(bwMake("span", "stat-pill warn", missLabel));
         var stateWords = ["搜索指数表还没建", "搜索指数表找不到了", "搜索指数在读",
@@ -3027,10 +3045,20 @@ _TIP_SCRIPT = r"""
 
       function applyProjectFilter(value){
         var label = value || "";
+        var projectCode = label ? String(label).split(/[_\-\s]+/)[0].toUpperCase() : "";
+        function matchDataProj(el){
+          var val = el.getAttribute("data-proj") || "";
+          if (!label) return true;
+          if (val === label) return true;
+          var cls = " " + (el.className || "") + " ";
+          if (cls.indexOf(" due-row ") >= 0 || cls.indexOf(" decide-row ") >= 0
+              || cls.indexOf(" decide-proj-group ") >= 0) return val === projectCode;
+          return false;
+        }
         var projEls = page.querySelectorAll("[data-proj]");
         for (var i = 0; i < projEls.length; i++) {
           var el = projEls[i];
-          el.hidden = !!label && el.getAttribute("data-proj") !== label;
+          el.hidden = !!label && !matchDataProj(el);
         }
         var pcs = page.querySelectorAll(".pc");
         for (var j = 0; j < pcs.length; j++) {
