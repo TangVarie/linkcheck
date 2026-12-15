@@ -508,7 +508,7 @@ class TestPurity(unittest.TestCase):
                     local.update([node.module] if node.module else [a.name for a in node.names])
                 else:
                     modules.add(node.module)
-        self.assertEqual(local, {"board", "milestones", "project_notes"})
+        self.assertEqual(local, {"board", "milestones", "period_check", "project_notes"})
         self.assertLessEqual(modules, {"__future__", "dataclasses", "datetime", "typing"})
 
     def test_no_new_style(self):

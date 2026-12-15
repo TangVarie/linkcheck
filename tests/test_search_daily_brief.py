@@ -267,7 +267,7 @@ class TestOnTheMonitorPage(unittest.TestCase):
                                search_daily=SimpleNamespace(view=lambda: view_of(text)),
                                render_page=lambda **kw: seen.update(kw) or "page")
         handler = SimpleNamespace(deps=deps)
-        for name in ("_search_daily_view", "_search_daily_brief"):
+        for name in ("_search_daily_view", "_search_daily_brief", "_monitor_context"):
             setattr(handler, name, getattr(panel.PanelHandler, name).__get__(handler))
         handler._view = lambda: (object(), "", 0.0)
         handler._runs = lambda: ([], "")

@@ -170,9 +170,11 @@ class TestFromStrategy(unittest.TestCase):
         self.assertIn("<a href='/data?via=strategy'>清空</a>", html)
         quick = re.search(r"<p class=dl-quick>(.*?)</p>", html).group(1)
         links = re.findall(r"href='([^']+)'", quick)
-        self.assertEqual(len(links), 6)
+        self.assertEqual(len(links), 7)
         self.assertTrue(all(link.endswith("via=strategy") for link in links), links)
         self.assertIn("href='/data?days=7&amp;sort=publish&amp;via=strategy'", quick)
+        self.assertIn("href='/data?days=3&amp;emin=1000&amp;cmax=19&amp;sort=exposure&amp;via=strategy'",
+                      quick)
 
     def test_data_without_it_keeps_the_old_links(self):
         html = data_page()

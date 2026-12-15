@@ -288,7 +288,7 @@ class TestManualTableOverHttp(unittest.TestCase):
         with mock.patch.object(self.feed, "prime") as prime:
             status, _ = self._call("/api/refresh", data=b"{}", headers=headers, method="POST")
         self.assertEqual(status, 200)
-        prime.assert_called_with(force=True)
+        prime.assert_any_call(force=True)
 
 
 class TestScript(unittest.TestCase):

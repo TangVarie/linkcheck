@@ -494,7 +494,7 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 
 /* ---------- 待办区：一块白表面，里面是排队条、项目切换、三线表 ---------- */
 .todo-panel{padding:20px 24px 24px;background:var(--surface)}
-.todo-ctx{background:var(--fill);color:var(--t2);font-size:var(--mi);line-height:1.6;padding:8px 12px;margin:0 0 8px;border-radius:var(--radius-control);white-space:normal}
+.todo-ctx{background:var(--fill);color:var(--t2);font-size:var(--mi);line-height:1.6;padding:8px 12px;margin:0 0 8px;border-radius:var(--radius-container);white-space:normal}
 .queuebar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 20px}
 .queuebar .queue-help{font-size:var(--mi);color:var(--t3)}
 /* 「转交执行」拼出来的名单：排队条下面一块只读文本框 + 复制按钮。 */

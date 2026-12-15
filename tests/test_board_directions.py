@@ -200,16 +200,16 @@ class TestDrop(unittest.TestCase):
 # ---------------------------------------------------------------- 导出
 
 class TestExport(unittest.TestCase):
-    def test_two_columns_at_the_end(self):
+    def test_three_columns_at_the_end(self):
         self.assertEqual(board.CSV_HEAD[:len(OLD_HEAD)], OLD_HEAD, "原来的列一个都不挪")
-        self.assertEqual(board.CSV_HEAD[len(OLD_HEAD):], ("方向", "起量时间"))
+        self.assertEqual(board.CSV_HEAD[len(OLD_HEAD):], ("方向", "起量时间", "曝光量"))
         _ids, found, _ = search(sort="direction")
         lines = board.data_csv(found.posts).splitlines()
-        self.assertTrue(lines[0].endswith(",表里这一行,方向,起量时间"))
+        self.assertTrue(lines[0].endswith(",表里这一行,方向,起量时间,曝光量"))
         two_rows = [line for line in lines if "record=d1" in line][0].split(",")
-        self.assertEqual(two_rows[-2:], [f"{TOPIC_A}、{STYLE}", "2026-12-03 12:00"])
+        self.assertEqual(two_rows[-3:], [f"{TOPIC_A}、{STYLE}", "2026-12-03 12:00", ""])
         blank = [line for line in lines if "record=z1" in line][0]
-        self.assertTrue(blank.endswith(",,"), "表里没有这一列、没起量：两格空着")
+        self.assertTrue(blank.endswith(",,,"), "表里没有这一列、没起量、没曝光读数：三格空着")
 
     def test_formulas_are_defused(self):
         ov = demo_and_zeta()
@@ -221,7 +221,7 @@ class TestExport(unittest.TestCase):
     def test_board_csv_has_them_too(self):
         result = board.build(demo_and_zeta(), Settings(), board.BoardQuery(days=None), now_ms=NOW_MS)
         lines = board.board_csv(result, Settings()).splitlines()
-        self.assertTrue(lines[0].endswith(",方向,起量时间"))
+        self.assertTrue(lines[0].endswith(",方向,起量时间,曝光量"))
 
     def test_json_has_them(self):
         _ids, found, _ = search(t="tblDEMO", dir=STYLE)
