@@ -1297,7 +1297,10 @@ class TestRunRound(unittest.TestCase):
         self.assertEqual(report["失败的页"], {"first：no_session": 3})
         self.assertEqual(report["各轮"]["first"]["页"],
                          {"计划": 3, "拿到": 0, "还差": 3, "失败过": 3})
-        self.assertIn("- K01：还没查，一页都没拿到", visibility.render_report(report))
+        text = visibility.render_report(report)
+        self.assertIn("- K01：这一轮试过搜这个词，但第 1 页没拿到（不是没搜到）", text)
+        self.assertIn("这个词这一轮试过，第 1 页没拿到，不是没搜到", text)
+        self.assertNotIn("还没查，一页都没拿到", text)
         sender = Sender([ok(page_of(100), session=False)])
         result, _logs = run("first", self.words[:1], old, sender)
         self.assertEqual((result.requests, result.fetched, result.no_session, result.failed),
@@ -1465,6 +1468,15 @@ class TestReport(unittest.TestCase):
         self.assertEqual([visibility.rank_band(r) for r in (1, 20, 21, 40, 41, 60, 61)],
                          ["前20", "前20", "21到40", "21到40", "41到60", "41到60", "60以后"])
 
+    def test_a_word_not_yet_reached_is_not_written_as_tried_or_empty(self):
+        """这一轮定下了、还没轮到查的词：不写「一页都没拿到」（那是试过没拿到），也不写「搜到 0 篇」。"""
+        self.state.mark_round("first", AT, [self.digest])
+        text = visibility.render_report(self.report([self.post(105, 2)]))
+        self.assertIn("- K01：这一轮还没轮到搜这个词（还没查，不是没搜到，也不是查了没拿到）", text)
+        self.assertIn("这个词这一轮还没轮到查，不是没搜到", text)
+        self.assertNotIn("还没查，一页都没拿到", text)
+        self.assertNotIn("搜到 0 篇", text)
+
     def test_found_not_found_and_incomplete_are_kept_apart(self):
         self.keep("first", 1, range(100, 120))
         self.keep("first", 2, range(120, 140))
@@ -1505,9 +1517,10 @@ class TestReport(unittest.TestCase):
         self.assertEqual(block["按词"][1]["按帖龄"]["3天内"]["没查全"], 1)
         text = visibility.render_report(report)
         self.assertIn("至少在一个词下面搜到 1 篇（查全的 1 篇里占 100%），哪个词下面都没搜到 0 篇，没查全（说不准）1 篇", text)
-        self.assertIn("- K02：还没查，一页都没拿到\n"
-                      "  全部：1 篇，都没查全（有页没拿到，说不准搜不搜得到）\n"
-                      "  按帖龄：3天内 1 篇，都没查全（有页没拿到，说不准搜不搜得到）", text)
+        self.assertIn("- K02：这一轮试过搜这个词，但第 1 页没拿到（不是没搜到）\n"
+                      "  全部：1 篇，都没查全（这个词这一轮试过，第 1 页没拿到，不是没搜到，说不准搜不搜得到）\n"
+                      "  按帖龄：3天内 1 篇，都没查全（这个词这一轮试过，第 1 页没拿到，不是没搜到，"
+                      "说不准搜不搜得到）", text)
 
     def test_posts_under_a_keyword_the_cap_stopped_before_are_incomplete(self):
         other = "另一个词"

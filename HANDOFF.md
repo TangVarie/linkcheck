@@ -3,7 +3,13 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
-## 12-15 面板底座升级第一批（D-226，最新）
+## 12-15 监控面板搜索可见文案与试跑报告口径澄清（补 D-226 后，最新）
+
+- **监控面板日检摘要（`search_daily_view.monitor_brief`）**：标题写明「日检和试跑各记各的账、拿到的页不互通」；缓存提示改成「本段用的是面板 HH:MM 从飞书读到的日检结果快照，后台正在重读飞书里的日检结果记录（只重读记录，不会重新搜索搜索词）」；整段 400 不通时明确写「日检记下约 1 小时后自动再试（等满 1 小时后的下一轮巡查自动再试，不会每 5 分钟反复查）」（实际由 `OUTAGE_WAIT_SECONDS = 3600` 控制，约 1 小时后第一轮巡查重试，不是固定钟点；每个词一天最多 6 次用满即停）；「词 / 页 / 搜索接口」等词都补了名词。策略面板 `_today_line` 与 `section` 里同样的「下一轮巡查接着查 / 后台正在重读」也改清楚（只重读记录，不会重新搜索搜索词）。
+- **试跑报告（`visibility.render_report`）**：按词标题注明「下面都是搜索可见试跑自己的记录，和每天 11:00 的日检各记各的账、拿到的页不互通」；一页都没拿到拆成两种——这一轮试过、第 1 页没拿到（`试过` = 这一轮有失败记录，写「这一轮试过搜这个词，但第 1 页没拿到（不是没搜到）」）和这一轮还没轮到查（写「这一轮还没轮到搜这个词（还没查，不是没搜到，也不是查了没拿到）」），不再混写成「还没查，一页都没拿到」；明细行同步写对应原因。`docs/搜索可见试跑.md`、`docs/面板.md` 同步。
+- **单测**：`tests/test_search_daily_brief.py`、`tests/test_search_trial.py` 同步更新并新增「这一轮还没轮到查」用例。
+
+## 12-15 面板底座升级第一批（D-226）
 
 - **`xhsearch/panel_view.py`**：`_STYLE` 补 `html{scrollbar-gutter:stable}`、`h1,h2,h3{text-wrap:balance}`、动态计数最小宽度（侧栏 `.cnt` / `#dueCost` / `.seg button b`，`min-width:2.5ch;text-align:right`）；`.tabs .tab-name` 常态与激活态统一 600 字重（靠浅底 / 主色 / 左缘条区分），消除切项目时粗体挤动计数；`.top-status[data-state=ok]:hover` / `:focus-within` 暂停淡出；`@supports (corner-shape:superellipse(1.25))` 渐进连续曲率；`.tablewrap[data-fade=right|left|both]` 加 24px 横滚边缘透明度遮罩（`mask-image` / `-webkit-mask-image`，`tests/test_design.py` 渐变守卫仅豁免遮罩声明），`_SCRIPT` 用单个 `ResizeObserver` + 被动 `scroll` 更新 `data-fade`。
 - **交互与动效**：`_SCRIPT` 忙碌按钮 `lockBtnWidth`（取数按钮改字前锁宽、结束清空）；`sayKeep` / `sayStandby` 缺局部容器时优先写 `.top-status`，仅在连 `.top-status` 都不存在的纯函数单测环境保留 `alert()` 回退；共享单实例 `#bwTip` 委托悬停提示（500ms 停驻 / 近 90ms 速度 < 0.1px/ms / 离开后 400ms 内相邻项 0ms 换字 / 60ms 退场 / 16px 安全区 + 56px 顶栏避让 + 24px 迟滞换侧；`focusin` 立即、`Escape` 隐藏；排除 `.todoPick`，不改服务端任何 `title=` 原文）；抽屉关闭（含 Esc）焦点归还触发按钮。

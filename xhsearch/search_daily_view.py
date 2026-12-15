@@ -250,7 +250,7 @@ def _today_line(today: dict, view: dict, offset_hours: float, *, capped: bool = 
         # 「这个月不再查」上面红字刚说过（_capped_line），这里不再说一遍（12-13 夜）。
         state = "没查完"
     else:
-        state = "还没查完，下一轮巡查接着查"
+        state = "还没查完，后面的巡查会接着查（TikHub 搜索接口整段不通时会等约 1 小时再试）"
     # 今天发了几次请求、花了多少、哪些不扣费：12-13 交接前起不写在策略面板（钱的事归监控面板，见 _day_money）。
     text = f"{_e(day[5:])}（北京时间）{clock(started)} 开始查，{clock(finished)} 写的这一份，{state}。"
     if today.get("provider") == "socialdatax":
@@ -346,7 +346,8 @@ def _limits() -> str:
 
 
 def _monitor_brief(view: dict, offset_hours: float) -> str:
-    title = f"<b>{BRIEF_TITLE}</b>（每天一次，北京时间 11:00 以后巡查顺手查；和下面的试跑是同一个搜索接口）："
+    title = (f"<b>{BRIEF_TITLE}</b>（每天一次，北京时间 11:00 以后巡查顺手查；"
+             "和下面「搜索可见试跑」共用同一个 TikHub 搜索接口，但日检和试跑各记各的账、拿到的页不互通）：")
     result = view.get("result") if isinstance(view.get("result"), dict) else None
     if not view.get("enabled") or view.get("problem"):
         return f"<p class=strat-dy>{title}日检没开，这里没有参照；试跑照常能点。</p>"
@@ -356,10 +357,11 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
             return f"<div class=note>{title}{_e(read_error)}。这会儿没有参照，点试跑拿不拿得到页说不准。</div>"
         if read_error:
             # 面板读「面板设置」那一格没读成（飞书那边），手里也没有上一份：不是「还没有结果」。
-            return (f"<div class=note>{title}这一次没读到日检结果（读飞书那一格没读成），1 分钟后会再读，"
-                    "刷新这一页再看。没读到之前没有参照，点试跑拿不拿得到页说不准。</div>")
+            return (f"<div class=note>{title}这一次没读到日检结果（读飞书里的日检记录没读成），"
+                    "1 分钟后后台会重新读取，刷新这一页再看。没读到之前没有参照，"
+                    "点试跑拿不拿得到页说不准。</div>")
         if view.get("loading") or view.get("refreshing"):
-            return f"<p class=strat-dy>{title}还在读，几秒钟后刷新这一页。</p>"
+            return f"<p class=strat-dy>{title}还在读取日检结果，几秒钟后刷新这一页。</p>"
         return f"<p class=strat-dy>{title}还没有日检结果：11:00 以后第一轮巡查查完一遍才有。</p>"
     today = result.get("today") if isinstance(result.get("today"), dict) else {}
     day = str(today.get("day") or "")
@@ -369,63 +371,73 @@ def _monitor_brief(view: dict, offset_hours: float) -> str:
         return f"<p class=strat-dy>{title}这个月不再查了，没有今天的参照；试跑照常能点。</p>"
     if day != now_day:
         if view.get("refreshing"):
-            return f"<p class=strat-dy>{title}后台正在重读，几秒钟后刷新这一页。</p>"
+            return (f"<p class=strat-dy>{title}后台正在重读飞书里的日检结果记录"
+                    "（只重读记录，不会重新搜索搜索词），几秒钟后刷新这一页。</p>")
         if read_error:
-            return (f"<div class=note>{title}这一次没读到日检结果（读飞书那一格没读成），手里只有"
-                    f" {_e(day[5:])} 的，不能当今天的参照；1 分钟后会再读，刷新这一页再看。</div>")
+            return (f"<div class=note>{title}这一次没读到日检结果（读飞书里的日检记录没读成），手里只有"
+                    f" {_e(day[5:])} 的，不能当今天的参照；1 分钟后后台会重新读取，刷新这一页再看。</div>")
         if int(view.get("hour") or 0) < int(view.get("start_hour") or search_daily.START_HOUR):
-            return f"<p class=strat-dy>{title}今天（{_e(now_day[5:])}）的还没开始，11:00 以后第一轮巡查查。</p>"
-        return (f"<div class=note>{title}今天（{_e(now_day[5:])}）的还没写出来：11:00 以后的巡查会查；"
+            return f"<p class=strat-dy>{title}今天（{_e(now_day[5:])}）的搜索可见日检还没开始，11:00 以后第一轮巡查会查。</p>"
+        return (f"<div class=note>{title}今天（{_e(now_day[5:])}）的日检结果还没写出来：11:00 以后的巡查会查；"
                 "过了中午还这样，截图发 owner。</div>")
     full, first, part, none = _word_pages(_items(today.get("tables")))
     total = full + first + part + none
     done = bool(today.get("done"))
     started = _ms(today.get("started_at"))
-    when = f"{_e(_stamp(started, offset_hours)[6:])} 开始查，" if started else ""
-    state = "还没查完，没拿到的页下一轮巡查会接着试"
+    free = _int(today.get("free_today"))
+    when = f"{_e(_stamp(started, offset_hours)[6:])} 开始查搜索词，" if started else ""
     if done:
         state = ("搜索结果不完整（今天不再补）" if search_daily.incomplete_search(today)
                  else "查完了（今天不再补）")
-    # 手里这一份不是刚读的：读飞书没读成（留着上一份），或者放久了、后台正在重读。说清楚是几点读的。
+    elif free and total and none == total:
+        state = ("还没查完；TikHub 搜索接口这会儿不通，日检记下约 1 小时后再试"
+                 "（等满 1 小时后的下一轮巡查自动再试，不会每 5 分钟反复查）")
+    else:
+        state = "还没查完；没拿到的搜索页，后面的巡查会接着补"
+    # 手里这一份不是刚读的：读飞书没读成（留着上一份），或者放久了、后台正在重读。说清楚是几点读的、重读的是什么。
     read_at = _ms(view.get("read_at"))
     cached = ""
     if read_error or view.get("refreshing"):
         at = _clock(read_at, int(view.get("now") or 0) * 1000, offset_hours) if read_at else "之前"
-        why = "这一次没读到最新的" if read_error else "后台正在重读"
-        cached = f"（下面是面板 {_e(at)} 读到的那一份，{why}，刷新这一页再看）"
-    free = _int(today.get("free_today"))
-    free_text = (f"今天有 <span class=num>{free}</span> 次 TikHub 回了「这次不扣费」的 400"
-                 "（就是搜索那边那会儿不通）。") if free else ""
+        why = ("这一次没读到最新结果" if read_error
+               else "后台正在重读飞书里的日检结果记录（只重读记录，不会重新搜索搜索词）")
+        cached = (f"（本段用的是面板 {_e(at)} 从飞书读到的日检结果快照，{why}；"
+                  "请刷新这一页看最新结果）")
+    free_text = (f"今天日检有 <span class=num>{free}</span> 次 TikHub 搜索请求收到「这次不扣费」的 400 回复"
+                 "（表示当时 TikHub 搜索接口不通）。") if free else ""
     if not total:
-        return (f"<p class=strat-dy>{title}{cached}{when}{state}。今天没有要查的词"
+        return (f"<p class=strat-dy>{title}{cached}{when}{state}。今天没有要查的搜索词"
                 "（没有表勾「搜索检查」，或者表里「搜索关键词」是空的）。</p>")
-    counts = (f"<span class=num>{total}</span> 个词：<span class=num>{full}</span> 个前 3 页都拿到了"
+    counts = (f"<span class=num>{total}</span> 个搜索词：<span class=num>{full}</span> 个前 3 页都拿到了"
               + (f"，<span class=num>{first}</span> 个只给了第 1 页" if first else "")
               + (f"，<span class=num>{part}</span> 个只拿到一部分" if part else "")
               + (f"，<span class=num>{none}</span> 个一页没拿到" if none else "") + "。")
     if today.get("provider") == "socialdatax":
         return (f"<div class=note>{title}{cached}{when}{state}。{counts}"
-                "本次日检使用 SocialDataX。手动试跑使用 TikHub，翻页情况和排名可能不同。</div>")
-    first_text = ("「只给了第 1 页」是搜索那边给了第 1 页、没给翻页要用的值，后面的页翻不了，"
-                  "日检、试跑都只看得到前 20 位；不是不通，也不会再补。") if first else ""
+                "本次日检使用 SocialDataX 搜索接口。手动「搜索可见试跑」使用 TikHub 搜索接口，"
+                "翻页情况和排名可能不同。</div>")
+    first_text = ("「只给了第 1 页」指 TikHub 搜索接口只返回了第 1 页、没给翻页要用的值，第 2、3 页翻不了，"
+                  "所以日检和试跑都只能看到前 20 位；这不是接口不通，今天也不会再补。") if first else ""
     head = f"{title}{cached}{when}{state}。{counts}{free_text}{first_text}"
     if none == total:
         if done:
-            return (f"<div class='note bad'>{head}<b>今天的日检收工了，到最后也一页都没拿到：TikHub 搜索"
-                    "多半一直不通。</b>这里今天不会再变了；要试跑就隔至少一个小时再点。</div>")
-        return (f"<div class='note bad'>{head}<b>一页都没拿到：TikHub 搜索这会儿多半不通，"
-                "下面试跑点了也拿不到。</b>等至少一个小时，再刷新这一页看这里。</div>")
+            return (f"<div class='note bad'>{head}<b>今天的日检收工了，到最后连第 1 页搜索结果都没拿到："
+                    "TikHub 搜索接口多半一直不通。</b>这里今天不会再变了；要试跑就隔至少 1 小时再点。</div>")
+        wait = ("你不用守着，约 1 小时后再刷新这一页看结果。") if free else (
+                "过一会儿再刷新这一页看结果。")
+        return (f"<div class='note bad'>{head}<b>连第 1 页搜索结果都没拿到：TikHub 搜索接口这会儿多半不通，"
+                f"现在点下面「搜索可见试跑」也拿不到页。</b>{wait}</div>")
     if part or none:
         if done:
-            return (f"<div class=note>{head}有没拿到的页，今天的日检已经收工，这几页今天不再补"
-                    f"（{_limits()}），这里不会再变成都拿到了。搜索那边多半时通时不通："
-                    "试跑可以点，拿不到的页隔一个小时以上再点一次补。</div>")
-        return (f"<div class=note>{head}有没拿到的页：多半是搜索那边时通时不通。日检今天还会再试"
+            return (f"<div class=note>{head}有没拿到的搜索页，今天的日检已经收工，这几页今天不再补"
+                    f"（{_limits()}），这里不会再变成都拿到了。TikHub 搜索接口多半时通时不通："
+                    "试跑可以点，拿不到的搜索页隔 1 小时以上再点一次补。</div>")
+        return (f"<div class=note>{head}有没拿到的搜索页：多半是 TikHub 搜索接口时通时不通。日检今天还会再试"
                 f"（{_limits()}）：等这里变成都拿到了、或者写着「查完了」再点试跑，"
                 "成功的机会大。</div>")
     if cached:
-        return f"<p class=strat-dy>{head}那时候搜索那边是通的；刷新确认一下再按下面第 1 步做。</p>"
-    return f"<p class=strat-dy>{head}搜索那边是通的，可以按下面第 1 步做。</p>"
+        return f"<p class=strat-dy>{head}那时候 TikHub 搜索接口是通的；刷新这一页确认后再按下面第 1 步做。</p>"
+    return f"<p class=strat-dy>{head}TikHub 搜索接口是通的，可以按下面第 1 步做。</p>"
 
 
 def _head() -> str:
@@ -462,8 +474,9 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
     read_at = _ms(view.get("read_at"))
     now_ms = int(view.get("now") or 0) * 1000
     if result is not None and view.get("refreshing"):
-        parts.append(f"<p class=strat-flag>下面这一份是面板 {_e(_clock(read_at, now_ms, offset_hours))} 读的，"
-                     "后台正在重读，几秒钟后刷新这一页看最新的。</p>")
+        parts.append(f"<p class=strat-flag>下面这一份是面板 {_e(_clock(read_at, now_ms, offset_hours))} 从飞书读到的"
+                     "日检结果快照；后台正在重读飞书里的日检结果记录（只重读记录，不会重新搜索搜索词），"
+                     "几秒钟后刷新这一页看最新的。</p>")
     if result is None:
         if view.get("loading"):
             parts.append("<p class=strat-dy>还在读日检结果，几秒钟后刷新这一页。</p>")

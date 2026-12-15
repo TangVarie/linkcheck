@@ -1614,6 +1614,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
         by_age = {band: _blank() for band in AGE_BANDS}
         by_comments: dict[str, dict[str, int]] = {}
         per_word = []
+        failed_words = {str(f.get("kw")) for f in state.data.get("failures") or []
+                        if isinstance(f, dict) and f.get("round") == round_.name}
         results[round_.name] = {}
         sizes: list[int] = []
         types: dict[str, int] = {}
@@ -1643,6 +1645,8 @@ def build_report(state: State, posts: list[Post], *, tz: timezone,
                    "翻到底了": found.ended, "帖子": _blank(), "按帖龄": {}}
             if found.first_only:
                 row["只看了第 1 页"] = True
+            if not found.pages and digest in failed_words:
+                row["试过"] = True             # 这一轮试过、第 1 页没拿到；不是「还没轮到查」
             # 这个词在这一轮是哪一刻查的：有第 1 页就是拿到它的那一刻；一页都没拿到
             # （第 1 页失败了，或者上限先到、还没轮到它）就用这一轮跑的那一刻。
             seen_at = found.at if found.pages and found.at else round_at
@@ -2143,16 +2147,33 @@ def render_report(report: dict[str, Any]) -> str:
             lines += [f"- {group}：{_counts(bucket)}"
                       for group, bucket in block["按评论数"].items()]
         lines += ["", "按词（每个词都拿这张表的全部帖子去对，不是只对标题、正文里写了这个词的帖子，"
-                      "所以每个词后面的篇数一样多。看的是这些帖子在这个词的搜索结果里出现了几篇、排在哪一档）："]
+                      "所以每个词后面的篇数一样多。看的是这些帖子在这个词的搜索结果里出现了几篇、排在哪一档；"
+                      "下面都是「搜索可见试跑」自己的记录，和每天 11:00 的日检各记各的账、拿到的页不互通）："]
         for row in block["按词"]:
             total = row.get("帖子") or _blank()
+            if not row["拿到几页"]:
+                tried = bool(row.get("试过"))
+                if tried:
+                    lines.append(f"- {row['词']}：这一轮试过搜这个词，但第 1 页没拿到（不是没搜到）")
+                    why = "这个词这一轮试过，第 1 页没拿到，不是没搜到"
+                else:
+                    lines.append(f"- {row['词']}：这一轮还没轮到搜这个词"
+                                 "（还没查，不是没搜到，也不是查了没拿到）")
+                    why = "这个词这一轮还没轮到查，不是没搜到"
+                if total["篇数"]:
+                    def one(bucket: dict[str, int]) -> str:
+                        if not bucket.get("篇数"):
+                            return "0 篇"
+                        return f"{bucket['篇数']} 篇，都没查全（{why}，说不准搜不搜得到）"
+                    ages = "；".join(f"{band} {one(row['按帖龄'][band])}"
+                                    for band in AGE_BANDS if band in row["按帖龄"])
+                    lines += [f"  全部：{one(total)}", f"  按帖龄：{ages}"]
+                else:
+                    lines.append("  这一轮没有要对的帖子")
+                continue
             ages = "；".join(f"{band} {_counts(row['按帖龄'][band])}"
                             for band in AGE_BANDS if band in row["按帖龄"])
-            detail = ([f"  全部：{_counts(total)}", f"  按帖龄：{ages}"]
-                      if total["篇数"] else ["  这一轮没有要对的帖子"])
-            if not row["拿到几页"]:
-                lines += [f"- {row['词']}：还没查，一页都没拿到", *detail]
-                continue
+            detail = [f"  全部：{_counts(total)}", f"  按帖龄：{ages}"]
             state_text = ("翻到底了，后面没有了" if row["翻到底了"]
                           else ("查全了" if row["查全了"]
                                 else ("第 1 页没给翻页用的值，后面的页翻不了" if row.get("只看了第 1 页")

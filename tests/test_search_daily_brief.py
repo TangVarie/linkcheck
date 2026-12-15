@@ -47,9 +47,10 @@ class TestBrief(unittest.TestCase):
     def test_all_pages_fetched_says_search_is_up(self):
         html = brief(ranked_day())
         self.assertIn("今天的日检拿没拿到页", html)
-        self.assertIn("<span class=num>1</span> 个词：<span class=num>1</span> 个前 3 页都拿到了。", html)
+        self.assertIn("各记各的账、拿到的页不互通", html)
+        self.assertIn("<span class=num>1</span> 个搜索词：<span class=num>1</span> 个前 3 页都拿到了。", html)
         self.assertIn("查完了", html)
-        self.assertIn("搜索那边是通的，可以按下面第 1 步做", html)
+        self.assertIn("TikHub 搜索接口是通的，可以按下面第 1 步做", html)
         self.assertNotIn("class=note", html)
         self.assertNotIn("一页没拿到", html)
 
@@ -60,9 +61,11 @@ class TestBrief(unittest.TestCase):
         html = brief(day)
         self.assertIn("<div class='note bad'>", html)
         self.assertIn("<span class=num>1</span> 个一页没拿到", html)
-        self.assertIn("一页都没拿到：TikHub 搜索这会儿多半不通，下面试跑点了也拿不到", html)
-        self.assertIn("等至少一个小时", html)
-        self.assertIn("今天有 <span class=num>1</span> 次 TikHub 回了「这次不扣费」的 400", html)
+        self.assertIn("连第 1 页搜索结果都没拿到：TikHub 搜索接口这会儿多半不通，"
+                      "现在点下面「搜索可见试跑」也拿不到页", html)
+        self.assertIn("日检记下约 1 小时后再试（等满 1 小时后的下一轮巡查自动再试，不会每 5 分钟反复查）", html)
+        self.assertIn("你不用守着，约 1 小时后再刷新这一页看结果", html)
+        self.assertIn("今天日检有 <span class=num>1</span> 次 TikHub 搜索请求收到「这次不扣费」的 400 回复", html)
         self.assertIn("还没查完", html, "整段 400 不算一遍，今天没查完")
 
     def test_some_pages_missing_is_amber(self):
@@ -88,19 +91,20 @@ class TestBrief(unittest.TestCase):
         dead = search_daily_view.monitor_brief(view_of(words(("K01", 0, False, "甲"), done=True)))
         self.assertIn("<div class='note bad'>", dead)
         self.assertNotIn("查完了", dead)
-        self.assertIn("今天的日检收工了，到最后也一页都没拿到", dead)
+        self.assertIn("今天的日检收工了，到最后连第 1 页搜索结果都没拿到", dead)
         self.assertIn("这里今天不会再变了", dead)
-        self.assertNotIn("再刷新这一页看这里", dead)
+        self.assertNotIn("约 1 小时后再刷新这一页看结果", dead)
 
     def test_a_first_page_without_paging_values_is_its_own_count(self):
         # 第 1 页有笔记、没给翻页的值：日检不会再为它发请求，不是不通、也不会「补完」。
         html = search_daily_view.monitor_brief(view_of(words(
             ("K01", 3, True, "甲"), ("K02", 1, False, "甲", True), done=False)))
-        self.assertIn("<span class=num>2</span> 个词：<span class=num>1</span> 个前 3 页都拿到了"
+        self.assertIn("<span class=num>2</span> 个搜索词：<span class=num>1</span> 个前 3 页都拿到了"
                       "，<span class=num>1</span> 个只给了第 1 页。", html)
         self.assertNotIn("只拿到一部分", html)
-        self.assertIn("不是不通，也不会再补", html)
-        self.assertIn("搜索那边是通的，可以按下面第 1 步做", html)
+        self.assertIn("「只给了第 1 页」指 TikHub 搜索接口只返回了第 1 页、没给翻页要用的值", html)
+        self.assertIn("不是接口不通，今天也不会再补", html)
+        self.assertIn("TikHub 搜索接口是通的，可以按下面第 1 步做", html)
         self.assertNotIn("class=note", html)
         mixed = search_daily_view.monitor_brief(view_of(words(
             ("K01", 1, False, "甲", True), ("K02", 0, False, "甲"), done=False)))
@@ -111,7 +115,7 @@ class TestBrief(unittest.TestCase):
         html = search_daily_view.monitor_brief(view_of(words(
             ("K01", 3, True, "甲"), ("K01", 3, True, "乙"), ("K02", 0, False, "乙"),
             ("K03", 1, False, "甲"))))
-        self.assertIn("<span class=num>3</span> 个词：<span class=num>1</span> 个前 3 页都拿到了"
+        self.assertIn("<span class=num>3</span> 个搜索词：<span class=num>1</span> 个前 3 页都拿到了"
                       "，<span class=num>1</span> 个只拿到一部分，<span class=num>1</span> 个一页没拿到。", html)
         self.assertIn("<div class=note>", html, "有拿到的，不是整段不通")
 
@@ -124,15 +128,15 @@ class TestBrief(unittest.TestCase):
     def test_yesterdays_copy_says_today_has_not_started_or_not_been_written(self):
         text = ranked_day().table.value(search_daily.KEY_RESULT)
         early = search_daily_view.monitor_brief(view_of(text, now=bj(9, 9)))
-        self.assertIn("今天（12-09）的还没开始", early)
-        self.assertNotIn("个词", early, "不拿昨天的数冒充今天的")
+        self.assertIn("今天（12-09）的搜索可见日检还没开始", early)
+        self.assertNotIn("个搜索词", early, "不拿昨天的数冒充今天的")
         late = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13)))
-        self.assertIn("今天（12-09）的还没写出来", late)
+        self.assertIn("今天（12-09）的日检结果还没写出来", late)
         self.assertIn("过了中午还这样，截图发 owner。", late)
         self.assertNotIn("技术", late)
         self.assertIn("<div class=note>", late)
         busy = search_daily_view.monitor_brief(view_of(text, now=bj(9, 13), refreshing=True))
-        self.assertIn("后台正在重读", busy)
+        self.assertIn("后台正在重读飞书里的日检结果记录（只重读记录，不会重新搜索搜索词）", busy)
 
     def test_off_unwired_capped_and_empty(self):
         self.assertEqual(search_daily_view.monitor_brief(None), "", "没接登记表：不摆")
@@ -150,7 +154,7 @@ class TestBrief(unittest.TestCase):
         self.assertEqual(capped_html.count("本月上限"), 1)
         self.assertEqual(capped_html.count("另记一本账"), 1)
         empty = search_daily_view.monitor_brief(view_of(words()))
-        self.assertIn("今天没有要查的词", empty)
+        self.assertIn("今天没有要查的搜索词", empty)
 
     def test_the_money_lines_moved_here_from_the_strategy_page(self):
         # 12-13 交接前：日检那天和本月花了多少、上限多少只在监控面板这一小段末尾说，策略面板那一块不写钱。
@@ -201,16 +205,17 @@ class TestBrief(unittest.TestCase):
         self.assertIn(search_daily.BROKEN, broken)
         good = words(("K01", 3, True, "甲"))
         kept = search_daily_view.monitor_brief(view_of(good, read_error="读不到", read_at=NOON + 60))
-        self.assertIn("下面是面板", kept)
-        self.assertIn("读到的那一份，这一次没读到最新的", kept)
-        self.assertIn("那时候搜索那边是通的；刷新确认一下", kept)
+        self.assertIn("本段用的是面板", kept)
+        self.assertIn("从飞书读到的日检结果快照，这一次没读到最新结果", kept)
+        self.assertIn("那时候 TikHub 搜索接口是通的；刷新这一页确认", kept)
         self.assertNotIn("可以按下面第 1 步做", kept)
         old = search_daily_view.monitor_brief(view_of(words(("K01", 3, True, "甲"), day="2026-12-07"),
                                                       read_error="读不到"))
         self.assertIn("手里只有 12-07 的，不能当今天的参照", old)
         self.assertNotIn("还没写出来", old)
         busy = search_daily_view.monitor_brief(view_of(good, refreshing=True, read_at=NOON + 60))
-        self.assertIn("读到的那一份，后台正在重读", busy)
+        self.assertIn("从飞书读到的日检结果快照，后台正在重读飞书里的日检结果记录", busy)
+        self.assertIn("只重读记录，不会重新搜索搜索词", busy)
 
     def test_the_feed_passes_a_failed_first_read_through(self):
         class Store:
