@@ -2429,8 +2429,16 @@ _TIP_SCRIPT = r"""
     // ---- parse decide HTML/text into structured action items ----
     var rawText = (decide.textContent || "").replace(/\s+/g, " ").trim();
     var bodyText = rawText.replace(/^今天要你定的：\s*/, "");
+    // 提示句由 _strat_decide() 用一个空格接在基句后面（没有句号/分号）：先按提示句式在
+    // 边界补上分隔符，避免「冒头/临线」与「高曝光低评」粘成一条被后者吞掉。
+    var hintA = "近\\s*\\d+\\s*天有\\s*\\d+\\s*篇曝光过千但评论偏少";
+    var hintB = "[^。；\\s][^。；]*?\\s方向「[^」]+」本期已发\\s*\\d+\\s*篇\\s*0\\s*爆";
+    var hintSplitRe = new RegExp("(^|[\\s。；])(" + hintA + "|" + hintB + ")", "g");
+    bodyText = bodyText.replace(hintSplitRe, function(m, sep, hint){
+      return (sep === "；" ? "；" : "；") + hint;
+    });
     var clauses = bodyText.split(/[。；]/).map(function(s){ return s.trim(); }).filter(function(s){ return !!s; });
-    var endedCount = 0, surgeCount = 0, nearCount = 0, highCount = 0, coldCount = 0;
+    var endedCount = 0, surgeCount = 0, nearCount = 0, highCount = 0, coldCount = 0, warningRows = 0;
     var rows = [], coldGroups = {}, coldOrder = [], baseline = "";
     var highRe = /近\s*\d+\s*天有\s*(\d+)\s*篇曝光过千但评论偏少/;
     var endRe = /(.+?)\s*执行期\s*(\d{2}-\d{2})\s*结束了/;
@@ -2470,7 +2478,7 @@ _TIP_SCRIPT = r"""
         var sc = sm ? parseInt(sm[1], 10) : 0, nc = nm ? parseInt(nm[1], 10) : 0;
         surgeCount += sc; nearCount += nc;
         if (hasBad && (clause.indexOf("但这不是结论") >= 0 || clueBad(clause))) {
-          rows.push({kind: "problem", text: clause, cls: "problem"});
+          rows.push({kind: "problem", text: clause, cls: "problem"}); warningRows++;
         } else if (sc || nc) {
           var stext = "近 72h 新帖：";
           if (sc) stext += sc + " 篇在冒头";
@@ -2481,32 +2489,67 @@ _TIP_SCRIPT = r"""
         }
         continue;
       }
+      if (/刷新失败|暂不能判断|暂按|历史旧值|未计入结论|没读全|读不到|还没有评论数|先别算|待核实|缺「|数据通道/.test(clause)) {
+        rows.push({kind: "problem", text: clause, cls: "problem"}); warningRows++;
+        continue;
+      }
       if (/没有在冒头|暂时没查到|没有新帖/.test(clause)) { baseline = baseline || clause; }
     }
+    var hasWarning = warningRows > 0;
     function clueBad(s){ return s.indexOf("但这不是结论") >= 0; }
     var newFoldEl = page.querySelector("details." + "strat-" + "detail" + " .fold-t b");
     var newTotal = newFoldEl ? (parseInt(newFoldEl.textContent, 10) || 0) : 0;
     if (!newTotal) { var ntm = rawText.match(/(\d+)\s*篇新帖/); if (ntm) newTotal = parseInt(ntm[1], 10) || 0; }
 
-    // ---- parse due list ----
+    // ---- parse due list（保留原节点的 <a>/title，避免丢里程碑链接与全文提示） ----
+    function dueParts(li){
+      var red = !!(li.querySelector && li.querySelector(".bad")) || (li.className || "").indexOf("bad") >= 0;
+      var root = li.cloneNode(true);
+      var badWraps = root.querySelectorAll ? root.querySelectorAll(".bad") : [];
+      for (var wi = badWraps.length - 1; wi >= 0; wi--) {
+        var bw = badWraps[wi];
+        if (!bw.parentNode) continue;
+        while (bw.firstChild) bw.parentNode.insertBefore(bw.firstChild, bw);
+        bw.parentNode.removeChild(bw);
+      }
+      var segs = [[]];
+      (function walk(node){
+        var chs = Array.prototype.slice.call(node.childNodes || []);
+        for (var i = 0; i < chs.length; i++) {
+          var ch = chs[i];
+          if (ch.nodeType === 3) {
+            var parts = (ch.nodeValue || "").split(" · ");
+            for (var j = 0; j < parts.length; j++) {
+              if (j > 0) segs.push([]);
+              if (parts[j]) segs[segs.length - 1].push(document.createTextNode(parts[j]));
+            }
+          } else if (ch.nodeType === 1) {
+            segs[segs.length - 1].push(ch.cloneNode(true));
+          }
+        }
+      })(root);
+      return {red: red, segs: segs};
+    }
+    function segText(seg){ return (seg || []).map(function(n){ return n.textContent || ""; }).join("").trim(); }
     var dueItems = [];
     if (notesHead) {
       var dueLis = notesHead.querySelectorAll("ul.strat-due li");
       for (var di = 0; di < dueLis.length; di++) {
         var li = dueLis[di];
-        var dtxt = (li.textContent || "").replace(/\s+/g, " ").trim();
-        var segs = dtxt.split(" · ");
-        var ddate = segs.shift() || "", dproj = segs.shift() || "", ddays = "", drest = [];
+        var parts = dueParts(li);
+        var segs = parts.segs.filter(function(sg){ return segText(sg) !== ""; });
+        var ddate = segText(segs.shift() || []);
+        var dproj = segText(segs.shift() || []);
+        var dk = -1;
         for (var si2 = 0; si2 < segs.length; si2++) {
-          if (/^(剩\s*\d+\s*天|今天|过了\s*\d+\s*天)/.test(segs[si2])) {
-            ddays = segs.slice(si2).join(" · ");
-            break;
-          }
-          drest.push(segs[si2]);
+          if (/^(剩\s*\d+\s*天|今天|过了\s*\d+\s*天)/.test(segText(segs[si2]))) { dk = si2; break; }
         }
-        if (!ddays && segs.length) { ddays = segs[segs.length - 1]; drest = segs.slice(0, -1); }
-        var dred = !!(li.querySelector && li.querySelector(".bad")) || (li.className || "").indexOf("bad") >= 0;
-        dueItems.push({date: ddate, proj: dproj, text: drest.join(" · "), days: ddays, red: dred});
+        if (dk < 0 && segs.length) dk = segs.length - 1;
+        var descSegs = dk >= 0 ? segs.slice(0, dk) : segs;
+        var daysSegs = dk >= 0 ? segs.slice(dk) : [];
+        var ddays = daysSegs.map(segText).join(" · ");
+        dueItems.push({date: ddate, proj: dproj, descSegs: descSegs,
+                       text: descSegs.map(segText).join(" · "), days: ddays, red: parts.red});
       }
     }
     var dueCount = dueItems.length, dueDanger = false;
@@ -2523,16 +2566,25 @@ _TIP_SCRIPT = r"""
         break;
       }
     }
-    var unsetNames = [];
+    var unsetNames = [], unsetTotal = 0;
     if (unsetText) {
       var um = unsetText.match(new RegExp("没设执行" + "期的项目：(.+?)。"));
-      if (um) unsetNames = um[1].split("、").map(function(s){ return s.trim(); }).filter(Boolean);
+      if (um) {
+        var rawNames = um[1];
+        var moreM = rawNames.match(/^(.+?)\s*等\s*(\d+)\s*个$/);
+        if (moreM) {
+          unsetNames = moreM[1].split("、").map(function(s){ return s.trim(); }).filter(Boolean);
+          unsetTotal = parseInt(moreM[2], 10) || unsetNames.length;
+        } else {
+          unsetNames = rawNames.split("、").map(function(s){ return s.trim(); }).filter(Boolean);
+          unsetTotal = unsetNames.length;
+        }
+      }
     }
     var idxFilledWord = "搜索指数" + "填到";
-    var indexMissing = /还没贴|缺列|没算|没读到|待核实/.test(indexText);
+    var indexMissing = /还没贴|还没建|找不到|在读|没读|缺列|没算|待核实/.test(indexText);
     if (!indexText && !ebs.length) indexMissing = false;
-    var gapTotal = unsetCount() + (indexMissing ? 1 : 0);
-    function unsetCount(){ return unsetNames.length; }
+    var gapTotal = unsetTotal + (indexMissing ? 1 : 0);
     var idxDateM = indexText.match(new RegExp(idxFilledWord + "：?\\s*([0-9]{2}-[0-9]{2})"));
     var idxDate = idxDateM ? idxDateM[1] : "已配齐";
 
@@ -2550,7 +2602,7 @@ _TIP_SCRIPT = r"""
     for (var hi2 = 0; hi2 < ebs.length; hi2++) ebs[hi2].hidden = true;
 
     // ---- W2 four KPI cards ----
-    var pending = endedCount + surgeCount + nearCount + highCount + coldCount;
+    var pending = endedCount + surgeCount + nearCount + highCount + coldCount + warningRows;
     var kpi = bwMake("div", "kpi strat-kpi stagger-group");
     kpi.id = bwSid("hero");
     function kpiCard(cls, key, val, unit, sub){
@@ -2567,18 +2619,20 @@ _TIP_SCRIPT = r"""
     if (highCount) leadSubParts.push(highCount + " 篇高曝光");
     if (coldCount) leadSubParts.push(coldCount + " 个冷方向");
     if (surgeCount || nearCount) leadSubParts.push((surgeCount + nearCount) + " 篇新帖待看");
+    if (warningRows) leadSubParts.push(warningRows + " 条待核提示");
     kpi.appendChild(kpiCard("lead", "今日待策略拍板", pending, " 项",
                             leadSubParts.length ? leadSubParts.join(" · ") : "当前无待拍板异常"));
     var hotCount = surgeCount + nearCount;
-    var hotSub = surgeCount ? (surgeCount + " 篇在冒头，点下方明细定投流")
-      : (highCount ? ("另有 " + highCount + " 篇曝光过千但评论偏少") : "近 72 小时新帖平稳");
-    kpi.appendChild(kpiCard("box", "近 72h 冒头 / 临线", hotCount, " / " + newTotal + " 篇新帖", hotSub));
+    var hotSub = hasWarning ? "近 72 小时状态待核实，见左侧提示"
+      : (surgeCount ? (surgeCount + " 篇在冒头，点下方明细定投流")
+      : (highCount ? ("另有 " + highCount + " 篇曝光过千但评论偏少") : "近 72 小时新帖平稳"));
+    kpi.appendChild(kpiCard("box" + (hasWarning ? " warn" : ""), "近 72h 冒头 / 临线", hotCount, " / " + newTotal + " 篇新帖", hotSub));
     var dueSub = dueItems.length ? (dueItems[0].date + " · " + dueItems[0].proj + " · " + dueItems[0].days)
       : "未来 14 天无到期节点或指标";
     kpi.appendChild(kpiCard("box" + (dueDanger ? " danger" : ""), "14 天内到期节点", dueCount, " 项", dueSub));
     var cfgSubParts = [];
     if (indexMissing) cfgSubParts.push("搜索指数未贴");
-    if (unsetNames.length) cfgSubParts.push(unsetNames.length + " 个项目未设执行期");
+    if (unsetTotal) cfgSubParts.push(unsetTotal + " 个项目未设执行期");
     var cfgVal = gapTotal > 0 ? gapTotal : idxDate;
     var cfgUnit = gapTotal > 0 ? " 项待补" : "";
     var cfgSub = cfgSubParts.length ? cfgSubParts.join(" · ") : "搜索指数与执行期均已配齐";
@@ -2630,7 +2684,7 @@ _TIP_SCRIPT = r"""
     }
     if (addedRows) leftCard.appendChild(list);
     if (baseline) leftCard.appendChild(bwMake("p", "decide-baseline", baseline));
-    if (!addedRows && !baseline) leftCard.appendChild(bwMake("p", "decide-baseline", "当前无待拍板事项"));
+    if (!addedRows && !baseline && !hasWarning) leftCard.appendChild(bwMake("p", "decide-baseline", "当前无待拍板事项"));
     cockpit.appendChild(leftCard);
 
     var sideStack = bwMake("div", "strat-side-stack");
@@ -2645,7 +2699,12 @@ _TIP_SCRIPT = r"""
         drow.appendChild(bwMake("span", "due-date", d.date));
         var dmain = bwMake("div", "due-main");
         if (d.proj) dmain.appendChild(bwMake("span", "due-proj", d.proj));
-        dmain.appendChild(document.createTextNode(d.text));
+        for (var dsi = 0; dsi < d.descSegs.length; dsi++) {
+          for (var dni = 0; dni < d.descSegs[dsi].length; dni++) {
+            dmain.appendChild(d.descSegs[dsi][dni].cloneNode(true));
+          }
+          if (dsi < d.descSegs.length - 1) dmain.appendChild(document.createTextNode(" · "));
+        }
         drow.appendChild(dmain);
         var dcls = "due-days stat-pill " + (d.red ? "bad" : (/剩\s*([1-7])\s*天/.test(d.days) ? "warn" : "muted"));
         drow.appendChild(bwMake("span", dcls, d.days));
@@ -2672,10 +2731,24 @@ _TIP_SCRIPT = r"""
         var alertEl = bwMake("div", "config-alert");
         alertEl.textContent = etxt;
         cfgCard.appendChild(alertEl);
-      } else if (etxt.indexOf("还没贴") >= 0) {
+      } else if (/还没贴|还没建|找不到|在读|没读|缺列|没算|待核实/.test(etxt)) {
+        var missLabel = "搜索指数状态待核实";
+        if (etxt.indexOf("还没贴") >= 0) missLabel = "搜索指数还没贴";
+        else if (etxt.indexOf("还没建") >= 0) missLabel = "搜索指数表还没建";
+        else if (etxt.indexOf("找不到") >= 0) missLabel = "搜索指数表找不到了";
+        else if (etxt.indexOf("在读") >= 0) missLabel = "搜索指数表在读";
+        else if (etxt.indexOf("没读") >= 0) missLabel = "搜索指数没读到";
+        else if (etxt.indexOf("缺列") >= 0 || etxt.indexOf("没算") >= 0) missLabel = "搜索指数表缺列，没算";
         var missLine = bwMake("div", "config-line");
-        missLine.appendChild(bwMake("span", "stat-pill warn", "搜索指数还没贴"));
-        var restTxt = etxt.replace(/^.*搜索指数还没贴\s*·?\s*/, "");
+        missLine.appendChild(bwMake("span", "stat-pill warn", missLabel));
+        var stateWords = ["搜索指数表还没建", "搜索指数表找不到了", "搜索指数在读",
+          "搜索指数这一趟没读到", "搜索指数表缺列，没算", "搜索指数还没贴"];
+        var cut = -1;
+        for (var sw = 0; sw < stateWords.length; sw++) {
+          var atw = etxt.indexOf(stateWords[sw]);
+          if (atw >= 0) { cut = atw + stateWords[sw].length; break; }
+        }
+        var restTxt = cut >= 0 ? etxt.slice(cut).replace(/^\s*·?\s*/, "").trim() : "";
         if (restTxt) missLine.appendChild(bwMake("span", "muted", restTxt));
         cfgCard.appendChild(missLine);
       } else {
@@ -2702,13 +2775,14 @@ _TIP_SCRIPT = r"""
     }
     if (unsetText) {
       var utitle = bwMake("div", "config-unset-title");
-      utitle.appendChild(bwMake("span", "", "未设执行期的项目（" + unsetNames.length + "）"));
+      utitle.appendChild(bwMake("span", "", "未设执行期的项目（" + unsetTotal + "）"));
       var ua = bwMake("a", "decide-action", "去流量看板填执行期 →");
       ua.href = unsetAnchor ? (unsetAnchor.getAttribute("href") || ("/board" + "?vi" + "a=" + "strategy#bdPeriods")) : ("/board" + "?vi" + "a=" + "strategy#bdPeriods");
       utitle.appendChild(ua);
       cfgCard.appendChild(utitle);
       var chips = bwMake("div", "config-chips");
       for (var ui = 0; ui < unsetNames.length; ui++) chips.appendChild(bwMake("span", "chip", unsetNames[ui]));
+      if (unsetTotal > unsetNames.length) chips.appendChild(bwMake("span", "chip", "等 " + unsetTotal + " 个"));
       cfgCard.appendChild(chips);
       var unsetPrefixRe = new RegExp("^没设执行" + "期的项目：.+?。");
       var caveatBody = unsetText.replace(unsetPrefixRe, "").replace(/\s*去流量看板填执行期\s*$/, "").trim();
@@ -2773,7 +2847,7 @@ _TIP_SCRIPT = r"""
       if (pc.querySelector(".pc-cards, .pc-chart, .pc-svg, .pc-do, details")) return false;
       var say = pc.querySelector(".pc-say");
       var st = say ? (say.textContent || "") : "";
-      return /没有新帖|0\s*篇新帖|还没有帖子|等搜索指数填上/.test(st);
+      return /没有新帖|(?:^|[^0-9])0\s*篇新帖|还没有帖子|等搜索指数填上/.test(st);
     }
     function projNameOf(pc){
       var b = pc.querySelector(".pc-h b");
@@ -2965,10 +3039,13 @@ _TIP_SCRIPT = r"""
           pcEl.hidden = !!label && nm !== label;
         }
         var trows = page.querySelectorAll("table.strat-strip tbody tr");
+        var lastOwner = "";
         for (var k = 0; k < trows.length; k++) {
           var tr = trows[k];
           var wb = tr.querySelector("td.which b");
           var tn = wb ? (wb.textContent || "").trim() : "";
+          if (tn) lastOwner = tn; else tn = lastOwner;
+          if (tn) tr.setAttribute("data-owner-proj", tn);
           tr.hidden = !!label && tn !== label;
         }
         var quietFolds = page.querySelectorAll(".pc-quiet-fold");
