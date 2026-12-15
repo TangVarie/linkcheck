@@ -3,6 +3,7 @@
 报告文字本身（命令行也写的 report.md）不改，这里只管页面怎么画。"""
 
 from __future__ import annotations
+from tests import run_node_program
 
 import json
 import shutil
@@ -49,8 +50,7 @@ def _run(expr: str):
     program = ("function esc(t){ return String(t == null ? '' : t).replace(/&/g, '&amp;')"
                ".replace(/</g, '&lt;').replace(/>/g, '&gt;'); }\n" + _slice()
                + "\nprocess.stdout.write(JSON.stringify(" + expr + "));")
-    result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
-                            text=True, check=True)
+    result = run_node_program(program)
     return json.loads(result.stdout)
 
 

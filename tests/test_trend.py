@@ -1,5 +1,6 @@
 """工作台趋势图：最近 14 期每期新出现负面、标为已处理各几篇（2026-11-11）。"""
 
+from tests import run_node_program
 import json
 import shutil
 import subprocess
@@ -202,8 +203,7 @@ process.stdout.write(JSON.stringify({note: values.trendNote, html: nodes.trendCh
   text: nodes.trendChart.textContent, hidden: nodes.trend.hidden, label: nodes.trendChart['aria-label'] || ''}));
 """.replace("PAYLOAD", json.dumps(payload, ensure_ascii=False)).replace(
             "FUNCTION", panel_view._SCRIPT[start:end])
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(script)
         return json.loads(result.stdout)
 
     def test_bars_carry_their_numbers_and_the_live_period_is_marked(self):

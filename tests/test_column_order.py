@@ -12,6 +12,7 @@
 * 「叫法相近的列」认哪一列不受存的顺序影响。
 """
 
+from tests import run_node_program
 import json
 import random
 import re
@@ -1284,8 +1285,7 @@ class TestResultRendering(unittest.TestCase):
 
 
 def _run_node(program: str):
-    result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
-                            text=True, check=True)
+    result = run_node_program(program)
     return json.loads(result.stdout)
 
 

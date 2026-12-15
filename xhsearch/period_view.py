@@ -306,7 +306,7 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
              offset_hours: float, closed=(), paste: str = "") -> tuple[str, str]:
     head = f"{HEAD}<p class=sub>{_e(SUB)}</p>{paste}"
     if snapshot is None:
-        return head + _empty(_e(NO_REGISTRY)), ""
+        return head + _empty(_e(NO_REGISTRY), icon="lock"), ""
     codes = period_check.codes_of(labels)
     state = snapshot.state
     if state == "ready" and sheet is None and snapshot.rows and not snapshot.missing:
@@ -315,7 +315,7 @@ def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
     data = bool(sheet is not None and snapshot.row_count > sheet.blank)
     parts = [head, _created_line(snapshot.created, snapshot.location, data)]
     if state == "missing":
-        parts += [_empty(_e(NOT_CREATED)), _button(BUTTON_CREATE, why=WHY_CREATE)]
+        parts += [_empty(_e(NOT_CREATED), icon="table"), _button(BUTTON_CREATE, why=WHY_CREATE)]
     elif state == "broken":
         parts.append(_note(_e(manual_numbers.BROKEN), icon="alert-circle", cls="problem"))
     elif state == "deleted":
@@ -508,7 +508,7 @@ def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hou
     if state == "missing":
         base = snapshot is not None and bool((snapshot.location or {}).get("app_token"))
         if base:
-            parts += [_empty(_e(NOTES_NOT_CREATED)), _notes_button(NOTES_BUTTON, why=NOTES_WHY)]
+            parts += [_empty(_e(NOTES_NOT_CREATED), icon="table"), _notes_button(NOTES_BUTTON, why=NOTES_WHY)]
         else:
             waiting = snapshot is None or snapshot.state in ("loading", "error", "broken")
             if not waiting:
@@ -754,7 +754,7 @@ def _section(result: Optional["period_check.Result"], offset_hours: float,
              surges: Optional[dict] = None) -> str:
     head = BLOCK_HEAD + _block_sub(result, offset_hours)
     if result is None:
-        return head + _empty(_e(period_check.NOTICES["none"]))
+        return head + _empty(_e(period_check.NOTICES["none"]), icon="lock")
     if result.notice:
         icon = "inbox" if result.state in ("missing", "loading") else "alert-triangle"
         return head + _empty(_e(result.notice), icon)

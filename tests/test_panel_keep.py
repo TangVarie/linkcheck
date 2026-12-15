@@ -4,6 +4,7 @@
 和 test_panel_workflow 同一个样子）。全是编的数据：作品 ID 是 'a'*24 这种，表是 tblA。
 """
 
+from tests import run_node_program
 import copy
 import json
 import re
@@ -877,8 +878,7 @@ class TestFollowUps(unittest.TestCase):
 
 
 def run_node(program):
-    result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
-                            text=True, check=True)
+    result = run_node_program(program)
     return json.loads(result.stdout)
 
 

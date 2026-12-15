@@ -456,7 +456,7 @@ def section(view: Optional[dict], offset_hours: float = 8.0) -> str:
 def _section(view: Optional[dict], offset_hours: float) -> str:
     head = _head()
     if view is None:
-        return (f"{head}<div class=empty>{_icon('inbox')}没开：日检的账本和结果还没地方存。"
+        return (f"{head}<div class=empty>{_icon('lock')}没开：日检的账本和结果还没地方存。"
                 "截图发 owner。</div>")
     parts = [head]
     if view.get("problem"):
@@ -464,7 +464,7 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
                      f"（要写一个正数，单位元，最多 {search_daily.CAP_MAX_YUAN:.0f}）。</div>")
     elif not view.get("enabled"):
         # 上限空着和设成 0 都走到这里（search_daily.monthly_cap：0 = 关），两种都说到（12-13 夜复核）。
-        parts.append(f"<div class=empty>{_icon('inbox')}没开：每月上限没设，或者设成了 0（关着）。"
+        parts.append(f"<div class=empty>{_icon('search')}没开：每月上限没设，或者设成了 0（关着）。"
                      "要开就截图发 owner。</div>")
     if view.get("read_error"):
         parts.append(f"<p class=strat-flag>{_e(view['read_error'])}</p>")
@@ -492,7 +492,7 @@ def _section(view: Optional[dict], offset_hours: float) -> str:
     parts.append(_today_line(today, view, offset_hours, capped=_capped(result, view)))
     tables = _items(today.get("tables"))
     if not tables:
-        parts.append(f"<div class=empty>{_icon('inbox')}没有一张表开了「搜索检查」：在监控面板"
+        parts.append(f"<div class=empty>{_icon('search')}没有一张表开了「搜索检查」：在监控面板"
                      "「加表 / 改配置」里点那张表的「参数」，勾上「搜索检查」再保存。</div>")
     history = _items(result.get("history"))
     # 排在前面的别人的帖只摆今天的（search_daily.view 已经把旧的拿掉了，这里再对一次日子）。

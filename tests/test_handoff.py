@@ -6,6 +6,7 @@
 「已处理」那一套。
 """
 
+from tests import run_node_program
 import copy
 import json
 import shutil
@@ -1184,8 +1185,7 @@ process.stdout.write(JSON.stringify(nodes));
 """.replace("RESOLVABLE", json.dumps(resolvable)).replace("SOLO", json.dumps(solo)).replace(
             "TEXTS", json.dumps({f"{table}/r": text} if text else {}, ensure_ascii=False)).replace(
             "ROW", json.dumps(row, ensure_ascii=False)).replace("FUNCTION", function)
-        result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(program)
         return json.loads(result.stdout)
 
     def test_only_negative_rows_get_the_section(self):

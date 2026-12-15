@@ -5,6 +5,7 @@
 302）在 tests/test_ops_panel.py，写作台客户端在 tests/test_ops_desk.py。
 """
 
+from tests import run_node_program
 import base64
 import json
 import re
@@ -1542,7 +1543,7 @@ class TestScript(unittest.TestCase):
     def run_script(self, files, paste=""):
         program = (self.PROGRAM.replace("FILES", files).replace("PASTE", json.dumps(paste))
                    .replace("SCRIPT", ops_view._BOARD_SCRIPT + ops_view._OPS_SCRIPT))
-        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        done = run_node_program(program)
         return json.loads(done.stdout)
 
     def test_upload_sends_base64_and_the_name(self):
@@ -1577,7 +1578,7 @@ class TestScript(unittest.TestCase):
                             'btn.closest = function(){ return {getAttribute: function(){ return "示例乐园第一期"; }}; };')
                    .replace("FILES", "[]").replace("PASTE", '""')
                    .replace("SCRIPT", ops_view._BOARD_SCRIPT + ops_view._OPS_SCRIPT))
-        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        done = run_node_program(program)
         got = json.loads(done.stdout)
         self.assertEqual(got["calls"], [{"url": "/api/ops/desk_code", "token": "tok",
                                          "body": {"code": "示例乐园第一期", "desk_code": "SLLY"}}])
@@ -2147,7 +2148,7 @@ class TestOpsNightScript(unittest.TestCase):
     def run_script(self):
         program = (self.PROGRAM.replace("NAMES", json.dumps(self.NAMES, ensure_ascii=False))
                    .replace("SCRIPT", ops_view._BOARD_SCRIPT + ops_view._OPS_SCRIPT))
-        done = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        done = run_node_program(program)
         return json.loads(done.stdout)
 
     def test_pick_file_clicks_the_hidden_box_and_shows_the_name(self):

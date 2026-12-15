@@ -1,5 +1,6 @@
 """每期日报结算时记一笔各项目的负面处置数，工作台指标卡的「比上一期」靠它（2026-11-11）。"""
 
+from tests import run_node_program
 import json
 import shutil
 import subprocess
@@ -438,8 +439,7 @@ Object.keys(nodes).forEach(function(k){ if (nodes[k].className) classes[k] = nod
 process.stdout.write(JSON.stringify({values: values, classes: classes}));
 """.replace("REPORT", json.dumps(reports, ensure_ascii=False)).replace(
             "FUNCTION", panel_view._SCRIPT[start:end])
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(script)
         return json.loads(result.stdout)
 
     def report(self, *, states, before=None, complete=False, current=True,

@@ -1,5 +1,6 @@
 """项目工作台的服务端边界：状态、快照身份、未加载态及不可信日报文本。"""
 
+from tests import run_node_program
 import json
 import shutil
 import subprocess
@@ -352,8 +353,7 @@ process.stdout.write(JSON.stringify({text: reportText.value, copy: nodes.copyRep
             "PROJECT", json.dumps(project)).replace(
             "REPORTS", json.dumps([{"display_mode": "snapshot", "text": t} for t in texts])).replace(
             "FUNCTION", panel_view._SCRIPT[start:end])
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(script)
         return json.loads(result.stdout)
 
     def test_all_projects_copy_ends_with_the_note(self):
@@ -415,8 +415,7 @@ FUNCTION
 renderReports();
 process.stdout.write(JSON.stringify(values));
 """.replace("REPORT", json.dumps([report], ensure_ascii=False)).replace("FUNCTION", function)
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(script)
         return json.loads(result.stdout)
 
     def report(self, **snapshot):

@@ -870,7 +870,7 @@ def _table_state(notes, manual) -> Optional[str]:
     真没建 → 填色的「两张表一起建」（12-13 夜），旁边说点了会怎样（开权限、群里一条通知）；
     还没读到、位置读不懂 → 按钮灰着，旁边说为什么、什么时候能点。"""
     if notes is None:
-        return _empty(_e(NO_REGISTRY))
+        return _empty(_e(NO_REGISTRY), icon="lock")
     state = notes.state
     if state == "missing":
         base = manual is not None and bool((manual.location or {}).get("app_token"))
@@ -1035,7 +1035,7 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
     codes = period_check.codes_of(labels)
     desk_on = desk is not None
     if desk_on and desk_denied:
-        parts.append(_note(_e(DESK_DENIED), icon="alert-circle"))
+        parts.append(_note(_e(DESK_DENIED), icon="lock"))
     waiting = unlinked(codes, links, desk_codes, desk_on=desk_on)
     tip_html = _unlinked_tip(waiting)
     if desk_on:
@@ -1676,6 +1676,41 @@ _OPS_SCRIPT = r"""
       btn.disabled = on;
     }
   }
+  function opsStage(out, state){
+    if (!out || typeof document === "undefined" || !document.createElement) return { set: function(){}, end: function(){} };
+    var slot = null, loader = null, timer = 0, slowTimer = 0;
+    try {
+      timer = setTimeout(function(){
+        timer = 0;
+        try {
+          slot = document.createElement("span"); slot.className = "bw-loader-slot";
+          if (out.insertBefore) out.insertBefore(slot, out.firstChild); else out.appendChild(slot);
+          if (typeof window !== "undefined" && window.bwMountLoader) loader = window.bwMountLoader(slot, state || "working");
+          slowTimer = setTimeout(function(){
+            slowTimer = 0;
+            try {
+              if (!out.querySelector || !out.querySelector(".ops-slow")) {
+                var tail = document.createElement("span"); tail.className = "ops-slow";
+                tail.textContent = " 比平时稍久，正在等飞书响应，请勿关页";
+                out.appendChild(tail);
+              }
+            } catch (e) {}
+          }, 10000);
+        } catch (e) {}
+      }, 300);
+    } catch (e) {}
+    return {
+      set: function(s){ if (loader) { try { loader.setState(s); } catch (e) {} } },
+      end: function(s){
+        if (timer) { clearTimeout(timer); timer = 0; }
+        if (slowTimer) { clearTimeout(slowTimer); slowTimer = 0; }
+        if (loader) { try { if (s) loader.setState(s); loader.destroy(); } catch (e) {} loader = null; }
+        if (slot && slot.parentNode) slot.parentNode.removeChild(slot);
+        try { var slowEl = out && out.querySelector ? out.querySelector(".ops-slow") : null;
+          if (slowEl && slowEl.parentNode) slowEl.parentNode.removeChild(slowEl); } catch (e) {}
+      }
+    };
+  }
   function placeInPlaceNotice(targetId, code, fallbackOut, text, stay, draftInfo, retryFn, preserveScroll){
     var target = byId(targetId) || fallbackOut || (code && byId("say-" + code)) || top;
     var offer = null, retryBtn = null;
@@ -1734,7 +1769,8 @@ _OPS_SCRIPT = r"""
     fresh();
     setBusy(form, btn, true);
     if (out) tell(out, "正在提交…", "");
-    return enqueueSections(keys, function(){
+    var stage = out ? opsStage(out, action === "upload" || action === "resend" ? "working" : "working") : null;
+    var pending = enqueueSections(keys, function(){
       return fetch(url, {method: "POST", credentials: "same-origin",
         headers: {"X-Panel-Token": token, "X-Ops-Partial": "1", "Content-Type": "application/json"},
         body: JSON.stringify(body)})
@@ -1870,6 +1906,8 @@ _OPS_SCRIPT = r"""
         fail(out, "网络断了，没成，稍后再试。");
       });
     });
+    if (!stage) return pending;
+    return pending.then(function(r){ stage.end("done"); return r; }, function(e){ stage.end("error"); throw e; });
   }
   function fields(form){
     var o = {};
@@ -1986,8 +2024,10 @@ _OPS_SCRIPT = r"""
     if (body.paste && body.paste.trim()) { fail(out, "文件和粘贴的文字只能二选一"); return; }
     if (file.size > MAX) { fail(out, "文件超过 10 MB"); return; }
     setBusy(form, btn, true);
+    var readStage = out ? opsStage(out, "working") : null;
     var reader = new FileReader();
     reader.onload = function(){
+      if (readStage) readStage.end("done");
       var s = String(reader.result || "");
       body.filename = file.name;
       body.content_b64 = s.slice(s.indexOf(",") + 1);
@@ -1995,6 +2035,7 @@ _OPS_SCRIPT = r"""
       post("/api/ops/upload", body, out, btn, done, {form: form, action: "upload", fp: fp});
     };
     reader.onerror = function(){
+      if (readStage) readStage.end("error");
       setBusy(form, btn, false);
       fail(out, "文件没读出来：重新选一次");
     };
@@ -2174,19 +2215,38 @@ _OPS_SCRIPT = r"""
   function draftAsk(slot, record, i, force){
     if (!slot || slot.getAttribute("aria-busy") === "true") return;
     slot.textContent = "";
-    var box = make("div", "share ops-draft"), wait = make("p", "mn-line", DRAFT.wait);
+    var box = make("div", "share ops-draft"), wait = make("p", "mn-line");
+    var waitSlot = make("span", "bw-loader-slot"), waitText = make("span", "", DRAFT.wait);
+    wait.appendChild(waitSlot); wait.appendChild(waitText);
     box.appendChild(wait);
     slot.appendChild(box);
     slot.setAttribute("aria-busy", "true");
-    var slow = setTimeout(function(){ wait.textContent = DRAFT.slow; }, 15000);
+    var loader = null;
+    var loadTimer = setTimeout(function(){
+      loadTimer = 0;
+      if (typeof window !== "undefined" && typeof window.bwMountLoader === "function") {
+        try { loader = window.bwMountLoader(waitSlot, "working"); } catch (e) { loader = null; }
+      }
+    }, 300);
+    var thinkTimer = setTimeout(function(){
+      if (loader) { try { loader.setState("thinking"); } catch (e) {} }
+    }, 3000);
+    function stopLoader(state){
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0; }
+      if (thinkTimer) { clearTimeout(thinkTimer); thinkTimer = 0; }
+      if (loader) { try { if (state) loader.setState(state); loader.destroy(); } catch (e) {} loader = null; }
+      if (waitSlot && waitSlot.parentNode) waitSlot.parentNode.removeChild(waitSlot);
+    }
+    var slow = setTimeout(function(){ waitText.textContent = DRAFT.slow; }, 15000);
     if (slot.scrollIntoView) slot.scrollIntoView({block: "nearest"});
     call("/api/ops/draft", {record: record, i: i, force: !!force})
     .catch(function(){ return {ok: false, j: {status: "error", message: DRAFT.net}}; })
     .then(function(res){
       clearTimeout(slow);
       slot.removeAttribute("aria-busy");
-      var j = res.j;
-      if (res.ok && j.status === "ok") draftShow(slot, j, record, i);
+      var j = res.j, ok = res.ok && j.status === "ok";
+      stopLoader(ok ? "done" : "error");
+      if (ok) draftShow(slot, j, record, i);
       else draftFail(slot, j.message || j.error || DRAFT.net, record, i, j.status);
     });
   }

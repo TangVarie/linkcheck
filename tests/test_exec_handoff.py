@@ -5,6 +5,7 @@
 分开数；刷新失败的那一轮不会把转交执行的记录当成问题消了收掉；面板不发消息、不写业务表。
 """
 
+from tests import run_node_program
 import json
 import re
 import shutil
@@ -612,8 +613,7 @@ var rows = REASONS.map(function(r){ return {dataset: {reasons: JSON.stringify(r)
 rows.push({dataset: {reasons: "not json"}});
 process.stdout.write(JSON.stringify(rows.map(execable)));
 """).replace("REASONS", json.dumps(reasons, ensure_ascii=False))
-        result = subprocess.run([shutil.which("node"), "-e", program], capture_output=True,
-                                text=True, check=True)
+        result = run_node_program(program)
         return json.loads(result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "浏览器脚本行为检查需要 Node")

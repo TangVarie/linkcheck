@@ -13,6 +13,7 @@
 * 存执行期要登录、要 CSRF 头，只写「面板设置」那一格：不写业务表、不多读。
 """
 
+from tests import run_node_program
 import json
 import shutil
 import subprocess
@@ -377,7 +378,7 @@ class TestScript(unittest.TestCase):
         program = (self.PROGRAM.replace("ROWS", rows).replace("BASE", json.dumps(base))
                    .replace("STATUS", str(status)).replace("REPLY", json.dumps(reply or {}))
                    .replace("SCRIPT", panel_view._BOARD_SCRIPT))
-        out = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        out = run_node_program(program)
         return json.loads(out.stdout)
 
     def test_sends_only_changed_rows(self):

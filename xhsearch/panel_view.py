@@ -56,7 +56,7 @@ _STYLE = """
  */
 :root{
   --radius-control:8px;--radius-container:12px;
-  --primary:#1E5754;--primary-dark:#16413F;--on-primary:#FFFFFF;
+  --primary:#1E5754;--primary-dark:#16413F;--on-primary:#FFFFFF;--icon-b:rgba(30,87,84,.24);
   --accent:#B8502F;--accent-deep:#8A3A20;
   --block-primary:#1E5754;--block-accent:#B8502F;--tint-primary:#E3EFEF;--tint-accent:#F8EAE2;
   --deep:#16413F;--color-field-brand:#7ED1CD;--field:var(--color-field-brand);
@@ -88,7 +88,7 @@ _STYLE = """
   color-scheme:light;
 }
 [data-theme=dark]{
-  --primary:#6AC1BD;--primary-dark:#48A8A3;--on-primary:#0F1318;
+  --primary:#6AC1BD;--primary-dark:#48A8A3;--on-primary:#0F1318;--icon-b:rgba(106,193,189,.26);
   --accent:#D97E55;--accent-deep:#D97E55;
   --block-primary:#1E5754;--block-accent:#A84528;--tint-primary:#163B39;--tint-accent:#3D291F;
   --success:#21B183;--warning:#FFA24D;--danger:#E8575C;--on-danger:#0F1318;
@@ -104,7 +104,7 @@ _STYLE = """
   color-scheme:dark;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
-  --primary:#6AC1BD;--primary-dark:#48A8A3;--on-primary:#0F1318;
+  --primary:#6AC1BD;--primary-dark:#48A8A3;--on-primary:#0F1318;--icon-b:rgba(106,193,189,.26);
   --accent:#D97E55;--accent-deep:#D97E55;
   --block-primary:#1E5754;--block-accent:#A84528;--tint-primary:#163B39;--tint-accent:#3D291F;
   --success:#21B183;--warning:#FFA24D;--danger:#E8575C;--on-danger:#0F1318;
@@ -145,8 +145,18 @@ svg{display:block;flex:none}
 #dueCost{display:inline-block;min-width:2.5ch;text-align:right}
 .muted{color:var(--t3);font-size:var(--mi)}
 .lead-in{margin:0 0 12px}
-.icon{width:16px;height:16px;stroke:currentColor;stroke-width:1.75;fill:none;
-  stroke-linecap:round;stroke-linejoin:round;display:inline-block;vertical-align:-3px}
+.icon{width:16px;height:16px;fill:none;stroke:none;display:inline-block;vertical-align:-3px}
+.icon .ib{fill:var(--icon-b)}
+.icon .ia{fill:currentColor}
+.icon .is{stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.icon .ibs{stroke:var(--icon-b);fill:none;stroke-linecap:round;stroke-linejoin:round}
+@media (hover:hover) and (prefers-reduced-motion:no-preference){
+  .icon{transition:transform var(--t-sm) var(--ease-over)}
+  .side nav a:hover .icon{transform:translateY(-.6px)}
+  #themeBtn:hover .i-sun{transform:rotate(22.5deg)}
+  #themeBtn:hover .i-moon{transform:rotate(-10deg)}
+  .empty .icon{transition:none}
+}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
   clip-path:inset(50%);white-space:nowrap;border:0}
 code{padding:1px 6px;background:var(--fill);font:400 var(--mi)/1.6 var(--f-mono);
@@ -444,9 +454,16 @@ input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .empty{padding:24px;background:var(--surface);font-size:var(--body);font-weight:600;line-height:1.5;
   color:var(--t1)}
 .empty .icon{display:block;width:20px;height:20px;margin:0 0 12px;color:var(--t3)}
+.empty:not(#todoEmpty) .icon .ib{fill:var(--t3);opacity:.2}
+.empty.compact{padding:14px 18px;display:flex;align-items:center;gap:10px;font-size:var(--sm);
+  line-height:1.5;background:var(--surface)}
+.empty.compact .icon{margin:0;flex:none}
+.empty-act{margin:-1px 0 16px;padding:10px 24px 16px;background:var(--surface);
+  border-top:1px solid var(--border);font-size:var(--sm)}
+.empty-act a{font-weight:600}
 .empty .two{margin-top:4px;font-size:var(--sm);font-weight:400;line-height:1.6;color:var(--t3)}
 /* 待办清零：值得庆祝的那一刻用标志青面 + 一次落定（CRAFT §一），青面上只有墨字 */
-#todoEmpty{background:var(--field);color:var(--ink-on-field);animation:rise var(--t-lg) var(--ease-strong) both}
+#todoEmpty{background:var(--field);color:var(--ink-on-field);--icon-b:rgba(0,0,0,.20);animation:rise var(--t-lg) var(--ease-strong) both}
 #todoEmpty .icon,#todoEmpty .two{color:var(--ink-on-field-2)}
 /* 骨架：300ms 之后才出现；尺寸位置与真实一致；
  * 骨架 shimmer 亮带固定在视口上，所有骨架共用一道（CRAFT-UI §八）——渐变禁令的唯一豁免 */
@@ -583,6 +600,10 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 /* 「待处理 · 正在处理 ｜ 已处理」：竖线前两个数加起来就是左边那个「还没处理完」。 */
 .tab-states .sep{margin:0 0 0 12px;color:var(--t4)}
 .tab-empty{padding:16px 0;font-size:var(--sm);color:var(--t3)}
+.scope-empty{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:16px 4px}
+.scope-empty .icon{width:20px;height:20px;color:var(--t3)}
+.scope-empty .scope-empty-text{flex:1;min-width:12em}
+.col-order-row button.link{margin-left:auto;flex:none}
 
 /* ---------- 项目管理 ---------- */
 #projects{padding:8px 24px;background:var(--surface)}
@@ -637,6 +658,23 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
   .addbox table.ops-files td:nth-child(5){grid-row:4;grid-column:1/-1}
 }
 .out{margin-top:12px;font-size:var(--sm);white-space:pre-wrap;color:var(--t2)}
+.work-error{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-size:var(--mi);
+  color:var(--t3);font-weight:400}
+.work-error[data-state=error]{color:var(--danger-deep)}
+.bw-loader{display:inline-flex;align-items:center;gap:6px;vertical-align:-4px}
+.bw-loader-slot{display:inline-flex;align-items:center;margin-right:6px}
+.bw-agent-loader{width:20px;height:20px;flex:none}
+.bw-loader-t{font-family:var(--f-num);font-size:var(--mi);color:var(--t3);
+  font-variant-numeric:tabular-nums;min-width:3.2ch;text-align:right}
+@keyframes bw-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+.icon.spinning{animation:bw-spin 640ms linear infinite}
+@keyframes row-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-6px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(4px)}}
+.row-shake{animation:row-shake 360ms var(--ease-out)}
+@keyframes tab-in{from{opacity:0;transform:translateY(var(--tab-dy,6px))}to{opacity:1;transform:none}}
+.tab-panel-in{animation:tab-in 180ms var(--ease-out) both}
+@keyframes drawer-switch-in{from{opacity:.55;transform:translateY(var(--drawer-dy,4px))}to{opacity:1;transform:none}}
+.drawer-switch{animation:drawer-switch-in 160ms var(--ease-out) both}
+@media (prefers-reduced-motion:reduce){.icon.spinning,.row-shake,.tab-panel-in,.drawer-switch{animation:none!important}.seg-slide{display:none!important}}
 .out:empty{margin-top:0}
 /* 运营面板「AI 找节点和指标」的草稿（ops_view.draft_templates）：格子下面一行小字是文件原话、一行是没存上的原因；
  * 要填没填的格子（多半是文件里没写截止日的指标）标红底。 */
@@ -678,18 +716,21 @@ button.danger-ink:hover:not(:disabled),button.danger-ink:active:not(:disabled){b
 .col-order-panel{margin-top:12px;padding:16px;background:var(--fill)}
 .col-order-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .col-order-bar input[type=search]{flex:1 1 200px;min-width:160px;height:36px}
-.col-order-list{margin:0;padding:0;list-style:none;max-height:420px;overflow:auto;
+.col-order-list{position:relative;margin:0;padding:0;list-style:none;max-height:420px;overflow:auto;
   background:var(--surface);border-top:2px solid var(--rule);border-bottom:1px solid var(--hl);
   scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 .col-order-row{display:flex;align-items:center;gap:8px;padding:8px 12px;
   border-top:1px solid var(--hl);background:var(--surface);
-  transition:background-color var(--t-hover) var(--ease-out),opacity var(--t-hover) var(--ease-out)}
+  transition:transform 240ms var(--ease-over),background-color var(--t-hover) var(--ease-out),opacity var(--t-hover) var(--ease-out)}
 .col-order-row:first-child{border-top:0}
 .col-order-row[draggable=true]{cursor:grab}
 .col-order-row[draggable=true]:hover{background:var(--fill)}
-.col-order-row.dragging{opacity:.45}
-.col-order-row.drag-over{background:var(--tint-primary);border-top:2px solid var(--rule)}
-.col-order-row.drag-over-after{background:var(--tint-primary);border-bottom:2px solid var(--rule)}
+.col-order-row.dragging{opacity:.55;transform:translateX(6px) scale(.95)}
+.col-order-row.drag-over,.col-order-row.drag-over-after{background:var(--surface)}
+.col-order-row.co-grabbing,.co-grabbing .col-order-row{cursor:grabbing!important}
+.col-order-line{position:absolute;left:12px;right:12px;top:0;height:2px;background:var(--primary);
+  pointer-events:none;opacity:0;transform-origin:center;z-index:3;
+  transition:transform var(--t-sm) var(--ease-strong),opacity var(--t-hover) var(--ease-out)}
 .col-order-row.bad-first{background:var(--tint-danger)}
 .col-order-row.tail{background:var(--bg2);color:var(--t3)}
 .col-order-num{width:2.4em;flex:none;text-align:right;font-family:var(--f-num);
@@ -831,10 +872,14 @@ tr.resolvedNote button.link{margin-left:8px}
  * 选中项是表面色 + 发丝线、圆角 4（内件档）；未选是注字色。 */
 .work-states{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:0 24px 16px}
 .work-states .caption{font-size:var(--mi);color:var(--t3)}
-.seg{display:inline-flex;align-items:center;gap:0;height:36px;padding:4px;
+.seg{position:relative;display:inline-flex;align-items:center;gap:0;height:36px;padding:4px;
   border-radius:var(--radius-control);background:var(--fill);vertical-align:middle}
-.seg button{height:28px;padding:0 12px;border:1px solid transparent;
+.seg button{position:relative;z-index:1;height:28px;padding:0 12px;border:1px solid transparent;
   border-radius:calc(var(--radius-control) - 4px);background:transparent;font-weight:600;color:var(--t3)}
+.seg-slide{position:absolute;left:0;top:0;z-index:0;pointer-events:none;background:var(--surface);
+  border:1px solid var(--border-strong);border-radius:calc(var(--radius-control) - 4px);
+  transition:transform 220ms var(--ease-cont);transform-origin:0 0;will-change:transform}
+.seg.seg-sliding button[aria-pressed=true]{background:transparent;border-color:transparent}
 .seg button:hover:not(:disabled),.seg button:active:not(:disabled){background:transparent;
   color:var(--t1);transform:none}
 .seg button[aria-pressed=true]{background:var(--surface);border-color:var(--border-strong);
@@ -1645,6 +1690,240 @@ _TIP_SCRIPT = r"""
 (function(){
   __ASK_JS__
   if (typeof window !== "undefined") { window.bwAsk = bwAsk; window.bwAskOr = bwAskOr; window.bwCanAsk = bwCanAsk; }
+  function bwNow(){ return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
+  function bwEaseOut(p){ return 1 - Math.pow(1 - p, 3); }
+  function bwSample(n, R, N){
+    var e = 2 / n, pts = [];
+    for (var i = 0; i < N; i++) {
+      var t = Math.PI * 2 * i / N, c = Math.cos(t), s = Math.sin(t);
+      pts.push([(c < 0 ? -1 : 1) * Math.pow(Math.abs(c), e) * R,
+                (s < 0 ? -1 : 1) * Math.pow(Math.abs(s), e) * R]);
+    }
+    return pts;
+  }
+  function bwRgb(str, fallback){
+    var m;
+    if (typeof str === "string") {
+      str = str.trim();
+      if (str.charAt(0) === "#") {
+        var h = str.slice(1);
+        if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+        if (h.length >= 6) return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+      }
+      m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(str);
+      if (m) return [Math.round(Number(m[1])), Math.round(Number(m[2])), Math.round(Number(m[3]))];
+    }
+    return fallback;
+  }
+  function bwMix(a, b, w){
+    if (w < 0) w = 0; if (w > 1) w = 1;
+    return "rgb(" + Math.round(a[0] + (b[0] - a[0]) * w) + "," + Math.round(a[1] + (b[1] - a[1]) * w) + "," + Math.round(a[2] + (b[2] - a[2]) * w) + ")";
+  }
+  function bwMountLoader(host, initial, opts){
+    opts = opts || {};
+    var noop = { setState: function(){}, destroy: function(){} };
+    if (!host || typeof document === "undefined" || !document.createElement || !host.appendChild) return noop;
+    var wrap = document.createElement("span"); wrap.className = "bw-loader";
+    var canvas = null, ctx = null, timerEl = null;
+    try {
+      canvas = document.createElement("canvas");
+      canvas.className = "bw-agent-loader"; canvas.setAttribute("aria-hidden", "true");
+      canvas.width = 64; canvas.height = 64;
+      ctx = canvas.getContext && canvas.getContext("2d");
+    } catch (e) { canvas = null; ctx = null; }
+    if (!ctx) return noop;
+    wrap.appendChild(canvas);
+    if (opts.timer !== false) {
+      timerEl = document.createElement("span"); timerEl.className = "bw-loader-t"; timerEl.textContent = "0.0s";
+      wrap.appendChild(timerEl);
+    }
+    try { host.appendChild(wrap); } catch (e) { return noop; }
+    var N = 240;
+    var CFG = {
+      thinking: { n: 4, R: 22, speed: 60, spin: 0, trail: 0.28 },
+      working: { n: 2 / 3, R: 26, speed: 96, spin: 0.9, trail: 0.22 },
+      waiting: { n: 2, R: 23, speed: 26, spin: 0, trail: 0.42, rail: 0.6 }
+    };
+    var shapes = {};
+    Object.keys(CFG).forEach(function(k){ shapes[k] = bwSample(CFG[k].n, CFG[k].R, N); });
+    var state = (initial === "thinking" || initial === "waiting") ? initial : "working";
+    var fromPts = shapes[state].slice(), toPts = shapes[state];
+    var morphStart = 0, morphDur = 520, phase = 0, angle = 0, lastAt = 0;
+    var raf = 0, stopped = false, finishKind = "", finishAt = 0, timeStart = bwNow(), lastTimer = 0;
+    var reduce = false;
+    try { reduce = !!(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) {}
+    function requestFrame(fn){
+      if (typeof window !== "undefined" && window.requestAnimationFrame) return window.requestAnimationFrame(fn);
+      return setTimeout(function(){ fn(bwNow()); }, 16);
+    }
+    function cancelFrame(id){
+      if (!id) return;
+      if (typeof window !== "undefined" && window.cancelAnimationFrame) window.cancelAnimationFrame(id);
+      else clearTimeout(id);
+    }
+    function colors(){
+      var bgStr = "", bg = null;
+      try { bgStr = window.getComputedStyle ? window.getComputedStyle(host).backgroundColor : ""; } catch (e) {}
+      if (bgStr && !/rgba\(0,\s*0,\s*0,\s*0\)/.test(bgStr)) bg = bwRgb(bgStr, null);
+      if (!bg) {
+        try { bg = bwRgb(window.getComputedStyle(document.documentElement).getPropertyValue("--surface"), [255, 255, 255]); } catch (e) { bg = [255, 255, 255]; }
+      }
+      var fgName = (state === "error" || finishKind === "error") ? "--danger-deep" : "--primary";
+      var fgStr = "";
+      try { fgStr = window.getComputedStyle(document.documentElement).getPropertyValue(fgName) || ""; } catch (e) {}
+      return { bg: bg, fg: bwRgb(fgStr, [30, 87, 84]) };
+    }
+    function pointsAt(now){
+      var p = morphDur > 0 ? Math.min(1, (now - morphStart) / morphDur) : 1;
+      var k = bwEaseOut(p), out = new Array(N);
+      for (var i = 0; i < N; i++) {
+        out[i] = [fromPts[i][0] + (toPts[i][0] - fromPts[i][0]) * k,
+                  fromPts[i][1] + (toPts[i][1] - fromPts[i][1]) * k];
+      }
+      return out;
+    }
+    function paintCurve(now, alpha, c){
+      var cfg = CFG[state], pts = pointsAt(now);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(32, 32);
+      var ca = Math.cos(angle), sa = Math.sin(angle), i, j, x, y;
+      if (cfg.rail) {
+        ctx.beginPath();
+        for (i = 0; i <= N; i++) {
+          var rp = pts[i % N], rx = rp[0] * ca - rp[1] * sa, ry = rp[0] * sa + rp[1] * ca;
+          if (i === 0) ctx.moveTo(rx, ry); else ctx.lineTo(rx, ry);
+        }
+        ctx.lineWidth = 3.2; ctx.lineCap = "round"; ctx.lineJoin = "round";
+        ctx.strokeStyle = bwMix(c.bg, c.fg, 0.16 + 0.84 * Math.pow(cfg.rail, 1.6));
+        ctx.stroke();
+      }
+      var trailPts = Math.max(6, Math.floor(N * cfg.trail)), prev = null;
+      ctx.lineWidth = 4.2; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      for (j = 0; j <= trailPts; j++) {
+        var idx = ((Math.floor(phase - j) % N) + N) % N;
+        var pt = pts[idx];
+        x = pt[0] * ca - pt[1] * sa; y = pt[0] * sa + pt[1] * ca;
+        if (prev) {
+          var w = 1 - j / trailPts;
+          ctx.beginPath(); ctx.moveTo(prev[0], prev[1]); ctx.lineTo(x, y);
+          ctx.strokeStyle = bwMix(c.bg, c.fg, 0.16 + 0.84 * Math.pow(w, 1.6));
+          ctx.stroke();
+        }
+        prev = [x, y];
+      }
+      ctx.restore();
+    }
+    function drawCurve(now){
+      ctx.clearRect(0, 0, 64, 64);
+      paintCurve(now, 1, colors());
+    }
+    function drawPartial(segs, prog, c){
+      ctx.strokeStyle = bwMix(c.bg, c.fg, 1); ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      var total = 0, lens = [], i;
+      for (i = 0; i < segs.length; i++) {
+        var dx = segs[i][2] - segs[i][0], dy = segs[i][3] - segs[i][1];
+        var len = Math.sqrt(dx * dx + dy * dy); lens.push(len); total += len;
+      }
+      var left = total * prog;
+      for (i = 0; i < segs.length && left > 0; i++) {
+        var f = Math.min(1, left / lens[i]);
+        ctx.beginPath(); ctx.moveTo(segs[i][0], segs[i][1]);
+        ctx.lineTo(segs[i][0] + (segs[i][2] - segs[i][0]) * f, segs[i][1] + (segs[i][3] - segs[i][1]) * f);
+        ctx.stroke(); left -= lens[i];
+      }
+    }
+    function drawFinish(now){
+      var t = (now - finishAt) / 1000, c = colors();
+      ctx.clearRect(0, 0, 64, 64);
+      var fade = Math.max(0, 1 - t / 0.24);
+      if (fade > 0) paintCurve(now, fade, c);
+      ctx.save();
+      if (finishKind === "error") {
+        var shakeX = 1.6 * Math.sin(14 * Math.PI * t) * Math.exp(-7 * t) * 4;
+        ctx.translate(shakeX, 0);
+      }
+      var prog = Math.max(0, Math.min(1, (t - 0.14) / 0.42));
+      if (prog > 0) {
+        if (finishKind === "done") drawPartial([[17, 33, 27, 43], [27, 43, 47, 22]], prog, c);
+        else drawPartial([[22, 22, 42, 42], [42, 22, 22, 42]], prog, c);
+      }
+      ctx.restore();
+      if (t > 0.8) { stopped = true; if (raf) cancelFrame(raf); raf = 0; }
+    }
+    function frame(now){
+      if (stopped) return;
+      if (document.hidden) { raf = requestFrame(frame); return; }
+      var dt = lastAt ? Math.min(0.05, (now - lastAt) / 1000) : 0.016;
+      lastAt = now;
+      if (finishKind) drawFinish(now);
+      else {
+        var cfg = CFG[state];
+        phase += cfg.speed * dt; angle += cfg.spin * dt;
+        drawCurve(now);
+      }
+      if (timerEl && now - lastTimer > 90) {
+        lastTimer = now;
+        timerEl.textContent = Math.max(0, (now - timeStart) / 1000).toFixed(1) + "s";
+      }
+      if (!stopped) raf = requestFrame(frame);
+    }
+    function setState(next){
+      if (next !== "thinking" && next !== "working" && next !== "waiting" && next !== "done" && next !== "error") return;
+      var now = bwNow();
+      if (next === "done" || next === "error") {
+        finishKind = next; finishAt = now;
+        if (reduce) { drawFinish(now + 1000); stopped = true; return; }
+        stopped = false;
+        if (!raf) raf = requestFrame(frame);
+        return;
+      }
+      fromPts = pointsAt(now);
+      state = next; toPts = shapes[state];
+      morphStart = now; morphDur = 520; finishKind = "";
+      if (reduce) { drawCurve(now); return; }
+      stopped = false;
+      if (!raf) raf = requestFrame(frame);
+    }
+    function destroy(){
+      stopped = true;
+      if (raf) { cancelFrame(raf); raf = 0; }
+      if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+    }
+    if (reduce) drawCurve(bwNow());
+    else raf = requestFrame(frame);
+    return { setState: setState, destroy: destroy };
+  }
+  function bwSpinStart(btn){
+    if (!btn || !btn.querySelector) return;
+    if (btn._spin) { btn._spinWanted = true; return; }
+    var icon = btn.querySelector(".icon");
+    if (!icon) return;
+    var st = { icon: icon, seen: false, on: true, done: false };
+    function finish(){
+      if (st.done) return; st.done = true;
+      icon.classList.remove("spinning");
+      icon.removeEventListener("animationiteration", onIter);
+      if (btn._spin === st) btn._spin = null;
+      if (btn._spinWanted) { btn._spinWanted = false; bwSpinStart(btn); }
+    }
+    function onIter(){ st.seen = true; if (!st.on) finish(); }
+    st.finish = finish;
+    btn._spin = st;
+    icon.classList.add("spinning");
+    icon.addEventListener("animationiteration", onIter);
+    setTimeout(function(){ if (!st.seen) { st.seen = true; if (!st.on) finish(); } }, 720);
+  }
+  function bwSpinStop(btn){
+    if (!btn || !btn._spin) return;
+    var st = btn._spin; st.on = false;
+    if (st.seen) st.finish();
+    else setTimeout(function(){ if (!st.seen) st.seen = true; if (!st.done) st.finish(); }, 720);
+  }
+  if (typeof window !== "undefined") {
+    window.bwMountLoader = bwMountLoader;
+    window.bwSpin = { start: bwSpinStart, stop: bwSpinStop };
+  }
   if (typeof document === "undefined" || !document.body || !document.createElement) return;
   var tip = document.createElement("div");
   tip.id = "bwTip";
@@ -1854,6 +2133,80 @@ _SCRIPT = r"""
     if (confirm(String((opts && opts.text) || opts || ""))) { if (onYes) onYes(); } else if (onNo) onNo();
   }
 
+  function spinIcon(btn, on){
+    if (typeof window === "undefined" || !window.bwSpin) return;
+    try { if (on) window.bwSpin.start(btn); else window.bwSpin.stop(btn); } catch (e) {}
+  }
+  function addSyncIcon(btn){
+    if (!btn || !document.createElementNS || !btn.insertBefore || btn.querySelector(".icon")) return;
+    try {
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "icon"); svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("aria-hidden", "true");
+      [["ibs", "M13.2 6.2A5.5 5.5 0 0 0 3.4 4.5M2.8 9.8A5.5 5.5 0 0 0 12.6 11.5", "1.5"],
+       ["ia", "M13.5 2.7v3.8h-3.8L13.5 2.7ZM2.5 13.3V9.5h3.8L2.5 13.3Z", ""]].forEach(function(p){
+        var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("class", p[0]); path.setAttribute("d", p[1]); if (p[2]) path.setAttribute("stroke-width", p[2]);
+        svg.appendChild(path);
+      });
+      btn.insertBefore(svg, btn.firstChild);
+    } catch (e) {}
+  }
+  function makeDelayedFlag(onShow, onHide, delay, minShow){
+    var delayMs = delay == null ? 300 : delay, minMs = minShow == null ? 500 : minShow;
+    var showTimer = 0, hideTimer = 0, visible = false, shownAt = 0;
+    return {
+      show: function(){
+        if (visible || showTimer) return;
+        showTimer = setTimeout(function(){
+          showTimer = 0; visible = true; shownAt = Date.now();
+          if (onShow) onShow();
+        }, delayMs);
+      },
+      hide: function(){
+        if (showTimer) { clearTimeout(showTimer); showTimer = 0; return; }
+        if (!visible || hideTimer) return;
+        var wait = Math.max(0, minMs - (Date.now() - shownAt));
+        hideTimer = setTimeout(function(){
+          hideTimer = 0; visible = false;
+          if (onHide) onHide();
+        }, wait);
+      },
+      cancel: function(){
+        if (showTimer) { clearTimeout(showTimer); showTimer = 0; }
+        if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+        visible = false;
+      }
+    };
+  }
+  function shakeRow(tr){
+    if (!tr || !tr.classList) return;
+    tr.classList.remove("row-shake");
+    void tr.offsetWidth;
+    tr.classList.add("row-shake");
+    setTimeout(function(){ try { tr.classList.remove("row-shake"); } catch (e) {} }, 380);
+  }
+  function slideSegIndicator(seg, oldBtn, newBtn){
+    if (!seg || !oldBtn || !newBtn || !seg.getBoundingClientRect || typeof document === "undefined" || !document.createElement) return;
+    try {
+      var sr = seg.getBoundingClientRect(), or = oldBtn.getBoundingClientRect(), nr = newBtn.getBoundingClientRect();
+      if (!nr.width || !or.width || !seg.appendChild) return;
+      var prev = seg.querySelector ? seg.querySelector(".seg-slide") : null;
+      if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+      var pill = document.createElement("span"); pill.className = "seg-slide";
+      pill.style.left = (or.left - sr.left) + "px"; pill.style.top = (or.top - sr.top) + "px";
+      pill.style.width = or.width + "px"; pill.style.height = or.height + "px";
+      seg.appendChild(pill);
+      if (seg.classList) seg.classList.add("seg-sliding");
+      var dx = nr.left - or.left, sx = nr.width / or.width;
+      pill.style.transform = "translate3d(0,0,0) scaleX(1)";
+      void pill.offsetWidth;
+      pill.style.transform = "translate3d(" + dx.toFixed(1) + "px,0,0) scaleX(" + sx.toFixed(3) + ")";
+      setTimeout(function(){
+        if (pill.parentNode) pill.parentNode.removeChild(pill);
+        if (seg.classList) seg.classList.remove("seg-sliding");
+      }, 260);
+    } catch (e) {}
+  }
   // 忙碌按钮锁宽（D-226）：改字/禁用前量一次原宽写 minWidth，完成清掉，避免同行按钮被挤动。
   function lockBtnWidth(btn, on){
     if (!btn || !btn.style) return;
@@ -1976,6 +2329,7 @@ _SCRIPT = r"""
   }
   if (btn) btn.addEventListener("click", function(){
     lockBtnWidth(btn, true);
+    spinIcon(btn, true);
     btn.disabled = true; btn.textContent = "取数中…"; refreshSay("正在重新读飞书…", "busy");
     var requestEpoch = overviewEpoch;
     fetch("/api/refresh", {method:"POST", headers:{"X-Panel-Token": token}})
@@ -1987,7 +2341,7 @@ _SCRIPT = r"""
       }).catch(function(err){
         btn.disabled = false; btn.textContent = "重新取数";
         refreshSay("没更新成：" + errText(err) + "。下面还是刚才那份数，过一会儿再点一次。", "error");
-      }).then(function(){ lockBtnWidth(btn, false); });
+      }).then(function(){ lockBtnWidth(btn, false); spinIcon(btn, false); });
   });
   // ---- 待办：按项目分页 ----
   // 每个项目一个 tab。tab 上的数字是这一页里当前没被筛掉的行数。
@@ -2049,6 +2403,8 @@ _SCRIPT = r"""
   // 页面加载时的兜底（记住的那个项目这一轮没有待办，退回第一页）不算选，
   // 不能把记住的覆盖掉——不然一张表停用又启用，你的位置就丢了。
   function showTab(id, remember){
+    var prevTab = activeTab(), prevIdx = prevTab ? tabs.indexOf(prevTab) : -1, nextIdx = -1;
+    tabs.forEach(function(t, i){ if (t.dataset.tab === id) nextIdx = i; });
     tabs.forEach(function(t){
       var on = t.dataset.tab === id;
       t.classList.toggle("on", on);
@@ -2067,6 +2423,16 @@ _SCRIPT = r"""
       p.hidden = !on;
     });
     closeDrawerIfRowGone();
+    if (prevTab && prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+      panels.forEach(function(p){
+        if (p.dataset.tab !== id || !p.classList || !p.style) return;
+        p.style.setProperty("--tab-dy", nextIdx < prevIdx ? "-6px" : "6px");
+        p.classList.remove("tab-panel-in");
+        void p.offsetWidth;
+        p.classList.add("tab-panel-in");
+        setTimeout(function(){ if (p.classList) p.classList.remove("tab-panel-in"); }, 220);
+      });
+    }
     var t = activeTab();
     if (t && t.parentNode) {
       var strip = t.parentNode, left = t.offsetLeft, right = left + t.offsetWidth;
@@ -2392,6 +2758,13 @@ _SCRIPT = r"""
         return j; }); });
   }
   document.addEventListener("click", function(ev){
+    var sb = ev.target && ev.target.closest ? ev.target.closest(".seg button") : null;
+    if (!sb) return;
+    var seg = sb.closest(".seg"), oldBtn = seg && seg.querySelector ? seg.querySelector("button[aria-pressed=true]") : null;
+    if (!seg || !oldBtn || oldBtn === sb) return;
+    setTimeout(function(){ slideSegIndicator(seg, oldBtn, sb); }, 0);
+  }, true);
+  document.addEventListener("click", function(ev){
     var b = ev.target.closest ? ev.target.closest(
       ".seg button.pending, .seg button.processing, .seg button.resolve, button.unresolve") : null;
     if (!b) return;
@@ -2404,41 +2777,70 @@ _SCRIPT = r"""
     if (b.getAttribute("aria-pressed") === "true") return;
     var next = b.classList.contains("resolve") ? "resolved" :
       (b.classList.contains("processing") ? "processing" : "pending");
-    var original = b.textContent;
+    var prevState = tr.dataset.workState || "pending";
+    var main = findTodo(tr.dataset.tbl, tr.dataset.rec, false);
     tr.dataset.busy = "true";
-    tr.querySelectorAll("button").forEach(function(x){ x.disabled = true; });
-    if (inDrawer) b.parentNode.querySelectorAll("button").forEach(function(x){ x.disabled = true; });
-    b.textContent = "保存中…";
     // 从抽屉里点的，行上的「处理」那一格被抽屉挡着：出错的话写在抽屉里。
     var errorBox = inDrawer ? document.getElementById("drawerError") : tr.querySelector(".work-error");
     if (!errorBox) { errorBox = document.createElement("span"); errorBox.className = "work-error";
       errorBox.setAttribute("role", "status"); (b.closest("td") || b.parentNode).appendChild(errorBox); }
-    errorBox.textContent = "";
+    errorBox.textContent = ""; errorBox.removeAttribute("data-state");
+    var savedTimer = 0;
+    var busy = makeDelayedFlag(function(){
+      errorBox.textContent = "保存中…"; errorBox.removeAttribute("data-state");
+    }, function(){
+      if (errorBox.textContent === "保存中…") errorBox.textContent = "";
+    }, 300, 500);
+    // 乐观更新：点击即切状态，不改按钮原文字、不锁死整行；请求失败再回滚。
+    updateRowState(tr, next);
+    if (main && main !== tr) updateRowState(main, next);
+    applyWorkFilter(); recount();
+    busy.show();
     overviewEpoch++; reportEpoch++;
     resolveCall(tr, next).then(function(j){
       overviewEpoch++; reportEpoch++;
-      updateRowState(tr, j.state || next);
-      var main = findTodo(tr.dataset.tbl, tr.dataset.rec, false);
-      if (main && main !== tr) updateRowState(main, j.state || next);
+      var finalState = j.state || next;
+      busy.cancel();
+      if (savedTimer) { clearTimeout(savedTimer); savedTimer = 0; }
+      errorBox.removeAttribute("data-state");
+      updateRowState(tr, finalState);
+      if (main && main !== tr) updateRowState(main, finalState);
       if (j.work_stats) { workStats = j.work_stats; renderWorkStats(); }
       if (j.warning) {
         persistentWarning = String(j.warning);
         if (qOut) qOut.textContent = persistentWarning;
       } else { persistentWarning = "";
-        if (qOut) qOut.textContent = next === "processing" ? "已标记正在处理。" : "已退回待处理。"; }
-      if (next === "resolved" && panelOf(tr)) {
+        if (qOut) qOut.textContent = finalState === "processing" ? "已标记正在处理。" :
+          (finalState === "resolved" ? "已处理。" : "已退回待处理。"); }
+      if (finalState === "resolved" && panelOf(tr)) {
         if (qOut) qOut.textContent = persistentWarning || "已处理，记录收在下方「已处理记录」中，可撤销。";
       }
+      errorBox.textContent = "已保存";
+      savedTimer = setTimeout(function(){ if (errorBox.textContent === "已保存") errorBox.textContent = ""; }, 1200);
       applyWorkFilter(); recount(); sync();
       refreshWork(); loadReports(); loadTrend(true);
     }).catch(function(err){
-      errorBox.textContent = errText(err);
+      busy.cancel();
+      errorBox.setAttribute("data-state", "error");
+      errorBox.textContent = "";
+      var span = document.createElement("span"); span.textContent = errText(err); errorBox.appendChild(span);
+      var retry = document.createElement("button");
+      retry.type = "button"; retry.className = "link"; retry.textContent = "重试";
+      retry.addEventListener("click", function(){
+        if (errorBox.textContent) errorBox.textContent = "";
+        errorBox.removeAttribute("data-state");
+        b.click();
+      });
+      errorBox.appendChild(retry);
+      updateRowState(tr, prevState);
+      if (main && main !== tr) updateRowState(main, prevState);
+      shakeRow(tr);
       if (err.status === 409) refreshWork();
+      applyWorkFilter(); recount(); sync();
     }).then(function(){
       delete tr.dataset.busy;
-      b.textContent = original;
       tr.querySelectorAll("button").forEach(function(x){ x.disabled = false; });
-      // 抽屉里的切换条在保存时被禁用了。没保存成功的话这一行的标记和保存前一样，
+      // 抽屉里的切换条在保存时被重画过。没保存成功的话这一行的标记和保存前一样，
       // setHtml 会当成「没变」跳过，按钮就一直灰着、没法再试：作废那份记录，强制重画。
       drawerHtml.drawerActs = null;
       updateRowState(tr, tr.dataset.workState || "pending");
@@ -2637,10 +3039,52 @@ _SCRIPT = r"""
       when.textContent = latest === null ? "" : "最近检查 " + chinaTime(latest, true);
     });
   }
+  function clearWorkFilters(){
+    if (box) box.value = "";
+    if (reasonFilter) reasonFilter.value = "all";
+    if (flowFilter) flowFilter.selectedIndex = 0;
+    if (workbench) {
+      var all = workbench.querySelector("button[data-work-filter=all]");
+      if (all) all.click();
+    }
+    if (workProject && workProject.value) {
+      workProject.value = "";
+      workProject.dispatchEvent(new Event("change"));
+    } else {
+      applyWorkFilter();
+    }
+    if (box) box.focus();
+  }
+  function scopeEmptyBox(){
+    var box = document.getElementById("scopeEmpty");
+    if (box || !document.getElementById("todos")) return box;
+    box = document.createElement("div");
+    box.id = "scopeEmpty"; box.className = "tab-empty scope-empty"; box.hidden = true;
+    box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon"); svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false");
+    [["ib", "M7 1.8a5.2 5.2 0 1 1 0 10.4A5.2 5.2 0 0 1 7 1.8Z", ""],
+     ["is", "M7 4.3a2.7 2.7 0 0 1 2.7 2.7", "1.5"],
+     ["is", "m10.8 10.8 3 3", "2"]].forEach(function(p){
+      var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("class", p[0]); path.setAttribute("d", p[1]);
+      if (p[2]) path.setAttribute("stroke-width", p[2]);
+      svg.appendChild(path);
+    });
+    var text = document.createElement("span"); text.className = "scope-empty-text";
+    var btn = document.createElement("button"); btn.type = "button"; btn.className = "sm";
+    btn.textContent = "清空筛选";
+    btn.addEventListener("click", function(){ clearWorkFilters(); });
+    box.appendChild(svg); box.appendChild(text); box.appendChild(btn);
+    document.getElementById("todos").appendChild(box);
+    return box;
+  }
   function applyWorkFilter(){
     var terms = searchTerms(box ? box.value : "");
     var clear = document.getElementById("workClear");
     if (clear) clear.hidden = !(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all");
+    var visibleTodos = 0;
     document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
       var state = tr.dataset.workState || "pending";
       var hit = rowMatches(tr, terms);
@@ -2650,6 +3094,7 @@ _SCRIPT = r"""
       tr.style.display = hit && reasonHit(tr) && flowHit(tr) &&
         (workFilter === "all" || state === workFilter) ? "" : "none";
       tr.hidden = state === "resolved" || tr.dataset.obsolete === "true";
+      if (tr.style.display !== "none" && !tr.hidden) visibleTodos++;
     });
     closeDrawerIfRowGone();
     var wanted = workProject ? projectLabel() : "", matched = false;
@@ -2657,11 +3102,6 @@ _SCRIPT = r"""
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) matched = true; });
       if (!matched) panels.forEach(function(p){ p.hidden = true; });
     }
-    var scopeEmpty = document.getElementById("scopeEmpty");
-    if (!scopeEmpty && document.getElementById("todos")) { scopeEmpty = document.createElement("div");
-      scopeEmpty.id = "scopeEmpty"; scopeEmpty.className = "tab-empty"; document.getElementById("todos").appendChild(scopeEmpty); }
-    if (scopeEmpty) { scopeEmpty.hidden = !wanted || matched;
-      if (!scopeEmpty.hidden) scopeEmpty.textContent = "「" + wanted + "」当前暂无待办。"; }
     var resolvedList = document.getElementById("resolvedList"), count = 0;
     if (resolvedList) resolvedList.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){
       var hit = (!workProject || !workProject.value || tr.dataset.tbl === workProject.value) &&
@@ -2673,6 +3113,20 @@ _SCRIPT = r"""
       resolvedList.hidden = !count || (workFilter !== "all" && workFilter !== "resolved");
       if (workFilter === "resolved" && count) resolvedList.open = true;
       setText("resolvedCount", "已处理记录 · " + count + " 行（可撤销）");
+    }
+    var scopeEmpty = scopeEmptyBox();
+    if (scopeEmpty) {
+      var filtering = !!(terms.length || filtersOn() || wanted || workFilter !== "all");
+      var resolvedShown = workFilter === "resolved" && count > 0;
+      var showScope = false, scopeMsg = "";
+      if (wanted && !matched) { showScope = true; scopeMsg = "「" + wanted + "」当前暂无待办。"; }
+      else if (filtering && visibleTodos === 0 && !resolvedShown) {
+        showScope = true;
+        scopeMsg = wanted ? "「" + wanted + "」在当前筛选下没有匹配的行。" : "当前筛选下没有匹配的行。";
+      }
+      scopeEmpty.hidden = !showScope;
+      var scopeText = scopeEmpty.querySelector ? scopeEmpty.querySelector(".scope-empty-text") : null;
+      if (scopeText) scopeText.textContent = scopeMsg;
     }
     recount(); sync(); renderFindResult(terms);
   }
@@ -2834,6 +3288,15 @@ _SCRIPT = r"""
   });
   function openDrawer(tr, trigger){
     if (!drawer) return;
+    var prevDrawerRow = drawerRow;
+    var wasOpen = !drawer.hidden && !!prevDrawerRow && prevDrawerRow !== tr;
+    var drawerDy = 4;
+    if (wasOpen) {
+      try {
+        var pr = prevDrawerRow.getBoundingClientRect(), nr = tr.getBoundingClientRect();
+        if (nr.top < pr.top) drawerDy = -4;
+      } catch (e) {}
+    }
     if (drawerRow !== tr) drawerTrigger = trigger || (tr.querySelector ? tr.querySelector("button.detail") : null) || tr;
     if (drawerRow) drawerRow.classList.remove("in-drawer");
     // 换了一行：两个下拉回到默认，免得带着上一行选的去转交这一行。
@@ -2844,6 +3307,17 @@ _SCRIPT = r"""
     fillDrawer(tr); drawer.hidden = false;
     // 换了一行就从头看：上一行滚到哪儿和这一行没关系。
     var scroller = drawer.querySelector(".drawer-scroll"); if (scroller) scroller.scrollTop = 0;
+    if (wasOpen) {
+      var headEl = drawer.querySelector(".drawer-head");
+      [headEl, scroller].forEach(function(el){
+        if (!el || !el.classList || !el.style) return;
+        el.style.setProperty("--drawer-dy", drawerDy + "px");
+        el.classList.remove("drawer-switch");
+        void el.offsetWidth;
+        el.classList.add("drawer-switch");
+        setTimeout(function(){ if (el.classList) el.classList.remove("drawer-switch"); }, 220);
+      });
+    }
   }
   function closeDrawer(){
     if (!drawer) return;
@@ -3150,8 +3624,15 @@ _SCRIPT = r"""
   }
   // draftState：这一页里每一期（项目/日期）AI 草稿到哪一步了。draftSeq：每一期
   // 最近一次请求的序号，只认最新那次的回应（同一期连点两次，旧的晚到不能盖新的）。
-  var draftState = {}, draftSeq = {};
+  var draftState = {}, draftSeq = {}, draftLoader = null, draftLoaderTimer = 0;
   function draftNode(){ return document.getElementById("draftState"); }
+  function stopDraftLoader(state){
+    if (draftLoaderTimer) { clearTimeout(draftLoaderTimer); draftLoaderTimer = 0; }
+    if (!draftLoader) return;
+    var ld = draftLoader; draftLoader = null;
+    try { if (state) ld.setState(state); } catch (e) {}
+    setTimeout(function(){ try { ld.destroy(); } catch (e) {} }, state === "done" ? 520 : 420);
+  }
   function setDraftState(text, state){
     var el = draftNode(); if (!el) return;
     el.textContent = text; el.dataset.state = state || "";
@@ -3271,6 +3752,15 @@ _SCRIPT = r"""
     var seq = draftSeq[key] = (draftSeq[key] || 0) + 1;
     setDraftState("AI 正在归纳本期内容特征…", "");
     syncDraftButton();
+    if (draftLoaderTimer) { clearTimeout(draftLoaderTimer); draftLoaderTimer = 0; }
+    if (draftLoader) { try { draftLoader.destroy(); } catch (e) {} draftLoader = null; }
+    draftLoaderTimer = setTimeout(function(){
+      draftLoaderTimer = 0;
+      var host = document.getElementById("draftLoader");
+      if (host && typeof window !== "undefined" && typeof window.bwMountLoader === "function") {
+        try { draftLoader = window.bwMountLoader(host, "thinking"); } catch (e) { draftLoader = null; }
+      }
+    }, 300);
     fetch("/api/report-ai", {method: "POST",
       headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
       body: JSON.stringify({date: reportDate.value, table_id: table, force: !!force})})
@@ -3279,6 +3769,7 @@ _SCRIPT = r"""
         return j; }); })
       .then(function(j){
         if (draftSeq[key] !== seq) return;           // 这一期后来又请求过，以那次为准
+        stopDraftLoader(j.status === "ok" ? "done" : "error");
         // 运营切到别的项目/日期了也要记下：花了钱的结果不能扔，也不能让那一期
         // 一直停在「正在归纳」。回到那一期时（loadNotes）再填进去。
         j.forced = !!force;
@@ -3288,6 +3779,7 @@ _SCRIPT = r"""
       })
       .catch(function(err){
         if (draftSeq[key] !== seq) return;
+        stopDraftLoader("error");
         // 失败记成终态：轮询只填空的这一期，不能每分钟重打一次付费接口。
         // 要重试就点「重新生成」（force），服务端另有 30 秒冷却。
         draftState[key] = {status: "error", error: "AI 草稿没生成出来：" + errText(err) +
@@ -3547,18 +4039,7 @@ _SCRIPT = r"""
       loadNotes(); renderWorkStats(); applyWorkFilter(); loadReports();
     });
     var clear = document.getElementById("workClear");
-    if (clear) clear.addEventListener("click", function(){
-      if (box) box.value = "";
-      if (reasonFilter) reasonFilter.value = "all";
-      if (flowFilter) flowFilter.selectedIndex = 0;
-      var all = workbench.querySelector("button[data-work-filter=all]");
-      if (all) all.click();
-      if (workProject.value) {
-        workProject.value = "";
-        workProject.dispatchEvent(new Event("change"));
-      }
-      if (box) box.focus();
-    });
+    if (clear) clear.addEventListener("click", clearWorkFilters);
     if (reasonFilter) reasonFilter.addEventListener("change", applyWorkFilter);
     if (flowFilter) flowFilter.addEventListener("change", applyWorkFilter);
     reportDate.addEventListener("change", function(){ if (!reportDate.value) reportDate.value = dayInShanghai(); loadNotes(); loadReports(); });
@@ -3807,12 +4288,23 @@ _SCRIPT = r"""
       "</div><div class='out rowOut' style='flex-basis:100%'></div>" +
       thresholdForm(e) + "</div>";
   }
+  function projectsFailed(message){
+    if (!list) return;
+    list.className = "problem"; list.textContent = String(message || "") + " ";
+    if (document.createElement && list.appendChild) {
+      var retry = document.createElement("button");
+      retry.type = "button"; retry.className = "sm"; retry.textContent = "再试一次";
+      if (typeof addSyncIcon === "function") addSyncIcon(retry);
+      retry.addEventListener("click", function(){ load(); });
+      list.appendChild(retry);
+    }
+  }
   function load(){
     if (!list) return;
     function clearOwner(){ if (ownerList) ownerList.innerHTML = ""; }
     fetch("/api/projects").then(function(r){ return r.json(); }).then(function(j){
       if (!j.enabled) { list.className = "note"; list.innerHTML = esc(j.hint); clearOwner(); return; }
-      if (j.error) { list.className = "problem"; list.innerHTML = esc(j.error); clearOwner(); return; }
+      if (j.error) { projectsFailed(j.error); clearOwner(); return; }
       // 「给已建的表补权限」那个下拉要用表清单；清单变了重画一遍协作者那一栏。
       entriesCache = j.entries; renderShare();
       if (!j.entries.length) {
@@ -3824,7 +4316,7 @@ _SCRIPT = r"""
       list.innerHTML = j.entries.map(memberRow).join("");
       if (!ownerList) return;
       ownerList.innerHTML = j.entries.map(ownerRow).join("");
-    }).catch(function(err){ list.className = "problem"; list.textContent = errText(err); clearOwner(); });
+    }).catch(function(err){ projectsFailed(errText(err)); clearOwner(); });
   }
   function wireProjects(host){
     host.addEventListener("input", function(ev){
@@ -4298,7 +4790,7 @@ _SCRIPT = r"""
         : "<span class='chip g'>第 1 列（索引列）</span>";
     }
     return "<li class='" + cls + "' data-idx='" + attr(String(idx)) + "'" +
-      (allowDrag ? " draggable=true" : "") + ">" +
+      (allowDrag ? " draggable=true tabindex=0" : "") + ">" +
       "<span class=col-order-grip aria-hidden=true>::</span>" +
       "<span class=col-order-num>" + (idx + 1) + "</span>" +
       "<span class=col-order-name>" + esc(c.name) + "</span>" +
@@ -4326,9 +4818,19 @@ _SCRIPT = r"""
         ? "找到 " + shown.length + " 列（共 " + colOrderDraft.length + " 列；清空筛选后可拖动或上下移）"
         : "前 " + colOrderDraft.length + " 列可拖动或点上移 / 下移；最后 " + colOrderTail.length + " 列固定表尾";
     }
-    listEl.innerHTML = shown.length
-      ? shown.map(function(item){ return colOrderRowHtml(item, colOrderDraft.length, canReorder, canReorder); }).join("")
-      : "<li class=col-order-row><span class=muted>没有匹配的列，清空筛选再看。</span></li>";
+    if (shown.length) {
+      listEl.innerHTML = shown.map(function(item){ return colOrderRowHtml(item, colOrderDraft.length, canReorder, canReorder); }).join("");
+    } else {
+      listEl.innerHTML = "<li class=col-order-row><span class=muted>没有匹配的列，清空筛选再看。</span></li>";
+      var emptyRow = listEl.firstElementChild || listEl.firstChild;
+      if (emptyRow && document.createElement) {
+        var clearFilter = document.createElement("button");
+        clearFilter.type = "button"; clearFilter.className = "link";
+        clearFilter.setAttribute("data-co", "clear-filter");
+        clearFilter.textContent = "清空筛选";
+        emptyRow.appendChild(clearFilter);
+      }
+    }
     listEl.scrollTop = prevScroll;
   }
   function syncColOrderControls(){
@@ -4410,11 +4912,14 @@ _SCRIPT = r"""
         (colOrderMsg ? "<div class='" + attr(colOrderMsgCls) + "'>" + colOrderMsg + "</div>" : "") +
       "</div>";
     if (colOrderOpen) renderColOrderList();
+    if (typeof addSyncIcon === "function") addSyncIcon(colOrderBox.querySelector ? colOrderBox.querySelector("button[data-co='reload']") : null);
     syncColOrderControls();
   }
   function loadColumnOrder(){
     if (!colOrderBox) return;
     var seq = ++colOrderSeq;
+    var reloadBtn = colOrderBox.querySelector ? colOrderBox.querySelector("button[data-co='reload']") : null;
+    if (reloadBtn && typeof spinIcon === "function") spinIcon(reloadBtn, true);
     colOrderBusy = true;
     if (!colOrderState) colOrderBox.innerHTML = "<div class=muted>默认列顺序加载中…</div>";
     else { syncColOrderControls(); renderColOrderList(); }
@@ -4427,17 +4932,20 @@ _SCRIPT = r"""
       return j; }); }).then(function(j){
       if (seq !== colOrderSeq) return;
       colOrderBusy = false;
+      if (reloadBtn && typeof spinIcon === "function") spinIcon(reloadBtn, false);
       applyColumnOrderState(j);
       colOrderMsg = ""; colOrderMsgCls = "";
       renderColOrder();
     }).catch(function(err){
       if (seq !== colOrderSeq) return;
       colOrderBusy = false;
+      if (reloadBtn && typeof spinIcon === "function") spinIcon(reloadBtn, false);
       if (!colOrderState) {
         var retry = err && err.status === 400
           ? ""
           : " <button type=button class=sm data-co=reload>重试</button>";
         colOrderBox.innerHTML = "<div class=muted>" + esc(errText(err)) + retry + "</div>";
+        if (typeof addSyncIcon === "function") addSyncIcon(colOrderBox.querySelector ? colOrderBox.querySelector("button[data-co='reload']") : null);
       } else {
         syncColOrderControls();
         renderColOrderList();
@@ -4502,14 +5010,93 @@ _SCRIPT = r"""
   }
   function clearColOrderDragMarks(){
     if (!colOrderBox) return;
+    colOrderBox.querySelectorAll(".col-order-row").forEach(function(el){
+      if (el.classList) el.classList.remove("dragging", "drag-over", "drag-over-after");
+      if (el.style) { el.style.transform = ""; el.style.transitionDelay = ""; }
+    });
     colOrderBox.querySelectorAll(".col-order-row.dragging,.col-order-row.drag-over,.col-order-row.drag-over-after")
-      .forEach(function(el){ el.classList.remove("dragging", "drag-over", "drag-over-after"); });
+      .forEach(function(el){ if (el.classList) el.classList.remove("dragging", "drag-over", "drag-over-after"); });
+    var lists = colOrderBox.querySelectorAll(".col-order-list");
+    if (lists) Array.prototype.forEach.call(lists, function(l){ if (l.classList) l.classList.remove("co-grabbing"); });
+    var line = document.getElementById("colOrderList") && document.getElementById("colOrderList").querySelector
+      ? document.getElementById("colOrderList").querySelector(".col-order-line") : null;
+    if (line && line.style) { line.style.opacity = "0"; }
   }
-  function commitColOrderMove(from, to){
+  function colOrderLine(){
+    var listEl = document.getElementById("colOrderList");
+    if (!listEl || typeof document.createElement !== "function") return null;
+    var line = listEl.querySelector ? listEl.querySelector(".col-order-line") : null;
+    if (!line) {
+      line = document.createElement("div"); line.className = "col-order-line";
+      if (line.setAttribute) line.setAttribute("aria-hidden", "true");
+      if (listEl.appendChild) listEl.appendChild(line);
+    }
+    return line;
+  }
+  function colOrderRipple(target, from, row){
+    if (!colOrderBox || !row || !row.getBoundingClientRect) return;
+    var listEl = document.getElementById("colOrderList");
+    if (!listEl || !listEl.querySelectorAll) return;
+    var rows = Array.prototype.slice.call(listEl.querySelectorAll(".col-order-row[draggable=true]"));
+    if (!rows.length) return;
+    var targetRect = row.getBoundingClientRect();
+    var gapAfter = from < target;
+    var gapIdx = target + (gapAfter ? 1 : 0);
+    rows.forEach(function(r){
+      if (!r.style) return;
+      var idx = Number(r.dataset.idx);
+      if (isNaN(idx) || idx === from) return;
+      var before = idx < gapIdx;
+      var dist = before ? gapIdx - 1 - idx : idx - gapIdx;
+      if (dist < 0) dist = 0;
+      if (dist > 3) { r.style.transform = ""; r.style.transitionDelay = ""; return; }
+      var off = (before ? -1 : 1) * 8 * Math.pow(0.7, dist);
+      r.style.transform = "translateY(" + off.toFixed(2) + "px)";
+      r.style.transitionDelay = (24 * dist) + "ms";
+    });
+    var line = colOrderLine();
+    if (line && line.style) {
+      var lr = listEl.getBoundingClientRect ? listEl.getBoundingClientRect() : null;
+      if (lr) {
+        var y = (gapAfter ? targetRect.bottom : targetRect.top) - lr.top + (listEl.scrollTop || 0);
+        line.style.transform = "translateY(" + Math.round(y) + "px) scaleX(1)";
+        line.style.opacity = "1";
+      }
+    }
+  }
+  function commitColOrderMove(from, to, flip){
+    var oldTops = {};
+    var listEl = document.getElementById("colOrderList");
+    if (flip && listEl && listEl.querySelectorAll && listEl.getBoundingClientRect) {
+      try {
+        var rows = listEl.querySelectorAll(".col-order-row[draggable=true]");
+        colOrderDraft.forEach(function(c, i){
+          var el = rows[i];
+          if (el && el.getBoundingClientRect) oldTops[c.name] = el.getBoundingClientRect().top;
+        });
+      } catch (e) { oldTops = {}; }
+    }
     colOrderDraft = colOrderMove(colOrderDraft, from, to);
     if (colOrderMsgCls === "ok") colOrderSay("", "");
     renderColOrderList();
     syncColOrderControls();
+    if (flip && listEl && listEl.querySelectorAll) {
+      try {
+        var nowRows = listEl.querySelectorAll(".col-order-row[draggable=true]");
+        Array.prototype.forEach.call(nowRows, function(el, i){
+          var c = colOrderDraft[i], oldTop = c && oldTops[c.name];
+          if (oldTop == null || !el.getBoundingClientRect || !el.style) return;
+          var dy = oldTop - el.getBoundingClientRect().top;
+          if (!dy) return;
+          el.style.transition = "none";
+          el.style.transform = "translateY(" + dy.toFixed(1) + "px)";
+          void el.offsetHeight;
+          el.style.transition = "";
+          el.style.transform = "";
+          el.style.transitionDelay = "0ms";
+        });
+      } catch (e) {}
+    }
   }
   if (colOrderBox) {
     loadColumnOrder();
@@ -4525,12 +5112,19 @@ _SCRIPT = r"""
         if (colOrderBusy || !colOrderState || !colOrderState.readable || colOrderQuery.trim() !== "") return;
         var idx = Number(moveBtn.dataset.idx);
         var to = moveBtn.dataset.coMove === "up" ? idx - 1 : idx + 1;
-        commitColOrderMove(idx, to);
+        commitColOrderMove(idx, to, true);
         return;
       }
       var b = el && el.closest ? el.closest("button[data-co]") : null;
       if (!b) return;
       var act = b.dataset.co;
+      if (act === "clear-filter") {
+        colOrderQuery = "";
+        var filterInput = document.getElementById("colOrderFilter");
+        if (filterInput) { filterInput.value = ""; filterInput.focus(); }
+        renderColOrderList();
+        return;
+      }
       if (act === "toggle") {
         colOrderOpen = !colOrderOpen;
         renderColOrder();
@@ -4574,6 +5168,8 @@ _SCRIPT = r"""
       }
       colOrderDragFrom = Number(row.dataset.idx);
       row.classList.add("dragging");
+      var listEl = document.getElementById("colOrderList");
+      if (listEl && listEl.classList) listEl.classList.add("co-grabbing");
       if (ev.dataTransfer) {
         ev.dataTransfer.effectAllowed = "move";
         try { ev.dataTransfer.setData("text/plain", String(colOrderDragFrom)); } catch (e) {}
@@ -4591,6 +5187,7 @@ _SCRIPT = r"""
         .forEach(function(item){ if (item !== row) item.classList.remove("drag-over", "drag-over-after"); });
       row.classList.toggle("drag-over", colOrderDragFrom > target);
       row.classList.toggle("drag-over-after", colOrderDragFrom < target);
+      try { colOrderRipple(target, colOrderDragFrom, row); } catch (e) {}
     });
     colOrderBox.addEventListener("drop", function(ev){
       if (colOrderDragFrom < 0) return;
@@ -4602,11 +5199,34 @@ _SCRIPT = r"""
       ev.preventDefault();
       var target = Number(row.dataset.idx);
       if (isNaN(target) || target === from) return;
-      commitColOrderMove(from, target);
+      commitColOrderMove(from, target, true);
     });
     colOrderBox.addEventListener("dragend", function(){
       colOrderDragFrom = -1;
       clearColOrderDragMarks();
+    });
+    colOrderBox.addEventListener("keydown", function(ev){
+      var row = colOrderRowOf(ev.target);
+      if (!row) return;
+      if (ev.key === "Escape" && colOrderDragFrom >= 0) {
+        colOrderDragFrom = -1; clearColOrderDragMarks(); return;
+      }
+      if (!ev.altKey || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+      if (colOrderBusy || !colOrderState || !colOrderState.readable || colOrderQuery.trim() !== "") return;
+      ev.preventDefault();
+      var idx = Number(row.dataset.idx);
+      var to = ev.key === "ArrowUp" ? idx - 1 : idx + 1;
+      if (isNaN(idx) || to < 0 || to >= colOrderDraft.length) return;
+      var name = colOrderDraft[idx] ? colOrderDraft[idx].name : "";
+      commitColOrderMove(idx, to, true);
+      var listEl = document.getElementById("colOrderList");
+      if (listEl && listEl.querySelector && name) {
+        var rows = listEl.querySelectorAll(".col-order-row[draggable=true]");
+        Array.prototype.forEach.call(rows, function(el, i){
+          var c = colOrderDraft[i];
+          if (c && c.name === name && el.focus) { try { el.focus(); } catch (e) {} }
+        });
+      }
     });
   }
   // ---- 搜索可见试跑 ----
@@ -5166,54 +5786,78 @@ def _e(value: Any) -> str:
 # 也不引外部图标库——这个面板是零依赖的，而且 CSP 是 default-src 'none'。
 # 只放实际用到的几个，路径逐字取自 lucide 的 24×24 网格。
 _ICON_PATHS = {
-    "alert-triangle": ('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 '
-                       '4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/>'
-                       '<path d="M12 17h.01"/>'),
-    "alert-circle": ('<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/>'
-                     '<path d="M12 16h.01"/>'),
-    "check-circle": ('<path d="M21.8 10A10 10 0 1 1 17 3.3"/>'
-                     '<path d="m9 11 3 3L22 4"/>'),
-    "inbox": ('<path d="M22 12h-6l-2 3h-4l-2-3H2"/>'
-              '<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6'
-              'l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'),
-    "layout-grid": ('<rect width="7" height="7" x="3" y="3"/>'
-                    '<rect width="7" height="7" x="14" y="3"/>'
-                    '<rect width="7" height="7" x="14" y="14"/>'
-                    '<rect width="7" height="7" x="3" y="14"/>'),
-    "wallet": ('<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1'
-               'v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/>'
-               '<path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>'),
-    "folder": ('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69'
-               '-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'),
-    "history": ('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
-                '<path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'),
-    "search": ('<circle cx="11" cy="11" r="8"/>'
-               '<path d="m21 21-4.3-4.3"/>'),
-    "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
-    "sun": ('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/>'
-            '<path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/>'
-            '<path d="M2 12h2"/><path d="M20 12h2"/>'
-            '<path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>'),
-    "list-todo": ('<rect x="3" y="5" width="6" height="6"/><path d="m3 17 2 2 4-4"/>'
-                  '<path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>'),
-    "file-text": ('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
-                  '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/>'
-                  '<path d="M16 17H8"/>'),
-    "pin": ('<path d="M12 17v5"/>'
-            '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1'
-            'a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>'),
-    "table": ('<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/>'
-              '<path d="M3 9h18"/><path d="M3 15h18"/>'),
-    "database": ('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/>'
-                 '<path d="M3 12A9 3 0 0 0 21 12"/>'),
-    "users": ('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>'
-              '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
+    "alert-triangle": (
+        '<path class="ib" d="M8 2.1c.5 0 .96.27 1.22.72l5.6 9.86c.54.95-.14 2.14-1.22 2.14H2.4c-1.08 0-1.76-1.19-1.22-2.14l5.6-9.86A1.4 1.4 0 0 1 8 2.1Z"/>'
+        '<path class="ia" d="M8 5.3c.42 0 .74.33.73.75l-.18 3.8a.55.55 0 0 1-1.1 0l-.18-3.8A.73.73 0 0 1 8 5.3Z"/>'
+        '<path class="ia" d="M8 11.6a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Z"/>'),
+    "alert-circle": (
+        '<path class="ib" d="M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Z"/>'
+        '<path class="ia" d="M8 4.6c.42 0 .74.34.72.76l-.18 3.1a.54.54 0 0 1-1.08 0l-.18-3.1A.72.72 0 0 1 8 4.6Z"/>'
+        '<path class="ia" d="M8 10.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Z"/>'),
+    "check-circle": (
+        '<path class="ib" d="M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Z"/>'
+        '<path class="is" stroke-width="1.7" d="m4.9 8.2 2.05 2.05L11.2 5.9"/>'),
+    "inbox": (
+        '<path class="ib" d="M1.8 4.2c0-.4.24-.76.6-.92l1.1-.5c.23-.1.47-.15.72-.15h7.56c.25 0 .49.05.72.15l1.1.5c.36.16.6.52.6.92v7.3c0 .72-.58 1.3-1.3 1.3H3.1c-.72 0-1.3-.58-1.3-1.3V4.2Z"/>'
+        '<path class="ia" d="M2.5 8.9h2.6c.28 0 .54.15.68.4l.42.7h3.6l.42-.7c.14-.25.4-.4.68-.4h2.6v2.6c0 .44-.36.8-.8.8H3.3a.8.8 0 0 1-.8-.8V8.9Z"/>'),
+    "layout-grid": (
+        '<path class="ia" d="M2.2 2.2h5.2v5.2H2.2Z"/>'
+        '<path class="ib" d="M8.6 2.2h5.2v5.2H8.6ZM8.6 8.6h5.2v5.2H8.6ZM2.2 8.6h5.2v5.2H2.2Z"/>'),
+    "wallet": (
+        '<path class="ib" d="M2.2 3.6c0-.78.63-1.4 1.4-1.4h8.2c.66 0 1.2.54 1.2 1.2v1.2H3.6c-.5 0-.9.3-1.1.75-.2-.14-.3-.4-.3-.7V3.6Z"/>'
+        '<path class="ib" d="M2.2 5.4c0-.6.5-1.1 1.1-1.1h9.4c.72 0 1.3.58 1.3 1.3v5.6c0 .72-.58 1.3-1.3 1.3H3.3c-.6 0-1.1-.5-1.1-1.1V5.4Z"/>'
+        '<path class="ia" fill-rule="evenodd" d="M9.6 7.1h4.4c.66 0 1.2.54 1.2 1.2v1.6c0 .66-.54 1.2-1.2 1.2H9.6c-.66 0-1.2-.54-1.2-1.2V8.3c0-.66.54-1.2 1.2-1.2Zm1.8 1.3a.7.7 0 1 0 0 1.4.7.7 0 0 0 0-1.4Z"/>'),
+    "folder": (
+        '<path class="ib" d="M1.8 4.1c0-.72.58-1.3 1.3-1.3h3.1c.36 0 .7.15.94.42l.82.98h5.44c.72 0 1.3.58 1.3 1.3v6.3c0 .72-.58 1.3-1.3 1.3H3.1c-.72 0-1.3-.58-1.3-1.3V4.1Z"/>'
+        '<path class="ia" d="M5.4 9.1h6.2c.3 0 .55.25.55.55v1.1c0 .3-.25.55-.55.55H5.4a.55.55 0 0 1-.55-.55v-1.1c0-.3.25-.55.55-.55Z"/>'),
+    "history": (
+        '<path class="ib" d="M8 1.8a6.2 6.2 0 1 1 0 12.4A6.2 6.2 0 0 1 8 1.8Z"/>'
+        '<path class="is" stroke-width="1.5" d="M2.4 3.1v3.5H5.9"/>'
+        '<path class="is" stroke-width="1.5" d="M8 4.9v3.6l2.6 1.5"/>'),
+    "search": (
+        '<path class="ib" d="M7 1.8a5.2 5.2 0 1 1 0 10.4A5.2 5.2 0 0 1 7 1.8Z"/>'
+        '<path class="is" stroke-width="1.5" d="M7 4.3a2.7 2.7 0 0 1 2.7 2.7"/>'
+        '<path class="is" stroke-width="2" d="m10.8 10.8 3 3"/>'),
+    "moon": (
+        '<path class="ib" d="M8.3 2.1a6 6 0 1 0 5.6 8.1A5 5 0 0 1 8.3 2.1Z"/>'
+        '<path class="is" stroke-width="1.3" d="M13.2 6.4a5.1 5.1 0 0 1-3.3 3.4"/>'),
+    "sun": (
+        '<path class="ib" d="M8 5.3a2.7 2.7 0 1 1 0 5.4 2.7 2.7 0 0 1 0-5.4Z"/>'
+        '<path class="is" stroke-width="1.5" d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>'),
+    "list-todo": (
+        '<path class="ib" d="M8.2 2.7h5.6c.4 0 .72.32.72.72s-.32.72-.72.72H8.2a.72.72 0 0 1 0-1.44ZM8.2 7.6h5.6c.4 0 .72.32.72.72s-.32.72-.72.72H8.2a.72.72 0 0 1 0-1.44ZM8.2 12.5h5.6c.4 0 .72.32.72.72s-.32.72-.72.72H8.2a.72.72 0 0 1 0-1.44Z"/>'
+        '<path class="is" stroke-width="1.7" d="m2 4.1 1.6 1.6L6.3 3"/>'
+        '<path class="is" stroke-width="1.7" d="m2 10.1 1.6 1.6 2.7-2.7"/>'),
+    "file-text": (
+        '<path class="ib" d="M3.2 2.2c0-.72.58-1.3 1.3-1.3h4.9L13 4.6v9.2c0 .72-.58 1.3-1.3 1.3H4.5c-.72 0-1.3-.58-1.3-1.3V2.2Z"/>'
+        '<path class="ia" d="M9.2 1.3 13 5.1h-2.9a.9.9 0 0 1-.9-.9V1.3Z"/>'
+        '<path class="ia" d="M5.6 7.3h4.8c.4 0 .7.3.7.7s-.3.7-.7.7H5.6a.7.7 0 0 1 0-1.4ZM5.6 10.2h3.6a.7.7 0 0 1 0 1.4H5.6a.7.7 0 0 1 0-1.4Z"/>'),
+    "pin": (
+        '<path class="ib" d="M4.2 2.2h7.6c.6 0 1.1.5 1.1 1.1v.6c0 .4-.2.75-.52.95L10.7 6.2V9l1.9 1.3c.3.2.48.54.48.9 0 .6-.48 1.08-1.08 1.08H4c-.6 0-1.08-.48-1.08-1.08 0-.36.18-.7.48-.9L5.3 9V6.2L3.62 4.85A1.1 1.1 0 0 1 3.1 3.9v-.6c0-.6.5-1.1 1.1-1.1Z"/>'
+        '<path class="ia" d="M7.3 11.3h1.4V14a.7.7 0 0 1-1.4 0v-2.7Z"/>'),
+    "table": (
+        '<path class="ib" d="M2.2 5.8h5.3v2.8H2.2ZM8.5 5.8h5.3v2.8H8.5ZM2.2 9.6h5.3v3H2.2ZM8.5 9.6h5.3v3H8.5Z"/>'
+        '<path class="ia" d="M2.2 3.1c0-.5.4-.9.9-.9h9.8c.5 0 .9.4.9.9v1.8H2.2V3.1Z"/>'),
+    "database": (
+        '<path class="ia" d="M8 2.3c-3.2 0-5.8.85-5.8 1.9s2.6 1.9 5.8 1.9 5.8-.85 5.8-1.9S11.2 2.3 8 2.3Z"/>'
+        '<path class="ib" d="M2.2 6.3c1.2.9 3.3 1.4 5.8 1.4s4.6-.5 5.8-1.4v2.1c0 1.05-2.6 1.9-5.8 1.9s-5.8-.85-5.8-1.9V6.3ZM2.2 9.8c1.2.9 3.3 1.4 5.8 1.4s4.6-.5 5.8-1.4v1.8c0 1.05-2.6 1.9-5.8 1.9s-5.8-.85-5.8-1.9V9.8Z"/>'),
+    "users": (
+        '<path class="ib" d="M10.7 2.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4ZM9.2 7.8h2.6c1.4 0 2.5 1.1 2.5 2.5v1.9h-3.2V9.9c0-.8-.3-1.5-.8-2.1h-1.1Z"/>'
+        '<path class="ia" d="M5.1 1.9a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/>'
+        '<path class="ib" d="M1.4 10.2C1.4 8.6 2.7 7.3 4.3 7.3h1.6c1.6 0 2.9 1.3 2.9 2.9v2.9H1.4v-2.9Z"/>'),
+    "lock": (
+        '<path class="ib" d="M3 7.1c0-.72.58-1.3 1.3-1.3h7.4c.72 0 1.3.58 1.3 1.3v5.6c0 .72-.58 1.3-1.3 1.3H4.3C3.58 14 3 13.42 3 12.7V7.1Z"/>'
+        '<path class="is" stroke-width="1.6" d="M5.3 6.6V5a2.7 2.7 0 0 1 5.4 0v1.6"/>'
+        '<path class="ia" fill-rule="evenodd" d="M8 8.5a1.2 1.2 0 0 1 .6 2.24V12.2a.6.6 0 0 1-1.2 0v-1.46A1.2 1.2 0 0 1 8 8.5Z"/>'),
+    "sync": (
+        '<path class="ibs" stroke-width="1.5" d="M13.2 6.2A5.5 5.5 0 0 0 3.4 4.5M2.8 9.8A5.5 5.5 0 0 0 12.6 11.5"/>'
+        '<path class="ia" d="M13.5 2.7v3.8h-3.8L13.5 2.7ZM2.5 13.3V9.5h3.8L2.5 13.3Z"/>'),
 }
 
 
 def _icon(name: str, cls: str = "icon") -> str:
     body = _ICON_PATHS.get(name, "")
-    return (f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true">'
+    return (f'<svg class="{cls}" viewBox="0 0 16 16" aria-hidden="true">'
             f'{body}</svg>')
 
 
@@ -5237,7 +5881,9 @@ def _first_read_empty(error: str = "") -> str:
     error 非空 = 第一次就没读成：换一句，不带重开的脚本。"""
     if error:
         return (f"<div class=empty title='{_e(error)}'>{_icon('alert-triangle')}{FIRST_READ_FAILED}"
-                "<div class=two>读表不花钱。</div></div>")
+                "<div class=two>读表不花钱。</div>"
+                f"<p class=mn-line><button type=button class=sm onclick='history.go(0)'>"
+                f"{_icon('sync')}刷新再试</button></p></div>")
     return (f"<div class=empty>{_icon('inbox')}{FIRST_READ}<div class=two>读表不花钱。</div></div>"
             f"<script>setTimeout(function(){{location.reload()}},{FIRST_READ_RELOAD_MS})</script>")
 
@@ -6960,6 +7606,7 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
           <textarea id=reportAttention placeholder='比如哪个内容方向不出爆贴。不自动生成；写了就接在汇报最后，选全部项目也带上。只存在这个浏览器，按汇报日期区分。'></textarea></div>
         <details class=daily-fold id=reportNotes><summary>内容特征与疑似竞品<span class=muted>AI 归纳，可改</span></summary>
           <div class=draft-bar>
+            <span id=draftLoader class=bw-loader-slot></span>
             <span class=draft-state id=draftState role=status aria-live=polite>选择单个项目后由 AI 自动归纳。</span>
             <button type=button class=sm id=draftReport disabled>重新生成</button>
           </div>
@@ -7151,7 +7798,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     <span class=when>监控面板</span>
     <span class=tools>
       {HOME_LINK}
-      <button id=refresh type=button class=sm>重新取数</button>
+      <button id=refresh type=button class=sm>{_icon('sync')}重新取数</button>
       {_THEME_BTN}
       <form method=post action=/logout><button type=submit class='sm ghost'>退出</button></form>
     </span>
@@ -8162,7 +8809,7 @@ def _comment_section(board: "strategy_mod.Board", settings: Settings, now_ms: in
     if not rows:
         body = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到有负面或评论没显示的帖子，"
                 f"但这不是结论：{gaps}。</div>" if gaps
-                else f"<div class=empty>{_icon('check-circle')}归档线以内没有有负面或评论没显示的帖子。</div>")
+                else f"<div class='empty compact'>{_icon('check-circle')}归档线以内没有有负面或评论没显示的帖子。</div>")
         return head + body + _comment_notes(settings, board.comment_archived)
     table_head = ("<tr><th>项目</th><th>素人编号</th><th>帖子</th><th>发布第几天</th>"
                   "<th>评论数（几点查的）</th><th>评论显示了没有</th><th>负面</th><th>下一步</th></tr>")
@@ -8294,7 +8941,7 @@ def _drop_section(board: "strategy_mod.Board", settings: Settings, now_ms: int,
         blocks.append(
             f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到掉了的帖，但这不是结论："
             f"{gaps}。</div>" if gaps
-            else f"<div class=empty>{_icon('check-circle')}归档线以内没有掉了的帖。</div>")
+            else f"<div class='empty compact'>{_icon('check-circle')}归档线以内没有掉了的帖。</div>")
     old = board.dropped_archived
     archived = (_strat_fold(f"已归档，状态停在最后一次检查，<b>{len(old)}</b> 条",
                       "<p class=fold-why>这些帖子过了各自表的归档线，机器不再自动查，状态停在最后一次检查"
@@ -8750,7 +9397,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
         live = (f"<div class=empty>{_icon('alert-triangle')}归档线以内暂时没查到爆了没置顶、置顶掉了的"
                 f"小红书帖子，但这不是结论：{gaps}。</div>")
     else:
-        live = (f"<div class=empty>{_icon('check-circle')}"
+        live = (f"<div class='empty compact'>{_icon('check-circle')}"
                 "归档线以内没有爆了没置顶、置顶掉了的小红书帖子。</div>")
     archived = ""
     if board.archived:
@@ -9421,8 +10068,10 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
                  f"<tbody>{rows}</tbody></table></div>")
     else:
-        table = (f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。"
-                 + (DL_LOOSEN if conds else "") + "</div>")
+        reset = (f"<div class=empty-act><a class=act href='{_e(_via_href('/data', via))}'>重置筛选条件</a></div>"
+                 if conds else "")
+        table = (f"<div class=empty>{_icon('search' if conds else 'inbox')}没有符合条件的帖子。"
+                 + (DL_LOOSEN if conds else "") + "</div>" + reset)
     cond = _dl_cond(_dl_form(query, found, settings, via), conds, bare=not params)
     content = f"{header}{notes}{quick}{summary_line}{cond}{table}"
     inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
@@ -9604,7 +10253,9 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的帖子。{loosen}</div>"
+            reset = ("<div class=empty-act><a class=act href='/people'>重置筛选条件</a></div>"
+                     if conds else "")
+            table = f"<div class=empty>{_icon('search' if conds else 'inbox')}没有符合条件的帖子。{loosen}</div>{reset}"
         count = len(rows_found)
     else:
         rows_found = found.people
@@ -9634,7 +10285,9 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
         else:
-            table = f"<div class=empty>{_icon('inbox')}没有符合条件的人。{loosen}</div>"
+            reset = ("<div class=empty-act><a class=act href='/people'>重置筛选条件</a></div>"
+                     if conds else "")
+            table = f"<div class=empty>{_icon('search' if conds else 'inbox')}没有符合条件的人。{loosen}</div>{reset}"
         count = len(rows_found)
     # 「复制名单」「复制四列」是这一页最常用的一下（交给客服、粘进素人总表）：填色，跟在「共 N …」那一行后面
     # （2026-12-13；以前是普通小按钮，排在筛选下面）。「导出 CSV」排在它后面（以前在筛选表单最下面，

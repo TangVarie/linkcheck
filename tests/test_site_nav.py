@@ -438,7 +438,7 @@ class TestThemeToggleShowsTheMode(unittest.TestCase):
         btn = panel_view._THEME_BTN
         self.assertIn('<svg class="icon i-moon"', btn)
         self.assertIn('<svg class="icon i-sun"', btn)
-        self.assertIn('<circle cx="12" cy="12" r="4"/>', btn)
+        self.assertIn('viewBox="0 0 16 16"', btn)
         self.assertIn("aria-label='切换深浅模式'", btn)
         css = css_without_comments()
         self.assertIn(".theme-btn .i-moon{display:var(--logo-l)}", css)
