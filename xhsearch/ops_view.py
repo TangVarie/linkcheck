@@ -2438,6 +2438,12 @@ _OPS_SCRIPT = r"""
 
   // 只切换可见项目，不替换表单，文件框和未完成步骤仍是原来的 DOM。
   var opsSideRefs = null;
+  function opsIsUnlinked(code){
+    var box = boxByCode(code);
+    var sec = box && box.closest ? box.closest(".ops-project") : null;
+    var mark = "还没对上" + "写作台代号";
+    return !!(sec && (sec.textContent || "").indexOf(mark) >= 0);
+  }
   function opsSideIcon(){
     return '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>';
   }
@@ -2451,12 +2457,6 @@ _OPS_SCRIPT = r"""
     grp.className = "grp";
     grp.textContent = "项目切换";
     nav.appendChild(grp);
-    var unlinkedMark = "还没对上" + "写作台代号";
-    function isUnlinked(code){
-      var box = boxByCode(code);
-      var sec = box && box.closest ? box.closest(".ops-project") : null;
-      return !!(sec && (sec.textContent || "").indexOf(unlinkedMark) >= 0);
-    }
     function mk(code, label, count){
       var a = document.createElement("a");
       a.href = code ? "#p-" + code : "#opsJump";
@@ -2471,12 +2471,10 @@ _OPS_SCRIPT = r"""
         c.textContent = String(count);
         a.appendChild(c);
       } else {
-        if (isUnlinked(code)) {
-          var w = document.createElement("span");
-          w.className = "side-warn";
-          w.textContent = "!";
-          a.appendChild(w);
-        }
+        var w = document.createElement("span");
+        w.className = "side-warn";
+        w.textContent = opsIsUnlinked(code) ? "!" : "";
+        a.appendChild(w);
         var d = document.createElement("span");
         d.className = "side-draft";
         d.textContent = "";
@@ -2495,7 +2493,9 @@ _OPS_SCRIPT = r"""
     opsSideRefs = {nav: nav, opts: opts, links: {}, all: mk("", "全部项目", opts.length)};
     opts.forEach(function(o){
       var a = mk(o.value, o.value, null);
-      opsSideRefs.links[o.value] = {el: a, draft: a.querySelector ? a.querySelector(".side-draft") : null};
+      opsSideRefs.links[o.value] = {el: a,
+        draft: a.querySelector ? a.querySelector(".side-draft") : null,
+        warn: a.querySelector ? a.querySelector(".side-warn") : null};
     });
     mount.appendChild(nav);
   }
@@ -2508,6 +2508,7 @@ _OPS_SCRIPT = r"""
       var ref = opsSideRefs.links[code];
       ref.el.className = code === cur ? "on" : "";
       if (ref.draft) ref.draft.textContent = isProjectDirty(code) ? "未存" : "";
+      if (ref.warn) ref.warn.textContent = opsIsUnlinked(code) ? "!" : "";
     });
   }
   function setupProjectJump(){

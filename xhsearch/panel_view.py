@@ -2432,7 +2432,7 @@ _TIP_SCRIPT = r"""
     // 提示句由 _strat_decide() 用一个空格接在基句后面（没有句号/分号）：先按提示句式在
     // 边界补上分隔符，避免「冒头/临线」与「高曝光低评」粘成一条被后者吞掉。
     var hintA = "近\\s*\\d+\\s*天有\\s*\\d+\\s*篇曝光过千但评论偏少";
-    var hintB = "[^。；\\s][^。；]*?\\s方向「[^」]+」本期已发\\s*\\d+\\s*篇\\s*0\\s*爆";
+    var hintB = "[^。；，,↓→（）()\\s][^。；，,↓→（）()]{0,36}?\\s方向「[^」]+」本期已发\\s*\\d+\\s*篇\\s*0\\s*爆";
     var hintSplitRe = new RegExp("(^|[\\s。；])(" + hintA + "|" + hintB + ")", "g");
     bodyText = bodyText.replace(hintSplitRe, function(m, sep, hint){
       return (sep === "；" ? "；" : "；") + hint;
@@ -2566,7 +2566,9 @@ _TIP_SCRIPT = r"""
     for (var di2 = 0; di2 < dueItems.length; di2++) { if (dueItems[di2].red) dueDanger = true; }
 
     // ---- parse index / unset period config ----
-    var indexText = ebs.map(function(p){ return (p.textContent || "").trim(); }).filter(Boolean).join(" ");
+    var alertWord = "指数" + "异动";
+    var indexStatusLines = ebs.filter(function(p){ return (p.textContent || "").indexOf(alertWord) < 0; });
+    var indexText = indexStatusLines.map(function(p){ return (p.textContent || "").trim(); }).filter(Boolean).join(" ");
     var unsetText = "", unsetAnchor = null;
     for (var oi = 0; oi < otherAnswers.length; oi++) {
       var otxt = (otherAnswers[oi].textContent || "").replace(/\s+/g, " ").trim();
@@ -2605,10 +2607,12 @@ _TIP_SCRIPT = r"""
       if (/还没贴|表还没建|找不到了|在读|没读到|状态待核实/.test(s)) return {missing: true, label: "搜索指数状态待核实"};
       return {missing: false, label: "搜索指数"};
     }
-    var idxInfo = indexStatus(indexText);
+    var periodsUnknown = (page.textContent || "").indexOf("执行期这一趟还" + "没读到") >= 0;
+    var indexUnknown = !indexText;
+    var idxInfo = indexUnknown ? {missing: true, unknown: true, label: "搜索指数待核实"} : indexStatus(indexText);
     var indexMissing = !!idxInfo.missing;
-    if (!indexText && !ebs.length) indexMissing = false;
-    var gapTotal = unsetTotal + (indexMissing ? 1 : 0);
+    var configUnknown = periodsUnknown || indexUnknown;
+    var gapTotal = unsetTotal + (indexMissing && !indexUnknown ? 1 : 0);
     var idxDateM = indexText.match(new RegExp(idxFilledWord + "：?\\s*([0-9]{2}-[0-9]{2})"));
     var idxDate = idxDateM ? idxDateM[1] : "已配齐";
 
@@ -2655,12 +2659,15 @@ _TIP_SCRIPT = r"""
       : "未来 14 天无到期节点或指标";
     kpi.appendChild(kpiCard("box" + (dueDanger ? " danger" : ""), "14 天内到期节点", dueCount, " 项", dueSub));
     var cfgSubParts = [];
-    if (indexMissing) cfgSubParts.push(idxInfo.label);
-    if (unsetTotal) cfgSubParts.push(unsetTotal + " 个项目未设执行期");
-    var cfgVal = gapTotal > 0 ? gapTotal : idxDate;
-    var cfgUnit = gapTotal > 0 ? " 项待补" : "";
+    if (indexUnknown) cfgSubParts.push("搜索指数待核实");
+    else if (indexMissing) cfgSubParts.push(idxInfo.label);
+    if (periodsUnknown) cfgSubParts.push("执行期配置待核实");
+    else if (unsetTotal) cfgSubParts.push(unsetTotal + " 个项目未设执行期");
+    var cfgVal, cfgUnit;
+    if (configUnknown && gapTotal === 0) { cfgVal = "—"; cfgUnit = " 待核实"; }
+    else { cfgVal = gapTotal > 0 ? gapTotal : idxDate; cfgUnit = gapTotal > 0 ? " 项待补" : ""; }
     var cfgSub = cfgSubParts.length ? cfgSubParts.join(" · ") : "搜索指数与执行期均已配齐";
-    kpi.appendChild(kpiCard("box" + (gapTotal > 0 ? " warn" : ""), "指数与执行期配置", cfgVal, cfgUnit, cfgSub));
+    kpi.appendChild(kpiCard("box" + (gapTotal > 0 || configUnknown ? " warn" : ""), "指数与执行期配置", cfgVal, cfgUnit, cfgSub));
     bar.parentNode.insertBefore(kpi, bar.nextSibling);
 
     // ---- W3 structured cockpit ----
@@ -2751,7 +2758,7 @@ _TIP_SCRIPT = r"""
       var eline = ebs[ei];
       var etxt = (eline.textContent || "").replace(/\s+/g, " ").trim();
       if (!etxt) continue;
-      if (etxt.indexOf("指数" + "异动") >= 0) {
+      if (etxt.indexOf(alertWord) >= 0) {
         var alertEl = bwMake("div", "config-alert");
         alertEl.textContent = etxt;
         cfgCard.appendChild(alertEl);
@@ -2769,6 +2776,7 @@ _TIP_SCRIPT = r"""
         var restTxt = cut >= 0 ? etxt.slice(cut).replace(/^\s*·?\s*/, "").trim() : "";
         if (restTxt) missLine.appendChild(bwMake("span", "muted", restTxt));
         cfgCard.appendChild(missLine);
+        idxLineAdded = true;
       } else {
         var lineEl = bwMake("div", "config-line");
         lineEl.appendChild(bwMake("span", "stat-pill ok", "搜索指数"));
@@ -2783,15 +2791,20 @@ _TIP_SCRIPT = r"""
         if ((detail.textContent || "").trim()) lineEl.appendChild(detail);
         else lineEl.appendChild(bwMake("span", "", etxt.replace(prefixOnly, "")));
         cfgCard.appendChild(lineEl);
+        idxLineAdded = true;
       }
-      idxLineAdded = true;
     }
     if (!idxLineAdded) {
       var noIdx = bwMake("div", "config-line");
-      noIdx.appendChild(bwMake("span", "stat-pill muted", "搜索指数就绪"));
+      noIdx.appendChild(bwMake("span", "stat-pill " + (indexUnknown ? "warn" : "muted"),
+                               indexUnknown ? "搜索指数待核实" : "搜索指数就绪"));
       cfgCard.appendChild(noIdx);
     }
-    if (unsetText) {
+    if (periodsUnknown) {
+      var pUnk = bwMake("div", "config-line");
+      pUnk.appendChild(bwMake("span", "stat-pill warn", "执行期配置待核实"));
+      cfgCard.appendChild(pUnk);
+    } else if (unsetText) {
       var utitle = bwMake("div", "config-unset-title");
       utitle.appendChild(bwMake("span", "", "未设执行期的项目（" + unsetTotal + "）"));
       var ua = bwMake("a", "decide-action", "去流量看板填执行期 →");
@@ -3320,6 +3333,22 @@ _TIP_SCRIPT = r"""
     panel.appendChild(acts);
     document.body.appendChild(panel);
   }
+  function bwSyncAnchorOffsets(){
+    if (!document.querySelectorAll) return;
+    try {
+      var narrow = typeof window !== "undefined" && window.innerWidth <= 1100;
+      var side = document.querySelector(".side");
+      var off = 72;
+      if (narrow && side && side.getBoundingClientRect) {
+        var sr = side.getBoundingClientRect();
+        if (sr && sr.height > 0) off = Math.max(72, Math.round(sr.height) + 12);
+      }
+      var targets = document.querySelectorAll(".strat-page .content h2[id], .ops-project h2[id], .ops-project .share, .ops-project details, .ops-project form");
+      for (var i = 0; i < targets.length; i++) {
+        try { targets[i].style.scrollMarginTop = narrow ? (off + "px") : ""; } catch (e) {}
+      }
+    } catch (e) {}
+  }
   function bwBootCraft(){
     try { bwEnhanceStrategyPanels(); } catch (e) {}
     try { bwEnhanceOps(); } catch (e) {}
@@ -3327,6 +3356,13 @@ _TIP_SCRIPT = r"""
     try { bwApplyEntrance(); } catch (e) {}
     try { bwInitViewTransitions(); } catch (e) {}
     try { bwInitTuner(); } catch (e) {}
+    try { bwSyncAnchorOffsets(); } catch (e) {}
+    try {
+      if (typeof window !== "undefined" && !window.__bwAnchorResize) {
+        window.__bwAnchorResize = 1;
+        window.addEventListener("resize", bwSyncAnchorOffsets);
+      }
+    } catch (e) {}
   }
   if (typeof document !== "undefined") {
     if (document.readyState === "loading" && document.addEventListener) {
