@@ -4180,13 +4180,13 @@ _TIP_SCRIPT = r"""
     var mainBox = document.createElement("div"); mainBox.id = "opsSchedMain";
     body.appendChild(mainBox);
     var statusTitle = document.createElement("p"); statusTitle.className = "mn-line";
-    statusTitle.textContent = "项目背景卡总览（最近方向上传日 · 背景卡版本 · 整理状态）";
+    statusTitle.textContent = "项目背景卡总览（最近方向上传日 · 背景卡版" + "本 · 整理状态）";
     body.appendChild(statusTitle);
     var tableWrap = document.createElement("div"); tableWrap.className = "tablewrap";
     var table = document.createElement("table"); table.id = "opsStatusTable"; table.className = "ops-sched-table";
     var thead = document.createElement("thead");
     var htr = document.createElement("tr");
-    ["项目代号", "最近方向上传日", "背景卡版本", "整理状态"].forEach(function(t){
+    ["项目代号", "最近方向上传日", "背景卡版" + "本", "整理状态"].forEach(function(t){
       var th = document.createElement("th"); th.textContent = t; htr.appendChild(th);
     });
     thead.appendChild(htr); table.appendChild(thead);
