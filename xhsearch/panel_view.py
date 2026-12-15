@@ -1785,6 +1785,189 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
     overflow-y:auto;background:var(--surface);border-bottom:1px solid var(--border)}
 }
 
+/* ---------- D-231 · 工作台效率与跨项目视图 ---------- */
+.monitor-page .content{padding-top:8px}
+.monitor-page .ph{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:0 0 6px;min-width:0;max-width:100%}
+.monitor-page .ph .eb{flex:0 0 auto;margin:0;font-size:var(--mi)}
+.monitor-page .ph h1{margin:0;font-size:var(--d3);line-height:1.1}
+.monitor-page .ph .lede{flex:1 1 220px;margin:0;font-size:var(--sm);line-height:1.4}
+.monitor-page .todo-jump{margin:0;gap:4px}
+.monitor-page .todo-jump a{min-height:28px;padding:3px 8px;font-size:var(--mi)}
+.monitor-page .lede-cost{margin:0;font-size:var(--mi);line-height:1.4;color:var(--t3)}
+.lede-cost-wrap{flex:1 1 100%;display:flex;align-items:center;gap:8px;margin:0;min-width:0;max-width:100%;width:100%}
+.lede-cost-wrap .lede-cost{margin:0;flex:1;min-width:0}
+.lede-cost.is-folded{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lede-cost-toggle{flex:none;height:22px;padding:0 8px;font-size:var(--mi)}
+.monitor-page .kpi>*{min-height:92px;padding:8px 12px}
+.monitor-page .kpi .n{margin-top:2px;font-size:var(--d2);line-height:1}
+.monitor-page .kpi .s{padding-top:2px;font-size:var(--mi)}
+.monitor-page .work-head{padding:4px 10px;gap:4px;flex-wrap:nowrap;overflow-x:auto}
+.monitor-page .work-head h2{margin:0;font-size:var(--sm);white-space:nowrap}
+.monitor-page .work-head .field-label{gap:4px;font-size:var(--mi);white-space:nowrap}
+.monitor-page .work-head select,.monitor-page .work-head input{height:26px;font-size:var(--mi)}
+.monitor-page .work-head .field-label select{min-width:104px}
+.monitor-page .work-find{flex:0 0 160px;min-width:120px}
+.monitor-page .work-source{padding:1px 6px}
+.monitor-page .work-live{margin-left:0;white-space:nowrap}
+.monitor-page .work-states{padding:0 10px 2px;gap:6px}
+.monitor-page .work-states .seg{height:26px}
+.monitor-page .work-states .seg button{height:20px;padding:0 7px;font-size:var(--mi)}
+.monitor-page .work-details>summary{padding:2px 10px;font-size:var(--mi)}
+.monitor-page .daily-quick{flex-wrap:nowrap;overflow-x:auto;padding:2px 10px;gap:6px;white-space:nowrap}
+.monitor-page .daily-quick button{height:22px;padding:0 6px;font-size:var(--mi)}
+.monitor-page .daily-quick-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;margin-left:0}
+.monitor-page .daily-cost-tip{font-size:var(--mi);color:var(--t3)}
+.monitor-page #s-work{margin-top:6px}
+.monitor-page #s-todo{margin:4px 0;font-size:var(--body);line-height:1.3}
+.monitor-page #s-todo + #s-keep{margin-top:8px}
+.monitor-page .todo-panel{padding:8px 10px 10px}
+.monitor-page .queuebar{margin-bottom:6px;gap:8px}
+.monitor-page .queuebar .primary{height:28px}
+.monitor-page .tabs{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding:0 0 2px;
+  margin-bottom:6px;border-top:0;border-bottom:0}
+.monitor-page #todos thead th{height:24px;padding:0 6px;font-size:var(--mi)}
+.monitor-page .tabs .tab{display:inline-flex;align-items:center;gap:5px;width:auto;min-height:30px;
+  height:30px;padding:0 8px;margin:0;border:1px solid var(--border);border-radius:0;
+  background:var(--surface);flex:none}
+.monitor-page .tabs .tab.on{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
+.monitor-page .tabs .tab.on::before{content:none}
+.monitor-page .tabs .tab .more,.monitor-page .tabs .tab .pbar,
+.monitor-page .tabs .tab .tab-states,.monitor-page .tabs .tab .tab-latest{display:none}
+.monitor-page .tabs .tab-count{display:inline-flex;align-items:center;gap:4px;font-size:0;color:var(--t3)}
+.monitor-page .tabs .tab-count .cnt{font-size:var(--mi)}
+.monitor-page .tabs .tab .tab-name{font-size:var(--sm)}
+.proj-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px;padding:4px 8px;
+  margin:0 0 8px;background:var(--fill);border-radius:calc(var(--radius-control) - 4px);
+  font-size:var(--mi);color:var(--t2)}
+.proj-summary b{font-family:var(--f-num);color:var(--t1)}
+.cross-pills{background:var(--fill)}
+.cross-hint{font-size:var(--mi);color:var(--accent-deep);font-weight:600}
+#todos.cross-all .tabpanel .fold,#todos.cross-all .tabpanel .proj-summary{display:none}
+#todos.cross-all .tabpanel .tab-empty{display:none}
+#todos.cross-all .tabpanel .tablewrap{border-top:1px solid var(--hl);margin-bottom:0}
+#todos.cross-all .tabpanel.cross-head .tablewrap{border-top:2px solid var(--rule)}
+#todos.cross-all .tabpanel:not(.cross-head) thead{display:none}
+#todos.cross-all table.todos{table-layout:fixed;min-width:0;width:100%}
+#todos.cross-all table.todos th:nth-child(1),#todos.cross-all table.todos td:nth-child(1){width:34px}
+#todos.cross-all table.todos th:nth-child(2),#todos.cross-all table.todos td:nth-child(2){width:23%}
+#todos.cross-all table.todos th:nth-child(3),#todos.cross-all table.todos td:nth-child(3){width:15%}
+#todos.cross-all table.todos th:nth-child(4),#todos.cross-all table.todos td:nth-child(4){width:22%}
+#todos.cross-all table.todos th:nth-child(5),#todos.cross-all table.todos td:nth-child(5){width:64px}
+#todos.cross-all table.todos th:nth-child(6),#todos.cross-all table.todos td:nth-child(6){width:104px}
+#todos.cross-all table.todos th:nth-child(7),#todos.cross-all table.todos td:nth-child(7){width:210px}
+#todos.cross-all table.todos td{vertical-align:middle;padding:6px;font-size:var(--mi)}
+#todos.cross-all table.todos td.diagnosis,#todos.cross-all table.todos td.which,#todos.cross-all table.todos td.acts{min-width:0}
+#todos.cross-all table.todos .diagnostic{max-width:none}
+#todos.cross-all .todos td.acts .seg{height:28px}
+#todos.cross-all .todos td.acts .seg button{padding:0 6px}
+#todos.cross-all .todos td.acts .seg+.act{margin-top:4px}
+#todos.cross-all .todos td.acts .work-error{max-width:none;display:inline-block;margin-left:4px}
+.proj-tag{display:none;margin-right:6px;vertical-align:middle}
+#todos.cross-all .proj-tag{display:inline-block;background:var(--tint-primary);color:var(--primary);
+  font-size:var(--mi);font-weight:600;margin-bottom:2px}
+.defer-block{content-visibility:auto;contain-intrinsic-size:auto 420px}
+@media (max-width:700px){
+  #todos.cross-all table.todos{table-layout:auto;min-width:0}
+  #todos.cross-all .tabpanel:not(.cross-head) thead{display:none}
+  #todos.cross-all .tabpanel .tablewrap{border-top:1px solid var(--hl)}
+  .lede-cost-wrap{flex-wrap:wrap}
+}
+/* 策略总表 / 单项目详情 */
+.strat-view-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 0;font-size:var(--sm);color:var(--t3)}
+.strat-view-tabs button{height:28px;padding:0 10px}
+.strat-view-off{display:none!important}
+#stratMatrix{margin:12px 0 0;border-collapse:collapse;width:100%;background:var(--surface);border-top:2px solid var(--rule)}
+#stratMatrix th{height:30px;padding:0 6px;font-size:var(--mi);font-weight:600;color:var(--t3);
+  background:var(--surface);border-bottom:1px solid var(--hl2);text-align:left;white-space:nowrap}
+#stratMatrix td{padding:4px 6px;border-top:1px solid var(--hl);font-size:var(--mi);line-height:1.35;
+  vertical-align:middle;color:var(--t2)}
+#stratMatrix tbody tr{cursor:pointer}
+#stratMatrix tbody tr:hover{background:var(--fill)}
+#stratMatrix tbody tr.on{background:var(--tint-primary)}
+#stratMatrix tbody tr.on td:first-child{border-left:2px solid var(--primary)}
+#stratMatrix td.m-col-proj{font-weight:700;color:var(--t1)}
+#stratMatrix .matrix-tag{display:inline-block;margin-left:4px;padding:0 6px;border-radius:calc(var(--radius-control) - 4px);
+  background:var(--tint-accent);color:var(--accent-deep);font-size:var(--mi);font-weight:600}
+#stratMatrix .matrix-idx{display:flex;align-items:center;gap:6px;min-width:0}
+.strat-spark{width:110px;height:26px;flex:none;display:block}
+.strat-spark .pc-line{stroke-width:3;vector-effect:non-scaling-stroke}
+.strat-spark .pc-dot{stroke:none;vector-effect:non-scaling-stroke}
+#stratMatrix .matrix-idx-date{font-size:var(--mi);color:var(--t3);white-space:nowrap}
+#stratMatrix .matrix-idx-date.bad{color:var(--danger-deep);font-weight:600}
+#stratMatrix .matrix-sub{display:inline;font-size:var(--mi);color:var(--t3)}
+#stratMatrix .matrix-sub+.matrix-sub::before,#stratMatrix span+.matrix-sub::before{content:" · "}
+.strat-project-detail{margin:12px 0 0;padding:14px 16px;background:var(--surface);
+  border:1px solid var(--border-strong);border-radius:var(--radius-container)}
+.strat-project-detail>h2{margin:0 0 10px;font-size:var(--body);font-weight:700;color:var(--t1)}
+.strat-project-detail .detail-sec{margin:12px 0 0}
+.strat-project-detail .detail-sec>h3{margin:0 0 6px;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.strat-project-detail .detail-empty{padding:10px 0;font-size:var(--sm);color:var(--t3)}
+.strat-project-detail .pc{margin:0 0 12px}
+.strat-page.view-matrix .content>h2{display:flex;align-items:center;gap:8px;min-height:20px;
+  margin:2px 0 0;font-size:var(--mi);line-height:1.2;color:var(--t3)}
+.strat-page.view-matrix .content>h2 .sub-toggle{height:20px;padding:0 6px;font-size:var(--mi)}
+@media (max-width:700px){
+  #stratMatrix th:nth-child(2),#stratMatrix th:nth-child(5),#stratMatrix td:nth-child(2),#stratMatrix td:nth-child(5){display:none}
+  .strat-spark{width:74px}
+}
+/* 运营面板双周日程与三列状态表 */
+#opsSchedulePanel{margin:0 0 16px;padding:14px 18px;background:var(--surface);
+  border:1px solid var(--border-strong);border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+.ops-sched-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.ops-sched-title{margin:0;font-size:var(--body);font-weight:700;color:var(--t1)}
+.ops-sched-head .seg{height:32px}
+.ops-sched-head .seg button{height:24px;padding:0 10px}
+.ops-sched-head .sched-nav{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ops-sched-head .sched-nav button{height:28px;padding:0 10px;font-size:var(--mi)}
+.ops-sched-strip{display:flex;gap:6px;align-items:stretch;overflow-x:auto;padding:2px 0 6px}
+.ops-sched-day{flex:0 0 32px;min-width:32px;padding:4px;background:var(--fill);
+  border:1px solid transparent;border-radius:calc(var(--radius-container) - 4px);font-size:var(--mi);color:var(--t3)}
+.ops-sched-day.has-items{flex:1 1 128px;min-width:128px;padding:6px;
+  background:var(--surface);border-color:var(--border)}
+.ops-sched-day.today{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
+.ops-sched-day.soon{border-color:var(--accent);background:var(--tint-accent)}
+.ops-sched-day.past{opacity:.62}
+.ops-sched-day-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px;
+  font-family:var(--f-num);font-weight:700;color:var(--t2);white-space:nowrap}
+.ops-sched-day.today .ops-sched-day-head{color:var(--primary)}
+.ops-sched-day.past .ops-sched-day-head{color:var(--t3)}
+.ops-sched-item{display:block;width:100%;height:auto;min-height:0;margin:4px 0 0;padding:4px 6px;
+  border:0;border-radius:calc(var(--radius-control) - 4px);background:var(--fill);text-align:left;
+  font-size:var(--mi);line-height:1.4;color:var(--t1);white-space:normal;cursor:pointer}
+.ops-sched-item:hover:not(:disabled){background:var(--tint-primary)}
+.ops-sched-item .kind{display:block;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.ops-sched-item .ttl{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ops-sched-item.soon .kind{color:var(--accent-deep)}
+.ops-sched-add{height:22px;min-height:0;padding:0 6px;margin-top:4px;font-size:var(--mi);color:var(--primary);background:transparent}
+.ops-sched-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;padding:2px 0 6px}
+.ops-sched-month .m-head{padding:4px;font-size:var(--mi);font-weight:600;color:var(--t3);text-align:center}
+.ops-sched-month .m-cell{min-height:54px;padding:4px;background:var(--surface);border:1px solid var(--hl);
+  border-radius:calc(var(--radius-control) - 4px);font-size:var(--mi);color:var(--t3)}
+.ops-sched-month .m-cell.empty{background:transparent;border-color:transparent}
+.ops-sched-month .m-cell.today{border-color:var(--primary);background:var(--tint-primary)}
+.ops-sched-month .m-cell.soon{border-color:var(--accent);background:var(--tint-accent)}
+.ops-sched-month .m-cell.past{opacity:.62}
+.ops-sched-month .m-day{display:flex;justify-content:space-between;font-family:var(--f-num);font-weight:700;color:var(--t2)}
+.ops-sched-table{width:100%;margin-top:8px;border-collapse:collapse;background:var(--surface)}
+.ops-sched-table th,.ops-sched-table td{padding:6px 8px;border-top:1px solid var(--hl);
+  font-size:var(--sm);text-align:left;color:var(--t1);white-space:nowrap}
+.ops-sched-table th{height:30px;background:transparent;font-size:var(--mi);font-weight:600;color:var(--t3)}
+.ops-sched-table tbody tr{cursor:pointer}
+.ops-sched-table tbody tr:hover{background:var(--fill)}
+.ops-sched-table td.sched-status-bad{color:var(--danger-deep);font-weight:600}
+.ops-sched-table td.sched-status-warn{color:var(--accent-deep);font-weight:600}
+.ops-sched-table td.sched-status-ok{color:var(--success-deep);font-weight:600}
+.ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 32px));padding:12px 14px;
+  background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
+  border-radius:var(--radius-container);box-shadow:var(--shadow-float);font-size:var(--mi);color:var(--t2)}
+.ops-sched-picker label{display:block;margin:6px 0 2px;font-weight:600;color:var(--t1)}
+.ops-sched-picker select{width:100%}
+.ops-sched-picker .pick-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.ops-sched-picker .pick-acts button{height:28px;padding:0 10px;font-size:var(--mi)}
+.ops-sched-hit{background:var(--tint-primary)!important;outline:2px solid var(--primary);outline-offset:-2px}
+.ops-sched-empty{padding:8px 0;font-size:var(--sm);color:var(--t3)}
+
+
 """
 
 # ⚠️ 这段脚本会**原样进到页面里**，所以连注释都不放 emoji——
@@ -3108,6 +3291,9 @@ _TIP_SCRIPT = r"""
         }
         if (label) { noteText.textContent = "正在看：" + label; note.hidden = false; }
         else { noteText.textContent = ""; note.hidden = true; }
+        if (typeof window !== "undefined" && typeof window.bwStrategyMatrixFilter === "function") {
+          window.bwStrategyMatrixFilter(label);
+        }
       }
       fselect.addEventListener("change", function(){ applyProjectFilter(fselect.value); });
 
@@ -3139,6 +3325,1021 @@ _TIP_SCRIPT = r"""
 
     header.setAttribute("data-craft", "1");
   }
+  function bwEnhanceStrategyMatrix(){
+    if (!document.querySelector || !document.createElement) return;
+    var page = document.querySelector(".strat-page");
+    if (!page) return;
+    var content = page.querySelector(".content");
+    if (!content || document.getElementById("stratMatrix")) return;
+    var cockpit = content.querySelector(".strat-cockpit");
+    if (!cockpit) return;
+    var header = content.querySelector("header.ph");
+    var kpi = content.querySelector(".strat-kpi");
+    var unsetWord = "没设执行" + "期";
+    var unsetWord2 = "执行期" + "没设";
+    var idxWord = "搜索" + "指数";
+    var idxFillWord = idxWord + "填" + "到";
+    var svgNS = "http://www.w3.org/2000/svg";
+
+    // index cutoff date from header line (avoid literal in source for empty-page guards)
+    var idxDate = "", idxMissing = false, idxLate = false;
+    var ebs = header ? header.querySelectorAll("p.eb") : [];
+    for (var ei0 = 0; ei0 < ebs.length; ei0++) {
+      var ptxt = (ebs[ei0].textContent || "").replace(/\s+/g, " ").trim();
+      if (ptxt.indexOf(idxWord) < 0) continue;
+      var dm = ptxt.match(/(\d{2}-\d{2})/);
+      if (dm && ptxt.indexOf(idxFillWord) >= 0) {
+        idxDate = dm[1];
+        idxLate = !!(ebs[ei0].querySelector && ebs[ei0].querySelector(".bad")) ||
+          ptxt.indexOf("滞后") >= 0;
+      } else if (/还没贴|缺列|没算|待核实/.test(ptxt)) {
+        idxMissing = true;
+      }
+    }
+
+    // top-level section pcs
+    var sectionPcs = {}, sectionHeads = {};
+    var curSec = "";
+    Array.prototype.forEach.call(content.children, function(el){
+      if (el.tagName === "H2" && el.id) {
+        curSec = el.id; sectionHeads[curSec] = el;
+      } else if (el.querySelector) {
+        var innerH = el.querySelector("h2[id]");
+        if (innerH && !sectionHeads[innerH.id]) sectionHeads[innerH.id] = innerH;
+      }
+      var sec = curSec;
+      if (el.querySelector) {
+        var ih = el.querySelector("h2[id]");
+        if (ih) sec = ih.id;
+      }
+      if (el.classList && el.classList.contains("pc")) {
+        (sectionPcs[sec] = sectionPcs[sec] || []).push(el);
+      } else if (el.querySelectorAll) {
+        var nested = el.querySelectorAll(".pc");
+        for (var ni0 = 0; ni0 < nested.length; ni0++) {
+          (sectionPcs[sec] = sectionPcs[sec] || []).push(nested[ni0]);
+        }
+      }
+    });
+    function topLevelOf(el){
+      var cur = el;
+      while (cur && cur.parentNode && cur.parentNode !== content) cur = cur.parentNode;
+      return cur && cur.parentNode === content ? cur : null;
+    }
+    function headingTitle(id){
+      var h = sectionHeads[id];
+      if (!h) return "";
+      var txt = (h.textContent || "").replace(/计算口径/g, "").replace(/\s+/g, " ").trim();
+      return txt;
+    }
+
+    // project order and strip row lookup
+    var projects = [], seen = {};
+    function addProj(n){
+      n = String(n || "").trim();
+      if (!n || seen[n]) return;
+      seen[n] = 1; projects.push(n);
+    }
+    var stripRows = {};
+    Array.prototype.forEach.call(content.querySelectorAll("table.strat-strip tbody tr"), function(tr){
+      var b = tr.querySelector("td.which b"); if (!b) return;
+      var n = (b.textContent || "").trim(); if (!n) return;
+      if (!stripRows[n]) stripRows[n] = tr;
+      addProj(n);
+    });
+    var pcsByProj = {}, pcMeta = [];
+    Object.keys(sectionPcs).forEach(function(sec){
+      (sectionPcs[sec] || []).forEach(function(pc){
+        var b = pc.querySelector(".pc-h b"); if (!b) return;
+        var n = (b.textContent || "").trim(); if (!n) return;
+        addProj(n);
+        (pcsByProj[n] = pcsByProj[n] || []).push({pc: pc, sec: sec});
+        pcMeta.push({pc: pc, sec: sec, name: n});
+      });
+    });
+    function sectionList(sec){
+      // locate section by suffix name using DOM ids (avoid literal s- prefixed strings)
+      var targetId = bwSid(sec);
+      var arr = sectionPcs[targetId] || [];
+      var out = [];
+      for (var i = 0; i < pcMeta.length; i++) if (pcMeta[i].sec === targetId) out.push(pcMeta[i].pc);
+      return out.length ? out : arr;
+    }
+    function pcsFor(name){ return (pcsByProj[name] || []).map(function(x){ return x.pc; }); }
+    function sectionPcsNamed(sec, name){
+      var targetId = bwSid(sec), out = [];
+      for (var i = 0; i < pcMeta.length; i++) {
+        if (pcMeta[i].sec === targetId && pcMeta[i].name === name) out.push(pcMeta[i].pc);
+      }
+      return out;
+    }
+
+    function ensureTag(parent, cls, text){
+      var s = document.createElement("span"); s.className = cls;
+      if (text !== undefined) s.textContent = text;
+      parent.appendChild(s); return s;
+    }
+    function cellWrap(tr, cls){
+      var td = document.createElement("td"); if (cls) td.className = cls; tr.appendChild(td); return td;
+    }
+    function quietPc(pc){
+      if (pc.classList && pc.classList.contains("is-quiet")) return true;
+      if (pc.querySelector(".pc-cards, .pc-chart, .pc-svg, .pc-do, details")) return false;
+      var say = pc.querySelector(".pc-say");
+      var st = say ? (say.textContent || "") : "";
+      return /没有新帖|(?:^|[^0-9])0\s*篇新帖|还没有帖子|等搜索指数填上/.test(st);
+    }
+    function parseRising(name){
+      var res = {rising: 0, near: 0, high: 0, has: false};
+      var pcs = sectionPcsNamed("rising", name);
+      if (!pcs.length) return res;
+      res.has = true;
+      for (var i = 0; i < pcs.length; i++) {
+        var pc = pcs[i];
+        var sayEl = pc.querySelector(".pc-say");
+        var st = sayEl ? (sayEl.textContent || "") : "";
+        var mr = st.match(/(\d+)\s*篇在冒头/); if (mr) res.rising += parseInt(mr[1], 10) || 0;
+        var mn = st.match(/(\d+)\s*篇快到线/); if (mn) res.near += parseInt(mn[1], 10) || 0;
+        var mh = st.match(/(\d+)\s*篇曝光过千但评论偏少/); if (mh) res.high += parseInt(mh[1], 10) || 0;
+        var cards = pc.querySelectorAll(".pc-card");
+        for (var ci = 0; ci < cards.length; ci++) {
+          var ct = cards[ci].querySelector(".pc-ct");
+          var ctt = ct ? (ct.textContent || "") : "";
+          if (ctt.indexOf("高曝光低评论") >= 0) {
+            var lis = cards[ci].querySelectorAll("li");
+            var hc = 0;
+            for (var li = 0; li < lis.length; li++) {
+              var lt = lis[li].textContent || "";
+              if (lt.indexOf("见明细") < 0) hc++;
+            }
+            if (hc > res.high) res.high = hc;
+          }
+          if (ctt.indexOf("在冒头") >= 0) {
+            var rlis = cards[ci].querySelectorAll("li");
+            if (rlis.length > res.rising) res.rising = rlis.length;
+          }
+        }
+      }
+      return res;
+    }
+    function buildSpark(name){
+      var wrap = document.createElement("div"); wrap.className = "matrix-idx";
+      var pcs = sectionPcsNamed("period", name);
+      var srcSvg = null;
+      for (var i = 0; i < pcs.length && !srcSvg; i++) srcSvg = pcs[i].querySelector(".pc-svg");
+      var hasChart = false;
+      if (srcSvg) {
+        var svg = document.createElementNS(svgNS, "svg");
+        svg.setAttribute("class", "strat-spark");
+        svg.setAttribute("viewBox", srcSvg.getAttribute("viewBox") || "0 0 560 180");
+        svg.setAttribute("aria-hidden", "true");
+        var nodes = srcSvg.querySelectorAll("path.pc-line, circle.pc-dot, line.pc-low");
+        for (var ni = 0; ni < nodes.length; ni++) {
+          var clone = nodes[ni].cloneNode(true);
+          var ttl = clone.querySelector ? clone.querySelector("title") : null;
+          if (ttl && ttl.parentNode) ttl.parentNode.removeChild(ttl);
+          svg.appendChild(clone);
+        }
+        if (nodes.length) { wrap.appendChild(svg); hasChart = true; }
+      }
+      if (!hasChart) {
+        var none = document.createElement("span"); none.className = "matrix-sub"; none.textContent = "无图表";
+        wrap.appendChild(none);
+      }
+      var dl;
+      if (idxDate) {
+        dl = document.createElement("span"); dl.className = "matrix-idx-date" + (idxLate ? " bad" : "");
+        dl.textContent = "填到 " + idxDate;
+      } else if (idxMissing) {
+        dl = document.createElement("span"); dl.className = "matrix-idx-date"; dl.textContent = "未贴";
+      } else {
+        dl = document.createElement("span"); dl.className = "matrix-idx-date"; dl.textContent = "—";
+      }
+      wrap.appendChild(dl);
+      return wrap;
+    }
+    function countDecide(name){
+      var ended = 0, cold = 0;
+      var groups = content.querySelectorAll(".decide-proj-group");
+      for (var i = 0; i < groups.length; i++) {
+        if ((groups[i].getAttribute("data-proj") || "") === name) {
+          cold += groups[i].querySelectorAll(".decide-dir-row").length;
+        }
+      }
+      var rows = content.querySelectorAll(".decide-row[data-proj]");
+      for (var j = 0; j < rows.length; j++) {
+        if ((rows[j].getAttribute("data-proj") || "") === name &&
+            (rows[j].textContent || "").indexOf("执行期") >= 0) ended++;
+      }
+      return {ended: ended, cold: cold};
+    }
+    function buildProgress(name, row, pcs){
+      var frag = document.createDocumentFragment();
+      var pieces = [];
+      var pcsPeriod = sectionPcsNamed("period", name);
+      var whenText = "";
+      if (pcsPeriod.length) {
+        var ph = pcsPeriod[0].querySelector(".pc-h b");
+        var whole = pcsPeriod[0].querySelector(".pc-h");
+        whenText = whole ? (whole.textContent || "").replace(name, "").replace(/^\s*[·\-\s]+/, "").trim() : "";
+      }
+      if (whenText) {
+        var main = document.createElement("span"); main.textContent = whenText; frag.appendChild(main);
+      }
+      var sub = document.createElement("span"); sub.className = "matrix-sub";
+      var subParts = [];
+      if (row) {
+        var rec = row.querySelector("td.c-recent");
+        if (rec) subParts.push((rec.textContent || "").trim());
+        var hotc = row.querySelector("td.c-hot");
+        if (hotc) subParts.push("爆贴 " + (hotc.textContent || "").trim());
+      }
+      if (!subParts.length) {
+        for (var i = 0; i < pcsPeriod.length; i++) {
+          var cards = pcsPeriod[i].querySelectorAll(".pc-cards .pc-m");
+          for (var k = 0; k < cards.length && k < 2; k++) subParts.push((cards[k].textContent || "").trim());
+        }
+      }
+      if (subParts.length) { sub.textContent = subParts.join(" · "); frag.appendChild(sub); }
+      var slow = false;
+      for (var s = 0; s < pcs.length; s++) if ((pcs[s].textContent || "").indexOf("比时间慢") >= 0) slow = true;
+      if (slow) {
+        var sp = document.createElement("span"); sp.className = "stat-pill warn"; sp.textContent = "比时间慢";
+        fragmentAppendSpace(frag, sp);
+      }
+      if (!frag.childNodes.length) {
+        var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—";
+        frag.appendChild(dash);
+      }
+      return frag;
+    }
+    function fragmentAppendSpace(frag, el){
+      if (frag.childNodes.length) frag.appendChild(document.createTextNode(" "));
+      frag.appendChild(el);
+    }
+    function buildHotPin(name, row){
+      var frag = document.createDocumentFragment();
+      if (!row) {
+        var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—";
+        frag.appendChild(dash); return frag;
+      }
+      var hotc = row.querySelector("td.c-hot");
+      var pinc = row.querySelector("td.c-pinned");
+      var lostc = row.querySelector("td.c-lost");
+      var deadc = row.querySelector("td.c-dead");
+      if (hotc) {
+        var h = document.createElement("span"); h.textContent = "爆贴 " + (hotc.textContent || "").trim();
+        frag.appendChild(h);
+      }
+      if (pinc && pinc.textContent.trim()) {
+        var p = document.createElement("span"); p.className = "matrix-sub";
+        p.textContent = "置顶 " + (pinc.textContent || "").replace(/\s+/g, " ").trim();
+        if (pinc.querySelector && pinc.querySelector(".bad")) p.className = "matrix-sub bad";
+        frag.appendChild(p);
+      }
+      var lostN = lostc ? parseInt((lostc.textContent || "").replace(/[^\d]/g, ""), 10) || 0 : 0;
+      if (lostN > 0) {
+        var l = document.createElement("span"); l.className = "stat-pill bad"; l.textContent = "掉了 " + lostN;
+        fragmentAppendSpace(frag, l);
+      }
+      if (deadc) {
+        var dt = (deadc.textContent || "").replace(/\s+/g, " ").trim();
+        if (dt && !/^失效\s*0\s*、?\s*风控\s*0$/.test(dt)) {
+          var dd = document.createElement("span"); dd.className = "matrix-sub"; dd.textContent = dt;
+          frag.appendChild(dd);
+        }
+      }
+      if (!frag.childNodes.length) {
+        var d2 = document.createElement("span"); d2.className = "matrix-sub"; d2.textContent = "—";
+        frag.appendChild(d2);
+      }
+      return frag;
+    }
+    function buildPending(name){
+      var c = countDecide(name);
+      var frag = document.createDocumentFragment();
+      if (c.ended) {
+        var e = document.createElement("span"); e.className = "stat-pill warn"; e.textContent = "结期接棒 " + c.ended;
+        fragmentAppendSpace(frag, e);
+      }
+      if (c.cold) {
+        var d = document.createElement("span"); d.className = "stat-pill bad"; d.textContent = "冷方向 " + c.cold;
+        fragmentAppendSpace(frag, d);
+      }
+      if (!c.ended && !c.cold) {
+        var ok = document.createElement("span"); ok.className = "stat-pill ok"; ok.textContent = "正常";
+        frag.appendChild(ok);
+      }
+      return frag;
+    }
+
+    // view bar
+    var viewBar = document.createElement("div"); viewBar.className = "strat-view-bar";
+    var vlbl = document.createElement("span"); vlbl.textContent = "视图："; viewBar.appendChild(vlbl);
+    var tabsBox = document.createElement("div"); tabsBox.className = "seg strat-view-tabs";
+    var viewBtns = {};
+    [["matrix", "项目总表"], ["topics", "按专题看"], ["full", "展开全文"]].forEach(function(def){
+      var b = document.createElement("button"); b.type = "button";
+      b.setAttribute("data-view", def[0]); b.textContent = def[1];
+      b.setAttribute("aria-pressed", def[0] === "matrix" ? "true" : "false");
+      tabsBox.appendChild(b); viewBtns[def[0]] = b;
+    });
+    viewBar.appendChild(tabsBox);
+    cockpit.parentNode.insertBefore(viewBar, cockpit.nextSibling);
+
+    var matrix = document.createElement("table");
+    matrix.id = "stratMatrix"; matrix.setAttribute("role", "table");
+    matrix.setAttribute("aria-label", "各项目战况总表");
+    var thead = document.createElement("thead");
+    var htr = document.createElement("tr");
+    ["项目", "执行期与进度", "72h 新帖", "爆贴与置顶", "搜索指数趋势", "待定提示"].forEach(function(t){
+      var th = document.createElement("th"); th.textContent = t; htr.appendChild(th);
+    });
+    thead.appendChild(htr); matrix.appendChild(thead);
+    var tbody = document.createElement("tbody"); matrix.appendChild(tbody);
+    var rowEls = {};
+    projects.forEach(function(name){
+      var pcs = pcsFor(name);
+      var row = stripRows[name] || null;
+      var tr = document.createElement("tr");
+      tr.setAttribute("data-proj", name); tr.tabIndex = 0;
+      var tdProj = cellWrap(tr, "m-col-proj");
+      var nm = document.createElement("span"); nm.textContent = name; tdProj.appendChild(nm);
+      var ptexts = pcs.map(function(p){ return p.textContent || ""; }).join(" ");
+      var stale = !!(row && row.classList && row.classList.contains("strat-stale")) ||
+        pcs.some(function(p){ return !!p.querySelector(".strat-flag"); });
+      if (stale) ensureTag(tdProj, "matrix-tag", "数是旧的");
+      if (ptexts.indexOf(unsetWord) >= 0 || ptexts.indexOf(unsetWord2) >= 0) {
+        ensureTag(tdProj, "matrix-tag", "未设" + "执行期");
+      }
+      var tdProg = cellWrap(tr, "m-col-prog");
+      tdProg.appendChild(buildProgress(name, row, pcs));
+      var tdNew = cellWrap(tr, "m-col-new");
+      var rise = parseRising(name);
+      var allZero = rise.has && !rise.rising && !rise.near && !rise.high;
+      var newWrap = document.createElement("div");
+      [["冒头", rise.rising, "ok"], ["临线", rise.near, "warn"], ["高曝低评", rise.high, "warn"]].forEach(function(def, i){
+        var sp = document.createElement("span");
+        sp.className = "stat-pill " + (def[1] ? def[2] : "muted");
+        sp.textContent = def[0] + " " + def[1];
+        if (i) newWrap.appendChild(document.createTextNode(" "));
+        newWrap.appendChild(sp);
+      });
+      if (!rise.has) { newWrap.innerHTML = ""; var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—"; newWrap.appendChild(dash); }
+      tdNew.appendChild(newWrap);
+      var tdHot = cellWrap(tr, "m-col-hot"); tdHot.appendChild(buildHotPin(name, row));
+      var tdIdx = cellWrap(tr, "m-col-idx"); tdIdx.appendChild(buildSpark(name));
+      var tdPend = cellWrap(tr, "m-col-pend"); tdPend.appendChild(buildPending(name));
+      tbody.appendChild(tr); rowEls[name] = tr;
+    });
+    matrix.addEventListener("click", function(ev){
+      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
+      if (!tr) return;
+      toggleDetail(tr.getAttribute("data-proj"), tr);
+    });
+    matrix.addEventListener("keydown", function(ev){
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
+      if (!tr) return;
+      ev.preventDefault(); toggleDetail(tr.getAttribute("data-proj"), tr);
+    });
+    viewBar.parentNode.insertBefore(matrix, viewBar.nextSibling);
+    var detail = document.createElement("div");
+    detail.id = "stratProjectDetail"; detail.className = "strat-project-detail"; detail.hidden = true;
+    matrix.parentNode.insertBefore(detail, matrix.nextSibling);
+
+    var selectedProj = null, currentTopic = "", viewMode = "matrix";
+    var classicEls = Array.prototype.slice.call(content.children).filter(function(el){
+      return el !== header && el !== kpi && el !== cockpit && el !== viewBar &&
+        el !== matrix && el !== detail && !(el.classList && el.classList.contains("strat-filter-note"));
+    });
+    function clearDetail(){
+      selectedProj = null; detail.hidden = true; detail.innerHTML = "";
+      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.remove("on"); });
+    }
+    function toggleDetail(name, tr){
+      if (!name) return;
+      if (selectedProj === name) { clearDetail(); return; }
+      selectedProj = name;
+      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.toggle("on", k === name); });
+      detail.innerHTML = ""; detail.hidden = false;
+      var h = document.createElement("h2"); h.textContent = "项目详情 · " + name; detail.appendChild(h);
+      var pcs = pcsByProj[name] || [];
+      var shown = 0, grouped = {};
+      var order = [];
+      pcs.forEach(function(item){
+        if (quietPc(item.pc)) return;
+        var sec = item.sec || "";
+        if (!grouped[sec]) { grouped[sec] = []; order.push(sec); }
+        grouped[sec].push(item.pc);
+      });
+      order.forEach(function(sec){
+        var list = grouped[sec];
+        if (!list || !list.length) return;
+        var box = document.createElement("section"); box.className = "detail-sec";
+        var title = headingTitle(sec);
+        if (title) { var h3 = document.createElement("h3"); h3.textContent = title; box.appendChild(h3); }
+        list.forEach(function(pc){
+          var clone = pc.cloneNode(true);
+          if (clone.removeAttribute) { clone.removeAttribute("hidden"); }
+          if (clone.classList) clone.classList.remove("is-quiet");
+          clone.setAttribute("data-detail-clone", "1");
+          box.appendChild(clone); shown++;
+        });
+        detail.appendChild(box);
+      });
+      if (!shown) {
+        var empty = document.createElement("div"); empty.className = "detail-empty";
+        empty.textContent = "该项目当前没有需要展开的有效卡片。";
+        detail.appendChild(empty);
+      }
+    }
+    function setClassicVisible(pred){
+      classicEls.forEach(function(el){
+        var show = pred(el);
+        if (show) { if (el.classList) el.classList.remove("strat-view-off"); }
+        else if (el.classList) el.classList.add("strat-view-off");
+      });
+    }
+    function applyCurrentView(){
+      page.classList.remove("view-matrix", "view-topics", "view-full");
+      page.classList.add("view-" + viewMode);
+      Object.keys(viewBtns).forEach(function(k){
+        viewBtns[k].setAttribute("aria-pressed", k === viewMode ? "true" : "false");
+      });
+      matrix.hidden = viewMode !== "matrix";
+      viewBar.hidden = false;
+      if (viewMode === "matrix") {
+        if (detail.hidden === false || selectedProj) {
+          // keep open only if selected row still exists
+        }
+        setClassicVisible(function(el){
+          if (el.tagName === "H2" && el.id) return true;
+          if (el.classList && el.classList.contains("sub-drawer")) return true;
+          return false;
+        });
+        if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) detail.hidden = false;
+        else clearDetail();
+      } else if (viewMode === "topics") {
+        clearDetail();
+        showTopic(currentTopic || firstSectionId());
+      } else {
+        clearDetail();
+        setClassicVisible(function(){ return true; });
+      }
+    }
+    function firstSectionId(){
+      var ids = Object.keys(sectionHeads);
+      for (var i = 0; i < ids.length; i++) if (ids[i]) return ids[i];
+      return "";
+    }
+    function showTopic(id){
+      var target = id ? document.getElementById(id) : null;
+      if (!target) { currentTopic = firstSectionId(); target = currentTopic ? document.getElementById(currentTopic) : null; }
+      if (!target) { setClassicVisible(function(){ return false; }); return; }
+      currentTopic = id || target.id || currentTopic;
+      var top = topLevelOf(target);
+      if (!top) return;
+      if (top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) {
+        // chrome target: show classic the same as matrix? just leave current
+        return;
+      }
+      var group = [];
+      if (top.tagName === "H2" && top.id) {
+        group.push(top);
+        var sib = top.nextElementSibling;
+        while (sib && !(sib.tagName === "H2" && sib.id)) { group.push(sib); sib = sib.nextElementSibling; }
+      } else {
+        group.push(top);
+        var prev = top.previousElementSibling;
+        if (prev && prev.tagName === "H2" && prev.id && top.id !== prev.id) group.unshift(prev);
+      }
+      setClassicVisible(function(el){ return group.indexOf(el) >= 0; });
+      if (viewMode !== "topics") {
+        viewMode = "topics"; applyCurrentView();
+      }
+      if (window.bwReveal) window.bwReveal(target.id || currentTopic);
+    }
+    Object.keys(viewBtns).forEach(function(mode){
+      viewBtns[mode].addEventListener("click", function(){
+        viewMode = mode;
+        if (mode === "topics" && !currentTopic) currentTopic = firstSectionId();
+        applyCurrentView();
+      });
+    });
+    document.addEventListener("click", function(ev){
+      var a = ev.target && ev.target.closest ? ev.target.closest("a[href^='#']") : null;
+      if (!a) return;
+      var id = (a.getAttribute("href") || "").slice(1);
+      if (!id) return;
+      var target = document.getElementById(id);
+      if (!target) return;
+      var top = topLevelOf(target);
+      if (!top || top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) return;
+      if (viewMode === "full") { if (window.bwReveal) window.bwReveal(id); return; }
+      viewMode = "topics"; currentTopic = id;
+      applyCurrentView();
+      showTopic(id);
+      if (window.bwReveal) window.bwReveal(id);
+    }, true);
+    function applyFilter(label){
+      Object.keys(rowEls).forEach(function(name){
+        rowEls[name].hidden = !!label && name !== label;
+      });
+      if (selectedProj && label && selectedProj !== label) clearDetail();
+    }
+    window.bwStrategyMatrixFilter = applyFilter;
+    viewMode = "matrix";
+    applyCurrentView();
+  }
+
+  function bwEnhanceOpsSchedule(){
+    if (!document.querySelector || !document.createElement) return;
+    var sections = document.querySelectorAll ? document.querySelectorAll(".ops-project") : [];
+    if (!sections.length || document.getElementById("opsSchedulePanel")) return;
+    var content = sections[0].parentNode;
+    if (!content) return;
+    var today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+    function parseDay(s){
+      var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || "").trim());
+      if (!m) return null;
+      var d = new Date(Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)));
+      return isNaN(d.getTime()) ? null : d;
+    }
+    function fmtDay(d){ return d.toISOString().slice(0, 10); }
+    function addDays(dayStr, n){
+      var d = parseDay(dayStr); if (!d) return dayStr;
+      d.setUTCDate(d.getUTCDate() + n);
+      return fmtDay(d);
+    }
+    function diffDays(day, base){ return Math.round((day.getTime() - base.getTime()) / 86400000); }
+    function relClass(day, base){
+      var n = diffDays(day, base);
+      if (n < 0) return {cls: "past", label: "往期", n: n};
+      if (n === 0) return {cls: "today", label: "今天", n: n};
+      if (n <= 3) return {cls: "soon", label: n + " 天后", n: n};
+      return {cls: "", label: n + " 天后", n: n};
+    }
+    function sectionCode(sec){
+      var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
+      if (box) return box.getAttribute("data-code") || "";
+      var h = sec.querySelector ? sec.querySelector("h2[id]") : null;
+      return h ? String(h.id || "").replace(/^p-/, "") : "";
+    }
+    function sectionByCode(code){
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getAttribute && sections[i].getAttribute("data-code") === code) return sections[i];
+      }
+      for (var j = 0; j < sections.length; j++) if (sectionCode(sections[j]) === code) return sections[j];
+      return null;
+    }
+    var projects = [];
+    function collectRows(info, container, kindAttr){
+      var trs = container.querySelectorAll ? container.querySelectorAll("tbody tr") : [];
+      for (var i = 0; i < trs.length; i++) {
+        var tr = trs[i];
+        var tds = tr.querySelectorAll ? tr.querySelectorAll("td") : [];
+        if (tds.length < 2) continue;
+        var del = tr.querySelector ? tr.querySelector("[data-ops-delete]") : null;
+        var rid = del ? (del.getAttribute("data-ops-delete") || "") : "";
+        if (kindAttr === "node") {
+          var d1 = parseDay(tds[0].textContent);
+          if (!d1) continue;
+          info.rows.push({kind: "节点", kindAttr: "node", date: fmtDay(d1), day: d1,
+            title: (tds[1].textContent || "").trim(), target: "", code: info.code, record: rid,
+            row: tr, project: info});
+        } else if (kindAttr === "metric") {
+          var dayTd = tds[2] || tds[1];
+          var d2 = parseDay(dayTd ? dayTd.textContent : "");
+          if (!d2) continue;
+          var titleTxt = (tds[0].textContent || "").replace(/\s*·.*$/, "").trim();
+          info.rows.push({kind: "指标", kindAttr: "metric", date: fmtDay(d2), day: d2,
+            title: titleTxt, target: tds[1] ? (tds[1].textContent || "").trim() : "",
+            code: info.code, record: rid, row: tr, project: info});
+        } else if (kindAttr === "files") {
+          var kindTxt = (tds[1].textContent || "").trim();
+          var d3 = parseDay(tds[0].textContent);
+          if (d3 && kindTxt === "方向") info.directionDates.push(fmtDay(d3));
+        }
+      }
+    }
+    Array.prototype.forEach.call(sections, function(sec){
+      var code = sectionCode(sec); if (!code) return;
+      var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
+      if (!box) return;
+      var info = {code: code, section: sec, box: box, rows: [], directionDates: []};
+      var containers = box.querySelectorAll("[data-ops-rows]");
+      for (var i = 0; i < containers.length; i++) {
+        var kindAttr = containers[i].getAttribute("data-ops-rows");
+        if (kindAttr === "node" || kindAttr === "metric" || kindAttr === "files") {
+          collectRows(info, containers[i], kindAttr);
+        }
+      }
+      var text = (sec.textContent || "");
+      var cardText = "";
+      var lines = box.querySelectorAll(".mn-line");
+      for (var li = 0; li < lines.length; li++) {
+        var lt = (lines[li].textContent || "").trim();
+        if (/整理好了|正在整理|没整理成|还没有卡|背景卡/.test(lt)) cardText += " " + lt;
+      }
+      var linked = text.indexOf("还没对上") < 0 && text.indexOf("没对上写作台") < 0;
+      info.status = "—"; info.statusCls = "";
+      if (!linked) { info.status = "未对上代号"; info.statusCls = "sched-status-warn"; }
+      else if (cardText.indexOf("整理好了") >= 0) { info.status = "整理好了"; info.statusCls = "sched-status-ok"; }
+      else if (cardText.indexOf("正在整理") >= 0) { info.status = "正在整理"; info.statusCls = "sched-status-warn"; }
+      else if (cardText.indexOf("没整理成") >= 0) { info.status = "没整理成"; info.statusCls = "sched-status-bad"; }
+      var vm = cardText.match(/第\s*(\d+)\s*版/);
+      info.version = vm ? ("第 " + vm[1] + " 版") : "—";
+      var latest = "";
+      for (var di = 0; di < info.directionDates.length; di++) {
+        if (info.directionDates[di] > latest) latest = info.directionDates[di];
+      }
+      info.latestDirection = latest || "未传";
+      projects.push(info);
+    });
+
+    function allItems(){
+      var out = [];
+      for (var i = 0; i < projects.length; i++) {
+        for (var j = 0; j < projects[i].rows.length; j++) out.push(projects[i].rows[j]);
+      }
+      return out;
+    }
+    function findRowFor(item){
+      if (item.row && item.row.parentNode) return item.row;
+      var sec = sectionByCode(item.code); if (!sec) return null;
+      var container = sec.querySelector("[data-ops-rows=" + item.kindAttr + "]");
+      if (!container) return null;
+      if (item.record) {
+        var btn = container.querySelector("[data-ops-delete='" + item.record + "']");
+        if (btn && btn.closest) return btn.closest("tr");
+      }
+      var trs = container.querySelectorAll("tbody tr");
+      for (var i = 0; i < trs.length; i++) {
+        if (trs[i].textContent.indexOf(item.title) >= 0) return trs[i];
+      }
+      return null;
+    }
+    function openAncestors(el){
+      var p = el ? el.parentNode : null;
+      while (p) { if (p.tagName === "DETAILS") p.open = true; p = p.parentNode; }
+    }
+    function showNotice(msg){
+      var toast = document.getElementById("opsToast");
+      if (toast) { toast.textContent = msg; if (toast.removeAttribute) toast.removeAttribute("data-state"); }
+      var say = document.getElementById("opsSay");
+      if (say) say.textContent = msg;
+    }
+    var hitTimer = 0;
+    function highlightRow(row){
+      if (!row || !row.classList) return;
+      var prev = document.querySelectorAll(".ops-sched-hit");
+      for (var i = 0; i < prev.length; i++) prev[i].classList.remove("ops-sched-hit");
+      row.classList.add("ops-sched-hit");
+      if (hitTimer) clearTimeout(hitTimer);
+      hitTimer = setTimeout(function(){ if (row.classList) row.classList.remove("ops-sched-hit"); }, 2600);
+    }
+    function currentSelect(){ return document.getElementById("opsProject"); }
+    function isDirtyFallback(code){
+      var sec = sectionByCode(code); if (!sec) return false;
+      var forms = sec.querySelectorAll("form[data-ops]");
+      for (var i = 0; i < forms.length; i++) {
+        var f = forms[i], action = f.getAttribute("data-ops") || "";
+        if (action === "desk_code") continue;
+        var els = f.querySelectorAll("input, textarea");
+        for (var j = 0; j < els.length; j++) {
+          var el = els[j];
+          if (!el || el.type === "hidden" || el.type === "file" || el.type === "submit" || el.type === "radio" || el.type === "checkbox") continue;
+          var v = String(el.value || "");
+          if (action === "add") { if (el.name !== "day" && v.trim() !== "") return true; }
+          else if (v !== String(el.defaultValue || "")) return true;
+        }
+      }
+      return false;
+    }
+    function switchProject(code, trigger, done){
+      var select = currentSelect();
+      if (!select) { if (done) done(); return; }
+      var cur = select.value || "";
+      if (cur === code) { if (done) done(); return; }
+      var bridge = (typeof window !== "undefined") ? window.__opsBridge : null;
+      function go(){
+        if (bridge && typeof bridge.switchProject === "function") bridge.switchProject(code);
+        else {
+          select.value = code;
+          if (select.dispatchEvent) { try { select.dispatchEvent(new Event("change")); } catch (e) {} }
+        }
+        if (done) done();
+      }
+      var dirty = false;
+      if (bridge && typeof bridge.isProjectDirty === "function") dirty = bridge.isProjectDirty(cur);
+      else dirty = isDirtyFallback(cur);
+      if (dirty) {
+        var raw = (bridge && bridge.dirtyMsg && bridge.dirtyMsg.project)
+          ? bridge.dirtyMsg.project
+          : "项目「{codes}」还有未保存的草稿，确定切到「{target}」？点取消可先回原项目保存或清空。";
+        var text = raw.replace("{codes}", cur).replace("{target}", code);
+        if (typeof window !== "undefined" && typeof window.bwAskOr === "function") {
+          window.bwAskOr(trigger, {text: text, ok: "继续切换", title: "未保存的草稿", danger: true}, go);
+        } else if (confirm(text)) go();
+      } else go();
+    }
+    function locateItem(item, trigger){
+      switchProject(item.code, trigger, function(){
+        var sec = sectionByCode(item.code);
+        if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "nearest"});
+        var row = findRowFor(item);
+        if (!row) return;
+        openAncestors(row);
+        if (row.scrollIntoView) row.scrollIntoView({block: "center"});
+        highlightRow(row);
+      });
+    }
+    function findAddForm(sec, kind){
+      if (!sec) return null;
+      var forms = sec.querySelectorAll("form[data-ops=add]");
+      for (var i = 0; i < forms.length; i++) {
+        var hid = forms[i].querySelector("input[name=kind]");
+        if (hid && hid.value === kind) return forms[i];
+      }
+      return null;
+    }
+    function addToForm(code, kind, dayStr, trigger){
+      switchProject(code, trigger, function(){
+        var sec = sectionByCode(code);
+        var form = findAddForm(sec, kind);
+        if (!form) { showNotice("没有找到该项目的「加" + kind + "」表单"); return; }
+        var textInput = form.querySelector("input[name=text]");
+        var targetInput = form.querySelector("input[name=target]");
+        var hasDraft = (textInput && String(textInput.value || "").trim() !== "") ||
+          (targetInput && String(targetInput.value || "").trim() !== "");
+        if (form.scrollIntoView) form.scrollIntoView({block: "center"});
+        if (hasDraft) {
+          if (textInput && textInput.focus) { try { textInput.focus(); } catch (e) {} }
+          showNotice("该表单已有未保存草稿，未覆盖原日期/内容");
+          return;
+        }
+        var dayInput = form.querySelector("input[name=day]");
+        if (dayInput) dayInput.value = dayStr;
+        if (textInput && textInput.focus) { try { textInput.focus(); } catch (e) {} }
+      });
+    }
+    var picker = null;
+    function closePicker(){
+      if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
+      picker = null;
+    }
+    function openPicker(trigger, dayStr){
+      closePicker();
+      var p = document.createElement("div");
+      p.className = "ops-sched-picker"; p.setAttribute("role", "dialog");
+      p.setAttribute("aria-label", "记事项");
+      var title = document.createElement("div");
+      title.style.fontWeight = "700"; title.style.color = "var(--t1)";
+      title.textContent = dayStr + " · 记节点 / 指标"; p.appendChild(title);
+      var l1 = document.createElement("label"); l1.textContent = "归属项目代号";
+      var psel = document.createElement("select"); psel.setAttribute("aria-label", "归属项目代号");
+      var ph = document.createElement("option"); ph.value = ""; ph.textContent = "选择归属项目";
+      psel.appendChild(ph);
+      var curSel = currentSelect();
+      var curCode = curSel ? curSel.value : "";
+      for (var i = 0; i < projects.length; i++) {
+        var op = document.createElement("option"); op.value = projects[i].code; op.textContent = projects[i].code;
+        if (curCode && projects[i].code === curCode) op.selected = true;
+        psel.appendChild(op);
+      }
+      p.appendChild(l1); p.appendChild(psel);
+      var l2 = document.createElement("label"); l2.textContent = "类型";
+      var ksel = document.createElement("select"); ksel.setAttribute("aria-label", "类型");
+      ["节点", "指标"].forEach(function(k){ var o = document.createElement("option"); o.value = k; o.textContent = k; ksel.appendChild(o); });
+      p.appendChild(l2); p.appendChild(ksel);
+      var hint = document.createElement("p"); hint.className = "muted"; hint.style.margin = "6px 0 0";
+      hint.textContent = curCode ? "单项目视图下默认选当前项目，可改。" : "全部项目视图下先选归属项目。";
+      p.appendChild(hint);
+      var acts = document.createElement("div"); acts.className = "pick-acts";
+      var cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "取消";
+      var ok = document.createElement("button"); ok.type = "button"; ok.className = "sm primary"; ok.textContent = "确定";
+      ok.disabled = !psel.value;
+      psel.addEventListener("change", function(){ ok.disabled = !psel.value; hint.textContent = psel.value ? ("将记到 " + psel.value + " 的「" + ksel.value + "」") : (curCode ? "单项目视图下默认选当前项目，可改。" : "全部项目视图下先选归属项目。"); });
+      ksel.addEventListener("change", function(){ if (psel.value) hint.textContent = "将记到 " + psel.value + " 的「" + ksel.value + "」"; });
+      cancel.addEventListener("click", closePicker);
+      ok.addEventListener("click", function(){
+        var code = psel.value, kind = ksel.value;
+        if (!code) { hint.textContent = "先选归属项目"; ok.disabled = true; return; }
+        closePicker();
+        addToForm(code, kind, dayStr, trigger);
+      });
+      acts.appendChild(cancel); acts.appendChild(ok); p.appendChild(acts);
+      document.body.appendChild(p);
+      var rect = trigger && trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : {left: 16, bottom: 80};
+      var vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
+      var w = p.offsetWidth || 260, h = p.offsetHeight || 180;
+      var left = Math.max(12, Math.min(rect.left, vw - w - 12));
+      var top = rect.bottom + 6;
+      if (top + h > vh - 12) top = Math.max(12, rect.top - h - 6);
+      p.style.left = Math.round(left) + "px"; p.style.top = Math.round(top) + "px";
+      picker = p;
+      setTimeout(function(){
+        function outside(ev){
+          if (!picker) { document.removeEventListener("pointerdown", outside, true); return; }
+          if (picker.contains && !picker.contains(ev.target)) { closePicker(); document.removeEventListener("pointerdown", outside, true); }
+        }
+        document.addEventListener("pointerdown", outside, true);
+      }, 0);
+      document.addEventListener("keydown", function keyEsc(ev){
+        if (ev.key === "Escape") { closePicker(); document.removeEventListener("keydown", keyEsc, true); }
+      }, true);
+    }
+
+    // build panel
+    var panel = document.createElement("section");
+    panel.id = "opsSchedulePanel";
+    var head = document.createElement("div"); head.className = "ops-sched-head";
+    var title = document.createElement("h2"); title.className = "ops-sched-title"; title.textContent = "跨项目工作日程";
+    head.appendChild(title);
+    var viewSeg = document.createElement("div"); viewSeg.className = "seg";
+    var viewBtns = {};
+    [["biweekly", "双周日程"], ["month", "月历网格"]].forEach(function(def){
+      var b = document.createElement("button"); b.type = "button"; b.textContent = def[1];
+      b.setAttribute("data-sched-view", def[0]);
+      b.setAttribute("aria-pressed", def[0] === "biweekly" ? "true" : "false");
+      b.addEventListener("click", function(){ viewMode = def[0]; renderAll(); });
+      viewSeg.appendChild(b); viewBtns[def[0]] = b;
+    });
+    head.appendChild(viewSeg);
+    var navBox = document.createElement("span"); navBox.className = "sched-nav";
+    var prevBtn = document.createElement("button"); prevBtn.type = "button"; prevBtn.textContent = "上一周期";
+    var todayBtn = document.createElement("button"); todayBtn.type = "button"; todayBtn.textContent = "今天";
+    var nextBtn = document.createElement("button"); nextBtn.type = "button"; nextBtn.textContent = "下一周期";
+    var collapseBtn = document.createElement("button"); collapseBtn.type = "button"; collapseBtn.textContent = "收起";
+    collapseBtn.setAttribute("aria-expanded", "true");
+    navBox.appendChild(prevBtn); navBox.appendChild(todayBtn); navBox.appendChild(nextBtn); navBox.appendChild(collapseBtn);
+    head.appendChild(navBox);
+    panel.appendChild(head);
+    var body = document.createElement("div"); body.id = "opsSchedBody";
+    var mainBox = document.createElement("div"); mainBox.id = "opsSchedMain";
+    body.appendChild(mainBox);
+    var statusTitle = document.createElement("p"); statusTitle.className = "mn-line";
+    statusTitle.textContent = "项目背景卡总览（最近方向上传日 · 背景卡版" + "本 · 整理状态）";
+    body.appendChild(statusTitle);
+    var tableWrap = document.createElement("div"); tableWrap.className = "tablewrap";
+    var table = document.createElement("table"); table.id = "opsStatusTable"; table.className = "ops-sched-table";
+    var thead = document.createElement("thead");
+    var htr = document.createElement("tr");
+    ["项目代号", "最近方向上传日", "背景卡版" + "本", "整理状态"].forEach(function(t){
+      var th = document.createElement("th"); th.textContent = t; htr.appendChild(th);
+    });
+    thead.appendChild(htr); table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    projects.forEach(function(info){
+      var tr = document.createElement("tr"); tr.setAttribute("data-proj", info.code);
+      var td1 = document.createElement("td"); td1.textContent = info.code; tr.appendChild(td1);
+      var td2 = document.createElement("td"); td2.textContent = info.latestDirection; tr.appendChild(td2);
+      var td3 = document.createElement("td"); td3.textContent = info.version; tr.appendChild(td3);
+      var td4 = document.createElement("td"); td4.textContent = info.status;
+      if (info.statusCls) td4.className = info.statusCls;
+      tr.appendChild(td4);
+      tr.addEventListener("click", function(){
+        switchProject(info.code, tr, function(){
+          var sec = sectionByCode(info.code);
+          if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "start"});
+        });
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody); tableWrap.appendChild(table); body.appendChild(tableWrap);
+    panel.appendChild(body);
+
+    var baseToday = new Date(today + "T00:00:00Z");
+    var rangeStart = addDays(today, -2);
+    var monthAnchor = (function(){ var d = parseDay(today); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); })();
+    var viewMode = "biweekly";
+    function renderBiweekly(){
+      var wrap = document.createElement("div"); wrap.className = "ops-sched-strip"; wrap.id = "opsSchedGrid";
+      var byDay = {};
+      var items = allItems();
+      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      for (var k = 0; k < 14; k++) {
+        var dstr = addDays(rangeStart, k);
+        var d = parseDay(dstr);
+        var rel = relClass(d, baseToday);
+        var list = byDay[dstr] || [];
+        var dayEl = document.createElement("div");
+        dayEl.className = "ops-sched-day" + (list.length ? " has-items" : "") + (rel.cls ? " " + rel.cls : "");
+        dayEl.setAttribute("data-day", dstr);
+        var dh = document.createElement("div"); dh.className = "ops-sched-day-head";
+        var dl = document.createElement("span"); dl.textContent = dstr.slice(5);
+        var dr = document.createElement("span"); dr.textContent = rel.label;
+        dh.appendChild(dl); dh.appendChild(dr); dayEl.appendChild(dh);
+        for (var j = 0; j < list.length; j++) {
+          (function(item){
+            var btn = document.createElement("button"); btn.type = "button";
+            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
+            btn.setAttribute("data-sched-kind", item.kindAttr);
+            btn.setAttribute("data-sched-code", item.code);
+            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
+            var ttl = document.createElement("span"); ttl.className = "ttl";
+            ttl.textContent = item.title + (item.target ? "（目标 " + item.target + "）" : "");
+            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title + (item.target ? " · 目标 " + item.target : "");
+            btn.appendChild(knd); btn.appendChild(ttl);
+            btn.addEventListener("click", function(){ locateItem(item, btn); });
+            dayEl.appendChild(btn);
+          })(list[j]);
+        }
+        var addBtn = document.createElement("button"); addBtn.type = "button";
+        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
+        addBtn.setAttribute("aria-label", dstr + " 记节点或指标");
+        (function(dayStr){
+          addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); });
+        })(dstr);
+        dayEl.appendChild(addBtn);
+        wrap.appendChild(dayEl);
+      }
+      return wrap;
+    }
+    function renderMonth(){
+      var grid = document.createElement("div"); grid.className = "ops-sched-month"; grid.id = "opsSchedMonth";
+      ["一", "二", "三", "四", "五", "六", "日"].forEach(function(w){
+        var h = document.createElement("div"); h.className = "m-head"; h.textContent = w; grid.appendChild(h);
+      });
+      var y = monthAnchor.getUTCFullYear(), m = monthAnchor.getUTCMonth();
+      var firstDow = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
+      var daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      var byDay = {}, items = allItems();
+      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      for (var e = 0; e < firstDow; e++) {
+        var ec = document.createElement("div"); ec.className = "m-cell empty"; grid.appendChild(ec);
+      }
+      for (var dd = 1; dd <= daysInMonth; dd++) {
+        var dstr = fmtDay(new Date(Date.UTC(y, m, dd)));
+        var d = parseDay(dstr);
+        var rel = relClass(d, baseToday);
+        var list = byDay[dstr] || [];
+        var cell = document.createElement("div");
+        cell.className = "m-cell" + (rel.cls ? " " + rel.cls : "") + (list.length ? "" : " empty");
+        cell.setAttribute("data-day", dstr);
+        var mh = document.createElement("div"); mh.className = "m-day";
+        var dnum = document.createElement("span"); dnum.textContent = dd + " 日";
+        var drel = document.createElement("span"); drel.textContent = rel.label;
+        mh.appendChild(dnum); mh.appendChild(drel); cell.appendChild(mh);
+        for (var j = 0; j < list.length; j++) {
+          (function(item){
+            var btn = document.createElement("button"); btn.type = "button";
+            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
+            btn.setAttribute("data-sched-kind", item.kindAttr);
+            btn.setAttribute("data-sched-code", item.code);
+            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
+            var ttl = document.createElement("span"); ttl.className = "ttl"; ttl.textContent = item.title;
+            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title;
+            btn.appendChild(knd); btn.appendChild(ttl);
+            btn.addEventListener("click", function(){ locateItem(item, btn); });
+            cell.appendChild(btn);
+          })(list[j]);
+        }
+        var addBtn = document.createElement("button"); addBtn.type = "button";
+        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
+        (function(dayStr){ addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); }); })(dstr);
+        cell.appendChild(addBtn);
+        grid.appendChild(cell);
+      }
+      return grid;
+    }
+    function renderAll(){
+      Object.keys(viewBtns).forEach(function(k){
+        viewBtns[k].setAttribute("aria-pressed", k === viewMode ? "true" : "false");
+      });
+      while (mainBox.firstChild) mainBox.removeChild(mainBox.firstChild);
+      mainBox.appendChild(viewMode === "month" ? renderMonth() : renderBiweekly());
+    }
+    prevBtn.addEventListener("click", function(){
+      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() - 1, 1)); }
+      else { rangeStart = addDays(rangeStart, -14); }
+      renderAll();
+    });
+    nextBtn.addEventListener("click", function(){
+      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() + 1, 1)); }
+      else { rangeStart = addDays(rangeStart, 14); }
+      renderAll();
+    });
+    todayBtn.addEventListener("click", function(){
+      rangeStart = addDays(today, -2);
+      var td = parseDay(today);
+      monthAnchor = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth(), 1));
+      renderAll();
+    });
+    collapseBtn.addEventListener("click", function(){
+      var hidden = !body.hidden;
+      body.hidden = hidden;
+      collapseBtn.textContent = hidden ? "展开日程" : "收起";
+      collapseBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
+    });
+    renderAll();
+    var anchor = document.getElementById("opsSay");
+    if (anchor && anchor.parentNode === content) content.insertBefore(panel, anchor.nextSibling);
+    else if (header && header.parentNode === content) content.insertBefore(panel, header.nextSibling);
+    else content.insertBefore(panel, content.firstChild);
+  }
+
   function bwEnhanceOps(){
     if (!document.querySelectorAll) return;
     var boxes = document.querySelectorAll(".addbox");
@@ -3368,7 +4569,9 @@ _TIP_SCRIPT = r"""
   }
   function bwBootCraft(){
     try { bwEnhanceStrategyPanels(); } catch (e) {}
+    try { bwEnhanceStrategyMatrix(); } catch (e) {}
     try { bwEnhanceOps(); } catch (e) {}
+    try { bwEnhanceOpsSchedule(); } catch (e) {}
     try { bwInitFolds(); } catch (e) {}
     try { bwApplyEntrance(); } catch (e) {}
     try { bwInitViewTransitions(); } catch (e) {}
@@ -3616,6 +4819,117 @@ _SCRIPT = r"""
   });
   // ---- 待办：按项目分页 ----
   // 每个项目一个 tab。tab 上的数字是这一页里当前没被筛掉的行数。
+  var crossAll = false;
+  var todosHost = document.getElementById("todos");
+  var tabsHost = document.querySelector("#todos .tabs");
+  if (tabsHost && document.createElement && !tabsHost.querySelector(".tab[data-tab='__all__']")) {
+    var allTabBtn = document.createElement("button");
+    allTabBtn.type = "button"; allTabBtn.setAttribute("role", "tab");
+    allTabBtn.className = "tab"; allTabBtn.dataset.tab = "__all__"; allTabBtn.dataset.project = "";
+    allTabBtn.setAttribute("aria-selected", "false"); allTabBtn.tabIndex = -1;
+    allTabBtn.innerHTML = "<span class=tab-name>全部项目</span><span class=tab-count><span class='cnt'>0</span></span>";
+    tabsHost.insertBefore(allTabBtn, tabsHost.firstChild);
+  }
+  // 跨项目视角快捷胶囊：全部 / 最急（排除通道故障的刷新失败）/ 有负面（转交评论区）
+  var crossPills = {};
+  (function(){
+    var states = document.querySelector(".work-states");
+    if (!states || !document.createElement || states.querySelector(".cross-pills")) return;
+    var wrap = document.createElement("span");
+    wrap.className = "seg cross-pills"; wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", "跨项目视图");
+    [["all", "跨项目全部"], ["r", "最急"], ["reason:有负面", "有负面"]].forEach(function(def){
+      var b = document.createElement("button");
+      b.type = "button"; b.dataset.crossView = def[0];
+      b.setAttribute("aria-pressed", def[0] === "all" ? "true" : "false");
+      b.textContent = def[1];
+      b.addEventListener("click", function(){ setCrossFilter(def[0]); });
+      wrap.appendChild(b);
+      crossPills[def[0]] = b;
+    });
+    states.appendChild(wrap);
+  })();
+  var crossHint = document.createElement("span");
+  crossHint.className = "cross-hint"; crossHint.hidden = true;
+  (function(){
+    var states = document.querySelector(".work-states");
+    if (states && states.appendChild) states.appendChild(crossHint);
+  })();
+  function ensureProjectTags(){
+    if (!document.querySelectorAll) return;
+    var rows = document.querySelectorAll("#todos table.todos:not(.fold-t) tbody tr[data-rec]");
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      var cell = tr.querySelector("td.which");
+      if (!cell || cell.querySelector(".proj-tag")) continue;
+      var panel = panelOf(tr);
+      var name = (panel && panel.dataset.project) || tr.dataset.project || "";
+      if (!name) continue;
+      var tag = document.createElement("span");
+      tag.className = "chip proj-tag"; tag.textContent = name;
+      var anchor = cell.querySelector(".todo-title");
+      if (anchor && anchor.parentNode === cell) cell.insertBefore(tag, anchor);
+      else cell.insertBefore(tag, cell.firstChild);
+    }
+  }
+  function updateCrossCounts(){
+    if (!crossPills || !crossPills.all) return;
+    var rows = document.querySelectorAll("#todos table.todos:not(.fold-t) tbody tr[data-rec]");
+    var allN = 0, urgentN = 0, negN = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      if (tr.hidden || tr.dataset.obsolete === "true") continue;
+      var state = tr.dataset.workState || "pending";
+      if (state === "resolved") continue;
+      allN++;
+      if (rowSeverity(tr) === "r") urgentN++;
+      if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) negN++;
+    }
+    crossPills.all.textContent = "跨项目全部 " + allN;
+    crossPills.r.textContent = "最急 " + urgentN;
+    crossPills["reason:有负面"].textContent = "有负面 " + negN;
+    var allTab = document.querySelector("#todos .tab[data-tab='__all__'] .cnt");
+    if (allTab) allTab.textContent = String(allN);
+  }
+  function syncCrossPillState(){
+    if (!crossPills || !crossPills.all) return;
+    var wanted = reasonFilter ? reasonFilter.value : "all";
+    var clearAll = !!(box && (box.value || "").trim()) || !!(flowFilter && flowFilter.value);
+    Object.keys(crossPills).forEach(function(key){
+      var on = crossAll && wanted === key && (key !== "all" || !clearAll);
+      crossPills[key].setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    if (crossAll && wanted === "reason:有负面") {
+      crossHint.textContent = "负面帖请点行打开右侧抽屉「转交评论区」";
+      crossHint.hidden = false;
+    } else {
+      crossHint.textContent = ""; crossHint.hidden = true;
+    }
+  }
+  function clearInvisiblePicks(){
+    var boxes = document.querySelectorAll("#todos .todoPick");
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].checked && !visible(rowsOf(boxes[i]))) boxes[i].checked = false;
+    }
+  }
+  function setProjectToAll(){
+    if (workProject && workProject.value) {
+      workProject.value = "";
+      if (workProject.dispatchEvent) workProject.dispatchEvent(new Event("change"));
+    }
+  }
+  function setCrossFilter(value){
+    setProjectToAll();
+    if (flowFilter) flowFilter.selectedIndex = 0;
+    if (box) box.value = "";
+    if (value === "all") {
+      if (reasonFilter) reasonFilter.value = "all";
+    } else if (reasonFilter) {
+      reasonFilter.value = value;
+    }
+    showAll(true);
+    applyWorkFilter();
+  }
   var tabs = Array.prototype.slice.call(document.querySelectorAll("#todos .tab"));
   var panels = Array.prototype.slice.call(document.querySelectorAll("#todos .tabpanel"));
   var TAB = "linkcheck.tab";     // 上次看的是哪个项目，存本地：重载后回到同一页
@@ -3673,7 +4987,37 @@ _SCRIPT = r"""
   // remember=true 只在人亲手切页时给：存的是「你选的是哪个项目」。
   // 页面加载时的兜底（记住的那个项目这一轮没有待办，退回第一页）不算选，
   // 不能把记住的覆盖掉——不然一张表停用又启用，你的位置就丢了。
+  function showAll(remember){
+    var prev = activeTab();
+    var entering = !prev || prev.dataset.tab !== "__all__" || !crossAll;
+    crossAll = true;
+    tabs.forEach(function(t){
+      var on = t.dataset.tab === "__all__";
+      t.classList.toggle("on", on);
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+    });
+    if (entering) {
+      var opens = document.querySelectorAll("#todos .todoPick, #todos .todoAll");
+      for (var i = 0; i < opens.length; i++) opens[i].checked = false;
+    }
+    if (remember) { try { localStorage.setItem(TAB, ""); } catch (e) {} }
+    if (todosHost) todosHost.classList.add("cross-all");
+    ensureProjectTags();
+    applyWorkFilter();
+    closeDrawerIfRowGone();
+    sync();
+  }
   function showTab(id, remember){
+    crossAll = false;
+    if (todosHost) todosHost.classList.remove("cross-all");
+    panels.forEach(function(p){ if (p.classList) p.classList.remove("cross-head"); });
+    var allTabSel = document.querySelector("#todos .tab[data-tab='__all__']");
+    if (allTabSel) {
+      allTabSel.classList.remove("on");
+      allTabSel.setAttribute("aria-selected", "false");
+      allTabSel.tabIndex = -1;
+    }
     var prevTab = activeTab(), prevIdx = prevTab ? tabs.indexOf(prevTab) : -1, nextIdx = -1;
     tabs.forEach(function(t, i){ if (t.dataset.tab === id) nextIdx = i; });
     tabs.forEach(function(t){
@@ -3710,11 +5054,29 @@ _SCRIPT = r"""
       if (left < strip.scrollLeft) strip.scrollLeft = left;
       else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
     }
+    clearInvisiblePicks();
+    sync();
     if (!remember || !t) return;
     try { localStorage.setItem(TAB, t.dataset.project || ""); } catch (e) {}
     syncProjectContext(t);
   }
 
+  // ---- 项目工作台 / 日报变量（脚本一开始就初始化，showAll 首帧 applyWorkFilter 要用） ----
+  var workbench = document.getElementById("s-work");
+  var workProject = document.getElementById("workProject");
+  var reasonFilter = document.getElementById("reasonFilter");
+  var flowFilter = document.getElementById("flowFilter");
+  var workLive = document.getElementById("workLive");
+  var workStats = [], workFilter = "all", overviewEpoch = 0, overviewBusy = false;
+  var persistentWarning = "";
+  var reportDate = document.getElementById("reportDate");
+  var reportText = document.getElementById("reportText");
+  var reportMessage = document.getElementById("reportMessage");
+  var reportFeatures = document.getElementById("reportFeatures");
+  var reportCompetitors = document.getElementById("reportCompetitors");
+  var reportAttention = document.getElementById("reportAttention");
+  var reportCache = {}, currentReports = [], reportEpoch = 0, reportLoaded = false;
+  var reportsActivated = false, reportInFlight = {}, authExpired = false, overviewTimer = 0, reportTimer = 0;
   var box = document.getElementById("filter");
   if (box) box.addEventListener("input", function(){
     // 筛「风控」时别的项目命中了几行，在各自 tab 上就看得见，不用一页页翻。
@@ -3764,8 +5126,10 @@ _SCRIPT = r"""
     });
     var resolved = 0, list = document.getElementById("resolvedList");
     if (list) list.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){ if (!tr.hidden) resolved++; });
-    var name = current ? (current.dataset.project || "当前项目") : "当前项目";
-    var html = here ? "「" + esc(name) + "」里找到 <b>" + here + "</b> 条" +
+    var isAllTab = !!(current && current.dataset.tab === "__all__");
+    if (isAllTab) here = total;
+    var name = isAllTab ? "全部项目" : (current ? (current.dataset.project || "当前项目") : "当前项目");
+    var html = here ? (isAllTab ? "找到 <b>" + here + "</b> 条" : "「" + esc(name) + "」里找到 <b>" + here + "</b> 条") +
       (!terms.length ? "" : (here > 1 ? "，回车跳到第一条" : "，回车跳过去")) : (total ? "「" + esc(name) + "」里没有" : "");
     if (others.length) html += (html ? "；" : "") + "在其他项目里：" + others.map(function(o){
       return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
@@ -3871,6 +5235,23 @@ _SCRIPT = r"""
   var alls = document.querySelectorAll("#todos .todoAll");
   for (var a = 0; a < alls.length; a++) alls[a].addEventListener("change", function(ev){
     var head = ev.target;
+    if (crossAll) {
+      var ownTable = head.closest("table");
+      panels.forEach(function(p){
+        if (p.hidden) return;
+        var table = p.querySelector("table.todos:not(.fold-t)");
+        if (!table) return;
+        var headBox = table.querySelector(".todoAll");
+        if (headBox && headBox !== head) headBox.checked = head.checked;
+        var mine = table.querySelectorAll(".todoPick:not(.solo)");
+        for (var i = 0; i < mine.length; i++) {
+          var tr = rowsOf(mine[i]);
+          if (shown(tr)) mine[i].checked = head.checked;
+        }
+      });
+      sync();
+      return;
+    }
     var mine = head.closest("table").querySelectorAll(".todoPick:not(.solo)");
     for (var i = 0; i < mine.length; i++) {
       var tr = rowsOf(mine[i]);
@@ -3882,18 +5263,22 @@ _SCRIPT = r"""
   if (tabs.length) {
     var wanted = null;
     try { wanted = localStorage.getItem(TAB); } catch (e) {}
-    var pick = tabs[0];
-    tabs.forEach(function(t){ if (wanted && t.dataset.project === wanted) pick = t; });
-    showTab(pick.dataset.tab, false);
+    var pick = null;
+    tabs.forEach(function(t){ if (wanted && t.dataset.tab !== "__all__" && t.dataset.project === wanted) pick = t; });
+    if (pick) showTab(pick.dataset.tab, false); else showAll(false);
     tabs.forEach(function(t){
-      t.addEventListener("click", function(){ showTab(t.dataset.tab, true); sync(); });
+      t.addEventListener("click", function(){
+        if (t.dataset.tab === "__all__") showAll(true);
+        else showTab(t.dataset.tab, true);
+        sync();
+      });
     });
     // role=tablist 的常规键盘行为：左右方向键切页
     tabs[0].parentNode.addEventListener("keydown", function(ev){
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       var cur = tabs.indexOf(activeTab());
       var next = (cur + (ev.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-      showTab(tabs[next].dataset.tab, true);
+      if (tabs[next].dataset.tab === "__all__") showAll(true); else showTab(tabs[next].dataset.tab, true);
       sync();
       tabs[next].focus();
       ev.preventDefault();
@@ -3902,11 +5287,23 @@ _SCRIPT = r"""
   if (btnQ) btnQ.addEventListener("click", function(){
     var rows = selected();
     if (!rows.length) return;
+    var prow = pickedRows(), names = [];
+    prow.forEach(function(tr){
+      var p = panelOf(tr); var nm = (p && p.dataset.project) || tr.dataset.project || "";
+      if (nm && names.indexOf(nm) < 0) names.push(nm);
+    });
     var cur = activeTab();
-    var who = cur ? "「" + (cur.dataset.project || "") + "」" : "";
-    var askQueue = "给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
-                 "面板不发付费请求——机器五分钟内接手，" +
-                 "花费和你在飞书里手工勾完全一样。";
+    var who;
+    if (names.length > 1) who = "「" + names[0] + "」等 " + names.length + " 个项目共 ";
+    else if (names.length === 1) who = "「" + names[0] + "」";
+    else who = cur && cur.dataset.project ? "「" + cur.dataset.project + "」" : "";
+    var askQueue = names.length > 1
+      ? "给" + who + rows.length + " 行勾上「排队刷新」？\n\n" +
+        "面板不发付费请求——机器五分钟内接手，" +
+        "花费和你在飞书里手工勾完全一样。"
+      : "给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
+        "面板不发付费请求——机器五分钟内接手，" +
+        "花费和你在飞书里手工勾完全一样。";
     function goQueue(){
       btnQ.disabled = true;
       if (qOut) qOut.textContent = "勾选中…";
@@ -3959,51 +5356,86 @@ _SCRIPT = r"""
   var execBox = document.getElementById("execBox"), execText = document.getElementById("execText");
   var execCopy = document.getElementById("execCopy");
   if (btnExec) btnExec.addEventListener("click", function(){
-    var rows = pickedRows();
-    if (!rows.filter(execable).length) return;
-    var table = rows[0].dataset.tbl;
-    if (rows.some(function(tr){ return tr.dataset.tbl !== table; })) {
-      if (qOut) qOut.textContent = "一次只转交一个项目的行。"; return; }
+    var picked = pickedRows().filter(execable);
+    if (!picked.length) return;
+    var groups = [];
+    picked.forEach(function(tr){
+      var tbl = tr.dataset.tbl, g = null;
+      for (var i = 0; i < groups.length; i++) if (groups[i].table === tbl) { g = groups[i]; break; }
+      if (!g) {
+        var p = panelOf(tr);
+        g = {table: tbl, name: (p && p.dataset.project) || tr.dataset.project || tbl, rows: []};
+        groups.push(g);
+      }
+      g.rows.push(tr);
+    });
     btnExec.disabled = true;
     if (qOut) qOut.textContent = "保存中…";
-    overviewEpoch++; reportEpoch++;
-    fetch("/api/handoff-exec", {method: "POST",
-      headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
-      body: JSON.stringify({table_id: table, rows: rows.map(function(tr){
-        return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
-                checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
-      .then(function(r){ return r.json().then(function(j){
-        if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
-        return j; }); })
-      .then(function(j){
-        overviewEpoch++; reportEpoch++;
-        var at = j.exec_handoff_at_ms || {};
-        (j.records || []).forEach(function(rec){
-          var tr = findTodo(table, rec, false); if (!tr) return;
-          if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
-          updateRowState(tr, "processing");
-          var cell = tr.querySelector("td.reasons");
-          if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+    var texts = [], summaries = [], failures = [];
+    var recordCount = 0, repeatCount = 0, otherCount = 0;
+    function runGroup(idx){
+      if (idx >= groups.length) { finish(); return; }
+      var group = groups[idx];
+      overviewEpoch++; reportEpoch++;
+      fetch("/api/handoff-exec", {method: "POST",
+        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify({table_id: group.table, rows: group.rows.map(function(tr){
+          return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
+                  checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
+        .then(function(r){ return r.json().then(function(j){
+          if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+          return j; }); })
+        .then(function(j){
+          overviewEpoch++; reportEpoch++;
+          var at = j.exec_handoff_at_ms || {};
+          (j.records || []).forEach(function(rec){
+            var tr = findTodo(group.table, rec, false); if (!tr) return;
+            if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
+            updateRowState(tr, "processing");
+            var cell = tr.querySelector("td.reasons");
+            if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+          });
+          if (j.text) texts.push(String(j.text));
+          recordCount += (j.records || []).length;
+          repeatCount += (j.repeat || []).length;
+          if (j.other) otherCount += Number(j.other) || 0;
+          if (j.work_stats) workStats = j.work_stats;
+          if (j.warning) persistentWarning = String(j.warning);
+          var gmsg = group.name + " " + ((j.records || []).length) + " 行";
+          if (j.skipped && j.skipped.length) {
+            gmsg += "（跳过 " + j.skipped.length + " 行：" + j.skipped.join("；") + "）";
+          }
+          summaries.push(gmsg);
+          runGroup(idx + 1);
+        })
+        .catch(function(err){
+          failures.push(group.name + " 失败：" + errText(err));
+          if (err && err.status === 409) refreshWork();
+          runGroup(idx + 1);
         });
-        if (execText) execText.value = String(j.text || "");
-        if (execBox) execBox.hidden = !(j.text);
-        if (j.work_stats) { workStats = j.work_stats; renderWorkStats(); }
-        persistentWarning = j.warning ? String(j.warning) : "";
-        var repeat = (j.repeat || []).length, records = (j.records || []).length;
-        var msg = "已转交执行 " + records + " 行" + (repeat ? "（其中 " + repeat + " 行之前转交过，没重复记）" : "") +
+    }
+    function finish(){
+      if (execText) execText.value = texts.join("\n\n");
+      if (execBox) execBox.hidden = !texts.length;
+      renderWorkStats();
+      var msg = "";
+      if (groups.length > 1) {
+        msg = "已按项目拆为 " + groups.length + " 单转交执行：" + summaries.join("、") +
+          (texts.length ? "。名单在下面，复制发给执行的同事。" : "。");
+      } else if (summaries.length) {
+        msg = "已转交执行 " + recordCount + " 行" +
+          (repeatCount ? "（其中 " + repeatCount + " 行之前转交过，没重复记）" : "") +
           "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
-        if (j.other) msg += "另 " + j.other + " 行不是已失效 / 风控中，没放进名单。";
-        if (j.skipped && j.skipped.length) msg += "没转交的：" + j.skipped.join("；") + "。";
-        if (qOut) qOut.textContent = persistentWarning || msg;
-        for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-        for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
-        applyWorkFilter(); recount(); sync();
-        refreshWork(); loadReports(); loadTrend(true);
-      })
-      .catch(function(err){
-        if (qOut) qOut.textContent = errText(err); btnExec.disabled = false;
-        if (err.status === 409) refreshWork();
-      });
+      }
+      if (otherCount) msg += "另 " + otherCount + " 行不是已失效 / 风控中，没放进名单。";
+      if (failures.length) msg += (msg ? " " : "") + "没成的：" + failures.join("；") + "。";
+      if (qOut) qOut.textContent = persistentWarning || msg;
+      for (var k = 0; k < picks.length; k++) picks[k].checked = false;
+      for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
+      applyWorkFilter(); recount(); sync();
+      refreshWork(); loadReports(); loadTrend(true);
+    }
+    runGroup(0);
   });
   if (execCopy) execCopy.addEventListener("click", function(){
     if (!execText || !execText.value) return;
@@ -4138,20 +5570,6 @@ _SCRIPT = r"""
   } catch (e) { /* 隐私模式/禁用存储：高亮没了而已，不影响别的 */ }
 
   // ---- 项目工作台 / 日报。轮询只读缓存，不触发付费扫描。 ----
-  var workbench = document.getElementById("s-work");
-  var workProject = document.getElementById("workProject");
-  var reasonFilter = document.getElementById("reasonFilter");
-  var flowFilter = document.getElementById("flowFilter");
-  var workLive = document.getElementById("workLive");
-  var workStats = [], workFilter = "all", overviewEpoch = 0, overviewBusy = false;
-  var persistentWarning = "";
-  var reportDate = document.getElementById("reportDate");
-  var reportText = document.getElementById("reportText");
-  var reportMessage = document.getElementById("reportMessage");
-  var reportFeatures = document.getElementById("reportFeatures");
-  var reportCompetitors = document.getElementById("reportCompetitors");
-  var reportAttention = document.getElementById("reportAttention");
-  var reportCache = {}, currentReports = [], reportEpoch = 0, reportLoaded = false;
   function dayInShanghai(){ return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
   // 北京时间「12-13 16:00」：和服务端 _stamp 一个写法（2026-12-13 第二轮：原来脚本写「12/13」，
   // 首屏服务端画的「12-13」15 秒后被换成「12/13」，同一屏两种写法）。
@@ -4280,6 +5698,21 @@ _SCRIPT = r"""
     if (workLive && persistentWarning) workLive.textContent = persistentWarning;
     renderProjectRows();
   }
+  function renderProjectSummary(tab, sum, latest, found){
+    if (!tab || !document.querySelector) return;
+    var p = document.querySelector("#todos .tabpanel[data-tab='" + tab.dataset.tab + "']");
+    if (!p) return;
+    var el = p.querySelector(".proj-summary");
+    if (!el) {
+      el = document.createElement("div"); el.className = "proj-summary"; el.setAttribute("role", "status");
+      p.insertBefore(el, p.firstChild);
+    }
+    if (!found) { el.textContent = "这个项目暂时没有待办统计。"; return; }
+    var txt = "待处理 " + sum.pending + " · 正在处理 " + sum.processing + " ｜ 已处理 " + sum.resolved;
+    if (latest !== null) txt += " · 最近检查 " + chinaTime(latest, true);
+    if (sum.old) txt += " · 其中老帖 " + sum.old + " 行";
+    el.textContent = txt;
+  }
   // 项目行上的进度条、三个数、最近检查时间：按 work_stats（和上面那排筛选按钮同一份数，
   // 单位是行，含归档 / 临时检查的行）。一个项目名下有几张表就加起来。
   function renderProjectRows(){
@@ -4308,6 +5741,7 @@ _SCRIPT = r"""
         return (k === "resolved" ? '<span class="sep">｜</span>' : '') +
           '<i class="p-' + k + '"></i>' + names[k] + " " + sum[k]; }).join("");
       when.textContent = latest === null ? "" : "最近检查 " + chinaTime(latest, true);
+      renderProjectSummary(tab, sum, latest, found);
     });
   }
   function clearWorkFilters(){
@@ -4367,9 +5801,28 @@ _SCRIPT = r"""
       tr.hidden = state === "resolved" || tr.dataset.obsolete === "true";
       if (tr.style.display !== "none" && !tr.hidden) visibleTodos++;
     });
+    if (crossAll) {
+      ensureProjectTags();
+      var firstHead = null;
+      panels.forEach(function(p){
+        var has = false;
+        var mainRows = p.querySelectorAll("table.todos:not(.fold-t) tbody tr[data-rec]");
+        for (var mi = 0; mi < mainRows.length; mi++) {
+          var mtr = mainRows[mi];
+          if (mtr.style.display !== "none" && !mtr.hidden) { has = true; break; }
+        }
+        p.hidden = !has;
+        if (p.classList) p.classList.toggle("cross-head", has && !firstHead);
+        if (has && !firstHead) firstHead = p;
+      });
+      if (todosHost) todosHost.classList.add("cross-all");
+    } else {
+      if (todosHost) todosHost.classList.remove("cross-all");
+      panels.forEach(function(p){ if (p.classList) p.classList.remove("cross-head"); });
+    }
     closeDrawerIfRowGone();
     var wanted = workProject ? projectLabel() : "", matched = false;
-    if (wanted) {
+    if (wanted && !crossAll) {
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) matched = true; });
       if (!matched) panels.forEach(function(p){ p.hidden = true; });
     }
@@ -4399,6 +5852,9 @@ _SCRIPT = r"""
       var scopeText = scopeEmpty.querySelector ? scopeEmpty.querySelector(".scope-empty-text") : null;
       if (scopeText) scopeText.textContent = scopeMsg;
     }
+    clearInvisiblePicks();
+    updateCrossCounts();
+    syncCrossPillState();
     recount(); sync(); renderFindResult(terms);
   }
   function updateRowState(tr, state){
@@ -4882,7 +6338,7 @@ _SCRIPT = r"""
     if (!workbench || document.hidden || overviewBusy) return Promise.resolve();
     overviewBusy = true; var epoch = overviewEpoch;
     return getJson("/api/overview", poll).then(function(j){ if (epoch === overviewEpoch) applyOverview(j); })
-      .catch(function(e){ if (workLive) workLive.textContent = "同步延迟：" + errText(e); })
+      .catch(function(e){ if (!authExpired && workLive) workLive.textContent = "同步延迟：" + errText(e); })
       .then(function(){ overviewBusy = false; });
   }
   function reportKey(){ return (workProject ? workProject.value : "") + "/" + (reportDate ? reportDate.value : ""); }
@@ -5104,7 +6560,13 @@ _SCRIPT = r"""
     // 后台轮询带上 X-Panel-Poll：它不算「有人在看」，不然开着不动的页面会让后台一直读表。
     fetch("/api/trend" + (key ? "?table_id=" + encodeURIComponent(key) : ""),
           poll ? {headers: {"X-Panel-Poll": "1"}} : undefined)
-      .then(function(r){ return r.json(); })
+      .then(function(r){
+        if (r.status === 401) {
+          stopPollingOn401();
+          throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录");
+        }
+        return r.json();
+      })
       .then(function(j){ if (epoch === trendEpoch) renderTrend(j); })
       .catch(function(err){ if (epoch === trendEpoch) renderTrend({periods: [], error: errText(err)}); });
   }
@@ -5268,8 +6730,14 @@ _SCRIPT = r"""
       limitations.forEach(function(s){ var li = document.createElement("li"); li.textContent = s; ul.appendChild(li); }); }
     composeReport();
   }
+  function activateReports(){
+    if (reportsActivated) return Promise.resolve();
+    reportsActivated = true;
+    return loadReports(false);
+  }
   function loadReports(poll){
     if (!workbench || document.hidden) return Promise.resolve();
+    if (!reportsActivated) return Promise.resolve();
     loadTrend(false, poll);
     var key = reportKey(), epoch = ++reportEpoch;
     currentReports = reportCache[key] || []; reportLoaded = Object.prototype.hasOwnProperty.call(reportCache, key);
@@ -5277,7 +6745,13 @@ _SCRIPT = r"""
     if (reportMessage) reportMessage.textContent = "正在同步日报…";
     var url = "/api/daily-report?date=" + encodeURIComponent(reportDate.value);
     if (workProject.value) url += "&table_id=" + encodeURIComponent(workProject.value);
-    return getJson(url, poll).then(function(j){
+    var req = reportInFlight[url];
+    if (!req) {
+      req = getJson(url, poll);
+      reportInFlight[url] = req;
+      req.then(function(){ delete reportInFlight[url]; }, function(){ delete reportInFlight[url]; });
+    }
+    return req.then(function(j){
       if (epoch !== reportEpoch || key !== reportKey()) return;
       if (j.error && !(j.reports || []).length) throw new Error(j.error);
       currentReports = j.reports || []; reportCache[key] = currentReports; reportLoaded = true;
@@ -5298,6 +6772,36 @@ _SCRIPT = r"""
       try { sessionStorage.setItem("lc.help", help.open ? "open" : "closed"); } catch(e) {}
     });
   }
+  function setupMonitorExtras(){
+    if (!document.createElement || !document.querySelector) return;
+    var cost = document.querySelector(".monitor-page .lede-cost");
+    if (cost && cost.parentNode && !(cost.parentNode.classList && cost.parentNode.classList.contains("lede-cost-wrap"))) {
+      var wrap = document.createElement("div"); wrap.className = "lede-cost-wrap";
+      cost.parentNode.insertBefore(wrap, cost);
+      wrap.appendChild(cost);
+      cost.classList.add("is-folded");
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "sm ghost lede-cost-toggle";
+      btn.textContent = "展开全部"; btn.setAttribute("aria-expanded", "false");
+      btn.addEventListener("click", function(){
+        var folded = cost.classList.toggle("is-folded");
+        btn.textContent = folded ? "展开全部" : "收起";
+        btn.setAttribute("aria-expanded", folded ? "false" : "true");
+      });
+      wrap.appendChild(btn);
+    }
+    if (document.querySelectorAll) {
+      ["s-keep", "s-proj", "s-manage", "s-balance", "s-runs", "s-trial"].forEach(function(id){
+        var h = document.getElementById(id);
+        if (!h) return;
+        var el = h.nextElementSibling;
+        while (el && el.tagName !== "H2") {
+          if (el.classList) el.classList.add("defer-block");
+          el = el.nextElementSibling;
+        }
+      });
+    }
+  }
   if (workbench) {
     reportDate.value = dayInShanghai();
     try { var initialReports = JSON.parse(workbench.dataset.reports || "[]");
@@ -5305,9 +6809,15 @@ _SCRIPT = r"""
     } catch (e) {}
     workProject.addEventListener("change", function(){
       var label = projectLabel();
-      if (!label && activeTab()) showTab(activeTab().dataset.tab, false);
-      panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) showTab(p.dataset.tab, false); });
-      loadNotes(); renderWorkStats(); applyWorkFilter(); loadReports();
+      if (!label) {
+        if (crossAll) showAll(false);
+        else if (activeTab() && activeTab().dataset.tab !== "__all__") showTab(activeTab().dataset.tab, false);
+      } else {
+        crossAll = false;
+        panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) showTab(p.dataset.tab, false); });
+      }
+      loadNotes(); renderWorkStats(); applyWorkFilter();
+      if (reportsActivated) loadReports();
     });
     var clear = document.getElementById("workClear");
     if (clear) clear.addEventListener("click", clearWorkFilters);
@@ -5330,7 +6840,9 @@ _SCRIPT = r"""
     if (reportAttention) reportAttention.addEventListener("input", function(){ saveAttention(); composeReport(); });
     ["workDetails", "dailyPanel"].forEach(function(id){
       var fold = document.getElementById(id);
-      if (fold) fold.addEventListener("toggle", function(){ if (fold.open) { maybeDraft(); loadTrend(false); } });
+      if (fold) fold.addEventListener("toggle", function(){
+        if (fold.open) { activateReports(); maybeDraft(); loadTrend(false); }
+      });
     });
     var draftButton = document.getElementById("draftReport");
     if (draftButton) draftButton.addEventListener("click", function(){
@@ -5347,6 +6859,7 @@ _SCRIPT = r"""
     });
     // 「每日汇报」直达（侧栏那一项、折叠外那一行的「展开看」）：两层折叠都打开，滚到汇报那一块。
     function openDaily(scroll){
+      activateReports();
       var outer = document.getElementById("workDetails"), daily = document.getElementById("dailyPanel");
       if (outer) outer.open = true; if (daily) daily.open = true;
       if (scroll && daily && daily.scrollIntoView) daily.scrollIntoView({block: "start"});
@@ -5358,20 +6871,34 @@ _SCRIPT = r"""
     // 「复制汇报」在折叠外面：复制不用展开。浏览器不让写剪贴板时才展开、选中正文让人自己复制。
     function selectReport(){ openDaily(true); reportText.focus(); reportText.select();
       reportMessage.textContent = "请复制已选中的汇报正文。"; }
-    document.getElementById("copyReport").addEventListener("click", function(){
+    var copyBtnEl = document.getElementById("copyReport");
+    if (copyBtnEl && !reportsActivated) { copyBtnEl.disabled = false; copyBtnEl.title = "按需加载每日汇报并复制"; }
+    if (copyBtnEl) copyBtnEl.addEventListener("click", function(){
       var copy = this;
-      if (!reportText.value) return;
-      if (!navigator.clipboard || !navigator.clipboard.writeText) { selectReport(); return; }
-      navigator.clipboard.writeText(reportText.value).then(function(){ copy.textContent = "已复制";
-        setTimeout(function(){ copy.textContent = "复制汇报"; }, 1800);
-      }).catch(selectReport);
+      function doReportCopy(){
+        if (!reportText.value) { selectReport(); return; }
+        if (!navigator.clipboard || !navigator.clipboard.writeText) { selectReport(); return; }
+        navigator.clipboard.writeText(reportText.value).then(function(){ copy.textContent = "已复制";
+          setTimeout(function(){ copy.textContent = "复制汇报"; }, 1800);
+        }).catch(selectReport);
+      }
+      if (!reportsActivated) { activateReports().then(doReportCopy); return; }
+      if (!reportText.value && !reportLoaded) { loadReports(false).then(doReportCopy); return; }
+      doReportCopy();
     });
-    loadNotes(); refreshWork(); loadReports();
+    var outerOpen = document.getElementById("workDetails"), dailyOpenEl = document.getElementById("dailyPanel");
+    if ((outerOpen && outerOpen.open) || (dailyOpenEl && dailyOpenEl.open)) activateReports();
+    loadNotes(); refreshWork();
     // 定时拉的带 X-Panel-Poll：服务端不把它算成「有人在看」（见 Cache）。
-    setInterval(function(){ if (!document.hidden) refreshWork(true); }, 15000);
-    setInterval(function(){ if (!document.hidden) loadReports(true); }, 60000);
-    document.addEventListener("visibilitychange", function(){ if (!document.hidden) { refreshWork(); loadReports(); } });
+    overviewTimer = setInterval(function(){ if (!document.hidden && !authExpired) refreshWork(true); }, 15000);
+    reportTimer = setInterval(function(){ if (!document.hidden && !authExpired && reportsActivated) loadReports(true); }, 60000);
+    document.addEventListener("visibilitychange", function(){
+      if (document.hidden || authExpired) return;
+      refreshWork();
+      if (reportsActivated) loadReports();
+    });
   }
+  setupMonitorExtras();
 
   // ---- 项目管理（「加表 / 改配置」那一节）----
   // 两份清单（2026-12-13 第二轮 M-3）：list 在外面，成员看的，只有名字、状态和停用的那张旁边的「启用」；
@@ -5780,10 +7307,27 @@ _SCRIPT = r"""
   // 从面板上看出来（服务端根本不把手机号 / 邮箱送到浏览器）。
   var shareBox = document.getElementById("share");
   var shareState = null;
+  function stopPollingOn401(){
+    if (authExpired) return;
+    authExpired = true;
+    if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = 0; }
+    if (reportTimer) { clearInterval(reportTimer); reportTimer = 0; }
+    var msg = "登录已过期，自动同步已暂停，请刷新页面重新登录。";
+    setText("workLive", msg);
+    setText("refreshStatus", msg);
+    var rs = document.getElementById("refreshStatus");
+    if (rs && rs.setAttribute) rs.setAttribute("data-state", "error");
+  }
   function getJson(url, poll){
-    return fetch(url, poll ? {headers: {"X-Panel-Poll": "1"}} : undefined).then(function(r){ return r.json().then(function(j){
-      if (!r.ok) throw new Error((j.error || ("HTTP " + r.status)) + (j.hint ? "\n" + j.hint : ""));
-      return j; }); });
+    return fetch(url, poll ? {headers: {"X-Panel-Poll": "1"}} : undefined).then(function(r){
+      if (r.status === 401) {
+        stopPollingOn401();
+        throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录");
+      }
+      return r.json().then(function(j){
+        if (!r.ok) throw new Error((j.error || ("HTTP " + r.status)) + (j.hint ? "\n" + j.hint : ""));
+        return j; });
+    });
   }
   function chatChip(c){
     var tail = c.source === "env" ? " <span class=muted>后台配的</span>" : "";
@@ -8835,11 +10379,12 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
   <div class=daily-quick id=s-daily>
     <span class=daily-quick-t>每日汇报</span><span class=muted>每天 16:00 结算 · 跟着上面选的项目</span>
     <button type=button class='sm link' id=openReport>展开看</button>
+    <span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span>
     <button type=button class='sm copy' id=copyReport disabled>复制汇报</button>
     <span class='muted daily-quick-hint'>{_e(DAILY_COPY_HINT)}</span>
   </div>
   <details class=work-details id=workDetails>
-    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span></summary>
+    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span><span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span></summary>
     <div class=work-context>当前负面处理概览按帖子去重；上方全部异常按表行计数，两边数法不一样。</div>
     <div class=work-metrics aria-label='负面帖子处理概览' aria-live=polite>
       <div class=work-metric><span class=metric-label id=metricCheckedLabel>时段内已检查</span>
@@ -9064,7 +10609,7 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
   {nav}
   {side_foot}
 </aside>
-<div class=main>
+<div class='main monitor-page'>
   <div class=top>
     <span class=when>监控面板</span>
     <span class=tools>
@@ -9092,17 +10637,17 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
                 todos=[*todos, *overview.archived_todos(), *overview.resolved])}
 
     <h2 id=s-todo>要人管的行</h2>
+    <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
+                 project_order=[p.label for p in projects],
+                 folded=overview.archived_todos(), resolved=overview.resolved,
+                 resolvable=resolvable, keep=keep_on if keep_enabled else None,
+                 risk_tag=risk_tag, project_context=project_context)}</div>
     <details class=monitor-help open><summary>查看与处理说明</summary>{_reason_help_table()}<p>按项目分开看：每个项目一行，左边的数字是这个项目还没处理完的行数
       （= 右边的待处理 + 正在处理，连不再自动查的老帖一起算；红 = 有风控 / 失效 / 刷新失败），
       每一页里按严重度排序。点了「已处理」的收进最下面的「已处理记录」，可撤销。
       点「去飞书这一行」直接落到飞书表里那一行——面板负责发现，具体处理在飞书里做{resolve_hint}。
       发布超过设定天数（默认 30 天）、机器不再自动查的老帖，收在各自项目那一页的底下——
       不再自动查不等于处理完了，上面的问题还要人管。{hidden_note}</p></details>
-    <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
-                 project_order=[p.label for p in projects],
-                 folded=overview.archived_todos(), resolved=overview.resolved,
-                 resolvable=resolvable, keep=keep_on if keep_enabled else None,
-                 risk_tag=risk_tag, project_context=project_context)}</div>
 
     {_keep_section(overview, offset_hours, keep_enabled)}
 

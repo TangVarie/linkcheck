@@ -2567,6 +2567,10 @@ _OPS_SCRIPT = r"""
         section.focus({preventScroll:true});
       });
     });
+    if (typeof window !== "undefined") {
+      window.__opsBridge = { isProjectDirty: isProjectDirty, switchProject: pick,
+        getSelect: function(){ return select; }, dirtyMsg: DIRTY_MSG };
+    }
     window.addEventListener("hashchange", followHash);
     document.addEventListener("click", function(e){
       var a = e.target.closest("a[href^='#']");
