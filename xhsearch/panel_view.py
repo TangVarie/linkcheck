@@ -1575,7 +1575,24 @@ _ASK_JS = r"""
     if (!bwDialogEl) {
       var dlg = document.createElement("dialog");
       dlg.className = "bw-dialog";
-      dlg.innerHTML = '<div class="bw-dialog-inner"><div class="bw-dialog-head"><h2 class="bw-dialog-title"></h2></div><div class="bw-dialog-body"></div><div class="bw-dialog-acts"><button type="button" data-bw-cancel>取消</button><button type="button" class="primary" data-bw-ok></button></div></div>';
+      var inner = document.createElement("div");
+      inner.className = "bw-dialog-inner";
+      var head = document.createElement("div");
+      head.className = "bw-dialog-head";
+      var titleEl = document.createElement("h2");
+      titleEl.className = "bw-dialog-title";
+      head.appendChild(titleEl);
+      var bodyEl = document.createElement("div");
+      bodyEl.className = "bw-dialog-body";
+      var acts = document.createElement("div");
+      acts.className = "bw-dialog-acts";
+      var cancelBtn = document.createElement("button");
+      cancelBtn.type = "button"; cancelBtn.className = "sm"; cancelBtn.setAttribute("data-bw-cancel", ""); cancelBtn.textContent = "取消";
+      var okBtn = document.createElement("button");
+      okBtn.type = "button"; okBtn.className = "primary"; okBtn.setAttribute("data-bw-ok", ""); okBtn.textContent = "继续";
+      acts.appendChild(cancelBtn); acts.appendChild(okBtn);
+      inner.appendChild(head); inner.appendChild(bodyEl); inner.appendChild(acts);
+      dlg.appendChild(inner);
       document.body.appendChild(dlg);
       dlg.addEventListener("click", function(ev){
         var t = ev.target;
@@ -1590,13 +1607,14 @@ _ASK_JS = r"""
         if (dlg.returnValue === "ok") { if (p.onYes) p.onYes(); }
         else if (p.onNo) p.onNo();
       });
+      dlg._title = titleEl; dlg._body = bodyEl; dlg._ok = okBtn; dlg._cancel = cancelBtn;
       bwDialogEl = dlg;
     }
     var d = bwDialogEl;
-    d.querySelector(".bw-dialog-title").textContent = opts.title || "请确认";
-    d.querySelector(".bw-dialog-body").textContent = text;
-    var ok = d.querySelector("[data-bw-ok]");
-    var cancel = d.querySelector("[data-bw-cancel]");
+    d._title.textContent = opts.title || "请确认";
+    d._body.textContent = text;
+    var ok = d._ok;
+    var cancel = d._cancel;
     ok.textContent = opts.ok || "继续";
     ok.className = opts.danger ? "danger" : "primary";
     cancel.textContent = opts.cancel || "取消";
