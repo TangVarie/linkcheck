@@ -199,6 +199,16 @@ class TestSearchParse(unittest.TestCase):
         self.assertEqual(result.data["notes"],
                          [{"note_id": nid(7), "ad": False, "detail": {"title": "标题"}}])
 
+    def test_app_v2_maps_paired_envelope_cursors_only(self):
+        raw = {"code": 200, "data": {
+            "code": 0, "success": True, "searchId": "opaque+a", "sessionId": "b=",
+            "data": {"items": [item(1)], "search_request_id": "ignore"}}}
+        parsed = self.parse(json.dumps(raw)).data
+        self.assertEqual((parsed["search_id"], parsed["search_session_id"]), ("opaque+a", "b="))
+        del raw["data"]["sessionId"]
+        raw["data"]["data"]["items"][0]["sessionId"] = "different"
+        self.assertNotIn("search_id", self.parse(json.dumps(raw)).data)
+
     def test_session_is_found_one_level_up_too(self):
         text = json.dumps({"code": 200, "data": {
             "code": 0, "success": True, "search_id": "outer",

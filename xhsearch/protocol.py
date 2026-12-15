@@ -32,6 +32,7 @@ BASE = "https://mcp.socialdatax.com/socialdatax/api/v1"
 
 # 端点。请求体就是参数本身，不需要 JSON-RPC 信封。
 ENDPOINTS = {
+    ("xhs", "search"): "/xhs/note/search",
     ("xhs", "comments"): "/xhs/note/comment/list",
     ("xhs", "detail"): "/xhs/note/detail",
     ("douyin", "comments"): "/douyin/video/comment/list",

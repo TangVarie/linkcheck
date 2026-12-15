@@ -65,6 +65,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -409,7 +410,7 @@ class DailyState(trial.StoredState):
             kept_items=self.kept_pages_count(round_name),
             currency=balance_mod.CURRENCY_CNY,
             service="linkcheck.search_daily",
-            provider=providers.TIKHUB,
+            provider=self.data.get("search_provider", providers.TIKHUB),
         ).to_dict()
 
     def month_cost_ledger(self) -> dict[str, Any]:
@@ -1222,6 +1223,8 @@ def count_line(today: dict, month: dict, run: dict, *, cap: float) -> str:
             + (f"（TikHub 写明不扣费的 {run['free']} 次没记钱）" if run.get("free") else "")
             + pending_note
             + f"，本月 ¥{float(month.get('yuan') or 0):.2f} / ¥{cap:g}")
+    if today.get("provider") == providers.SOCIALDATAX:
+        line += "（SocialDataX）"
     capped_words = [int(t.get("capped") or 0) for t in today["tables"] if t.get("capped")]
     if capped_words:
         line += (f"；有 {len(capped_words)} 张表写的词超过 {WORDS_PER_TABLE} 个，"
@@ -1272,6 +1275,9 @@ def reconcile_day_balance(
     if not isinstance(block, dict):
         raise TypeError("expected daily result or today mapping")
     ledger = block.get("ledger")
+    if (block.get("provider", providers.TIKHUB) != providers.TIKHUB
+            or (isinstance(ledger, dict) and ledger.get("provider", providers.TIKHUB) != providers.TIKHUB)):
+        raise ValueError("仅支持 TikHub 美元账户对账")
     if not isinstance(ledger, dict):
         requests_today = max(0, int(block.get("requests_today") or 0))
         free_today = min(requests_today, max(0, int(block.get("free_today") or 0)))
@@ -1364,7 +1370,7 @@ def _hold(mark: dict, at: float) -> float:
 
 
 def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings: Any,
-            api_key: str, now: Callable[[], float] = time.time,
+            api_key: str, search_provider: str = providers.TIKHUB, now: Callable[[], float] = time.time,
             monotonic: Callable[[], float] = time.monotonic,
             send: Optional[visibility.Send] = None,
             sleep: Optional[Callable[[float], None]] = None,
@@ -1391,8 +1397,13 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
         if hourly:
             log(f"⚠ 设了 {ENV}，但没配 FEISHU_REGISTRY：搜索可见日检没地方记账，不查")
         return Outcome("no_store")
+    if search_provider not in (providers.TIKHUB, providers.SOCIALDATAX):
+        log("⚠ 日检搜索渠道配置无效，本轮不查")
+        return Outcome("no_key")
     if not api_key:
-        if hourly:
+        if hourly and search_provider == providers.SOCIALDATAX:
+            log("⚠ 日检缺少 SocialDataX 密钥，本轮不查")
+        elif hourly:
             log(f"⚠ 设了 {ENV}，但没配 TIKHUB_API_KEY（搜索只走 TikHub）：搜索可见日检不查")
         return Outcome("no_key")
     try:
@@ -1435,7 +1446,7 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
         return Outcome("ledger_error")
     run = _DayRun(cap=cap, settings_store=settings_store, store=store, lease=lease,
                   round_=round_, day=day, month=month, deadline=deadline, misses=misses,
-                  mark=mark, tables=tables, settings=settings, api_key=api_key, now=now,
+                  mark=mark, tables=tables, settings=settings, api_key=api_key, now=now, search_provider=search_provider,
                   monotonic=monotonic, send=send, sleep=sleep, resolver=resolver, stop=stop,
                   log=log)
     # 不用 finally：cli 的硬闹钟（`_DailyOverrun`，BaseException）响了就直接走，不放租约。
@@ -1468,6 +1479,7 @@ class _DayRun:
     tables: list
     settings: Any
     api_key: str
+    search_provider: str
     now: Callable[[], float]
     monotonic: Callable[[], float]
     send: Optional[visibility.Send]
@@ -1511,6 +1523,17 @@ class _DayRun:
         if problem:
             self.log(f"⚠ 搜索可见日检：{problem}")
             return self._missed()
+        previous = state.data.get("search_provider", providers.TIKHUB)
+        scope = hashlib.sha256(self.api_key.encode()).hexdigest()[:20] if self.search_provider == providers.SOCIALDATAX else ""
+        changed = previous != self.search_provider or state.data.get("cursor_scope", "") != scope
+        if past == self.day and changed and (state.day_calls or state.data["pages"]):
+            self.log("⚠ 今日已有其他渠道的搜索记录，暂停续查，次日再换渠道")
+            return Outcome("provider_changed")
+        state.data["cursor_scope"] = scope
+        state.data["search_provider"] = self.search_provider
+        month_source = state.data.get("month_provider", providers.TIKHUB)
+        state.data["month_provider"] = (self.search_provider if not state.calls or month_source == self.search_provider
+                                        else "mixed")
         done_today = state.data["done"] == self.day
         capped = capped_for(state.data["capped"], self.month, self.cap)
         if (done_today or capped) and state.data["unpublished"]:
@@ -1560,7 +1583,7 @@ class _DayRun:
             self.log("⏸ 搜索可见日检：有表这一次没读到，上一次没写进去的结果下一轮再补（不发请求）")
             return self._missed(state.data["capped"], True)
         ordered, selection = run._words(state, days)
-        price = trial.search_price()
+        price = providers.get_provider(state.data.get("search_provider", providers.TIKHUB)).yuan_per_call("xhs", providers.SEARCH)
         today = run._today(state, days, selection, state.data["done"] == run.day,
                            run._note(state, [d for _w, d in ordered]), price)
         if not self._publish(today, run._month(state), price):
@@ -1657,7 +1680,7 @@ class _DayRun:
             self.log(f"⚠ 搜索可见日检：{_daily(str(exc))}")
             return self._missed(state.data["capped"], state.data["unpublished"])
         chosen = [(w, d) for w, d in ordered if d in selection]
-        price = trial.search_price()
+        price = providers.get_provider(state.data.get("search_provider", providers.TIKHUB)).yuan_per_call("xhs", providers.SEARCH)
         fired = {"why": "", "kind": ""}
         start_calls = state.day_calls
         word_full = [False]
@@ -1705,7 +1728,7 @@ class _DayRun:
         # 每次接着跑又从它开始，也只花掉它自己的。两个词之间至少存两次账本（几趟飞书），
         # 比 run_round 自己的发请求间隔长。
         state.mark_round(self.round_.name, self.now(), selection)
-        result = visibility.RunResult(self.round_.name)
+        result = visibility.RunResult(self.round_.name, provider=self.search_provider)
         words_400 = 0                              # 这一次有页回 400 的词
         for word, digest in chosen:
             if state.word_calls(digest) >= CALLS_PER_WORD_PER_DAY:
@@ -1714,7 +1737,7 @@ class _DayRun:
             part = visibility.run_round(
                 self.round_, [(word, digest)], state, self.api_key, send=send_today,
                 sleep=self.sleep, clock=self.now, log=self.log, timeout=REQUEST_TIMEOUT_SECONDS,
-                guard=guard)
+                guard=guard, search_provider=self.search_provider)
             for name in ("fetched", "reused", "failed", "requests", "free", "failed_400",
                          "no_session", "unknown_calls", "confirmed_calls"):
                 setattr(result, name, getattr(result, name) + getattr(part, name))
@@ -1724,7 +1747,7 @@ class _DayRun:
                     amount_name,
                     visibility.State._add_amount(getattr(result, amount_name), getattr(part, amount_name)),
                 )
-            words_400 += bool(part.failed_400)
+            words_400 += self.search_provider == providers.TIKHUB and bool(part.failed_400)
             if part.stopped and not word_full[0]:
                 result.stopped = part.stopped      # 整个停下（上限、时间、限流……）：后面的词这一次不试
                 break
@@ -1834,6 +1857,7 @@ class _DayRun:
             else round(max(0, state.day_calls - free) * price, 2)
         )
         return {"day": self.day, "done": done, "note": note,
+                "provider": state.data.get("search_provider", providers.TIKHUB),
                 "passes": int(state.data["passes"]), "words": len(selection),
                 "requests_today": state.day_calls, "free_today": free,
                 "yuan_today": yuan_today,
