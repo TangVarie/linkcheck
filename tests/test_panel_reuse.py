@@ -10,10 +10,10 @@ from xhsearch import board, panel, summary
 from xhsearch.config import Settings
 
 
-def handler(size=6):
+def handler(size=6, n_projects=10):
     settings = Settings()
     projects = []
-    for n in range(10):
+    for n in range(n_projects):
         records = [rec(str(i), xhs(i+1), days=1+i%20, comments=i%90,
                        tags=[settings.tags.risk] if i == 2 else [],
                        checked_hours=90 if i == 1 else 2,

@@ -1457,11 +1457,20 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .pick-tools input{width:14em;max-width:100%;min-width:0;flex:0 1 auto}
 .pick-tools button[aria-pressed=true]{background:var(--deep);color:var(--on-deep)}
+.pick-tools button[hidden]{display:none}
 .pick-tools span{font-size:var(--sm);color:var(--t2)}
 /* 长项目名、长标签：允许折行，不把手机页面撑宽（12-14 前界面小改；原来 nowrap，390 宽撑到 479px） */
 .dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
   max-width:100%;overflow-wrap:anywhere}
 .dl-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+/* D-233 U4：展开后首屏顶部就能提交（主动作），底部那个是次操作；草稿没提交时旁边挂一句「尚未应用」 */
+.dl-go-top{margin:0 0 12px}
+.dl-dirty{font-size:var(--sm);font-weight:600;color:var(--warning-deep)}
+.dl-dirty[hidden]{display:none}
+.dl-scope{margin-left:8px;font-size:var(--mi);color:var(--t3)}
+/* D-233 U4：实际排序列加重并标方向 */
+table.dl th.sorted{font-weight:700;color:var(--t1)}
+table.dl th .sort-dir{margin-left:4px;font-family:var(--f-num);font-weight:700;color:var(--primary)}
 .dl-quick{margin:12px 0 0;font-size:var(--sm);color:var(--t3)}
 .dl-quick a{margin-right:12px;white-space:nowrap}
 .dl-sum{margin:24px 0 12px;font-size:var(--sm);color:var(--t2)}
@@ -1890,6 +1899,19 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 #stratMatrix tbody tr.on{background:var(--tint-primary)}
 #stratMatrix tbody tr.on td:first-child{border-left:2px solid var(--primary)}
 #stratMatrix td.m-col-proj{font-weight:700;color:var(--t1)}
+/* D-233 U7：首列是真正的按钮（项目名 + 箭头），展开时箭头转 90° */
+#stratMatrix .matrix-proj-btn{height:auto;min-height:28px;margin:0;padding:2px 4px;background:none;border:0;
+  border-radius:calc(var(--radius-control) - 4px);box-shadow:none;font:700 var(--mi)/1.35 var(--f-sans);
+  color:var(--t1);gap:4px;white-space:nowrap}
+#stratMatrix .matrix-proj-btn:hover:not(:disabled){background:var(--fill);box-shadow:none}
+#stratMatrix .matrix-proj-btn:active:not(:disabled){background:var(--fill);box-shadow:none;transform:none}
+#stratMatrix .matrix-arrow{display:inline-block;transition:transform var(--t-hover) var(--ease-out)}
+#stratMatrix .matrix-proj-btn[aria-expanded=true] .matrix-arrow{transform:rotate(90deg)}
+/* D-233 U7：72h 新帖用 flex-wrap + 4px gap 换行，不靠占位空格 */
+#stratMatrix .matrix-pills{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+#stratMatrix tr.matrix-detail-row{cursor:default;background:var(--surface)}
+#stratMatrix tr.matrix-detail-row:hover{background:var(--surface)}
+#stratMatrix tr.matrix-detail-row>td{padding:0;border-top:0}
 #stratMatrix .matrix-tag{display:inline-block;margin-left:4px;padding:0 6px;border-radius:calc(var(--radius-control) - 4px);
   background:var(--tint-accent);color:var(--accent-deep);font-size:var(--mi);font-weight:600}
 #stratMatrix .matrix-idx{display:flex;align-items:center;gap:6px;min-width:0}
@@ -3080,6 +3102,10 @@ _TIP_SCRIPT = r"""
           var show = !!body.hidden;
           body.hidden = !show;
           btn.setAttribute("aria-expanded", String(show));
+          // 口径抽屉开了 / 关了，矩阵视图的「空专题」判定跟着重算
+          if (typeof window !== "undefined" && typeof window.bwStrategyMatrixRefresh === "function") {
+            window.bwStrategyMatrixRefresh();
+          }
         });
       })(toggle, nxt);
     }
@@ -3690,14 +3716,23 @@ _TIP_SCRIPT = r"""
     });
     thead.appendChild(htr); matrix.appendChild(thead);
     var tbody = document.createElement("tbody"); matrix.appendChild(tbody);
-    var rowEls = {};
+    var rowEls = {}, projBtns = {};
     projects.forEach(function(name){
       var pcs = pcsFor(name);
       var row = stripRows[name] || null;
       var tr = document.createElement("tr");
-      tr.setAttribute("data-proj", name); tr.tabIndex = 0;
+      tr.setAttribute("data-proj", name);
       var tdProj = cellWrap(tr, "m-col-proj");
-      var nm = document.createElement("span"); nm.textContent = name; tdProj.appendChild(nm);
+      // 首列是真正的按钮：项目名 + 箭头，aria-expanded / aria-controls 跟着展开状态走
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "matrix-proj-btn";
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-controls", "stratProjectDetail");
+      var nm = document.createElement("span"); nm.className = "matrix-proj-name"; nm.textContent = name;
+      var arrow = document.createElement("span"); arrow.className = "matrix-arrow"; arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "▸";
+      btn.appendChild(nm); btn.appendChild(arrow);
+      tdProj.appendChild(btn); projBtns[name] = btn;
       var ptexts = pcs.map(function(p){ return p.textContent || ""; }).join(" ");
       var stale = !!(row && row.classList && row.classList.contains("strat-stale")) ||
         pcs.some(function(p){ return !!p.querySelector(".strat-flag"); });
@@ -3709,53 +3744,84 @@ _TIP_SCRIPT = r"""
       tdProg.appendChild(buildProgress(name, row, pcs));
       var tdNew = cellWrap(tr, "m-col-new");
       var rise = parseRising(name);
-      var allZero = rise.has && !rise.rising && !rise.near && !rise.high;
       var newWrap = document.createElement("div");
-      [["冒头", rise.rising, "ok"], ["临线", rise.near, "warn"], ["高曝低评", rise.high, "warn"]].forEach(function(def, i){
+      newWrap.className = "matrix-pills";
+      [["冒头", rise.rising, "ok"], ["临线", rise.near, "warn"], ["高曝低评", rise.high, "warn"]].forEach(function(def){
         var sp = document.createElement("span");
         sp.className = "stat-pill " + (def[1] ? def[2] : "muted");
         sp.textContent = def[0] + " " + def[1];
-        if (i) newWrap.appendChild(document.createTextNode(" "));
-        newWrap.appendChild(sp);
+        newWrap.appendChild(sp);            // 换行靠 flex-wrap + gap，不再插占位空格
       });
-      if (!rise.has) { newWrap.innerHTML = ""; var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—"; newWrap.appendChild(dash); }
+      if (!rise.has) {
+        while (newWrap.firstChild) newWrap.removeChild(newWrap.firstChild);
+        var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—";
+        newWrap.appendChild(dash);
+      }
       tdNew.appendChild(newWrap);
       var tdHot = cellWrap(tr, "m-col-hot"); tdHot.appendChild(buildHotPin(name, row));
       var tdIdx = cellWrap(tr, "m-col-idx"); tdIdx.appendChild(buildSpark(name));
       var tdPend = cellWrap(tr, "m-col-pend"); tdPend.appendChild(buildPending(name));
       tbody.appendChild(tr); rowEls[name] = tr;
     });
+    // 行内非交互区域也能切换；链接、按钮自己（除首列那个）不冒泡成误触
     matrix.addEventListener("click", function(ev){
-      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest("a[href]")) return;
+      var tr = t.closest("tr[data-proj]");
       if (!tr) return;
       toggleDetail(tr.getAttribute("data-proj"), tr);
     });
-    matrix.addEventListener("keydown", function(ev){
-      if (ev.key !== "Enter" && ev.key !== " ") return;
-      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
-      if (!tr) return;
-      ev.preventDefault(); toggleDetail(tr.getAttribute("data-proj"), tr);
-    });
     viewBar.parentNode.insertBefore(matrix, viewBar.nextSibling);
+    // 详情只有一份：挂在当前行紧邻的下一条 tr 里（td 跨当前可见列），详情行自己不带 data-proj
+    var detailRow = document.createElement("tr");
+    detailRow.className = "matrix-detail-row";
+    var detailCell = document.createElement("td");
+    detailRow.appendChild(detailCell);
     var detail = document.createElement("div");
-    detail.id = "stratProjectDetail"; detail.className = "strat-project-detail"; detail.hidden = true;
-    matrix.parentNode.insertBefore(detail, matrix.nextSibling);
+    detail.id = "stratProjectDetail"; detail.className = "strat-project-detail";
+    detailCell.appendChild(detail);
+    function visibleCols(){
+      var n = 0;
+      Array.prototype.forEach.call(htr.children, function(th){
+        if (!th.hidden && (!th.getClientRects || th.getClientRects().length)) n++;
+      });
+      return n || htr.children.length;
+    }
+    function parkDetail(){
+      if (detailRow.parentNode) detailRow.parentNode.removeChild(detailRow);
+      detail.innerHTML = "";
+    }
+    function placeDetail(tr){
+      parkDetail();
+      detailCell.setAttribute("colspan", String(visibleCols()));
+      if (tr && tr.parentNode) tr.parentNode.insertBefore(detailRow, tr.nextSibling);
+    }
+    parkDetail();
 
     var selectedProj = null, currentTopic = "", viewMode = "matrix";
     var classicEls = Array.prototype.slice.call(content.children).filter(function(el){
       return el !== header && el !== kpi && el !== cockpit && el !== viewBar &&
-        el !== matrix && el !== detail && !(el.classList && el.classList.contains("strat-filter-note"));
+        el !== matrix && !(el.classList && el.classList.contains("strat-filter-note"));
     });
+    function markRows(){
+      Object.keys(rowEls).forEach(function(k){
+        if (rowEls[k].classList) rowEls[k].classList.toggle("on", k === selectedProj);
+        if (projBtns[k]) projBtns[k].setAttribute("aria-expanded", String(k === selectedProj));
+      });
+    }
     function clearDetail(){
-      selectedProj = null; detail.hidden = true; detail.innerHTML = "";
-      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.remove("on"); });
+      selectedProj = null;
+      parkDetail();
+      markRows();
     }
     function toggleDetail(name, tr){
       if (!name) return;
       if (selectedProj === name) { clearDetail(); return; }
       selectedProj = name;
-      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.toggle("on", k === name); });
-      detail.innerHTML = ""; detail.hidden = false;
+      markRows();
+      placeDetail(tr || rowEls[name]);
+      detail.innerHTML = "";
       var h = document.createElement("h2"); h.textContent = "项目详情 · " + name; detail.appendChild(h);
       var pcs = pcsByProj[name] || [];
       var shown = 0, grouped = {};
@@ -3786,6 +3852,30 @@ _TIP_SCRIPT = r"""
         empty.textContent = "该项目当前没有需要展开的有效卡片。";
         detail.appendChild(empty);
       }
+      // 焦点留在触发按钮上，不跳到总表末尾
+      if (projBtns[name]) { try { projBtns[name].focus({preventScroll: true}); } catch (e) {} }
+    }
+    // 这一块里有没有看得见的内容：自己被藏起来的（含没开的口径抽屉）都不算
+    function bwHasContent(el){
+      if (!el || el.hidden) return false;
+      var tag = el.tagName;
+      if (tag === "SVG" || tag === "TABLE" || tag === "SELECT" || tag === "DETAILS") return true;
+      var kids = el.children;
+      if (kids && kids.length) {
+        for (var i = 0; i < kids.length; i++) if (bwHasContent(kids[i])) return true;
+      }
+      var txt = "";
+      for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) txt += n.nodeValue || "";
+      return !!txt.replace(/\s+/g, "").length;
+    }
+    // 顶层专题标题下面一片空白（只剩没开的口径抽屉、或卡片全被项目筛选藏了）→ 不摆裸标题
+    function sectionEmpty(h2){
+      var sib = h2.nextElementSibling;
+      while (sib && !(sib.tagName === "H2" && sib.id)) {
+        if (bwHasContent(sib)) return false;
+        sib = sib.nextElementSibling;
+      }
+      return true;
     }
     function setClassicVisible(pred){
       classicEls.forEach(function(el){
@@ -3803,16 +3893,14 @@ _TIP_SCRIPT = r"""
       matrix.hidden = viewMode !== "matrix";
       viewBar.hidden = false;
       if (viewMode === "matrix") {
-        if (detail.hidden === false || selectedProj) {
-          // keep open only if selected row still exists
-        }
         setClassicVisible(function(el){
-          if (el.tagName === "H2" && el.id) return true;
-          if (el.classList && el.classList.contains("sub-drawer")) return true;
+          if (el.classList && el.classList.contains("sub-drawer")) return !el.hidden;   // 没开的口径抽屉不摆
+          if (el.tagName === "H2" && el.id) return !sectionEmpty(el);                     // 空专题不摆裸标题
           return false;
         });
-        if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) detail.hidden = false;
-        else clearDetail();
+        if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) {
+          placeDetail(rowEls[selectedProj]);
+        } else clearDetail();
       } else if (viewMode === "topics") {
         clearDetail();
         showTopic(currentTopic || firstSectionId());
@@ -3826,6 +3914,31 @@ _TIP_SCRIPT = r"""
       for (var i = 0; i < ids.length; i++) if (ids[i]) return ids[i];
       return "";
     }
+    // 先把目标内容恢复出来，再定位到标题下方、避开吸顶条（顶栏 56 + 呼吸 16）
+    function positionBelow(el){
+      if (!el) return;
+      try {
+        var y = el.getBoundingClientRect().top + (window.pageYOffset || 0) - 72;
+        window.scrollTo(0, Math.max(0, Math.round(y)));
+      } catch (e) {
+        try { el.scrollIntoView(); } catch (e2) {}
+      }
+    }
+    function restoreAndGo(id){
+      var target = id ? document.getElementById(id) : null;
+      if (!target) return false;
+      var top = topLevelOf(target);
+      var chrome = !top || top === header || top === kpi || top === cockpit ||
+        top === viewBar || top === matrix;
+      if (!chrome && viewMode !== "full") {
+        viewMode = "topics"; currentTopic = id;
+        applyCurrentView();
+        showTopic(id);
+      }
+      if (window.bwReveal) window.bwReveal(id);
+      positionBelow(target);
+      return true;
+    }
     function showTopic(id){
       var target = id ? document.getElementById(id) : null;
       if (!target) { currentTopic = firstSectionId(); target = currentTopic ? document.getElementById(currentTopic) : null; }
@@ -3833,8 +3946,7 @@ _TIP_SCRIPT = r"""
       currentTopic = id || target.id || currentTopic;
       var top = topLevelOf(target);
       if (!top) return;
-      if (top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) {
-        // chrome target: show classic the same as matrix? just leave current
+      if (top === header || top === kpi || top === cockpit || top === viewBar || top === matrix) {
         return;
       }
       var group = [];
@@ -3865,16 +3977,15 @@ _TIP_SCRIPT = r"""
       if (!a) return;
       var id = (a.getAttribute("href") || "").slice(1);
       if (!id) return;
-      var target = document.getElementById(id);
-      if (!target) return;
-      var top = topLevelOf(target);
-      if (!top || top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) return;
-      if (viewMode === "full") { if (window.bwReveal) window.bwReveal(id); return; }
-      viewMode = "topics"; currentTopic = id;
-      applyCurrentView();
-      showTopic(id);
-      if (window.bwReveal) window.bwReveal(id);
+      restoreAndGo(id);
     }, true);
+    window.addEventListener("hashchange", function(){
+      if (location.hash) restoreAndGo(location.hash.slice(1));
+    });
+    window.addEventListener("popstate", function(){
+      if (location.hash) restoreAndGo(location.hash.slice(1));
+    });
+    window.bwStrategyMatrixRefresh = function(){ applyCurrentView(); };
     function applyFilter(label){
       Object.keys(rowEls).forEach(function(name){
         rowEls[name].hidden = !!label && name !== label;
@@ -3884,6 +3995,8 @@ _TIP_SCRIPT = r"""
     window.bwStrategyMatrixFilter = applyFilter;
     viewMode = "matrix";
     applyCurrentView();
+    // 带 hash 首次进入：先把目标内容恢复出来，再定位到标题下方、避开吸顶条
+    if (location.hash) restoreAndGo(location.hash.slice(1));
   }
 
   function bwEnhanceOpsSchedule(){
@@ -12411,42 +12524,107 @@ _BOARD_SCRIPT = r"""
     rootEl.dataset.theme = next;
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
   });
-  // 搜索只改变当前可见的选项，已勾选的值仍随 GET 表单完整提交。
+  // 长选项组（D-233 U4）：0–12 项不注入工具；13–14 项注入、全显；15 项起默认只摆前 12 项和已选项。
+  // 搜索、只看已选都只改当前可见的选项（两个一起开取交集），不改 GET、不提交；已勾选的值照旧随表单走。
+  var pickSeq = 0;
   Array.prototype.forEach.call(document.querySelectorAll(".dl-form .dl-picks"), function(group){
     var rows = Array.from(group.querySelectorAll("label"));
-    if (rows.length < 6) return;
-    var tools = document.createElement("div");
-    tools.className = "pick-tools";
-    tools.innerHTML = "<input type=search placeholder='搜索选项' autocomplete=off>" +
-      "<button type=button class=sm aria-pressed=false>只看已选</button><span role=status></span>";
-    group.before(tools);
-    var input = tools.querySelector("input"), toggle = tools.querySelector("button");
+    if (rows.length < 13) return;
+    var HEAD = 12, LONG = rows.length >= 15;
+    if (!group.id) { pickSeq += 1; group.id = "dlPickGroup" + pickSeq; }
     var first = rows[0].querySelector("input");
     var name = {t:"项目", st:"状态", dir:"方向", tag:"流量状态", g:"分组"}[first.name] || "选项";
+    var tools = document.createElement("div");
+    tools.className = "pick-tools";
+    var input = document.createElement("input");
+    input.type = "search"; input.autocomplete = "off";
     input.placeholder = "搜索" + name;
     input.setAttribute("aria-label", input.placeholder);
-    var selectedOnly = false;
+    var toggle = document.createElement("button");
+    toggle.type = "button"; toggle.className = "sm pick-only";
+    toggle.setAttribute("aria-pressed", "false");
+    var clearBtn = document.createElement("button");
+    clearBtn.type = "button"; clearBtn.className = "sm ghost pick-clear";
+    clearBtn.textContent = "清除本组";
+    clearBtn.setAttribute("aria-label", "清除本组" + name);
+    var more = document.createElement("button");
+    more.type = "button"; more.className = "sm ghost pick-more";
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", group.id);
+    var status = document.createElement("span");
+    status.setAttribute("role", "status");
+    tools.appendChild(input); tools.appendChild(toggle); tools.appendChild(clearBtn);
+    if (LONG) tools.appendChild(more);
+    tools.appendChild(status);
+    group.before(tools);
+
+    var selectedOnly = false, expanded = false;
     function update(){
       var text = input.value.trim().toLowerCase(), checked = 0, shown = 0;
-      rows.forEach(function(row){
-        var selected = row.querySelector("input").checked;
+      var filtering = !!text || selectedOnly;
+      rows.forEach(function(row, i){
+        var box = row.querySelector("input");
+        var selected = box.checked;
         if (selected) checked++;
-        row.hidden = (selectedOnly && !selected) || row.textContent.toLowerCase().indexOf(text) < 0;
-        if (!row.hidden) shown++;
+        var match = (!selectedOnly || selected) && row.textContent.toLowerCase().indexOf(text) >= 0;
+        var keep = match && (filtering || !LONG || expanded || i < HEAD || selected);
+        row.hidden = !keep;
+        if (keep) shown++;
       });
       toggle.setAttribute("aria-pressed", String(selectedOnly));
       toggle.textContent = selectedOnly ? "显示全部" : "只看已选";
-      tools.querySelector("span").textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+      if (LONG) {
+        more.hidden = filtering;
+        more.setAttribute("aria-expanded", String(expanded));
+        more.textContent = expanded ? ("收起，保留前 " + HEAD + " 项及已选")
+                                    : ("展开全部 " + rows.length + " 项");
+      }
+      status.textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+    }
+    function ping(){
+      try { group.dispatchEvent(new Event("change", {bubbles: true})); } catch (e) {}
     }
     input.addEventListener("input", update);
     input.addEventListener("keydown", function(e){ if (e.key === "Enter") e.preventDefault(); });
     group.addEventListener("change", update);
     toggle.addEventListener("click", function(){
-      selectedOnly = !selectedOnly;
-      input.value = "";
+      selectedOnly = !selectedOnly;          // 不清搜索词：两个一起开取交集
+      update();
+    });
+    clearBtn.addEventListener("click", function(){
+      rows.forEach(function(row){ row.querySelector("input").checked = false; });   // 只改本组草稿，不提交
+      update(); ping();
+    });
+    more.addEventListener("click", function(){
+      expanded = !expanded;                  // 收起 / 展开都保留已编辑的勾选，不自动提交
       update();
     });
     update();
+  });
+  // 草稿没提交：改了任何一个字段就在顶部提交旁边挂一句「尚未应用」，改回原值就消失。
+  Array.prototype.forEach.call(document.querySelectorAll("form.dl-form"), function(form){
+    var dirty = document.createElement("span");
+    dirty.className = "dl-dirty"; dirty.setAttribute("role", "status"); dirty.hidden = true;
+    dirty.textContent = "尚未应用";
+    var host = form.querySelector(".dl-go-top");
+    if (host) host.appendChild(dirty); else form.appendChild(dirty);
+    var fields = Array.prototype.slice.call(form.querySelectorAll("input,select,textarea"))
+      .filter(function(f){ return !!f.name && f.type !== "submit" && f.type !== "button"; });
+    var base = fields.map(function(f){ return (f.type === "checkbox" || f.type === "radio") ? f.checked : f.value; });
+    function sync(){
+      dirty.hidden = !fields.some(function(f, i){
+        return ((f.type === "checkbox" || f.type === "radio") ? f.checked : f.value) !== base[i];
+      });
+    }
+    form.addEventListener("input", sync);
+    form.addEventListener("change", sync);
+    sync();
+    // 提交回到第一页：页码这类导航项不带过去；来源、身份、看法、排序都在表单里，照旧带着。
+    form.addEventListener("submit", function(){
+      Array.prototype.forEach.call(form.querySelectorAll("input[name=page],input[name=offset]"), function(f){
+        if (f.parentNode) f.parentNode.removeChild(f);
+      });
+    });
   });
   // 「复制数字」：页面上已经拼好的那段制表符分隔的字，粘到表格里一格一个数。不发请求。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
@@ -12824,6 +13002,34 @@ def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
         for v, t in options) + "</select>")
 
 
+# D-233 U4：展开后顶部是主动作、底部是次操作，两个都是同一个 GET 表单。
+_DL_GO_TOP = "<div class='wide dl-go dl-go-top'><button type=submit class=primary>筛选</button></div>"
+
+
+def _dl_head(cells: tuple, sorted_index: Optional[int] = None, descending: bool = True) -> str:
+    """结果表表头：实际排序列加重并标方向（aria-sort + 箭头），其余照旧。"""
+    out = []
+    for i, cell in enumerate(cells):
+        text, cls = cell if isinstance(cell, tuple) else (cell, "")
+        if i == sorted_index:
+            cls = (cls + " sorted").strip()
+            arrow = "↓" if descending else "↑"
+            order = "descending" if descending else "ascending"
+            out.append(f"<th class='{cls}' aria-sort={order}>{text}"
+                       f"<span class=sort-dir aria-hidden=true>{arrow}</span></th>")
+        elif cls:
+            out.append(f"<th class='{cls}'>{text}</th>" if " " in cls else f"<th class={cls}>{text}</th>")
+        else:
+            out.append(f"<th>{text}</th>")
+    return "<tr>" + "".join(out) + "</tr>"
+
+
+def _dl_scope(count: int, unit: str, conds: int) -> str:
+    """导出旁常显的范围：导出只按已生效的查询走，改条件里没提交的草稿不算。"""
+    what = f"当前生效的 {conds} 个条件" if conds else "全部"
+    return f"<span class=dl-scope>导出范围：{what}（{count} {unit}）</span>"
+
+
 def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Settings, via: str = "") -> str:
     """数据大库的筛选（普通 GET 表单）。via = 从策略面板点进来的（board.VIA_STRATEGY）：表单、「清空」带着它。"""
     tags = settings.tags
@@ -12839,7 +13045,7 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
             (board_mod.CAT_SUPER, tags.super_hot),
             (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
     return (
-        f"<form class=dl-form method=get action=/data>{_via_input(via)}"
+        f"<form class=dl-form method=get action=/data>{_via_input(via)}{_DL_GO_TOP}"
         f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>"
         f"{_dl_picks('t', [t for t, _ in found.projects], query.tables, projects)}</div>"
         "<div><span class=lbl>发布时间</span>"
@@ -12876,12 +13082,20 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         "aria-label=搜></div>"
         f"<div><span class=lbl>排序</span>"
         f"{_dl_select('sort', list(board_mod.SORTS.items()), query.sort, '排序')}</div>"
-        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        "<div class='wide dl-go'><button type=submit class=secondary>筛选</button>"
         f"<a href='{_e(_via_href('/data', via))}'>清空</a></div></form>")
 
 
 def _urlencode(params: list) -> str:
     return urlencode(params)
+
+
+# 数据大库结果表的列（顺序即列序），以及每种排序落在哪一列上。
+_DL_HEAD = ("项目", "素人编号", "内容", "帖子", "发布时间", ("评论数", "right nowrap"),
+            ("曝光量", "right nowrap"), "巡查状态", "流量状态", "方向", "置顶状态", "最近检查")
+_DL_SORT_COL = {board_mod.SORT_COMMENTS: 5, board_mod.SORT_EXPOSURE: 6,
+                board_mod.SORT_PUBLISH: 4, board_mod.SORT_CHECKED: 11,
+                board_mod.SORT_DIRECTION: 9}
 
 
 def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
@@ -12980,16 +13194,15 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                     + (f"页面上只摆前 {board_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
     # 「导出 CSV」跟在「共 N 篇」后面（2026-12-13；以前在筛选表单最下面，筛选收进「改条件」以后带了条件就看不见）。
-    # 一篇都没有就不摆。
+    # 一篇都没有就不摆。范围常显在导出旁边：CSV 只按已生效的查询走。
     params = board_mod.query_params(query)
     conds = _cond_count(params)
     if posts:
         export = "/data.csv" + ("?" + _urlencode(params) if params else "")
-        summary_line = (f"<div class=dl-sumrow>{summary_line}"
+        scope = _dl_scope(len(posts), "篇", conds)
+        summary_line = (f"<div class=dl-sumrow>{summary_line[:-4]}{scope}</p>"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
-        head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
-                "<th class=right>评论数</th><th class=right>曝光量</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
-                "<th>最近检查</th></tr>")
+        head = _dl_head(_DL_HEAD, _DL_SORT_COL.get(query.sort))
         rows = "".join(_dl_row(p, now_ms, offset_hours) for p in posts[:board_mod.DISPLAY_LIMIT])
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
                  f"<tbody>{rows}</tbody></table></div>")
@@ -13007,6 +13220,11 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
 # ---------- 素人发帖（/people），口径见 people.py ----------
 
 _PP_IDLE = (15, 30)
+# 素人发帖两张结果表的列（顺序即列序）与排序落在哪一列上。
+_PP_POSTS_HEAD = ("编号", "项目", "素人编号", "类型", "发帖日期", "平台", "帖子", "飞书")
+_PP_PEOPLE_HEAD = ("素人编号", "类型", "最近发帖", ("多少天没发", "right"), ("发帖次数", "right"),
+                   ("项目数", "right"), "发过的项目（篇数）", "最早发帖")
+_PP_SORT_COL = {people_mod.SORT_LAST: 2, people_mod.SORT_POSTS: 4, people_mod.SORT_BRANDS: 5}
 
 
 def _pp_link(query: "people_mod.Query", **change) -> str:
@@ -13074,8 +13292,8 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found") -> str:
             f"<div><span class=lbl>排序</span>"
             f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
     return (
-        f"<form class=dl-form method=get action=/people>{hidden}{fields}"
-        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        f"<form class=dl-form method=get action=/people>{hidden}{_DL_GO_TOP}{fields}"
+        "<div class='wide dl-go'><button type=submit class=secondary>筛选</button>"
         f"<a href='/people?view={_e(query.view)}'>清空</a></div></form>")
 
 
@@ -13173,8 +13391,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
                  "</p>")
         if rows_found:
-            head = ("<tr><th>编号</th><th>项目</th><th>素人编号</th><th>类型</th><th>发帖日期</th><th>平台</th>"
-                    "<th>帖子</th><th>飞书</th></tr>")
+            head = _dl_head(_PP_POSTS_HEAD)
             body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
@@ -13203,9 +13420,8 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的项目多的在前</a>"
                  + "</p>")
         if rows_found:
-            head = ("<tr><th>素人编号</th><th>类型</th><th>最近发帖</th><th class=right>多少天没发</th>"
-                    "<th class=right>发帖次数</th><th class=right>项目数</th><th>发过的项目（篇数）</th>"
-                    "<th>最早发帖</th></tr>")
+            head = _dl_head(_PP_PEOPLE_HEAD, _PP_SORT_COL.get(query.sort),
+                            descending=query.sort != people_mod.SORT_LAST)
             body = "".join(_pp_person_row(p, query, today)
                            for p in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
@@ -13224,6 +13440,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
         summary_line = (f"<div class=dl-sumrow>{summary_line}"
                         f"<button type=button class='sm primary' data-copy={copy_id}>{copy_label}</button>"
                         f"<span class=muted>{_e(copy_hint)}</span>"
+                        f"{_dl_scope(count, unit, conds)}"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div>"
                         f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
                         f"<textarea id={copy_id} class=daily-text readonly hidden>"
