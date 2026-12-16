@@ -5699,7 +5699,9 @@ _SCRIPT = r"""
         .catch(function(err){
           // 超时 / 断网 / 回应读不懂：结果未知。**不自动重发**，先读回核实。
           if (qOut) qOut.textContent = "结果未确认：" + errText(err) + "。没有自动重发，正在读回核实…";
-          refreshWork().then(function(){
+          // 必须把读回核实的 Promise 返回给调用链：失败时 queueBusy 要一直保持到读回和勾选对账结束，
+          // 否则慢轮询期间按钮会被提前放开，用户再点一次就会重发结果未知的同一批行。
+          return refreshWork().then(function(){
             var okKeys = {};
             prow.forEach(function(tr){ if (queuedMark(tr)) okKeys[rowKey(tr)] = true; });
             var marked = markQueued(okKeys);
