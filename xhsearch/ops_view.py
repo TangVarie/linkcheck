@@ -385,8 +385,11 @@ def _nodes_rows(code: str, notes, today) -> str:
         edit = _edit(note, _day_input(note.day.isoformat())
                      + _text_input("text", note.text, "事项", ops.MAX_TEXT))
         (past if days < 0 else ahead).append(
-            f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td>"
-            f"<td>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
+            f"<tr data-ops-row=node data-ops-record='{_e(note.record_id)}' "
+            f"data-ops-day='{_e(note.day.isoformat())}' data-ops-text='{_e(note.text)}'>"
+            f"<td data-label=日期>{_e(note.day.isoformat())}</td>"
+            f"<td data-label=事项>{_e(note.text)}</td>"
+            f"<td data-label=还剩几天>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
             f"{_out(_row_out(note.record_id))}</td></tr>")
     if ahead:
         body = _table(_NODE_HEAD, ahead, "ops-nodes")
@@ -419,8 +422,12 @@ def _metrics_rows(code: str, notes, today) -> str:
         edit = _edit(note, _day_input(note.day.isoformat(), DAY_METRIC)
                      + _metric_name(note.text)
                      + _text_input("target", target, TARGET_PLACEHOLDER, ops.MAX_TARGET), after=_name_hint())
-        rows.append(f"<tr><td>{_e(note.text)} <span class=muted>· {_e(_counted(note))}</span></td>"
-                    f"<td>{_e(target)}</td><td>{_e(note.day.isoformat())}</td>"
+        rows.append(f"<tr data-ops-row=metric data-ops-record='{_e(note.record_id)}' "
+                    f"data-ops-day='{_e(note.day.isoformat())}' data-ops-text='{_e(note.text)}' "
+                    f"data-ops-target='{_e(target)}'>"
+                    f"<td data-label=名称>{_e(note.text)} <span class=muted>· {_e(_counted(note))}</span></td>"
+                    f"<td data-label=目标>{_e(target)}</td>"
+                    f"<td data-label=截止日>{_e(note.day.isoformat())}</td>"
                     f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.METRIC))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     return _table(("名称", "目标", "截止日", ""), rows, "ops-metrics") or _line("还没有指标。")
@@ -559,8 +566,13 @@ def _files_rows(code: str, notes, today, *, ai_on: bool = False, desk_on: bool =
         resend = (f"<button type=button class=sm data-ops-resend='{_e(note.record_id)}' "
                   f"data-out='{_e(_row_out(note.record_id))}'{title}>{_e(RESEND)}</button>" if note.files else "")
         draft = _draft_button(note) if ai_on and note.files else ""
-        rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.kind)}</td><td>{_e(shown)}</td>"
-                    f"<td>{_file_links(note)}</td><td>{edit}{draft}{resend}"
+        rows.append(f"<tr data-ops-row=files data-ops-record='{_e(note.record_id)}' "
+                    f"data-ops-day='{_e(note.day.isoformat())}' data-ops-kind='{_e(note.kind)}' "
+                    f"data-ops-text='{_e(shown)}'>"
+                    f"<td data-label=日期>{_e(note.day.isoformat())}</td>"
+                    f"<td data-label=类别>{_e(note.kind)}</td>"
+                    f"<td data-label=一句话说明>{_e(shown)}</td>"
+                    f"<td data-label=文件>{_file_links(note)}</td><td>{edit}{draft}{resend}"
                     f"{_delete(note.record_id, DELETE_WARNING, done=_up_id(code))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     body = _table(("日期", "类别", "一句话说明", "文件", ""), rows, "ops-files") or _line("还没有传过文件。")
@@ -742,7 +754,11 @@ def _findings_rows(code: str, notes) -> tuple[str, int]:
             href = milestones.safe_link(note.link)
             link = (f"<a href='{_e(href)}' target=_blank rel='noopener noreferrer'>{_e('链接')}</a>"
                     if href else _e(note.link))
-        rows.append(f"<tr><td>{_e(note.day.isoformat())}</td><td>{_e(note.text)}</td><td>{link}</td>"
+        rows.append(f"<tr data-ops-row=finding data-ops-record='{_e(note.record_id)}' "
+                    f"data-ops-day='{_e(note.day.isoformat())}' data-ops-text='{_e(note.text)}'>"
+                    f"<td data-label=日期>{_e(note.day.isoformat())}</td>"
+                    f"<td data-label=内容>{_e(note.text)}</td>"
+                    f"<td data-label=链接>{link}</td>"
                     f"<td>{_delete(note.record_id, done=_add_id(code, pn.FINDING))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     return (_table(("日期", "内容", "链接", ""), rows, "ops-finds") or _line("还没有发现。")), len(rows)
@@ -790,6 +806,33 @@ def rows_html(code: str, section: str, notes, today, *, ai_on: bool = False, des
     return ""
 
 
+def _state_marker(link: "ops.Link", status: Optional["ops_desk.DeskStatus"]) -> str:
+    """项目顶上那一块里的结构化状态（D-233 U2）：日程面板和状态表只读这几个 data 属性，不再去猜 `.mn-line` 里的文案。
+
+    `data-ops-linked` = 这个面板代号对没对上写作台代号；`data-card-status` = 背景卡现状
+    （ready 整理好了 / building 正在整理 / failed 没整理成 / none 还没有卡 / unread 这次没读到 / unlinked 没对上代号）；
+    `data-card-version` = 写手现在能用的那一版（整理好的卡里最大的版本号，没有就空）。"""
+    linked = bool(link.desk_code)
+    state, version = "unlinked", ""
+    if linked:
+        if status is None or not status.ok:
+            state = "unread"
+        elif status.projects:
+            ready = [p.card.version for p in status.projects if p.card.status == "ready" and p.card.version is not None]
+            if ready:
+                state, version = "ready", str(max(ready))
+            elif any(p.card.status in ("pending", "building") for p in status.projects):
+                state = "building"
+            elif any(p.card.status in ("failed", "invalid") for p in status.projects):
+                state = "failed"
+            else:
+                state = "none"
+        else:
+            state = "none"
+    return (f"<span class=ops-state data-ops-state data-ops-linked='{1 if linked else 0}' "
+            f"data-card-status='{state}' data-card-version='{_e(version)}' hidden></span>")
+
+
 def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Link"] = None,
                       desk_codes: Optional[list] = None, status: Optional["ops_desk.DeskStatus"] = None,
                       help_line: bool = False, now_ms: Optional[int] = None,
@@ -804,7 +847,7 @@ def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Lin
     if link.desk_code and siblings:
         shared = LINKED_SHARED if len(siblings) == 1 else LINKED_SHARED_MANY
         card += _line(shared.format(others=_block_links(list(siblings))))
-    return top + card
+    return _state_marker(link, status) + top + card
 
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
@@ -1431,21 +1474,15 @@ _OPS_SCRIPT = r"""
     return next;
   }
   function canApplySlot(target, rev, seq, instance){
-    if (!target) return false;
+    if (!slotAccepts(target, rev, seq, instance)) return false;
     // 同一实例按快照版本排序。跨重启或滚动部署时只比较浏览器请求序号，
     // 避免旧实例迟到的响应把已接受的新实例快照覆盖掉。旧版响应无实例号。
     instance = instance || "";
     if ((target._opsInstance || "") !== instance) {
-      if (typeof target._opsSeq === "number" && !(seq > target._opsSeq)) return false;
       target._opsInstance = instance;
       target._opsRev = undefined;
     }
-    if (typeof rev === "number") {
-      if (typeof target._opsRev === "number" && rev < target._opsRev) return false;
-      target._opsRev = rev;
-    } else if (typeof seq === "number") {
-      if (typeof target._opsSeq === "number" && seq < target._opsSeq) return false;
-    }
+    if (typeof rev === "number") target._opsRev = rev;
     if (typeof seq === "number" && (typeof target._opsSeq !== "number" || seq > target._opsSeq)) {
       target._opsSeq = seq;
     }
@@ -1782,22 +1819,10 @@ _OPS_SCRIPT = r"""
     return box._deskVersions;
   }
   function canApplyHead(box, regions, rev, reqSeq, meta){
-    if (!box) return false;
+    if (!headAccepts(box, regions, rev, reqSeq, meta)) return false;
     meta = meta || {};
-    var curEpoch = box._headEpoch || 0;
-    if (typeof meta.startEpoch === "number" && meta.startEpoch < curEpoch && !meta.isUploadAdvance) {
-      return false;
-    }
     var current = boxVersions(box);
     var incoming = (regions.desk_versions && typeof regions.desk_versions === "object") ? regions.desk_versions : null;
-    if (incoming && meta.action !== "desk_code") {
-      for (var name in incoming) {
-        var ver = incoming[name];
-        if (typeof ver === "number" && typeof current[name] === "number" && ver < current[name]) {
-          return false;
-        }
-      }
-    }
     box._headSlot = box._headSlot || {};
     if (!canApplySlot(box._headSlot, rev, reqSeq, regions.instance)) {
       return false;
@@ -1819,44 +1844,65 @@ _OPS_SCRIPT = r"""
     }
     return true;
   }
+  // 每轮（一次 applyRegions）只重画一次日程：先整包校验，全部有效区域替换完再调一次；
+  // 重画失败不吞错，post() 那边据此说「已保存，日程未更新」并只给「重新读取」。
   function applyRegions(regions, sourceForm, reqSeq, meta){
+    lastSchedule = {tried: false, ok: true};
     if (!regions || typeof regions !== "object") return false;
     var rev = typeof regions.revision === "number" ? regions.revision : undefined;
     var forceDirtyForm = meta && meta.forceDirtyForm;
+    // —— 整包校验：项目在不在、这一包带的响应版本每个目标收不收。有一样不过，整包一个格子都不落地 ——
+    var box = regions.code ? boxByCode(regions.code) : null;
+    if (regions.code && !box) return false;
+    var secNames = ["node", "metric", "files", "finding"];
+    var rowPlan = [];
+    if (box && regions.rows && typeof regions.rows === "object") {
+      for (var si = 0; si < secNames.length; si++) {
+        var secName = secNames[si];
+        if (typeof regions.rows[secName] !== "string") continue;
+        var planHolder = box.querySelector ? box.querySelector("[data-ops-rows=" + secName + "]") : null;
+        if (!planHolder || !("innerHTML" in planHolder)) return false;
+        if (!slotAccepts(planHolder, rev, reqSeq, regions.instance)) return false;
+        rowPlan.push({sec: secName, holder: planHolder, html: regions.rows[secName]});
+      }
+    }
+    var unlinkedEl = null;
+    if (typeof regions.unlinked_tip === "string") {
+      var ut = byId("opsUnlinked");
+      if (ut && "innerHTML" in ut) {
+        if (!slotAccepts(ut, rev, reqSeq, regions.instance)) return false;
+        unlinkedEl = ut;
+      }
+    }
+    var headWanted = !!(box && typeof regions.head === "string" && document.createElement);
+    // —— 落地：全部有效区域替换完，再一次性重画日程 ——
     var applied = false;
     if (regions.files_column_ready) {
       var fm = byId("opsFilesMissing");
       if (fm && fm.parentNode) { fm.parentNode.removeChild(fm); applied = true; }
     }
-    if (typeof regions.unlinked_tip === "string") {
-      var ut = byId("opsUnlinked");
-      if (ut && "innerHTML" in ut && canApplySlot(ut, rev, reqSeq, regions.instance)) {
-        ut.innerHTML = regions.unlinked_tip;
-        bindRoot(ut);
-        applied = true;
-      }
+    if (unlinkedEl) {
+      unlinkedEl.innerHTML = regions.unlinked_tip;
+      bindRoot(unlinkedEl);
+      applied = true;
     }
-    var box = regions.code ? boxByCode(regions.code) : null;
-    if (box && regions.rows && typeof regions.rows === "object") {
+    if (rowPlan.length) {
       var findingApplied = false;
-      ["node", "metric", "files", "finding"].forEach(function(sec){
-        if (typeof regions.rows[sec] !== "string") return;
-        var holder = box.querySelector ? box.querySelector("[data-ops-rows=" + sec + "]") : null;
-        if (holder && "innerHTML" in holder && canApplySlot(holder, rev, reqSeq, regions.instance)) {
-          var editSaved = snapshotEditStates(holder, sourceForm, forceDirtyForm);
-          holder.innerHTML = regions.rows[sec];
-          bindRoot(holder);
-          restoreEditStates(holder, editSaved);
-          applied = true;
-          if (sec === "finding") findingApplied = true;
-        }
+      rowPlan.forEach(function(plan){
+        if (!canApplySlot(plan.holder, rev, reqSeq, regions.instance)) return;
+        var editSaved = snapshotEditStates(plan.holder, sourceForm, forceDirtyForm);
+        plan.holder.innerHTML = plan.html;
+        bindRoot(plan.holder);
+        restoreEditStates(plan.holder, editSaved);
+        applied = true;
+        if (plan.sec === "finding") findingApplied = true;
       });
       if (findingApplied && typeof regions.rows.finding_count === "number") {
         var ft = box.querySelector ? box.querySelector("span.fold-t") : null;
         if (ft) ft.textContent = "策略记的发现（" + regions.rows.finding_count + " 条）";
       }
     }
-    if (box && typeof regions.head === "string" && document.createElement && canApplyHead(box, regions, rev, reqSeq, meta)) {
+    if (headWanted && canApplyHead(box, regions, rev, reqSeq, meta)) {
       var sayNode = byId("say-" + regions.code);
       // D-229: enhancement wraps node/metric .share into left and files .share + findings
       // details.fold into right under .ops-cols. The head refresh boundary is the first
@@ -1893,7 +1939,54 @@ _OPS_SCRIPT = r"""
         }
       }
     }
+    if (applied) scheduleRefreshOnce();
     return applied;
+  }
+  // —— applyRegions 用到的三个辅助（放在 applyRegions 后面：单测按 applyRegions 到 setBusy 这段切片取）——
+  // 这个槽位会不会收下这一包（纯判断，不改状态）：整包先全部过一遍，全过才落地，旧响应一个格子都不碰。
+  function slotAccepts(target, rev, seq, instance){
+    if (!target) return false;
+    instance = instance || "";
+    if ((target._opsInstance || "") !== instance) {
+      // 换了实例（或旧版响应没有实例号）：只比浏览器请求序号。
+      return !(typeof target._opsSeq === "number" && !(seq > target._opsSeq));
+    }
+    if (typeof rev === "number") {
+      if (typeof target._opsRev === "number" && rev < target._opsRev) return false;
+    } else if (typeof seq === "number") {
+      if (typeof target._opsSeq === "number" && seq < target._opsSeq) return false;
+    }
+    return true;
+  }
+  function headAccepts(box, regions, rev, reqSeq, meta){
+    if (!box) return false;
+    meta = meta || {};
+    var curEpoch = box._headEpoch || 0;
+    if (typeof meta.startEpoch === "number" && meta.startEpoch < curEpoch && !meta.isUploadAdvance) {
+      return false;
+    }
+    var incoming = (regions.desk_versions && typeof regions.desk_versions === "object") ? regions.desk_versions : null;
+    if (incoming && meta.action !== "desk_code") {
+      var current = boxVersions(box);
+      for (var name in incoming) {
+        var ver = incoming[name];
+        if (typeof ver === "number" && typeof current[name] === "number" && ver < current[name]) {
+          return false;
+        }
+      }
+    }
+    return slotAccepts(box._headSlot || {}, rev, reqSeq, regions.instance);
+  }
+  var lastSchedule = {tried: false, ok: true};
+  function scheduleRefreshOnce(){
+    if (lastSchedule.tried) return lastSchedule.ok;
+    lastSchedule.tried = true;
+    try {
+      if (typeof window !== "undefined" && typeof window.bwRefreshOpsSchedule === "function") {
+        lastSchedule.ok = window.bwRefreshOpsSchedule() !== false;
+      }
+    } catch (e) { lastSchedule.ok = false; }
+    return lastSchedule.ok;
   }
   function setBusy(form, btn, on){
     if (form) {
@@ -1967,6 +2060,36 @@ _OPS_SCRIPT = r"""
     }
     return target;
   }
+  // 已保存但日程没重画成功（D-233 U2）：明说「已保存，日程未更新」，只给「重新读取」（零写请求，不再重提写操作）。
+  function scheduleStaleNotice(target){
+    var el = target || top;
+    if (!el) return;
+    tell(el, "已保存，日程未更新", "error");
+    if (toast) { toast.textContent = "已保存，日程未更新"; mark(toast, "error"); }
+    appendReread(el);
+  }
+  function appendReread(el){
+    if (!el || !document.createElement) return;
+    var btn = document.createElement("button");
+    btn.type = "button"; btn.className = "sm"; btn.textContent = "重新读取";
+    btn.setAttribute("data-ops-reread", "1");
+    btn.addEventListener("click", function(){
+      var ok = false;
+      try {
+        if (typeof window !== "undefined" && typeof window.bwRefreshOpsSchedule === "function") {
+          ok = window.bwRefreshOpsSchedule() !== false;
+        }
+      } catch (e) { ok = false; }
+      if (ok) {
+        tell(el, "已保存，日程已重新读取", "");
+        if (toast) { toast.textContent = "已保存，日程已重新读取"; mark(toast, ""); }
+      } else {
+        scheduleStaleNotice(el);
+      }
+    });
+    el.appendChild(document.createTextNode(" "));
+    el.appendChild(btn);
+  }
   function retryPendingUpload(uploadForm){
     if (!uploadForm || uploadForm._opsBusy) return;
     var pending = uploadForm._pending;
@@ -2034,12 +2157,19 @@ _OPS_SCRIPT = r"""
         var formEditedInFlight = !!(ctx.fp && (uploadForm || form) && curFormFp !== ctx.fp);
         var skipEditForm = (!bizFail && !formEditedInFlight) ? form : null;
         var forceDirtyEditForm = (!bizFail && action === "edit" && formEditedInFlight) ? form : null;
-        if (j.regions) applyRegions(j.regions, skipEditForm, reqSeq, {
-          action: action,
-          startEpoch: applyEpoch,
-          isUploadAdvance: committedHeadWrite,
-          forceDirtyForm: forceDirtyEditForm
-        });
+        // 失败响应里没有任何已落库的证据（没建行、没存上任何一条）时不拿它去盖现在的画面；
+        // 有已落库证据的部分成功（HTTP 400 部分入库、文件存了写作台没收下）照样按版本闸门局部替换。
+        var committed = !!(rc && (rc.row_saved || rc.saved || rc.deleted)) ||
+          (Array.isArray(j.results) && j.results.some(function(r){ return !!(r && r.saved); }));
+        var applied = false;
+        if (j.regions && (!bizFail || committed)) {
+          applied = applyRegions(j.regions, skipEditForm, reqSeq, {
+            action: action,
+            startEpoch: applyEpoch,
+            isUploadAdvance: committedHeadWrite,
+            forceDirtyForm: forceDirtyEditForm
+          });
+        }
         var retryFn = null;
         var uploadHandled = false;
         var receiptOn = (action === "upload" || action === "resend") ? rc : null;
@@ -2088,6 +2218,7 @@ _OPS_SCRIPT = r"""
           fail(out, j.error || j.message || "没成，稍后再试。", userMovedFocus);
           if (retryFn && out) appendRetryStep(out, retryFn);
           if (receiptOn && out) appendReceiptNotes(out, receiptOn);
+          if (applied && lastSchedule.tried && !lastSchedule.ok) scheduleStaleNotice(out || top);
           if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
             var errDelta = activeNow.getBoundingClientRect().top - anchorTop;
             if (Math.abs(errDelta) > 1) {
@@ -2110,6 +2241,7 @@ _OPS_SCRIPT = r"""
           setBusy(form, btn, false);
           var noticeAt = placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
           if (receiptOn) appendReceiptNotes(noticeAt, receiptOn);
+          if (applied && lastSchedule.tried && !lastSchedule.ok) scheduleStaleNotice(noticeAt);
           refreshDraftMenu();
           if (userMovedFocus) {
             if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
@@ -2670,7 +2802,8 @@ _OPS_SCRIPT = r"""
       .then(function(res){
         box._savingInFlight = false;
         var j = res.j || {};
-        if (j.regions) applyRegions(j.regions, box, reqSeq);
+        var savedSome = Array.isArray(j.results) && j.results.some(function(r){ return !!(r && r.saved); });
+        if (j.regions && (res.ok || savedSome)) applyRegions(j.regions, box, reqSeq);
         var unpickedTouched = unpicked.some(function(u){ return draftRowFp(u.tr) !== u.fp; });
         var pickedTouched = picked.some(function(tr, k){ return draftRowFp(tr) !== pickedFps[k]; });
         var draftEditedInFlight = unpickedTouched || pickedTouched;

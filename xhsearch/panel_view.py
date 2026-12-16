@@ -1617,8 +1617,45 @@ ul.strat-due.strat-due-list{padding-left:0}
   .strat-hero{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr)}
 }
 /* 运营面板宽屏双栏（JS 在首帧把节点/指标与资料/发现分列；SSR 标签原样不动） */
-.ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 24px;margin-top:12px}
-.ops-col{min-width:0;display:flex;flex-direction:column;gap:16px}
+.ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:12px;align-items:start}
+.ops-col{min-width:0;display:flex;flex-direction:column;gap:16px;container-type:inline-size}
+/* 栏里第一块不再带自己的上外距（栏内已经有 16px 的 gap），左右两栏顶齐 */
+.ops-col>.share:first-child,.ops-col>.fold.plain:first-child{margin-top:0}
+/* D-233 U2：栏里不再强制子表 720px 最小宽度（那样窄栏只能横滑、字段被裁）；
+ * 栏宽不足 720px 时一条记录拆两行：第一行对象、日期和操作，第二行其余字段带表头名。 */
+.ops-cols .tablewrap table{min-width:0}
+@container (max-width:720px){
+  .ops-cols .tablewrap table.ops-rows{min-width:0}
+  .ops-cols table.ops-rows thead{display:none}
+  .ops-cols table.ops-rows tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;
+    padding:12px 0;border-top:1px solid var(--hl)}
+  .ops-cols table.ops-rows tbody tr:first-child{border-top:0}
+  .ops-cols table.ops-rows td{grid-row:1;padding:0;border:0;min-width:0}
+  .ops-cols table.ops-rows td:last-child{grid-column:3}
+  .ops-cols table.ops-rows td:last-child:has(details[open]){grid-row:auto;grid-column:1/-1}
+  /* 节点：日期 / 事项 / 操作在第一行，「还剩几天」带表头名在第二行 */
+  .ops-cols table.ops-nodes td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-nodes td:nth-child(2){grid-column:2}
+  .ops-cols table.ops-nodes td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-nodes td:nth-child(3)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  /* 指标：截止日 / 名称 / 操作在第一行，「目标」带表头名在第二行 */
+  .ops-cols table.ops-metrics td:nth-child(1){grid-column:2}
+  .ops-cols table.ops-metrics td:nth-child(2){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-metrics td:nth-child(2)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  .ops-cols table.ops-metrics td:nth-child(3){grid-column:1}
+  /* 文件：日期 / 一句话说明 / 操作在第一行，「类别」「文件」带表头名在第二行 */
+  .ops-cols table.ops-files td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-files td:nth-child(2){grid-row:2;grid-column:1}
+  .ops-cols table.ops-files td:nth-child(2)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  .ops-cols table.ops-files td:nth-child(3){grid-column:2}
+  .ops-cols table.ops-files td:nth-child(4){grid-row:2;grid-column:2/-1}
+  .ops-cols table.ops-files td:nth-child(4)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  /* 发现：日期 / 内容 / 操作在第一行，「链接」带表头名在第二行 */
+  .ops-cols table.ops-finds td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-finds td:nth-child(2){grid-column:2}
+  .ops-cols table.ops-finds td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-finds td:nth-child(3)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+}
 @media (max-width:1100px){
   .strat-hero{grid-template-columns:minmax(0,1fr)}
   .ops-cols{grid-template-columns:minmax(0,1fr)}
@@ -1877,7 +1914,10 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
   #stratMatrix th:nth-child(2),#stratMatrix th:nth-child(5),#stratMatrix td:nth-child(2),#stratMatrix td:nth-child(5){display:none}
   .strat-spark{width:74px}
 }
-/* 运营面板双周日程与三列状态表 */
+/* 运营面板双周日程与状态表（D-233 U2）
+ * >900px：七列两行、零间距、共享细线；单元最小宽 0、高 68px、内距 8px；新增按钮 28×28（触屏 44）；
+ * ≤900px：紧凑日期清单（空日只占一个日期行，仍可新增）；≤520px：每行一个日期，事项折到日期下方。
+ * 月历：只有月初补位 .is-pad 是透明的；真实空日 .is-quiet 留线、日期和新增。 */
 #opsSchedulePanel{margin:0 0 16px;padding:14px 18px;background:var(--surface);
   border:1px solid var(--border-strong);border-radius:var(--radius-container)}
 .ops-sched-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
@@ -1886,35 +1926,61 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .ops-sched-head .seg button{height:24px;padding:0 10px}
 .ops-sched-head .sched-nav{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .ops-sched-head .sched-nav button{height:28px;padding:0 10px;font-size:var(--mi)}
-.ops-sched-strip{display:flex;gap:6px;align-items:stretch;overflow-x:auto;padding:2px 0 6px}
-.ops-sched-day{flex:0 0 32px;min-width:32px;padding:4px;background:var(--fill);
-  border:1px solid transparent;border-radius:calc(var(--radius-container) - 4px);font-size:var(--mi);color:var(--t3)}
-.ops-sched-day.has-items{flex:1 1 128px;min-width:128px;padding:6px;
-  background:var(--surface);border-color:var(--border)}
-.ops-sched-day.today{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
-.ops-sched-day.soon{border-color:var(--accent);background:var(--tint-accent)}
-.ops-sched-day.past{opacity:.62}
-.ops-sched-day-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px;
-  font-family:var(--f-num);font-weight:700;color:var(--t2);white-space:nowrap}
+.ops-sched-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0;padding:0;
+  border-top:1px solid var(--hl);border-left:1px solid var(--hl)}
+.ops-sched-day{min-width:0;min-height:68px;padding:8px;background:var(--surface);color:var(--t3);
+  border:0;border-right:1px solid var(--hl);border-bottom:1px solid var(--hl);border-radius:0;
+  display:flex;flex-direction:column;gap:4px;font-size:var(--mi)}
+.ops-sched-day.today{background:var(--tint-primary)}
+.ops-sched-day-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 4px;
+  font-family:var(--f-num);font-weight:700;color:var(--t2)}
 .ops-sched-day.today .ops-sched-day-head{color:var(--primary)}
 .ops-sched-day.past .ops-sched-day-head{color:var(--t3)}
-.ops-sched-item{display:block;width:100%;height:auto;min-height:0;margin:4px 0 0;padding:4px 6px;
-  border:0;border-radius:calc(var(--radius-control) - 4px);background:var(--fill);text-align:left;
+.ops-sched-rel{font-weight:400}
+.ops-sched-items{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ops-sched-item{display:block;width:100%;height:auto;min-height:0;margin:0;padding:4px 6px;border:0;
+  border-radius:calc(var(--radius-control) - 4px);background:var(--fill);text-align:left;
   font-size:var(--mi);line-height:1.4;color:var(--t1);white-space:normal;cursor:pointer}
 .ops-sched-item:hover:not(:disabled){background:var(--tint-primary)}
-.ops-sched-item .kind{display:block;font-size:var(--mi);font-weight:600;color:var(--t3)}
-.ops-sched-item .ttl{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ops-sched-item .ttl{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ops-sched-item .kind{display:block;font-size:var(--mi);font-weight:400;color:var(--t3)}
 .ops-sched-item.soon .kind{color:var(--accent-deep)}
-.ops-sched-add{height:22px;min-height:0;padding:0 6px;margin-top:4px;font-size:var(--mi);color:var(--primary);background:transparent}
-.ops-sched-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;padding:2px 0 6px}
+.ops-sched-more{height:24px;min-height:0;padding:0 6px;font-size:var(--mi);color:var(--primary);background:transparent}
+.ops-sched-add{flex:none;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin-top:auto;
+  font-size:var(--mi);color:var(--primary);background:transparent}
+@media (pointer:coarse){
+  .ops-sched-add{width:44px;height:44px;min-width:44px;min-height:44px}
+}
+.ops-sched-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0;padding:0;
+  border-top:1px solid var(--hl);border-left:1px solid var(--hl)}
 .ops-sched-month .m-head{padding:4px;font-size:var(--mi);font-weight:600;color:var(--t3);text-align:center}
-.ops-sched-month .m-cell{min-height:54px;padding:4px;background:var(--surface);border:1px solid var(--hl);
-  border-radius:calc(var(--radius-control) - 4px);font-size:var(--mi);color:var(--t3)}
-.ops-sched-month .m-cell.empty{background:transparent;border-color:transparent}
-.ops-sched-month .m-cell.today{border-color:var(--primary);background:var(--tint-primary)}
-.ops-sched-month .m-cell.soon{border-color:var(--accent);background:var(--tint-accent)}
-.ops-sched-month .m-cell.past{opacity:.62}
-.ops-sched-month .m-day{display:flex;justify-content:space-between;font-family:var(--f-num);font-weight:700;color:var(--t2)}
+.ops-sched-month .m-cell{min-width:0;min-height:68px;padding:8px;background:var(--surface);
+  border:0;border-right:1px solid var(--hl);border-bottom:1px solid var(--hl);border-radius:0;
+  display:flex;flex-direction:column;gap:4px;font-size:var(--mi);color:var(--t3)}
+.ops-sched-month .m-cell.is-pad{background:transparent;border-color:transparent}
+.ops-sched-month .m-cell.today{background:var(--tint-primary)}
+.ops-sched-month .m-day{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 4px;
+  font-family:var(--f-num);font-weight:700;color:var(--t2)}
+.ops-sched-month .m-cell.today .m-day{color:var(--primary)}
+.ops-sched-month .m-cell.past .m-day{color:var(--t3)}
+.ops-sched-day-btn{height:24px;min-height:0;padding:0 4px;font-size:var(--mi);color:inherit;background:transparent}
+.ops-sched-count{font-family:var(--f-num);font-weight:400;color:var(--t3)}
+@media (max-width:900px){
+  .ops-sched-strip{display:block;border:0}
+  .ops-sched-day{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:start;
+    min-height:0;padding:8px 0;border:0;border-bottom:1px solid var(--hl)}
+  .ops-sched-day-head{grid-column:1;flex-direction:column;align-items:flex-start}
+  .ops-sched-items{grid-column:2}
+  .ops-sched-add{grid-column:3;margin-top:0}
+  .ops-sched-month .ops-sched-items{display:none}
+  .ops-sched-month .m-cell[data-expanded="1"] .ops-sched-items{display:flex}
+  .ops-sched-month .m-rel{display:none}
+}
+@media (max-width:520px){
+  .ops-sched-day{grid-template-columns:minmax(0,1fr)}
+  .ops-sched-day-head,.ops-sched-items,.ops-sched-add{grid-column:1/-1}
+  .ops-sched-add{justify-self:start}
+}
 .ops-sched-table{width:100%;margin-top:8px;border-collapse:collapse;background:var(--surface)}
 .ops-sched-table th,.ops-sched-table td{padding:6px 8px;border-top:1px solid var(--hl);
   font-size:var(--sm);text-align:left;color:var(--t1);white-space:nowrap}
@@ -1924,7 +1990,7 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .ops-sched-table td.sched-status-bad{color:var(--danger-deep);font-weight:600}
 .ops-sched-table td.sched-status-warn{color:var(--accent-deep);font-weight:600}
 .ops-sched-table td.sched-status-ok{color:var(--success-deep);font-weight:600}
-.ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 32px));padding:12px 14px;
+.ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 16px));padding:12px 14px;
   background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
   border-radius:var(--radius-container);font-size:var(--mi);color:var(--t2)}
 .ops-sched-picker label{display:block;margin:6px 0 2px;font-weight:600;color:var(--t1)}
@@ -3860,70 +3926,76 @@ _TIP_SCRIPT = r"""
       for (var j = 0; j < sections.length; j++) if (sectionCode(sections[j]) === code) return sections[j];
       return null;
     }
+    function attr(el, name){ return (el && el.getAttribute) ? (el.getAttribute(name) || "") : ""; }
+
+    // —— 幂等采集：首帧和每次刷新都重读结构化 data 属性（不解析 .mn-line 文案猜状态）——
     var projects = [];
-    function collectRows(info, container, kindAttr){
-      var trs = container.querySelectorAll ? container.querySelectorAll("tbody tr") : [];
+    var CARD_STATUS = {
+      ready: ["整理好了", "sched-status-ok"],
+      building: ["正在整理", "sched-status-warn"],
+      failed: ["没整理成", "sched-status-bad"],
+      none: ["还没有卡", ""],
+      unread: ["这次没读到", ""],
+      unlinked: ["未对上代号", "sched-status-warn"]
+    };
+    function collectRows(info, holder, kind){
+      if (!holder || !holder.querySelectorAll) return;
+      var trs = holder.querySelectorAll("tr[data-ops-row=" + kind + "]");
       for (var i = 0; i < trs.length; i++) {
         var tr = trs[i];
-        var tds = tr.querySelectorAll ? tr.querySelectorAll("td") : [];
-        if (tds.length < 2) continue;
-        var del = tr.querySelector ? tr.querySelector("[data-ops-delete]") : null;
-        var rid = del ? (del.getAttribute("data-ops-delete") || "") : "";
-        if (kindAttr === "node") {
-          var d1 = parseDay(tds[0].textContent);
-          if (!d1) continue;
-          info.rows.push({kind: "节点", kindAttr: "node", date: fmtDay(d1), day: d1,
-            title: (tds[1].textContent || "").trim(), target: "", code: info.code, record: rid,
-            row: tr, project: info});
-        } else if (kindAttr === "metric") {
-          var dayTd = tds[2] || tds[1];
-          var d2 = parseDay(dayTd ? dayTd.textContent : "");
-          if (!d2) continue;
-          var titleTxt = (tds[0].textContent || "").replace(/\s*·.*$/, "").trim();
-          info.rows.push({kind: "指标", kindAttr: "metric", date: fmtDay(d2), day: d2,
-            title: titleTxt, target: tds[1] ? (tds[1].textContent || "").trim() : "",
-            code: info.code, record: rid, row: tr, project: info});
-        } else if (kindAttr === "files") {
-          var kindTxt = (tds[1].textContent || "").trim();
-          var d3 = parseDay(tds[0].textContent);
-          if (d3 && kindTxt === "方向") info.directionDates.push(fmtDay(d3));
+        var day = parseDay(attr(tr, "data-ops-day"));
+        if (!day) continue;
+        var date = fmtDay(day);
+        if (kind === "files") {
+          if (attr(tr, "data-ops-kind") === "方向") info.directionDates.push(date);
+          continue;
         }
+        info.rows.push({
+          kind: kind === "node" ? "节点" : "指标", kindAttr: kind, date: date, day: day,
+          title: attr(tr, "data-ops-text"), target: attr(tr, "data-ops-target"),
+          code: info.code, record: attr(tr, "data-ops-record"), project: info
+        });
       }
     }
-    Array.prototype.forEach.call(sections, function(sec){
-      var code = sectionCode(sec); if (!code) return;
-      var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
-      if (!box) return;
-      var info = {code: code, section: sec, box: box, rows: [], directionDates: []};
-      var containers = box.querySelectorAll("[data-ops-rows]");
-      for (var i = 0; i < containers.length; i++) {
-        var kindAttr = containers[i].getAttribute("data-ops-rows");
-        if (kindAttr === "node" || kindAttr === "metric" || kindAttr === "files") {
-          collectRows(info, containers[i], kindAttr);
+    function collect(){
+      projects = [];
+      Array.prototype.forEach.call(sections, function(sec){
+        var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
+        if (!box) return;
+        var code = attr(box, "data-code");
+        if (!code) return;
+        var info = {code: code, section: sec, box: box, rows: [], directionDates: [],
+                    linked: true, cardStatus: "", cardVersion: "", nodes: 0, nextNode: ""};
+        ["node", "metric", "files"].forEach(function(kind){
+          collectRows(info, box.querySelector ? box.querySelector("[data-ops-rows=" + kind + "]") : null, kind);
+        });
+        var st = box.querySelector ? box.querySelector("[data-ops-state]") : null;
+        if (st) {
+          info.linked = attr(st, "data-ops-linked") === "1";
+          info.cardStatus = attr(st, "data-card-status");
+          info.cardVersion = attr(st, "data-card-version");
         }
-      }
-      var text = (sec.textContent || "");
-      var cardText = "";
-      var lines = box.querySelectorAll(".mn-line");
-      for (var li = 0; li < lines.length; li++) {
-        var lt = (lines[li].textContent || "").trim();
-        if (/整理好了|正在整理|没整理成|还没有卡|背景卡/.test(lt)) cardText += " " + lt;
-      }
-      var linked = text.indexOf("还没对上") < 0 && text.indexOf("没对上写作台") < 0;
-      info.status = "—"; info.statusCls = "";
-      if (!linked) { info.status = "未对上代号"; info.statusCls = "sched-status-warn"; }
-      else if (cardText.indexOf("整理好了") >= 0) { info.status = "整理好了"; info.statusCls = "sched-status-ok"; }
-      else if (cardText.indexOf("正在整理") >= 0) { info.status = "正在整理"; info.statusCls = "sched-status-warn"; }
-      else if (cardText.indexOf("没整理成") >= 0) { info.status = "没整理成"; info.statusCls = "sched-status-bad"; }
-      var vm = cardText.match(/第\s*(\d+)\s*版/);
-      info.version = vm ? ("第 " + vm[1] + " 版") : "—";
-      var latest = "";
-      for (var di = 0; di < info.directionDates.length; di++) {
-        if (info.directionDates[di] > latest) latest = info.directionDates[di];
-      }
-      info.latestDirection = latest || "未传";
-      projects.push(info);
-    });
+        var pair = CARD_STATUS[info.cardStatus] || ["—", ""];
+        info.status = pair[0];
+        info.statusCls = pair[1];
+        info.version = info.cardVersion ? ("第 " + info.cardVersion + " 版") : "—";
+        // 「最近方向确定日」：有效方向记录里最大的「哪天定的」，不取上传时刻。
+        var latest = "";
+        for (var di = 0; di < info.directionDates.length; di++) {
+          if (info.directionDates[di] > latest) latest = info.directionDates[di];
+        }
+        info.latestDirection = latest || "未传";
+        var next = "";
+        for (var ni = 0; ni < info.rows.length; ni++) {
+          var row = info.rows[ni];
+          if (row.kindAttr !== "node") continue;
+          info.nodes += 1;
+          if (row.date >= today && (next === "" || row.date < next)) next = row.date;
+        }
+        info.nextNode = next;
+        projects.push(info);
+      });
+    }
 
     function allItems(){
       var out = [];
@@ -3933,19 +4005,16 @@ _TIP_SCRIPT = r"""
       return out;
     }
     function findRowFor(item){
-      if (item.row && item.row.parentNode) return item.row;
       var sec = sectionByCode(item.code); if (!sec) return null;
-      var container = sec.querySelector("[data-ops-rows=" + item.kindAttr + "]");
-      if (!container) return null;
-      if (item.record) {
-        var btn = container.querySelector("[data-ops-delete='" + item.record + "']");
-        if (btn && btn.closest) return btn.closest("tr");
-      }
-      var trs = container.querySelectorAll("tbody tr");
+      var container = sec.querySelector ? sec.querySelector("[data-ops-rows=" + item.kindAttr + "]") : null;
+      if (!container || !container.querySelectorAll) return null;
+      var trs = container.querySelectorAll("tr[data-ops-row=" + item.kindAttr + "]");
+      var fallback = null;
       for (var i = 0; i < trs.length; i++) {
-        if (trs[i].textContent.indexOf(item.title) >= 0) return trs[i];
+        if (item.record && attr(trs[i], "data-ops-record") === item.record) return trs[i];
+        if (!fallback && attr(trs[i], "data-ops-text").indexOf(item.title) >= 0) fallback = trs[i];
       }
-      return null;
+      return fallback;
     }
     function openAncestors(el){
       var p = el ? el.parentNode : null;
@@ -4051,13 +4120,22 @@ _TIP_SCRIPT = r"""
         if (textInput && textInput.focus) { try { textInput.focus(); } catch (e) {} }
       });
     }
-    var picker = null;
-    function closePicker(){
+
+    // —— 弹层：贴实际按钮（距按钮不超过 12px），靠边自动翻向并留 8px 视口内距；Esc 关闭后焦点回原按钮 ——
+    var picker = null, pickerTrigger = null, pickerOutside = null, pickerKey = null;
+    function closePicker(restore){
+      if (pickerKey && document.removeEventListener) document.removeEventListener("keydown", pickerKey, true);
+      if (pickerOutside && document.removeEventListener) document.removeEventListener("pointerdown", pickerOutside, true);
       if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
-      picker = null;
+      picker = null; pickerKey = null; pickerOutside = null;
+      var t = pickerTrigger; pickerTrigger = null;
+      if (restore !== false && t && t.focus && (!document.body || !document.body.contains || document.body.contains(t))) {
+        try { t.focus({preventScroll: true}); } catch (e) { try { t.focus(); } catch (e2) {} }
+      }
     }
     function openPicker(trigger, dayStr){
-      closePicker();
+      closePicker(false);
+      pickerTrigger = trigger;
       var p = document.createElement("div");
       p.className = "ops-sched-picker"; p.setAttribute("role", "dialog");
       p.setAttribute("aria-label", "记事项");
@@ -4089,36 +4167,46 @@ _TIP_SCRIPT = r"""
       ok.disabled = !psel.value;
       psel.addEventListener("change", function(){ ok.disabled = !psel.value; hint.textContent = psel.value ? ("将记到 " + psel.value + " 的「" + ksel.value + "」") : (curCode ? "单项目视图下默认选当前项目，可改。" : "全部项目视图下先选归属项目。"); });
       ksel.addEventListener("change", function(){ if (psel.value) hint.textContent = "将记到 " + psel.value + " 的「" + ksel.value + "」"; });
-      cancel.addEventListener("click", closePicker);
+      cancel.addEventListener("click", function(){ closePicker(true); });
       ok.addEventListener("click", function(){
         var code = psel.value, kind = ksel.value;
         if (!code) { hint.textContent = "先选归属项目"; ok.disabled = true; return; }
-        closePicker();
-        addToForm(code, kind, dayStr, trigger);
+        var t = pickerTrigger;
+        closePicker(false);
+        addToForm(code, kind, dayStr, t);
       });
       acts.appendChild(cancel); acts.appendChild(ok); p.appendChild(acts);
       document.body.appendChild(p);
-      var rect = trigger && trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : {left: 16, bottom: 80};
+      var rect = (trigger && trigger.getBoundingClientRect) ? trigger.getBoundingClientRect()
+        : {left: 16, top: 80, bottom: 108, right: 44};
       var vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
       var w = p.offsetWidth || 260, h = p.offsetHeight || 180;
-      var left = Math.max(12, Math.min(rect.left, vw - w - 12));
-      var top = rect.bottom + 6;
-      if (top + h > vh - 12) top = Math.max(12, rect.top - h - 6);
+      var margin = 8, gap = 6;
+      var left = Math.max(margin, Math.min(rect.left, vw - w - margin));
+      var top = rect.bottom + gap;
+      if (top + h > vh - margin) {
+        var above = rect.top - h - gap;
+        top = above >= margin ? above : Math.max(margin, vh - h - margin);
+      }
       p.style.left = Math.round(left) + "px"; p.style.top = Math.round(top) + "px";
       picker = p;
+      pickerKey = function(ev){
+        if (!ev || ev.key !== "Escape") return;
+        if (ev.preventDefault) ev.preventDefault();
+        closePicker(true);
+      };
+      if (document.addEventListener) document.addEventListener("keydown", pickerKey, true);
       setTimeout(function(){
-        function outside(ev){
-          if (!picker) { document.removeEventListener("pointerdown", outside, true); return; }
-          if (picker.contains && !picker.contains(ev.target)) { closePicker(); document.removeEventListener("pointerdown", outside, true); }
-        }
-        document.addEventListener("pointerdown", outside, true);
+        pickerOutside = function(ev){
+          if (!picker) return;
+          if (picker.contains && !picker.contains(ev.target)) closePicker(true);
+        };
+        if (document.addEventListener) document.addEventListener("pointerdown", pickerOutside, true);
       }, 0);
-      document.addEventListener("keydown", function keyEsc(ev){
-        if (ev.key === "Escape") { closePicker(); document.removeEventListener("keydown", keyEsc, true); }
-      }, true);
+      if (psel.focus) { try { psel.focus({preventScroll: true}); } catch (e) { try { psel.focus(); } catch (e2) {} } }
     }
 
-    // build panel
+    // build panel（首帧建一次；后面只重画 #opsSchedMain 和状态表 tbody，事件也只在首帧绑一次）
     var panel = document.createElement("section");
     panel.id = "opsSchedulePanel";
     var head = document.createElement("div"); head.className = "ops-sched-head";
@@ -4130,7 +4218,7 @@ _TIP_SCRIPT = r"""
       var b = document.createElement("button"); b.type = "button"; b.textContent = def[1];
       b.setAttribute("data-sched-view", def[0]);
       b.setAttribute("aria-pressed", def[0] === "biweekly" ? "true" : "false");
-      b.addEventListener("click", function(){ viewMode = def[0]; renderAll(); });
+      b.addEventListener("click", function(){ state.viewMode = def[0]; renderAll(); });
       viewSeg.appendChild(b); viewBtns[def[0]] = b;
     });
     head.appendChild(viewSeg);
@@ -4147,79 +4235,110 @@ _TIP_SCRIPT = r"""
     var mainBox = document.createElement("div"); mainBox.id = "opsSchedMain";
     body.appendChild(mainBox);
     var statusTitle = document.createElement("p"); statusTitle.className = "mn-line";
-    statusTitle.textContent = "项目背景卡总览（最近方向上传日 · 背景卡版" + "本 · 整理状态）";
+    statusTitle.textContent = "跨项目状态（节点 · 最近方向确定日 · 背景卡状态 · 可用版本）";
     body.appendChild(statusTitle);
     var tableWrap = document.createElement("div"); tableWrap.className = "tablewrap";
     var table = document.createElement("table"); table.id = "opsStatusTable"; table.className = "ops-sched-table";
     var thead = document.createElement("thead");
     var htr = document.createElement("tr");
-    ["项目代号", "最近方向上传日", "背景卡版" + "本", "整理状态"].forEach(function(t){
+    ["项目代号", "节点", "最近方向确定日", "背景卡状态", "可用版本"].forEach(function(t){
       var th = document.createElement("th"); th.textContent = t; htr.appendChild(th);
     });
     thead.appendChild(htr); table.appendChild(thead);
     var tbody = document.createElement("tbody");
-    projects.forEach(function(info){
-      var tr = document.createElement("tr"); tr.setAttribute("data-proj", info.code);
-      var td1 = document.createElement("td"); td1.textContent = info.code; tr.appendChild(td1);
-      var td2 = document.createElement("td"); td2.textContent = info.latestDirection; tr.appendChild(td2);
-      var td3 = document.createElement("td"); td3.textContent = info.version; tr.appendChild(td3);
-      var td4 = document.createElement("td"); td4.textContent = info.status;
-      if (info.statusCls) td4.className = info.statusCls;
-      tr.appendChild(td4);
-      tr.addEventListener("click", function(){
-        switchProject(info.code, tr, function(){
-          var sec = sectionByCode(info.code);
-          if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "start"});
-        });
-      });
-      tbody.appendChild(tr);
-    });
     table.appendChild(tbody); tableWrap.appendChild(table); body.appendChild(tableWrap);
     panel.appendChild(body);
 
     var baseToday = new Date(today + "T00:00:00Z");
-    var rangeStart = addDays(today, -2);
-    var monthAnchor = (function(){ var d = parseDay(today); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); })();
-    var viewMode = "biweekly";
+    // viewMode / rangeStart / monthAnchor / 已展开的日期 / 折叠状态都留在这里，刷新不清。
+    var state = {
+      viewMode: "biweekly",
+      rangeStart: addDays(today, -2),
+      monthAnchor: (function(){ var d = parseDay(today); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); })(),
+      expanded: {}
+    };
+    function byDayMap(){
+      var byDay = {}, items = allItems();
+      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      return byDay;
+    }
+    function makeItem(item, rel){
+      var btn = document.createElement("button"); btn.type = "button";
+      btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
+      btn.setAttribute("data-sched-kind", item.kindAttr);
+      btn.setAttribute("data-sched-code", item.code);
+      btn.setAttribute("data-sched-record", item.record || "");
+      btn.setAttribute("data-sched-date", item.date);
+      // 事项名在上，项目和类型在下。
+      var ttl = document.createElement("span"); ttl.className = "ttl";
+      ttl.textContent = item.title + (item.target ? "（目标 " + item.target + "）" : "");
+      var knd = document.createElement("span"); knd.className = "kind";
+      knd.textContent = item.code + " · " + item.kind;
+      btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title + (item.target ? " · 目标 " + item.target : "");
+      btn.appendChild(ttl); btn.appendChild(knd);
+      btn.addEventListener("click", function(){ locateItem(item, btn); });
+      return btn;
+    }
+    function makeMore(dstr, list){
+      var expanded = !!state.expanded[dstr];
+      var more = document.createElement("button"); more.type = "button";
+      more.className = "ops-sched-more";
+      more.setAttribute("data-sched-more", dstr);
+      more.setAttribute("aria-expanded", expanded ? "true" : "false");
+      more.textContent = expanded ? "收起" : ("另 " + (list.length - 2) + " 项");
+      more.addEventListener("click", function(ev){
+        var t = (ev && ev.currentTarget) ? ev.currentTarget : more;
+        var day = attr(t, "data-sched-more") || dstr;
+        if (state.expanded[day]) delete state.expanded[day]; else state.expanded[day] = true;
+        // 展开、收起都回到触发处
+        renderAll({focus: {kind: "more", day: day}});
+      });
+      return more;
+    }
+    function makeAdd(dstr){
+      var addBtn = document.createElement("button"); addBtn.type = "button";
+      addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
+      addBtn.setAttribute("aria-label", dstr + " 记节点或指标");
+      addBtn.setAttribute("data-day", dstr);
+      addBtn.addEventListener("click", function(ev){
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        // 只认点的那一个按钮（event.currentTarget）和它自己的 data-day，不读循环结束后的共享变量。
+        var t = (ev && ev.currentTarget) ? ev.currentTarget : addBtn;
+        openPicker(t, attr(t, "data-day") || dstr);
+      });
+      addBtn.addEventListener("keydown", function(ev){
+        if (!ev || (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar")) return;
+        if (ev.preventDefault) ev.preventDefault();
+        var t = ev.currentTarget || addBtn;
+        openPicker(t, attr(t, "data-day") || dstr);
+      });
+      return addBtn;
+    }
+    function fillItems(dayEl, dstr, rel, list){
+      var box = document.createElement("div"); box.className = "ops-sched-items";
+      var expanded = !!state.expanded[dstr];
+      var shown = expanded ? list : list.slice(0, 2);
+      for (var i = 0; i < shown.length; i++) box.appendChild(makeItem(shown[i], rel));
+      if (list.length > 2) box.appendChild(makeMore(dstr, list));
+      dayEl.appendChild(box);
+    }
     function renderBiweekly(){
       var wrap = document.createElement("div"); wrap.className = "ops-sched-strip"; wrap.id = "opsSchedGrid";
-      var byDay = {};
-      var items = allItems();
-      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      var byDay = byDayMap();
       for (var k = 0; k < 14; k++) {
-        var dstr = addDays(rangeStart, k);
+        var dstr = addDays(state.rangeStart, k);
         var d = parseDay(dstr);
         var rel = relClass(d, baseToday);
         var list = byDay[dstr] || [];
         var dayEl = document.createElement("div");
-        dayEl.className = "ops-sched-day" + (list.length ? " has-items" : "") + (rel.cls ? " " + rel.cls : "");
+        dayEl.className = "ops-sched-day" + (rel.cls ? " " + rel.cls : "");
         dayEl.setAttribute("data-day", dstr);
         var dh = document.createElement("div"); dh.className = "ops-sched-day-head";
-        var dl = document.createElement("span"); dl.textContent = dstr.slice(5);
-        var dr = document.createElement("span"); dr.textContent = rel.label;
+        var dl = document.createElement("span"); dl.className = "ops-sched-date"; dl.textContent = dstr.slice(5);
+        var dr = document.createElement("span"); dr.className = "ops-sched-rel"; dr.textContent = rel.label;
         dh.appendChild(dl); dh.appendChild(dr); dayEl.appendChild(dh);
-        for (var j = 0; j < list.length; j++) {
-          (function(item){
-            var btn = document.createElement("button"); btn.type = "button";
-            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
-            btn.setAttribute("data-sched-kind", item.kindAttr);
-            btn.setAttribute("data-sched-code", item.code);
-            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
-            var ttl = document.createElement("span"); ttl.className = "ttl";
-            ttl.textContent = item.title + (item.target ? "（目标 " + item.target + "）" : "");
-            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title + (item.target ? " · 目标 " + item.target : "");
-            btn.appendChild(knd); btn.appendChild(ttl);
-            btn.addEventListener("click", function(){ locateItem(item, btn); });
-            dayEl.appendChild(btn);
-          })(list[j]);
-        }
-        var addBtn = document.createElement("button"); addBtn.type = "button";
-        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
-        addBtn.setAttribute("aria-label", dstr + " 记节点或指标");
-        (function(dayStr){
-          addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); });
-        })(dstr);
-        dayEl.appendChild(addBtn);
+        fillItems(dayEl, dstr, rel, list);
+        dayEl.appendChild(makeAdd(dstr));
         wrap.appendChild(dayEl);
       }
       return wrap;
@@ -4229,69 +4348,126 @@ _TIP_SCRIPT = r"""
       ["一", "二", "三", "四", "五", "六", "日"].forEach(function(w){
         var h = document.createElement("div"); h.className = "m-head"; h.textContent = w; grid.appendChild(h);
       });
-      var y = monthAnchor.getUTCFullYear(), m = monthAnchor.getUTCMonth();
+      var y = state.monthAnchor.getUTCFullYear(), m = state.monthAnchor.getUTCMonth();
       var firstDow = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
       var daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-      var byDay = {}, items = allItems();
-      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      var byDay = byDayMap();
+      // 月初补位：透明、不可聚焦（里面没有任何可点的控件，也不给 data-day）
       for (var e = 0; e < firstDow; e++) {
-        var ec = document.createElement("div"); ec.className = "m-cell empty"; grid.appendChild(ec);
+        var ec = document.createElement("div"); ec.className = "m-cell is-pad";
+        ec.setAttribute("aria-hidden", "true");
+        grid.appendChild(ec);
       }
       for (var dd = 1; dd <= daysInMonth; dd++) {
         var dstr = fmtDay(new Date(Date.UTC(y, m, dd)));
         var d = parseDay(dstr);
         var rel = relClass(d, baseToday);
         var list = byDay[dstr] || [];
+        var expanded = !!state.expanded[dstr];
         var cell = document.createElement("div");
-        cell.className = "m-cell" + (rel.cls ? " " + rel.cls : "") + (list.length ? "" : " empty");
+        // 真实空日：.is-quiet，线、日期和新增都留着
+        cell.className = "m-cell" + (rel.cls ? " " + rel.cls : "") + (list.length ? "" : " is-quiet");
         cell.setAttribute("data-day", dstr);
+        cell.setAttribute("data-expanded", expanded ? "1" : "0");
         var mh = document.createElement("div"); mh.className = "m-day";
-        var dnum = document.createElement("span"); dnum.textContent = dd + " 日";
-        var drel = document.createElement("span"); drel.textContent = rel.label;
-        mh.appendChild(dnum); mh.appendChild(drel); cell.appendChild(mh);
-        for (var j = 0; j < list.length; j++) {
-          (function(item){
-            var btn = document.createElement("button"); btn.type = "button";
-            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
-            btn.setAttribute("data-sched-kind", item.kindAttr);
-            btn.setAttribute("data-sched-code", item.code);
-            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
-            var ttl = document.createElement("span"); ttl.className = "ttl"; ttl.textContent = item.title;
-            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title;
-            btn.appendChild(knd); btn.appendChild(ttl);
-            btn.addEventListener("click", function(){ locateItem(item, btn); });
-            cell.appendChild(btn);
-          })(list[j]);
-        }
-        var addBtn = document.createElement("button"); addBtn.type = "button";
-        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
-        (function(dayStr){ addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); }); })(dstr);
-        cell.appendChild(addBtn);
+        var pick = document.createElement("button"); pick.type = "button";
+        pick.className = "ops-sched-day-btn";
+        pick.setAttribute("data-sched-day", dstr);
+        pick.setAttribute("aria-expanded", expanded ? "true" : "false");
+        pick.setAttribute("aria-label", dstr + (list.length ? ("，" + list.length + " 项") : "，没有事项"));
+        pick.textContent = dd + " 日";
+        pick.addEventListener("click", function(ev){
+          var t = (ev && ev.currentTarget) ? ev.currentTarget : pick;
+          var day = attr(t, "data-sched-day") || dstr;
+          if (state.expanded[day]) delete state.expanded[day]; else state.expanded[day] = true;
+          renderAll({focus: {kind: "day", day: day}});
+        });
+        var cnt = document.createElement("span"); cnt.className = "ops-sched-count";
+        cnt.textContent = list.length ? (list.length + " 项") : "";
+        var drel = document.createElement("span"); drel.className = "m-rel ops-sched-rel"; drel.textContent = rel.label;
+        mh.appendChild(pick); mh.appendChild(drel); mh.appendChild(cnt); cell.appendChild(mh);
+        fillItems(cell, dstr, rel, list);
+        cell.appendChild(makeAdd(dstr));
         grid.appendChild(cell);
       }
       return grid;
     }
-    function renderAll(){
+    function renderStatus(){
+      while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+      projects.forEach(function(info){
+        var tr = document.createElement("tr"); tr.setAttribute("data-proj", info.code);
+        var td1 = document.createElement("td"); td1.textContent = info.code; tr.appendChild(td1);
+        var td2 = document.createElement("td");
+        td2.textContent = info.nodes + " 个" + (info.nextNode ? (" · 最近 " + info.nextNode) : "");
+        tr.appendChild(td2);
+        var td3 = document.createElement("td"); td3.textContent = info.latestDirection; tr.appendChild(td3);
+        var td4 = document.createElement("td"); td4.textContent = info.status;
+        if (info.statusCls) td4.className = info.statusCls;
+        tr.appendChild(td4);
+        var td5 = document.createElement("td"); td5.textContent = info.version; tr.appendChild(td5);
+        tr.addEventListener("click", function(){
+          switchProject(info.code, tr, function(){
+            var sec = sectionByCode(info.code);
+            if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "start"});
+          });
+        });
+        tbody.appendChild(tr);
+      });
+    }
+    function captureFocus(){
+      var a = document.activeElement;
+      if (!a || !a.getAttribute || !mainBox.contains || !mainBox.contains(a)) return null;
+      if (a.getAttribute("data-sched-more")) return {kind: "more", day: a.getAttribute("data-sched-more")};
+      if (a.getAttribute("data-sched-day")) return {kind: "day", day: a.getAttribute("data-sched-day")};
+      if ((" " + (a.className || "") + " ").indexOf(" ops-sched-add ") >= 0) return {kind: "add", day: a.getAttribute("data-day")};
+      if ((" " + (a.className || "") + " ").indexOf(" ops-sched-item ") >= 0) {
+        return {kind: "item", record: a.getAttribute("data-sched-record") || "",
+                date: a.getAttribute("data-sched-date") || ""};
+      }
+      return null;
+    }
+    function restoreFocus(f){
+      if (!f || !mainBox.querySelectorAll) return;
+      var all = mainBox.querySelectorAll("button"), hit = null;
+      for (var i = 0; i < all.length; i++) {
+        var b = all[i];
+        if (f.kind === "more" && b.getAttribute("data-sched-more") === f.day) { hit = b; break; }
+        if (f.kind === "day" && b.getAttribute("data-sched-day") === f.day) { hit = b; break; }
+        if (f.kind === "add" && (" " + (b.className || "") + " ").indexOf(" ops-sched-add ") >= 0 &&
+            b.getAttribute("data-day") === f.day) { hit = b; break; }
+        if (f.kind === "item" && (" " + (b.className || "") + " ").indexOf(" ops-sched-item ") >= 0 &&
+            (b.getAttribute("data-sched-record") || "") === f.record &&
+            (b.getAttribute("data-sched-date") || "") === f.date) { hit = b; break; }
+      }
+      if (hit && hit.focus) { try { hit.focus({preventScroll: true}); } catch (e) { try { hit.focus(); } catch (e2) {} } }
+    }
+    function renderAll(opts){
+      opts = opts || {};
+      var keep = opts.focus || captureFocus();
       Object.keys(viewBtns).forEach(function(k){
-        viewBtns[k].setAttribute("aria-pressed", k === viewMode ? "true" : "false");
+        viewBtns[k].setAttribute("aria-pressed", k === state.viewMode ? "true" : "false");
       });
       while (mainBox.firstChild) mainBox.removeChild(mainBox.firstChild);
-      mainBox.appendChild(viewMode === "month" ? renderMonth() : renderBiweekly());
+      mainBox.appendChild(state.viewMode === "month" ? renderMonth() : renderBiweekly());
+      renderStatus();
+      if (keep) restoreFocus(keep);
     }
     prevBtn.addEventListener("click", function(){
-      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() - 1, 1)); }
-      else { rangeStart = addDays(rangeStart, -14); }
+      if (state.viewMode === "month") {
+        state.monthAnchor = new Date(Date.UTC(state.monthAnchor.getUTCFullYear(), state.monthAnchor.getUTCMonth() - 1, 1));
+      } else { state.rangeStart = addDays(state.rangeStart, -14); }
       renderAll();
     });
     nextBtn.addEventListener("click", function(){
-      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() + 1, 1)); }
-      else { rangeStart = addDays(rangeStart, 14); }
+      if (state.viewMode === "month") {
+        state.monthAnchor = new Date(Date.UTC(state.monthAnchor.getUTCFullYear(), state.monthAnchor.getUTCMonth() + 1, 1));
+      } else { state.rangeStart = addDays(state.rangeStart, 14); }
       renderAll();
     });
     todayBtn.addEventListener("click", function(){
-      rangeStart = addDays(today, -2);
+      state.rangeStart = addDays(today, -2);
       var td = parseDay(today);
-      monthAnchor = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth(), 1));
+      state.monthAnchor = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth(), 1));
       renderAll();
     });
     collapseBtn.addEventListener("click", function(){
@@ -4300,7 +4476,16 @@ _TIP_SCRIPT = r"""
       collapseBtn.textContent = hidden ? "展开日程" : "收起";
       collapseBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
     });
-    renderAll();
+    // 首次渲染与后续刷新共用同一个幂等采集 + 重画入口；失败回 false，由调用方明示「已保存，日程未更新」。
+    function refresh(){
+      try {
+        collect();
+        renderAll();
+        return true;
+      } catch (e) { return false; }
+    }
+    if (typeof window !== "undefined") window.bwRefreshOpsSchedule = refresh;
+    refresh();
     var anchor = document.getElementById("opsSay");
     if (anchor && anchor.parentNode === content) content.insertBefore(panel, anchor.nextSibling);
     else if (header && header.parentNode === content) content.insertBefore(panel, header.nextSibling);

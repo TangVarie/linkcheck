@@ -317,11 +317,14 @@ class TestOpsScheduleBrowser(unittest.TestCase):
         self.assertNotIn("超期", panel.inner_text())
         self.assertGreaterEqual(page.locator(".ops-sched-day.past").count(), 1)
         self.assertGreaterEqual(page.locator(".ops-sched-day.soon").count(), 1)
-        # 三列状态表
+        # 状态表（D-233 U2：节点 · 最近方向确定日 · 背景卡状态 · 可用版本）
+        head = page.locator("#opsStatusTable thead").inner_text()
+        for name in ("项目代号", "节点", "最近方向确定日", "背景卡状态", "可用版本"):
+            self.assertIn(name, head)
         status = page.locator("#opsStatusTable tbody tr[data-proj='DEMO']").inner_text()
-        self.assertIn("DEMO\t" + tp1 + "\t第 3 版\t整理好了", status)
+        self.assertIn("DEMO\t2 个 · 最近 " + tp1 + "\t" + tp1 + "\t整理好了\t第 3 版", status)
         status2 = page.locator("#opsStatusTable tbody tr[data-proj='DEMO2']").inner_text()
-        self.assertIn("DEMO2\t" + tm1 + "\t第 3 版\t整理好了", status2)
+        self.assertIn("DEMO2\t0 个\t" + tm1 + "\t整理好了\t第 3 版", status2)
         # 月历切换
         page.locator("button[data-sched-view=month]").click()
         page.wait_for_timeout(80)
