@@ -1947,7 +1947,8 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
   margin:2px 0 0;font-size:var(--mi);line-height:1.2;color:var(--t3)}
 .strat-page.view-matrix .content>h2 .sub-toggle{height:20px;padding:0 6px;font-size:var(--mi)}
 @media (max-width:700px){
-  #stratMatrix th:nth-child(2),#stratMatrix th:nth-child(5),#stratMatrix td:nth-child(2),#stratMatrix td:nth-child(5){display:none}
+  #stratMatrix>thead>tr>th:nth-child(2),#stratMatrix>thead>tr>th:nth-child(5),
+  #stratMatrix>tbody>tr[data-proj]>td:nth-child(2),#stratMatrix>tbody>tr[data-proj]>td:nth-child(5){display:none}
   .strat-spark{width:74px}
 }
 /* 运营面板双周日程与状态表（D-233 U2）
@@ -5265,6 +5266,7 @@ _SCRIPT = r"""
       workProject.value = "";
       loadNotes();
       renderWorkStats();
+      if (reportsActivated) loadReports();
     }
     tabs.forEach(function(t){
       var on = t.dataset.tab === "__all__";
@@ -5501,7 +5503,29 @@ _SCRIPT = r"""
   // （clearInvisiblePicks），所以这里数到的永远是眼睛看得见的那一批。
   function queuedMark(tr){ return !!(tr && tr.querySelector("td.when .chip")); }
   function syncHeadBoxes(){
-    var tables = document.querySelectorAll("#todos table.todos:not(.fold-t)");
+    var tables = Array.prototype.slice.call(document.querySelectorAll("#todos table.todos:not(.fold-t)"));
+    if (crossAll) {
+      // 跨项目同表只有第一个可见表头露出来：它的 disabled / checked / indeterminate 要按所有可见项目的可批选行算，
+      // 不能只看第一张表（第一张表全是 solo 时别的项目还能批选；第一张表选满也不等于全部选满）。
+      var all = [];
+      tables.forEach(function(tbl){
+        var panel = panelOf(tbl);
+        if (panel && panel.hidden) return;
+        Array.prototype.forEach.call(tbl.querySelectorAll("tbody .todoPick:not(.solo)"), function(x){
+          var tr = rowsOf(x);
+          if (tr && shown(tr) && !x.disabled) all.push(x);
+        });
+      });
+      var total = all.length, on = 0;
+      for (var i = 0; i < total; i++) if (all[i].checked) on++;
+      tables.forEach(function(tbl){
+        var head = tbl.querySelector(".todoAll"); if (!head) return;
+        head.disabled = total === 0;
+        head.checked = total > 0 && on === total;
+        head.indeterminate = on > 0 && on < total;
+      });
+      return;
+    }
     for (var t = 0; t < tables.length; t++) {
       var head = tables[t].querySelector(".todoAll");
       if (!head) continue;
@@ -5510,11 +5534,11 @@ _SCRIPT = r"""
           var tr = rowsOf(x);
           return tr && shown(tr) && !x.disabled;
         });
-      var n = boxes.length, on = 0;
-      for (var k = 0; k < n; k++) if (boxes[k].checked) on++;
+      var n = boxes.length, k = 0, picked = 0;
+      for (; k < n; k++) if (boxes[k].checked) picked++;
       head.disabled = n === 0;
-      head.checked = n > 0 && on === n;
-      head.indeterminate = on > 0 && on < n;
+      head.checked = n > 0 && picked === n;
+      head.indeterminate = picked > 0 && picked < n;
     }
   }
   function sync(){
