@@ -10,7 +10,7 @@
 - **U2 运营日程 / 状态**：`_TIP_SCRIPT` 重写双周 / 月历（两行七列共享细线、≤900 紧凑清单、≤520 单列、`.is-pad` / `.is-quiet`、超过两项折叠与焦点返回、锚点弹层与键盘 / Esc）；`ops_view.py` 给行模板与项目头补结构化 `data-ops-*` 属性，日程与状态表不再解析 `.mn-line` 文案；`applyRegions` 先整包校验项目和版本、全部有效区域替换后每轮只调一次 `window.bwRefreshOpsSchedule()`，重绘失败显示「已保存，日程未更新」并只提供零写请求的「重新读取」；状态表显示节点、最近方向确定日、背景卡状态 / 可用版本；`.ops-cols` 窄栏取消 720px 强制宽并拆两行带表头名。新增 `tests/test_d233_ops_schedule.py`。
 - **U3 上传 / 续传**：`_files()` 上传表单保留文件 / 粘贴 / 日期 / 方向说明，新增清除文件、文件 / 粘贴互斥确认、字段级就地报错、`.upload-foot` 平面主按钮与格式提示、已存表 / 已送达写作台两段回执；保留 `/api/ops/resend`、`pending.fp`、原请求体、`resume_record_id`、`skip_desk` 与指纹未变才清空；网络结果未知时不自动重提，只给只读核实入口。新增 `tests/test_d233_ops_upload.py`。
 - **U4/U7 数据筛选与策略**：`.dl-picks` 按 0–12 / 13–14 / ≥15 分档（≥15 默认前 12 项∪已选）、搜索与只看已选取交集、清除本组、展开 / 收起 ARIA 与未提交「尚未应用」标记、顶部主提交 + 底部次提交；策略矩阵 `view-matrix` 隐藏空专题与未展开 `.sub-drawer`，hash / 前进后退先恢复再滚动，首列真实按钮 + 内联 SVG 箭头 + aria-expanded/controls，唯一 `#stratProjectDetail` 紧邻当前行、跨可见列、焦点留触发按钮，72h 使用 `.matrix-pills`；新增 `tests/test_d233_filters_strategy.py`。
-- **验证**：`monitor_probe.py --verify` 7/7 checks true；`tests.check_panel_interactions` 390/1366 通过；D-233 定向模块 204 passed，含 U1/U2/U3/U4/U7/设计/导航的集成回归 704 passed；`tests/design` 等设计守卫与全量 unittest 结果见交接记录（Windows 本机全量有 2 项既有文件锁 / chmod 语义失败与 5 skip，CI Linux 为准）。0 数据库迁移、0 新依赖、0 新增外部付费请求；MCP 协议不变。
+- **验证**：`monitor_probe.py --verify` 7/7 checks true；`tests.check_panel_interactions` 390/1366 通过；D-233 定向模块 204 passed，含 U1/U2/U3/U4/U7/设计/导航的集成回归 704 passed；全量 unittest **5649 tests / 1 failure / 1 error / 5 skipped**，与改前基线 5576 tests 的 1 failure / 1 error / 5 skipped 同类（Windows 文件锁 `test_cli.TestRunLock` 与 chmod 语义 `test_search_trial.TestLedger`），无新增失败，CI Linux 为准。0 数据库迁移、0 新依赖、0 新增外部付费请求；MCP 协议不变。
 
 ## 12-15 工作台首屏效率与跨项目视图（D-231）
 
