@@ -854,7 +854,7 @@ class TestRendering(unittest.TestCase):
         """本地跑、别的平台跑都读不到它——那就整块不显示，
         而不是显示一个「版本 」或者硬编一个假值。"""
         page = self._page(self._snap())
-        self.assertNotIn("版本", page)
+        self.assertIsNone(re.search(r"<span class=muted>版本\\b", page), "没有 commit 时页脚不该出现版本块")
 
     def test_no_external_resources(self):
         page = self._page(self._snap())

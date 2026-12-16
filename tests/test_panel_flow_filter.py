@@ -126,6 +126,7 @@ REASONCLASS
 LIVEREASONS
 ROWSEVERITY
 LISTOF
+REASONHITFOR
 REASONHIT
 FLOWHIT
 FILTERSON
@@ -137,6 +138,7 @@ process.stdout.write(JSON.stringify({
             "LIVEREASONS", script_function("liveReasons")).replace(
             "ROWSEVERITY", script_function("rowSeverity")).replace(
             "LISTOF", script_function("listOf")).replace(
+            "REASONHITFOR", script_function("reasonHitFor")).replace(
             "REASONHIT", script_function("reasonHit")).replace(
             "FLOWHIT", script_function("flowHit")).replace(
             "FILTERSON", script_function("filtersOn")).replace(

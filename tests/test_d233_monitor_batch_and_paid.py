@@ -140,10 +140,11 @@ class TestM5PollingAndDedup(_Harness):
             ["tblA/r1", "tblA/r2", "tblB/r1", "tblC/r3"])
         self.assertEqual(page.locator("#todos .tab[data-tab='__all__'] .cnt").inner_text(), "4")
 
-        # 勾两行（含同短号的那一行），再让其中一行在下一轮被移出
-        page.locator("#todos tr[data-rec][data-tbl='tblA'] .todoPick").first.check()
-        page.locator("#todos tr[data-rec][data-tbl='tblB'] .todoPick").first.check()
-        self.assertEqual(page.locator("#pickN").inner_text(), "2")
+        # 勾三行：两张表里同短号的 r1（都必须留下），再加下一轮会被移出的 tblA/r2。
+        page.locator("#todos tr[data-rec][data-tbl='tblA'][data-rec='r1'] .todoPick").check()
+        page.locator("#todos tr[data-rec][data-tbl='tblA'][data-rec='r2'] .todoPick").check()
+        page.locator("#todos tr[data-rec][data-tbl='tblB'][data-rec='r1'] .todoPick").check()
+        self.assertEqual(page.locator("#pickN").inner_text(), "3")
 
         state["payload"] = _payload(v2)                          # 移出 r2、撤销 r9、新增 r4
         page.evaluate("() => window.dispatchEvent(new Event('visibilitychange'))")
@@ -399,7 +400,7 @@ class TestM8UnknownIsNotZero(_Harness):
 
         page = self.open(html, handler)
         # 未筛选：入口写「已载入」，不拿 work_stats.old 推算
-        self.assertIn("查看折叠老帖（已载入 2 行）", page.locator("#todos details.fold .fold-t").inner_text())
+        self.assertIn("查看折叠老帖（已载入 2 行）", page.locator("#todos details.fold summary .fold-t").inner_text())
         # 只命中折叠区：直说主表无匹配，并给按项目查看的入口
         page.locator("#filter").fill("o1")
         page.wait_for_timeout(250)
@@ -407,12 +408,12 @@ class TestM8UnknownIsNotZero(_Harness):
         self.assertIn("主表无匹配", text)
         self.assertIn("按项目查看", text)
         self.assertGreaterEqual(page.locator("#findResult button[data-find-tab]").count(), 1)
-        self.assertIn("已载入的折叠老帖匹配", page.locator("#todos details.fold .fold-t").inner_text())
+        self.assertIn("已载入的折叠老帖匹配", page.locator("#todos details.fold summary .fold-t").inner_text())
         # 键盘往返：清空筛选后回到原查询与位置
         page.locator("#workClear").click()
         page.wait_for_timeout(200)
         self.assertEqual(page.locator("#filter").input_value(), "")
-        self.assertIn("查看折叠老帖（已载入 2 行）", page.locator("#todos details.fold .fold-t").inner_text())
+        self.assertIn("查看折叠老帖（已载入 2 行）", page.locator("#todos details.fold summary .fold-t").inner_text())
         self.assertEqual(self.errors, [])
 
     def test_missing_work_stats_never_writes_zero_into_tabs(self):

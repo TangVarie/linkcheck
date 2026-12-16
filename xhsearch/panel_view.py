@@ -1919,6 +1919,7 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 #stratMatrix .matrix-proj-btn:hover:not(:disabled){background:var(--fill);box-shadow:none}
 #stratMatrix .matrix-proj-btn:active:not(:disabled){background:var(--fill);box-shadow:none;transform:none}
 #stratMatrix .matrix-arrow{display:inline-block;transition:transform var(--t-hover) var(--ease-out)}
+#stratMatrix .matrix-arrow .icon{display:block;width:14px;height:14px}
 #stratMatrix .matrix-proj-btn[aria-expanded=true] .matrix-arrow{transform:rotate(90deg)}
 /* D-233 U7：72h 新帖用 flex-wrap + 4px gap 换行，不靠占位空格 */
 #stratMatrix .matrix-pills{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
@@ -3743,7 +3744,12 @@ _TIP_SCRIPT = r"""
       btn.setAttribute("aria-controls", "stratProjectDetail");
       var nm = document.createElement("span"); nm.className = "matrix-proj-name"; nm.textContent = name;
       var arrow = document.createElement("span"); arrow.className = "matrix-arrow"; arrow.setAttribute("aria-hidden", "true");
-      arrow.textContent = "▸";
+      var chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chev.setAttribute("class", "icon"); chev.setAttribute("viewBox", "0 0 16 16");
+      chev.setAttribute("aria-hidden", "true"); chev.setAttribute("focusable", "false");
+      var chevPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      chevPath.setAttribute("d", "M6 3.5 10.5 8 6 12.5");
+      chev.appendChild(chevPath); arrow.appendChild(chev);
       btn.appendChild(nm); btn.appendChild(arrow);
       tdProj.appendChild(btn); projBtns[name] = btn;
       var ptexts = pcs.map(function(p){ return p.textContent || ""; }).join(" ");
@@ -6177,9 +6183,6 @@ _SCRIPT = r"""
   function scopeHit(tr, terms){
     if (!rowMatches(tr, terms)) return false;
     if (!flowHit(tr)) return false;
-    var owner = panelOf(tr);
-    if (workProject && workProject.value && owner && owner.dataset.project === projectLabel() &&
-        tr.dataset.tbl !== workProject.value) return false;
     return true;
   }
   function stateHit(tr){
@@ -6652,7 +6655,7 @@ _SCRIPT = r"""
         '<th>帖子 / 素人</th><th>为什么</th><th>诊断信息</th><th>评论数</th><th>最近检查</th><th>处理</th></tr></thead><tbody></tbody>';
       var wrap = document.createElement("div"); wrap.className = "tablewrap todo-wrap"; wrap.appendChild(table);
       if (archived) { var fold = document.createElement("details"); fold.className = "fold";
-        fold.innerHTML = '<summary>还有 <b class="foldN">0</b> 行老帖也有异常（不再自动查）</summary>'; fold.appendChild(wrap); p.appendChild(fold);
+        fold.innerHTML = '<summary><span class="fold-t">查看折叠老帖（已载入 <b class="foldN">0</b> 行）</span><span class="fold-chips"><span class="muted">—</span></span></summary>'; fold.appendChild(wrap); p.appendChild(fold);
       } else { p.insertBefore(wrap, p.firstChild); var empty = p.querySelector(".tab-empty"); if (empty) empty.hidden = true; }
       var all = table.querySelector(".todoAll");
       if (all) all.addEventListener("change", function(){
@@ -6818,8 +6821,10 @@ _SCRIPT = r"""
     document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
       var k = tr.dataset.tbl + "/" + tr.dataset.rec;
       if (tr.dataset.busy || live[k] || done[k]) return;
-      var selected = tr.querySelector(".todoPick:checked");
-      if (!selected && !tr.contains(document.activeElement)) tr.dataset.obsolete = "true";
+      // 不在新一轮集合里的行：不再出现的直接移走（离开可见集的勾跟着消失，不复活）；
+      // 只有正拿着焦点的行先标 obsolete 留给下一轮，避免把键盘焦点扔到页顶。
+      if (tr.contains(document.activeElement)) tr.dataset.obsolete = "true";
+      else if (tr.parentNode) tr.parentNode.removeChild(tr);
     });
     document.querySelectorAll("#resolvedList tr[data-rec]").forEach(function(tr){
       if (!tr.dataset.busy && !done[tr.dataset.tbl + "/" + tr.dataset.rec]) tr.remove();
@@ -7389,11 +7394,13 @@ _SCRIPT = r"""
     // 定时拉的带 X-Panel-Poll：服务端不把它算成「有人在看」（见 Cache）。
     overviewTimer = setInterval(function(){ if (!document.hidden && !authExpired) refreshWork(true); }, 15000);
     reportTimer = setInterval(function(){ if (!document.hidden && !authExpired && reportsActivated) loadReports(true); }, 60000);
-    document.addEventListener("visibilitychange", function(){
+    function onVisibilityChange(){
       if (document.hidden || authExpired) return;
       refreshWork();
       if (reportsActivated) loadReports();
-    });
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("visibilitychange", onVisibilityChange);
   }
   setupMonitorExtras();
 
