@@ -153,8 +153,9 @@ def check(browser, width, dest):
             q("#reasonFilter").select_option(index=1)
             q("#filter").fill("临时检索")
             q("#workClear").click()
-            assert not q("#filter").input_value() and not q("#workProject").input_value()
-            assert q("#reasonFilter").input_value() == "all" and q("#workClear").is_hidden()
+            assert not q("#filter").input_value() and q("#workProject").input_value(), \
+                "清空筛选只清关键词 / 问题 / 流量 / 状态，保留当前项目"
+            assert q("#reasonFilter").input_value() == "all" and q("#workClear").is_disabled()
             q("#trialFold summary").first.click()
             page.wait_for_function("document.querySelector('#trialStatus').textContent.includes('模拟试跑')")
             assert calls.count("/api/trial") == 1

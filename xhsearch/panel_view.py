@@ -6282,7 +6282,8 @@ _SCRIPT = r"""
     lastView = view;
     // 「清空筛选」常驻显示，没有可清的条件时禁用（位置固定，筛选来回不跳）。
     var clear = document.getElementById("workClear");
-    if (clear) clear.disabled = !view.filtering;
+    // 当前项目只是范围、不是可清条件：保留了当前项目但关键词/问题/流量/状态都回默认时，清空按钮也该禁用。
+    if (clear) clear.disabled = !(terms.length || filtersOn() || workFilter !== "all");
     setText("workOpen", view.open); setText("workPending", view.pending);
     setText("workProcessing", view.processing); setText("workResolved", view.resolvedShown);
     if (crossAll) {
