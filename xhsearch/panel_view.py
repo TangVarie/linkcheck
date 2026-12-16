@@ -5260,6 +5260,12 @@ _SCRIPT = r"""
     var prev = activeTab();
     var entering = !prev || prev.dataset.tab !== "__all__" || !crossAll;
     crossAll = true;
+    // 回到「全部项目」：项目下拉也回到全部，否则刚修好的 scopeHit 还拿旧项目限制计数、快捷数和已处理记录。
+    if (workProject && workProject.value) {
+      workProject.value = "";
+      loadNotes();
+      renderWorkStats();
+    }
     tabs.forEach(function(t){
       var on = t.dataset.tab === "__all__";
       t.classList.toggle("on", on);
