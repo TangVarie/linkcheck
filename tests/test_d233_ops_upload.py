@@ -352,7 +352,7 @@ class TestUploadScript(unittest.TestCase):
         pick("plan.md", 8);
         noteEl.value = "说明";
         upForm.fire("submit");
-        await tick(); await tick();
+        await new Promise(function(r){ setTimeout(r, 20); });
         var verify = q("[data-ops-verify]", upForm);
         report.state = {calls: calls.length, out: q(".out", upForm).textContent,
                         verify: verify ? verify.textContent : "",

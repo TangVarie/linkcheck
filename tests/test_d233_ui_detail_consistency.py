@@ -10,7 +10,11 @@ import time
 import unittest
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+try:
+    from playwright.sync_api import sync_playwright
+    HAVE_PLAYWRIGHT = True
+except Exception:  # noqa: BLE001
+    HAVE_PLAYWRIGHT = False
 
 from xhsearch import panel, panel_fonts, panel_view, summary
 from tests.test_d231_workbench_efficiency import _config
@@ -54,6 +58,7 @@ def _fixture():
     return html, payload
 
 
+@unittest.skipUnless(HAVE_PLAYWRIGHT, "没装 playwright，跳过浏览器断言")
 class TestMonitorDetailConsistency(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
