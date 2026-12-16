@@ -6971,7 +6971,7 @@ _SCRIPT = r"""
   }
   // D-233 U1：**只有点「AI 归纳（按次计费）」才发这个请求**。展开日报、切项目、换日期、
   // 普通复制、剪贴板失败后的手动复制都不会走到这里；切项目 / 换日期也不继承付费意图
-  // （draftState 按「项目/日期」记，切过去是另一期，不会自动再来一次）。
+  // （draftState 按「项目/日期」记，切过去是另一期，不会自动重新请求）。
   function requestDraft(force){
     var key = reportKey(), table = workProject ? workProject.value : "";
     if (!table) { setDraftState("选单个项目后，点右边的按钮才请求 AI。", ""); return; }

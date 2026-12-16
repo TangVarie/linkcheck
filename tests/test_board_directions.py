@@ -260,7 +260,8 @@ class TestPage(unittest.TestCase):
 
     def test_the_column(self):
         html = data_page(sort="direction")
-        self.assertIn("<th>流量状态</th><th>方向</th><th>置顶状态</th>", html)
+        self.assertIn("<th>流量状态</th><th class='sorted' aria-sort=descending>方向", html)
+        self.assertIn("</span></th><th>置顶状态</th>", html, "实际排序列加重、标方向，其余列照旧")
         self.assertIn(f"<td class=c-dir>{TOPIC_A}、{STYLE}</td>", html)
         self.assertIn("<td class=c-dir><span class=muted title='这张表没有「方向」这一列'>—</span></td>", html)
         self.assertIn("<td class=c-dir><span class=muted>—</span></td>", html)

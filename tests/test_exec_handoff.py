@@ -596,7 +596,10 @@ class TestExecInThePage(unittest.TestCase):
         start = script.index('fetch("/api/handoff-exec", {method: "POST"')
         self.assertIn('"X-Panel-Token": token', script[start:start + 200])
         block = script[start:script.index("if (execCopy)", start)]
-        self.assertIn("picks[k].checked = false", block, "交完清勾，免得接着误点排队刷新")
+        self.assertIn('confirmed[tr.dataset.tbl + "/" + tr.dataset.rec]', block,
+                      "只按服务端确认的 table_id + record_id 清勾")
+        self.assertIn("box.checked = false", block, "交完清勾，免得接着误点排队刷新")
+        self.assertIn("else left++", block, "没确认成功的行留着勾供手动重试")
         self.assertEqual(script.count(panel_view._EXEC_CHIP.replace("'", '"')), 1,
                          "脚本里的标记和服务端画的是同一段")
         self.assertIn('".chip.exec-handoff"', script, "退回待处理 / 已处理时收掉标记")
