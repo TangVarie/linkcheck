@@ -11,7 +11,8 @@ from xhsearch import board, ops_desk, ops_view, panel_view, people
 
 
 def fixture():
-    h = handler()
+    # 15 个项目：D-233 U4 之后 0–12 项的选项组不注入 .pick-tools，长组才走折叠 / 搜索 / 只看已选。
+    h = handler(n_projects=15)
     _, _, fetched, ov = h._strategy_board()
     h._view = h._cached_view = lambda: (ov, "", fetched)
     h._alerts = lambda: ("", [])
@@ -125,16 +126,20 @@ def check(browser, width, dest):
             if folds.count():
                 folds.first.click()
             search = q(".pick-tools input").first
-            search.fill("demo5")
+            search.fill("demo14")
             search.press("Enter")
             assert q(".dl-picks input[name=t]:visible").count() == 1, name
             q(".dl-picks input[name=t]:visible").check()
             search.fill("demo7")
-            assert page.evaluate("new FormData(document.querySelector('.dl-form')).getAll('t')") == ["tbl5"]
-            q(".pick-tools button").first.click()
-            assert q(".dl-picks input[name=t]:visible").input_value() == "tbl5"
-            q(".pick-tools button").first.click()
-            assert q(".dl-picks input[name=t]:visible").count() == 10
+            assert page.evaluate("new FormData(document.querySelector('.dl-form')).getAll('t')") == ["tbl14"]
+            only = q(".pick-tools .pick-only").first
+            only.click()                    # 只看已选 + 搜索词 = 交集，且不清搜索词
+            assert search.input_value() == "demo7", name
+            assert q(".dl-picks input[name=t]:visible").count() == 0, name
+            search.fill("")                 # 清词：仍只看已选 → 回到那一项
+            assert q(".dl-picks input[name=t]:visible").count() == 1, name
+            only.click()                    # 都清空：恢复折叠态（前 12 项 ∪ 已选）
+            assert q(".dl-picks input[name=t]:visible").count() == 13, name
             assert page.evaluate("document.documentElement.scrollWidth") <= width, name
         else:
             assert "/api/trial?job=1" in calls and "/api/trial" not in calls
@@ -148,8 +153,9 @@ def check(browser, width, dest):
             q("#reasonFilter").select_option(index=1)
             q("#filter").fill("临时检索")
             q("#workClear").click()
-            assert not q("#filter").input_value() and not q("#workProject").input_value()
-            assert q("#reasonFilter").input_value() == "all" and q("#workClear").is_hidden()
+            assert not q("#filter").input_value() and q("#workProject").input_value(), \
+                "清空筛选只清关键词 / 问题 / 流量 / 状态，保留当前项目"
+            assert q("#reasonFilter").input_value() == "all" and q("#workClear").is_disabled()
             q("#trialFold summary").first.click()
             page.wait_for_function("document.querySelector('#trialStatus').textContent.includes('模拟试跑')")
             assert calls.count("/api/trial") == 1

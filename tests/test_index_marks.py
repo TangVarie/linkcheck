@@ -424,7 +424,7 @@ class TestPage(unittest.TestCase):
         self.assertRegex(header, r"^<header class=ph><p class=eb>[^\n]*?复制小结</button></p>"
                          r"<label class=sr-only")
         self.assertIn("<p class=eb>搜索指数填到 12-15</p>" + self.HEAD, header)
-        self.assertLess(header.index("<h1>策略面板</h1>"), header.index(self.HEAD))
+        self.assertLess(header.index("<h1 class=dsp>策略面板</h1>"), header.index(self.HEAD))
         self.assertLess(header.index("<p class=strat-decide>"), header.index(self.HEAD))
         self.assertTrue(header.endswith(self.HEAD), header[-200:])
         self.assertNotIn("指数异动", "\n".join(sts.copied(html)))

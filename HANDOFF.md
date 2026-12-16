@@ -3,7 +3,16 @@
 > **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
 
-## 12-15 工作台首屏效率与跨项目视图（D-231，最新）
+## 12-16 工作台第三轮：平面视觉、监控计数、运营日程/上传、筛选与策略矩阵（D-233，最新）
+
+- **U5/U6 全站平面视觉与字体**：`xhsearch/panel_view.py` `_STYLE` 删除 D-229 拟物键面 / 卡片投影 / 抽屉外 `.main` 缩放；五级按钮改为平面底色 + 细线，主动作按下仅 `scale(.97)` + 按压底色，悬停只换底色，无投影 / 内渐变 / 位移；静态工作区 `.pc/.addbox/a.card/#opsSchedulePanel` 去投影去抬升；`xhsearch/panel_fonts.py` 与 `xhsearch/fonts/display.woff2` / `display.chars.txt` 补齐「运营面板 / 策略面板 / 数据大库 / 素人发帖」实际固定标题，OFL 与哈希 URL 保留，Archivo 未动；`tests/test_design.py` 等价改验最终平面样式、键盘焦点与主题，页面标题实际渲染字体已用 Chromium CDP 核对。
+- **U1 监控页**：新增统一行视图 `collectRows/updateTodoView`，先按 `table_id+record_id` 去重并分主表 / 折叠老帖 / 已处理 / obsolete；主表数与各项目页签只算当前条件下已加载主表行，不再由 `work_stats` 反写；未结 / 待处理 / 正在处理 / 已处理、最急 / 有负面按各自口径重算；表头 checked/indeterminate/disabled 每轮重算，隐藏 / 移走行清勾且不复活；快捷问题只改问题，清空筛选保留当前项目并恢复未结默认；批量条显示已选行 / 项目 / 可排队 / 可转交数，队列结果按 table+record 核实，转交按项目拆单、失败保留供手动重试；日报只在显式「AI 归纳（按次计费）」入口请求，展开 / 切项目 / 换日期 / 复制零付费，已有草稿覆盖前确认；401 后停轮询并保留过期提示；M1～M4 探针 7 项全 true。新增 `tests/test_d233_ui_detail_consistency.py`、`tests/test_d233_monitor_batch_and_paid.py`；同步 `docs/运营手册.md`、`docs/日报与工作台.md`。
+- **U2 运营日程 / 状态**：`_TIP_SCRIPT` 重写双周 / 月历（两行七列共享细线、≤900 紧凑清单、≤520 单列、`.is-pad` / `.is-quiet`、超过两项折叠与焦点返回、锚点弹层与键盘 / Esc）；`ops_view.py` 给行模板与项目头补结构化 `data-ops-*` 属性，日程与状态表不再解析 `.mn-line` 文案；`applyRegions` 先整包校验项目和版本、全部有效区域替换后每轮只调一次 `window.bwRefreshOpsSchedule()`，重绘失败显示「已保存，日程未更新」并只提供零写请求的「重新读取」；状态表显示节点、最近方向确定日、背景卡状态 / 可用版本；`.ops-cols` 窄栏取消 720px 强制宽并拆两行带表头名。新增 `tests/test_d233_ops_schedule.py`。
+- **U3 上传 / 续传**：`_files()` 上传表单保留文件 / 粘贴 / 日期 / 方向说明，新增清除文件、文件 / 粘贴互斥确认、字段级就地报错、`.upload-foot` 平面主按钮与格式提示、已存表 / 已送达写作台两段回执；保留 `/api/ops/resend`、`pending.fp`、原请求体、`resume_record_id`、`skip_desk` 与指纹未变才清空；网络结果未知时不自动重提，只给只读核实入口。新增 `tests/test_d233_ops_upload.py`。
+- **U4/U7 数据筛选与策略**：`.dl-picks` 按 0–12 / 13–14 / ≥15 分档（≥15 默认前 12 项∪已选）、搜索与只看已选取交集、清除本组、展开 / 收起 ARIA 与未提交「尚未应用」标记、顶部主提交 + 底部次提交；策略矩阵 `view-matrix` 隐藏空专题与未展开 `.sub-drawer`，hash / 前进后退先恢复再滚动，首列真实按钮 + 内联 SVG 箭头 + aria-expanded/controls，唯一 `#stratProjectDetail` 紧邻当前行、跨可见列、焦点留触发按钮，72h 使用 `.matrix-pills`；新增 `tests/test_d233_filters_strategy.py`。
+- **验证**：`monitor_probe.py --verify` 7/7 checks true；`tests.check_panel_interactions` 390/1366 通过；D-233 定向模块 204 passed，含 U1/U2/U3/U4/U7/设计/导航的集成回归 704 passed；全量 unittest **5649 tests / 1 failure / 1 error / 5 skipped**，与改前基线 5576 tests 的 1 failure / 1 error / 5 skipped 同类（Windows 文件锁 `test_cli.TestRunLock` 与 chmod 语义 `test_search_trial.TestLedger`），无新增失败，CI Linux 为准。0 数据库迁移、0 新依赖、0 新增外部付费请求；MCP 协议不变。
+
+## 12-15 工作台首屏效率与跨项目视图（D-231）
 
 - **M1 监控首屏直达与跨项目同表（`panel_view.py`）**：`monitor-help` 移到 `#todoList` 下方（SSR 仍 `open`）；监控页 `.content` 顶部压缩、`.ph` 标题/导语/快捷入口单行紧凑（`.lede-cost` 由脚本折成单行 +「展开全部 / 收起」）、`.kpi > *` 压至 92px、工作台筛选/状态/日报折叠/项目药丸条 compact；低频区块 `#s-keep` / `#s-proj` / `#s-manage` / `#s-balance` / `#s-runs` / `#s-trial` 兄弟元素由脚本加 `.defer-block`（`content-visibility:auto`）。`#todos` 新增默认跨项目同表视图 `__all__` 与「跨项目全部 / 最急 / 有负面」胶囊：同一 table 连续列出各项目行（首表头、固定列宽、项目短标签、折叠区收拢）；筛选切换时隐藏勾选自动清零，首屏首行实测 `top <= 580px`（1366×768）。
 - **M1 转交执行拆单与排队刷新边界**：`转交执行` 对跨项目勾选按 `table_id` 分组串行调用 `/api/handoff-exec`，一组失败不阻断其余组，成功组逐行标「已转交执行」并合并名单，逐组输出 `已按项目拆为 N 单转交执行：…`；`排队刷新` 仅提交当前可见且勾选行，多项目确认文案按项目汇总（`给「A」等 K 个项目共 N 行…`）。

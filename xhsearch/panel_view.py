@@ -71,24 +71,9 @@ _STYLE = """
   --skel:rgba(22,65,63,.07);--skel-band:rgba(255,255,255,.75);
   --scrim:rgba(15,19,24,.48);
   --shadow-sheet:0 -8px 32px rgba(0,0,0,.1);
-  /* D-229 触感材质（kubai-skeuomorphic-buttons）：五级键面与卡片微抬升，全部走 Token */
-  --btn-face-primary:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.08) 100%),var(--primary); /* tactile-btn */
-  --btn-face-primary-hover:linear-gradient(180deg,rgba(255,255,255,.13) 0%,rgba(0,0,0,.04) 100%),var(--primary); /* tactile-btn */
-  --btn-face-primary-press:linear-gradient(180deg,rgba(0,0,0,.16) 0%,rgba(255,255,255,.04) 100%),var(--primary-dark); /* tactile-btn */
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.95) 0%,rgba(243,244,246,.92) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,1) 0%,rgba(255,255,255,.96) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.05) 0%,rgba(255,255,255,.5) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(0,0,0,.03) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-primary:inset 0 1px 0 rgba(255,255,255,.20),inset 0 -1px 0 rgba(0,0,0,.24),0 1px 2px rgba(0,0,0,.18),0 4px 10px -3px rgba(22,65,63,.28);
-  --shadow-btn-primary-hover:inset 0 1px 0 rgba(255,255,255,.24),inset 0 -1px 0 rgba(0,0,0,.22),0 2px 4px rgba(0,0,0,.20),0 8px 16px -5px rgba(22,65,63,.32);
-  --shadow-btn-press:inset 0 1px 2px rgba(0,0,0,.38),inset 0 0 0 rgba(0,0,0,0),0 1px 1px rgba(0,0,0,.12),0 0 0 0 rgba(0,0,0,0);
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.06),0 3px 8px -3px rgba(0,0,0,.08);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(0,0,0,.06),0 2px 4px rgba(0,0,0,.08),0 6px 14px -4px rgba(0,0,0,.10);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.14),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.9),0 0 0 0 rgba(0,0,0,0);
-  --shadow-well:inset 0 1px 2px rgba(0,0,0,.14);
-  --shadow-card:0 1px 2px rgba(0,0,0,.04),0 4px 12px -4px rgba(22,65,63,.06);
-  --shadow-card-hover:0 2px 5px rgba(0,0,0,.06),0 10px 22px -6px rgba(22,65,63,.12);
-  --shadow-float:0 4px 12px -2px rgba(0,0,0,.10),0 16px 32px -8px rgba(0,0,0,.16);
+  /* D-233（2026-12-16）：D-229 那套拟物键面 / 卡片微抬升的 Token 全部退场——静止态只用平面、
+   * 字重、留白和分隔线组织信息，按钮、卡片、浮层都不再有投影、内阴影、渐变和高光。
+   * 唯一留着的是抽屉的 --shadow-sheet（真实抽屉原有的分层例外）。 */
   /* D-229 弹性入场（kubai-elastic-entrances）：URL ?motion=tune 调参台实时改这些变量 */
   --m-speed:1;--m-squash:.86;--m-cross:.96;--m-offset:6px;
   --m-stagger:30ms;--m-dur-fold:280ms;--m-dur-card:320ms;
@@ -123,13 +108,6 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -146,13 +124,6 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -246,7 +217,7 @@ code{padding:1px 6px;background:var(--fill);font:400 var(--mi)/1.6 var(--f-mono)
 /* ---------- 页头：小标 → d2 标题 → 导语（每屏一句最大的话） ---------- */
 .ph{margin:0 0 32px}
 .eb{margin:0;font-size:var(--sm);font-weight:600;color:var(--t3)}
-h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;line-height:1.2;
+h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;line-height:40px;
   color:var(--t1);text-wrap:balance}
 .lede{margin:8px 0 0;font-size:var(--lede);line-height:1.75;color:var(--t2)}
 .lede b{font-weight:700;color:var(--t1)}
@@ -256,7 +227,7 @@ h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;l
 h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);font-weight:700;
   line-height:1.4;color:var(--t1)}
 .content>h2{margin:48px 0 16px;font-family:var(--f-dsp);font-size:var(--d3);font-weight:900;
-  line-height:1.3}
+  line-height:32px}
 /* 侧栏走原生 hash 跳转，目标会被顶到视口最上沿——而 .top 是 56px 的 sticky，正好盖在那儿。
  * 56 顶栏 + 16 呼吸，和侧栏高亮脚本的判线（72）是同一个数。 */
 h2[id]{scroll-margin-top:72px}
@@ -398,42 +369,43 @@ tr.fresh .todo-title::after{content:"新";margin-left:8px;font-size:var(--mi);fo
 .problem li{margin:4px 0}
 .problem a,.note a{color:inherit}
 
-/* ---------- 控件（D-229 U3）：五级触感键面与按压（kubai-skeuomorphic-buttons） ---------- */
-/* 默认（secondary）：白键微凸起；.primary / .danger 实体键面；.tertiary 灰槽；.ghost 透明；.link 文字链。 */
+/* ---------- 控件（D-233）：平面五级键面，静止态只有底色、字重和一条线 ---------- */
+/* 默认（secondary）：表面底 + 细线；.primary / .danger 实色；.tertiary 填充底无描边；.ghost 透明；.link 文字链。
+ * 常态 / 悬停 / 按下 / 聚焦 / 禁用一律没有投影、内阴影、渐变、高光厚边和上下位移：
+ * 悬停只换底色；主动作按下才短促缩到 .97（transform，不动布局），松开复原。 */
 button{display:inline-flex;align-items:center;justify-content:center;height:40px;margin:0;padding:0 16px;
   border:1px solid var(--border-strong);border-radius:var(--radius-control);
-  background:var(--btn-face-sec);color:var(--t1);box-shadow:var(--shadow-btn-sec);
+  background:var(--surface);color:var(--t1);
   font:600 var(--sm)/1 var(--f-sans);white-space:nowrap;cursor:pointer;
-  transition:transform 120ms var(--ease-strong),box-shadow 140ms var(--ease-out),
-    background-color 160ms var(--ease-out),color 160ms var(--ease-out)}
-button:hover:not(:disabled){background:var(--btn-face-sec-hover);box-shadow:var(--shadow-btn-sec-hover)}
-button:active:not(:disabled){background:var(--btn-face-sec-press);box-shadow:var(--shadow-btn-sec-press);transform:translateY(1px)}
-button:disabled{background:var(--fill);color:var(--t4);border-color:transparent;box-shadow:none;cursor:not-allowed;transform:none}
-button.primary{background:var(--btn-face-primary);color:var(--on-primary);border-color:transparent;box-shadow:var(--shadow-btn-primary)}
-button.primary:hover:not(:disabled){background:var(--btn-face-primary-hover);box-shadow:var(--shadow-btn-primary-hover)}
-button.primary:active:not(:disabled){background:var(--btn-face-primary-press);box-shadow:var(--shadow-btn-press)}
-button.primary:disabled{background:var(--fill);color:var(--t4);box-shadow:none}
-button.tertiary{background:var(--btn-face-ter);border-color:transparent;box-shadow:var(--shadow-well);color:var(--t2)}
-button.tertiary:hover:not(:disabled){background:var(--btn-face-ter);color:var(--t1)}
-button.tertiary:active:not(:disabled){background:var(--btn-face-sec-press);box-shadow:var(--shadow-well);transform:translateY(1px)}
+  transition:background-color var(--t-hover) var(--ease-out),color var(--t-hover) var(--ease-out),
+    transform var(--t-press) var(--ease-strong)}
+button:hover:not(:disabled){background:var(--fill)}
+button:active:not(:disabled){background:var(--bg2)}
+button:disabled{background:var(--fill);color:var(--t4);border-color:transparent;cursor:not-allowed}
+button.primary{background:var(--primary);color:var(--on-primary);border-color:transparent}
+button.primary:hover:not(:disabled){background:var(--primary-dark)}
+button.primary:active:not(:disabled){background:var(--primary-dark);transform:scale(.97)}
+button.primary:disabled{background:var(--fill);color:var(--t4)}
+button.tertiary{background:var(--fill);border-color:transparent;color:var(--t2)}
+button.tertiary:hover:not(:disabled){background:var(--border);color:var(--t1)}
+button.tertiary:active:not(:disabled){background:var(--bg2)}
 button.sm{height:36px;padding:0 12px}
-button.danger{background:var(--danger);color:var(--on-danger);border-color:transparent;box-shadow:var(--shadow-btn-primary)}
-button.danger:hover:not(:disabled){background:var(--danger-deep);box-shadow:var(--shadow-btn-primary-hover)}
-button.danger:active:not(:disabled){background:var(--danger-deep);box-shadow:var(--shadow-btn-press)}
+button.danger{background:var(--danger);color:var(--on-danger);border-color:transparent}
+button.danger:hover:not(:disabled){background:var(--danger-deep)}
+button.danger:active:not(:disabled){background:var(--danger-deep);transform:scale(.97)}
 button .icon{margin-right:8px}
 /* 夹在一句说明里的按钮：缩成行内高度，不把整行撑开 */
 .muted button{height:32px;margin:2px 0;padding:0 12px;vertical-align:middle}
 /* 行里、抽屉里的文字按钮（「详情」「撤销」「关闭」）：和文字链同一个样子 */
-button.link{height:auto;min-height:28px;margin-left:12px;padding:0;background:none;border:0;box-shadow:none;font-weight:600;
+button.link{height:auto;min-height:28px;margin-left:12px;padding:0;background:none;border:0;font-weight:600;
   color:var(--t1);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;
   text-decoration-color:var(--hl2);transition:text-decoration-color var(--t-hover) var(--ease-out)}
-button.link:hover:not(:disabled),button.link:active:not(:disabled){background:none;box-shadow:none;
-  text-decoration-color:currentColor;transform:none}
-button.ghost{background:transparent;border-color:transparent;box-shadow:none}
-button.ghost:hover:not(:disabled){background:var(--fill);box-shadow:none}
-button.ghost:active:not(:disabled){background:var(--fill);box-shadow:var(--shadow-well);transform:translateY(1px)}
+button.link:hover:not(:disabled),button.link:active:not(:disabled){background:none;
+  text-decoration-color:currentColor}
+button.ghost{background:transparent;border-color:transparent}
+button.ghost:hover:not(:disabled),button.ghost:active:not(:disabled){background:var(--fill)}
 /* 深浅模式开关：有顶栏的页面放在顶栏工具区（幽灵图标按钮）；登录页没有顶栏，右下角悬浮 */
-.theme-btn{width:36px;height:36px;padding:0;background:transparent;border-color:transparent;box-shadow:none;color:var(--t2)}
+.theme-btn{width:36px;height:36px;padding:0;background:transparent;border-color:transparent;color:var(--t2)}
 .theme-btn .icon{margin:0}
 /* 浅色露月亮、深色露太阳（_THEME_BTN 两个都画）：借标志那对 token，手动切换和跟随系统都跟着翻 */
 .theme-btn .i-moon{display:var(--logo-l)}
@@ -1152,10 +1124,10 @@ tr.resolvedNote button.link{margin-left:8px}
   table.keep-rows td[data-k]::before{content:attr(data-k);display:block;font-size:var(--mi);color:var(--t3)}
 }
 /* ---------- 策略面板（/strategy）----------
- * 这一页的标题字（策略、爆、置顶、归档……）不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT）；
- * 照用显示字体的话，一个标题里一半是 BW Display、一半退回系统字。重出子集要 fonttools 和源字体
- * （tools/build_panel_fonts.py），没出之前这一页的两级标题用系统黑体，粗细照旧。 */
-.strat-page h1,.strat-page .content>h2{font-family:var(--f-sans)}
+ * D-233（2026-12-16）：大标题「策略面板」四个字已补进 BW Display 子集（panel_fonts.DISPLAY_TEXT），
+ * 页面在 h1 上挂 .dsp 走显示字体；章节标题（项目、自己查（数据大库）、这一期做出来没有……）
+ * 仍不在子集里，继续用系统黑体，粗细照旧——半截退回系统字会粗细对不上。 */
+.strat-page h1:not(.dsp),.strat-page .content>h2{font-family:var(--f-sans)}
 .strat-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .strat-page .eb{color:var(--t2)}
 /* 策略页的折叠条不用警告黄（12-13 交接前，方案 30）：白底细线、图标灰，条上的数照旧加粗、不用警告色。
@@ -1193,7 +1165,7 @@ ul.strat-due li{margin:2px 0}
 /* 折叠里的清单①③④、其他项目标题照章节标题（.content>h2）的样子，字体同这一页的标题用系统黑体
  * （不用显示字体，理由见上面 .strat-page h1）；紧跟开头那句的第一个不再空 48px。 */
 .strat-hand>h2{margin:48px 0 16px;font-family:var(--f-sans);font-size:var(--d3);font-weight:900;
-  line-height:1.3}
+  line-height:32px}
 @media (max-width:900px){.strat-hand>h2{margin-top:40px}}
 .strat-hand>.lede+h2{margin-top:0}
 /* 清单②收在块①下面那个折叠里（PR-5a）：标题照上面那样，紧跟折叠条，不空 48px。 */
@@ -1237,10 +1209,9 @@ p.strat-group{margin-top:24px}
 .strat-fixed b{color:var(--t1)}
 /* 「这一期做出来没有」（period_view）：一个项目一小段——一句（粗）、灰字注、建议、至多 3 张卡、一张图、两个折叠。
  * 卡是浅底容器（12 圆角）；长名字、长网址在窄屏折行，不撑宽页面。 */
+/* D-233：静态工作区不再有卡片投影和 hover 抬升——层级交给底色、字重和分隔线。 */
 .pc{margin:0 0 20px;padding:20px 24px;background:var(--surface);border:1px solid var(--border-strong);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card);
-  transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
-.pc:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+  border-radius:var(--radius-container)}
 .pc-h{margin:0;font-size:var(--sm);line-height:1.6;color:var(--t3);overflow-wrap:anywhere}
 .pc-h b{color:var(--t1)}
 .pc-say{margin:4px 0 0;font-size:var(--body);font-weight:400;line-height:1.65;
@@ -1401,10 +1372,14 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   .portal-cards{grid-template-columns:minmax(0,1fr)}
 }
 /* ---------- 流量看板（/board）、数据大库（/data）----------
- * 标题字不在 BW Display 子集里（同策略面板那一条），两级标题用系统黑体。
+ * D-233（2026-12-16）：「数据大库」「素人发帖」两组字已补进 BW Display 子集，页面在 h1 上挂 .dsp
+ * 走显示字体；「流量看板」三个字仍不在子集里，那一页的 h1 继续用系统黑体。章节标题一律系统黑体。
  * 看板那张表要能直接截屏发出去：整块白底、格子线全画（和运营自己那张表格一个样子），
  * 数字居中加粗，0 退成浅字，一眼看得出哪几格有事。这是这套面板里唯一画竖线的表。 */
-.bd-page h1,.bd-page .content>h2{font-family:var(--f-sans)}
+.bd-page h1:not(.dsp),.bd-page .content>h2{font-family:var(--f-sans)}
+/* 运营面板（/ops）的外壳是 .ops-app，大标题「运营面板」四个字已在子集里：走显示字体。
+ * 这一条只动字体，不改 ops_view.py——那一页的字节由上传那条线管。 */
+.ops-app .bd-page h1{font-family:var(--f-dsp)}
 .bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
 /* 顶栏左边的「在哪」（「监控面板 › 流量看板」「策略面板 › 数据大库」）手机上也要看得到：上面窄屏那条把
@@ -1482,11 +1457,20 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
 .pick-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .pick-tools input{width:14em;max-width:100%;min-width:0;flex:0 1 auto}
 .pick-tools button[aria-pressed=true]{background:var(--deep);color:var(--on-deep)}
+.pick-tools button[hidden]{display:none}
 .pick-tools span{font-size:var(--sm);color:var(--t2)}
 /* 长项目名、长标签：允许折行，不把手机页面撑宽（12-14 前界面小改；原来 nowrap，390 宽撑到 479px） */
 .dl-picks label{display:inline-flex;align-items:center;font-size:var(--sm);color:var(--t1);cursor:pointer;
   max-width:100%;overflow-wrap:anywhere}
 .dl-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+/* D-233 U4：展开后首屏顶部就能提交（主动作），底部那个是次操作；草稿没提交时旁边挂一句「尚未应用」 */
+.dl-go-top{margin:0 0 12px}
+.dl-dirty{font-size:var(--sm);font-weight:600;color:var(--warning-deep)}
+.dl-dirty[hidden]{display:none}
+.dl-scope{margin-left:8px;font-size:var(--mi);color:var(--t3)}
+/* D-233 U4：实际排序列加重并标方向 */
+table.dl th.sorted{font-weight:700;color:var(--t1)}
+table.dl th .sort-dir{margin-left:4px;font-family:var(--f-num);font-weight:700;color:var(--primary)}
 .dl-quick{margin:12px 0 0;font-size:var(--sm);color:var(--t3)}
 .dl-quick a{margin-right:12px;white-space:nowrap}
 .dl-sum{margin:24px 0 12px;font-size:var(--sm);color:var(--t2)}
@@ -1593,21 +1577,19 @@ dialog.bw-dialog::backdrop{background:var(--scrim)}
 .bw-pop-msg{margin:0 0 10px;white-space:pre-line;overflow-wrap:anywhere}
 .bw-pop-acts{display:flex;justify-content:flex-end;gap:8px}
 
-/* ---------- D-229 · 全宽信息层级 + 触感动效 + 连续性 ---------- */
-.seg{box-shadow:var(--shadow-well)}
-.seg button{box-shadow:none}
-.seg-slide{box-shadow:var(--shadow-btn-sec)}
+/* ---------- D-233 · 平面信息层级 + 连续性 ----------
+ * D-229 那套「轨是凹槽、滑块是凸键、卡片悬停抬升」的拟物写法整套退场：轨和滑块都是平面，
+ * 可点击的首页卡片靠底色和箭头提示，整卡不抬升。 */
 .portal-cards .card .go,a.act .go{transition:transform var(--t-hover) var(--ease-out)}
 .portal-cards .card:hover .go,a.act:hover .go{transform:translateX(3px)}
-a.card{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),
-  box-shadow var(--t-hover) var(--ease-out),background-color var(--t-hover) var(--ease-out)}
-a.card:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+a.card{transition:background-color var(--t-hover) var(--ease-out)}
+a.card:hover{background:var(--fill)}
 /* 策略面板三栏决断驾驶舱（JS 首帧增强挂载；SSR 仍是原来的 5 段裸文字） */
 .strat-hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr);
   gap:16px;margin:16px 0 8px;align-items:stretch}
 .strat-hero-card{position:relative;min-width:0;padding:18px 20px;background:var(--surface);
   border:1px solid var(--border-strong);border-top:2px solid var(--primary);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border-radius:var(--radius-container)}
 .strat-hero-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 .strat-hero-card .strat-decide,.strat-hero-card .strat-answer{margin:0}
 .strat-hero-card .strat-answer+.strat-answer{margin-top:8px}
@@ -1644,10 +1626,45 @@ ul.strat-due.strat-due-list{padding-left:0}
   .strat-hero{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr)}
 }
 /* 运营面板宽屏双栏（JS 在首帧把节点/指标与资料/发现分列；SSR 标签原样不动） */
-.ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 24px;margin-top:12px}
-.ops-col{min-width:0;display:flex;flex-direction:column;gap:16px}
-.addbox{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
-.addbox:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+.ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:12px;align-items:start}
+.ops-col{min-width:0;display:flex;flex-direction:column;gap:16px;container-type:inline-size}
+/* 栏里第一块不再带自己的上外距（栏内已经有 16px 的 gap），左右两栏顶齐 */
+.ops-col>.share:first-child,.ops-col>.fold.plain:first-child{margin-top:0}
+/* D-233 U2：栏里不再强制子表 720px 最小宽度（那样窄栏只能横滑、字段被裁）；
+ * 栏宽不足 720px 时一条记录拆两行：第一行对象、日期和操作，第二行其余字段带表头名。 */
+.ops-cols .tablewrap table{min-width:0}
+@container (max-width:720px){
+  .ops-cols .tablewrap table.ops-rows{min-width:0}
+  .ops-cols table.ops-rows thead{display:none}
+  .ops-cols table.ops-rows tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;
+    padding:12px 0;border-top:1px solid var(--hl)}
+  .ops-cols table.ops-rows tbody tr:first-child{border-top:0}
+  .ops-cols table.ops-rows td{grid-row:1;padding:0;border:0;min-width:0}
+  .ops-cols table.ops-rows td:last-child{grid-column:3}
+  .ops-cols table.ops-rows td:last-child:has(details[open]){grid-row:auto;grid-column:1/-1}
+  /* 节点：日期 / 事项 / 操作在第一行，「还剩几天」带表头名在第二行 */
+  .ops-cols table.ops-nodes td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-nodes td:nth-child(2){grid-column:2}
+  .ops-cols table.ops-nodes td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-nodes td:nth-child(3)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  /* 指标：截止日 / 名称 / 操作在第一行，「目标」带表头名在第二行 */
+  .ops-cols table.ops-metrics td:nth-child(1){grid-column:2}
+  .ops-cols table.ops-metrics td:nth-child(2){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-metrics td:nth-child(2)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  .ops-cols table.ops-metrics td:nth-child(3){grid-column:1}
+  /* 文件：日期 / 一句话说明 / 操作在第一行，「类别」「文件」带表头名在第二行 */
+  .ops-cols table.ops-files td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-files td:nth-child(2){grid-row:2;grid-column:1}
+  .ops-cols table.ops-files td:nth-child(2)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  .ops-cols table.ops-files td:nth-child(3){grid-column:2}
+  .ops-cols table.ops-files td:nth-child(4){grid-row:2;grid-column:2/-1}
+  .ops-cols table.ops-files td:nth-child(4)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+  /* 发现：日期 / 内容 / 操作在第一行，「链接」带表头名在第二行 */
+  .ops-cols table.ops-finds td:nth-child(1){grid-column:1}
+  .ops-cols table.ops-finds td:nth-child(2){grid-column:2}
+  .ops-cols table.ops-finds td:nth-child(3){grid-row:2;grid-column:1/-1}
+  .ops-cols table.ops-finds td:nth-child(3)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
+}
 @media (max-width:1100px){
   .strat-hero{grid-template-columns:minmax(0,1fr)}
   .ops-cols{grid-template-columns:minmax(0,1fr)}
@@ -1669,15 +1686,14 @@ ul.strat-due.strat-due-list{padding-left:0}
 .top-status[data-state=ok]:not(:empty){animation:m-toast calc(280ms * var(--m-speed)) var(--ease-bounce) both,
   m-toast-out var(--t-sm) var(--ease-out) 3000ms both}
 @keyframes m-toast-out{to{opacity:0;transform:translateY(-8px) scale(.97);visibility:hidden}}
-/* 共享悬停提示（Preset 2f）与确认气泡 / 对话框 / 抽屉退让 */
+/* 共享悬停提示（Preset 2f）与确认气泡 / 对话框 / 抽屉入场。
+ * D-233：弹窗和抽屉打开时 .main 不再缩放——抽屉连切时主表像素位置、吸顶和滚动都得稳。 */
 #bwTip.on{animation:m-tip calc(140ms * var(--m-speed)) var(--ease-enter) both}
 @keyframes m-tip{from{opacity:0;translate:0 4px;scale:.97}to{opacity:1;translate:0 0;scale:1}}
 .bw-pop{animation:m-pop calc(360ms * var(--m-speed)) var(--ease-bounce) both}
 @keyframes m-pop{from{opacity:.2;transform:translateY(calc(-1 * var(--m-offset))) scale(var(--m-cross),var(--m-squash))}to{opacity:1;transform:none}}
 dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spring-dialog) both}
 @keyframes m-dialog{from{opacity:0;transform:translateY(8px) scale(.94)}to{opacity:1;transform:none}}
-.main{transition:transform calc(var(--m-dur-card) * var(--m-speed)) var(--ease-recede)}
-body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:scale(.988)}
 .drawer{animation:drawer-in calc(260ms * var(--m-speed)) var(--ease-enter) both}
 /* 顶部状态条的可访问性偏好降级 */
 @media (prefers-reduced-motion:no-preference){
@@ -1691,17 +1707,15 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 /* ?motion=tune 实时滑块调参台（仅显式打开时由脚本挂载） */
 #bwMotionTuner{position:fixed;left:16px;bottom:16px;z-index:160;width:min(280px,calc(100vw - 32px));
   padding:12px 14px;background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-float);font-size:var(--mi);color:var(--t2)}
+  border-radius:var(--radius-container);font-size:var(--mi);color:var(--t2)}
 #bwMotionTuner .mt-h{margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 #bwMotionTuner .mt-row{display:grid;grid-template-columns:78px minmax(0,1fr) 44px;align-items:center;gap:8px;margin:4px 0}
 #bwMotionTuner input[type=range]{width:100%;height:auto;padding:0;accent-color:var(--primary);background:transparent}
 #bwMotionTuner .mt-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #bwMotionTuner .mt-acts button{height:28px;padding:0 8px;font-size:var(--mi)}
 @media (prefers-reduced-motion:reduce){
-  .main{transition:none;transform:none!important}
   .fold-anim,.fold-inner{transition:none!important;opacity:1!important;transform:none!important}
   .m-anim,.top-status:not(:empty),#bwTip.on,.bw-pop,dialog.bw-dialog[open],.drawer{animation-name:fade-in!important}
-  body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:none}
 }
 /* ---------- D-230 · 策略/运营工作台对齐（侧栏 + 四格 KPI + 逐条结构化决断台 + 静默收拢） ---------- */
 .side-filter{padding:8px 12px 4px}
@@ -1720,7 +1734,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .strat-cockpit{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;
   margin:16px 0 8px;align-items:start}
 .strat-card{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--border-strong);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border-radius:var(--radius-container)}
 .strat-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 .strat-side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
 .decide-list{display:flex;flex-direction:column;margin:8px 0 0}
@@ -1763,8 +1777,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .sub-drawer[hidden]{display:none}
 .strat-page .content h2{align-items:center}
 .pc-quiet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin:16px 0 0}
-.pc.is-quiet{padding:12px 16px;margin:0;box-shadow:none}
-.pc.is-quiet:hover{transform:none;box-shadow:none}
+.pc.is-quiet{padding:12px 16px;margin:0}
 .pc.is-quiet .pc-say{font-size:var(--sm)}
 .pc-quiet-fold{margin:16px 0 0}
 .pc-quiet-fold .pc-quiet-grid{margin:12px 0 0}
@@ -1807,35 +1820,48 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .monitor-page .work-head select,.monitor-page .work-head input{height:26px;font-size:var(--mi)}
 .monitor-page .work-head .field-label select{min-width:104px}
 .monitor-page .work-find{flex:0 0 160px;min-width:120px}
-.monitor-page .work-source{padding:1px 6px}
-.monitor-page .work-live{margin-left:0;white-space:nowrap}
-.monitor-page .work-states{padding:0 10px 2px;gap:6px}
+.monitor-page .work-source{padding:1px 6px;white-space:nowrap;flex:none}
+.monitor-page .work-live{margin-left:0;white-space:nowrap;flex:0 1 auto;min-width:0;overflow:hidden;
+  text-overflow:ellipsis}
+.monitor-page .work-states{padding:0 10px 2px;gap:6px;flex-wrap:nowrap;overflow-x:auto}
 .monitor-page .work-states .seg{height:26px}
 .monitor-page .work-states .seg button{height:20px;padding:0 7px;font-size:var(--mi)}
+.monitor-page .work-states .caption{white-space:nowrap}
+.monitor-page .work-states .cross-hint{white-space:nowrap}
 .monitor-page .work-details>summary{padding:2px 10px;font-size:var(--mi)}
 .monitor-page .daily-quick{flex-wrap:nowrap;overflow-x:auto;padding:2px 10px;gap:6px;white-space:nowrap}
 .monitor-page .daily-quick button{height:22px;padding:0 6px;font-size:var(--mi)}
 .monitor-page .daily-quick-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;margin-left:0}
 .monitor-page .daily-cost-tip{font-size:var(--mi);color:var(--t3)}
 .monitor-page #s-work{margin-top:6px}
-.monitor-page #s-todo{margin:4px 0;font-size:var(--body);line-height:1.3}
+.monitor-page #s-todo{margin:2px 0;font-size:var(--body);line-height:1.3}
 .monitor-page #s-todo + #s-keep{margin-top:8px}
-.monitor-page .todo-panel{padding:8px 10px 10px}
-.monitor-page .queuebar{margin-bottom:6px;gap:8px}
+.monitor-page .todo-panel{padding:4px 10px 8px}
+.monitor-page .queuebar{margin-bottom:4px;gap:8px;position:sticky;top:56px;z-index:20;
+  flex-wrap:nowrap;background:var(--surface);border-bottom:1px solid var(--hl)}
 .monitor-page .queuebar .primary{height:28px}
+.monitor-page .queuebar .queue-help{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.monitor-page #queueOut{flex:1 1 120px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 「当前显示 / 查找结果」：始终占一行的高度，筛选来回时下面的表不跳（首行位置四态一致）。 */
+.monitor-page .find-result{padding:0 10px 2px;min-height:20px;font-size:var(--mi);line-height:20px;
+  white-space:nowrap;overflow-x:auto}
 .monitor-page .tabs{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding:0 0 2px;
-  margin-bottom:6px;border-top:0;border-bottom:0}
+  margin-bottom:4px;border-top:0;border-bottom:0}
 .monitor-page #todos thead th{height:24px;padding:0 6px;font-size:var(--mi)}
 .monitor-page .tabs .tab{display:inline-flex;align-items:center;gap:5px;width:auto;min-height:30px;
   height:30px;padding:0 8px;margin:0;border:1px solid var(--border);border-radius:0;
   background:var(--surface);flex:none}
+.monitor-page .tabs .tab[hidden]{display:none}
 .monitor-page .tabs .tab.on{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
 .monitor-page .tabs .tab.on::before{content:none}
 .monitor-page .tabs .tab .more,.monitor-page .tabs .tab .pbar,
 .monitor-page .tabs .tab .tab-states,.monitor-page .tabs .tab .tab-latest{display:none}
 .monitor-page .tabs .tab-count{display:inline-flex;align-items:center;gap:4px;font-size:0;color:var(--t3)}
 .monitor-page .tabs .tab-count .cnt{font-size:var(--mi)}
+.monitor-page .tabs .tab-count .tab-unit{font-size:var(--mi);white-space:nowrap}
 .monitor-page .tabs .tab .tab-name{font-size:var(--sm)}
+.monitor-page .tabs .tab-find{flex:none;width:120px;height:24px;margin:0 0 0 4px;padding:0 6px;
+  font-size:var(--mi);border:1px solid var(--border);border-radius:0;background:var(--surface)}
 .proj-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px;padding:4px 8px;
   margin:0 0 8px;background:var(--fill);border-radius:calc(var(--radius-control) - 4px);
   font-size:var(--mi);color:var(--t2)}
@@ -1886,6 +1912,20 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 #stratMatrix tbody tr.on{background:var(--tint-primary)}
 #stratMatrix tbody tr.on td:first-child{border-left:2px solid var(--primary)}
 #stratMatrix td.m-col-proj{font-weight:700;color:var(--t1)}
+/* D-233 U7：首列是真正的按钮（项目名 + 箭头），展开时箭头转 90° */
+#stratMatrix .matrix-proj-btn{height:auto;min-height:28px;margin:0;padding:2px 4px;background:none;border:0;
+  border-radius:calc(var(--radius-control) - 4px);box-shadow:none;font:700 var(--mi)/1.35 var(--f-sans);
+  color:var(--t1);gap:4px;white-space:nowrap}
+#stratMatrix .matrix-proj-btn:hover:not(:disabled){background:var(--fill);box-shadow:none}
+#stratMatrix .matrix-proj-btn:active:not(:disabled){background:var(--fill);box-shadow:none;transform:none}
+#stratMatrix .matrix-arrow{display:inline-block;transition:transform var(--t-hover) var(--ease-out)}
+#stratMatrix .matrix-arrow .icon{display:block;width:14px;height:14px}
+#stratMatrix .matrix-proj-btn[aria-expanded=true] .matrix-arrow{transform:rotate(90deg)}
+/* D-233 U7：72h 新帖用 flex-wrap + 4px gap 换行，不靠占位空格 */
+#stratMatrix .matrix-pills{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+#stratMatrix tr.matrix-detail-row{cursor:default;background:var(--surface)}
+#stratMatrix tr.matrix-detail-row:hover{background:var(--surface)}
+#stratMatrix tr.matrix-detail-row>td{padding:0;border-top:0}
 #stratMatrix .matrix-tag{display:inline-block;margin-left:4px;padding:0 6px;border-radius:calc(var(--radius-control) - 4px);
   background:var(--tint-accent);color:var(--accent-deep);font-size:var(--mi);font-weight:600}
 #stratMatrix .matrix-idx{display:flex;align-items:center;gap:6px;min-width:0}
@@ -1907,47 +1947,77 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
   margin:2px 0 0;font-size:var(--mi);line-height:1.2;color:var(--t3)}
 .strat-page.view-matrix .content>h2 .sub-toggle{height:20px;padding:0 6px;font-size:var(--mi)}
 @media (max-width:700px){
-  #stratMatrix th:nth-child(2),#stratMatrix th:nth-child(5),#stratMatrix td:nth-child(2),#stratMatrix td:nth-child(5){display:none}
+  #stratMatrix>thead>tr>th:nth-child(2),#stratMatrix>thead>tr>th:nth-child(5),
+  #stratMatrix>tbody>tr[data-proj]>td:nth-child(2),#stratMatrix>tbody>tr[data-proj]>td:nth-child(5){display:none}
   .strat-spark{width:74px}
 }
-/* 运营面板双周日程与三列状态表 */
+/* 运营面板双周日程与状态表（D-233 U2）
+ * >900px：七列两行、零间距、共享细线；单元最小宽 0、高 68px、内距 8px；新增按钮 28×28（触屏 44）；
+ * ≤900px：紧凑日期清单（空日只占一个日期行，仍可新增）；≤520px：每行一个日期，事项折到日期下方。
+ * 月历：只有月初补位 .is-pad 是透明的；真实空日 .is-quiet 留线、日期和新增。 */
 #opsSchedulePanel{margin:0 0 16px;padding:14px 18px;background:var(--surface);
-  border:1px solid var(--border-strong);border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border:1px solid var(--border-strong);border-radius:var(--radius-container)}
 .ops-sched-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .ops-sched-title{margin:0;font-size:var(--body);font-weight:700;color:var(--t1)}
 .ops-sched-head .seg{height:32px}
 .ops-sched-head .seg button{height:24px;padding:0 10px}
 .ops-sched-head .sched-nav{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .ops-sched-head .sched-nav button{height:28px;padding:0 10px;font-size:var(--mi)}
-.ops-sched-strip{display:flex;gap:6px;align-items:stretch;overflow-x:auto;padding:2px 0 6px}
-.ops-sched-day{flex:0 0 32px;min-width:32px;padding:4px;background:var(--fill);
-  border:1px solid transparent;border-radius:calc(var(--radius-container) - 4px);font-size:var(--mi);color:var(--t3)}
-.ops-sched-day.has-items{flex:1 1 128px;min-width:128px;padding:6px;
-  background:var(--surface);border-color:var(--border)}
-.ops-sched-day.today{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
-.ops-sched-day.soon{border-color:var(--accent);background:var(--tint-accent)}
-.ops-sched-day.past{opacity:.62}
-.ops-sched-day-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px;
-  font-family:var(--f-num);font-weight:700;color:var(--t2);white-space:nowrap}
+.ops-sched-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0;padding:0;
+  border-top:1px solid var(--hl);border-left:1px solid var(--hl)}
+.ops-sched-day{min-width:0;min-height:68px;padding:8px;background:var(--surface);color:var(--t3);
+  border:0;border-right:1px solid var(--hl);border-bottom:1px solid var(--hl);border-radius:0;
+  display:flex;flex-direction:column;gap:4px;font-size:var(--mi)}
+.ops-sched-day.today{background:var(--tint-primary)}
+.ops-sched-day-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 4px;
+  font-family:var(--f-num);font-weight:700;color:var(--t2)}
 .ops-sched-day.today .ops-sched-day-head{color:var(--primary)}
 .ops-sched-day.past .ops-sched-day-head{color:var(--t3)}
-.ops-sched-item{display:block;width:100%;height:auto;min-height:0;margin:4px 0 0;padding:4px 6px;
-  border:0;border-radius:calc(var(--radius-control) - 4px);background:var(--fill);text-align:left;
+.ops-sched-rel{font-weight:400}
+.ops-sched-items{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ops-sched-item{display:block;width:100%;height:auto;min-height:0;margin:0;padding:4px 6px;border:0;
+  border-radius:calc(var(--radius-control) - 4px);background:var(--fill);text-align:left;
   font-size:var(--mi);line-height:1.4;color:var(--t1);white-space:normal;cursor:pointer}
 .ops-sched-item:hover:not(:disabled){background:var(--tint-primary)}
-.ops-sched-item .kind{display:block;font-size:var(--mi);font-weight:600;color:var(--t3)}
-.ops-sched-item .ttl{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ops-sched-item .ttl{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ops-sched-item .kind{display:block;font-size:var(--mi);font-weight:400;color:var(--t3)}
 .ops-sched-item.soon .kind{color:var(--accent-deep)}
-.ops-sched-add{height:22px;min-height:0;padding:0 6px;margin-top:4px;font-size:var(--mi);color:var(--primary);background:transparent}
-.ops-sched-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;padding:2px 0 6px}
+.ops-sched-more{height:24px;min-height:0;padding:0 6px;font-size:var(--mi);color:var(--primary);background:transparent}
+.ops-sched-add{flex:none;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin-top:auto;
+  font-size:var(--mi);color:var(--primary);background:transparent}
+@media (pointer:coarse){
+  .ops-sched-add{width:44px;height:44px;min-width:44px;min-height:44px}
+}
+.ops-sched-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0;padding:0;
+  border-top:1px solid var(--hl);border-left:1px solid var(--hl)}
 .ops-sched-month .m-head{padding:4px;font-size:var(--mi);font-weight:600;color:var(--t3);text-align:center}
-.ops-sched-month .m-cell{min-height:54px;padding:4px;background:var(--surface);border:1px solid var(--hl);
-  border-radius:calc(var(--radius-control) - 4px);font-size:var(--mi);color:var(--t3)}
-.ops-sched-month .m-cell.empty{background:transparent;border-color:transparent}
-.ops-sched-month .m-cell.today{border-color:var(--primary);background:var(--tint-primary)}
-.ops-sched-month .m-cell.soon{border-color:var(--accent);background:var(--tint-accent)}
-.ops-sched-month .m-cell.past{opacity:.62}
-.ops-sched-month .m-day{display:flex;justify-content:space-between;font-family:var(--f-num);font-weight:700;color:var(--t2)}
+.ops-sched-month .m-cell{min-width:0;min-height:68px;padding:8px;background:var(--surface);
+  border:0;border-right:1px solid var(--hl);border-bottom:1px solid var(--hl);border-radius:0;
+  display:flex;flex-direction:column;gap:4px;font-size:var(--mi);color:var(--t3)}
+.ops-sched-month .m-cell.is-pad{background:transparent;border-color:transparent}
+.ops-sched-month .m-cell.today{background:var(--tint-primary)}
+.ops-sched-month .m-day{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 4px;
+  font-family:var(--f-num);font-weight:700;color:var(--t2)}
+.ops-sched-month .m-cell.today .m-day{color:var(--primary)}
+.ops-sched-month .m-cell.past .m-day{color:var(--t3)}
+.ops-sched-day-btn{height:24px;min-height:0;padding:0 4px;font-size:var(--mi);color:inherit;background:transparent}
+.ops-sched-count{font-family:var(--f-num);font-weight:400;color:var(--t3)}
+@media (max-width:900px){
+  .ops-sched-strip{display:block;border:0}
+  .ops-sched-day{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:start;
+    min-height:0;padding:8px 0;border:0;border-bottom:1px solid var(--hl)}
+  .ops-sched-day-head{grid-column:1;flex-direction:column;align-items:flex-start}
+  .ops-sched-items{grid-column:2}
+  .ops-sched-add{grid-column:3;margin-top:0}
+  .ops-sched-month .ops-sched-items{display:none}
+  .ops-sched-month .m-cell[data-expanded="1"] .ops-sched-items{display:flex}
+  .ops-sched-month .m-rel{display:none}
+}
+@media (max-width:520px){
+  .ops-sched-day{grid-template-columns:minmax(0,1fr)}
+  .ops-sched-day-head,.ops-sched-items,.ops-sched-add{grid-column:1/-1}
+  .ops-sched-add{justify-self:start}
+}
 .ops-sched-table{width:100%;margin-top:8px;border-collapse:collapse;background:var(--surface)}
 .ops-sched-table th,.ops-sched-table td{padding:6px 8px;border-top:1px solid var(--hl);
   font-size:var(--sm);text-align:left;color:var(--t1);white-space:nowrap}
@@ -1957,9 +2027,9 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .ops-sched-table td.sched-status-bad{color:var(--danger-deep);font-weight:600}
 .ops-sched-table td.sched-status-warn{color:var(--accent-deep);font-weight:600}
 .ops-sched-table td.sched-status-ok{color:var(--success-deep);font-weight:600}
-.ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 32px));padding:12px 14px;
+.ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 16px));padding:12px 14px;
   background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-float);font-size:var(--mi);color:var(--t2)}
+  border-radius:var(--radius-container);font-size:var(--mi);color:var(--t2)}
 .ops-sched-picker label{display:block;margin:6px 0 2px;font-weight:600;color:var(--t1)}
 .ops-sched-picker select{width:100%}
 .ops-sched-picker .pick-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
@@ -3047,6 +3117,10 @@ _TIP_SCRIPT = r"""
           var show = !!body.hidden;
           body.hidden = !show;
           btn.setAttribute("aria-expanded", String(show));
+          // 口径抽屉开了 / 关了，矩阵视图的「空专题」判定跟着重算
+          if (typeof window !== "undefined" && typeof window.bwStrategyMatrixRefresh === "function") {
+            window.bwStrategyMatrixRefresh();
+          }
         });
       })(toggle, nxt);
     }
@@ -3657,14 +3731,28 @@ _TIP_SCRIPT = r"""
     });
     thead.appendChild(htr); matrix.appendChild(thead);
     var tbody = document.createElement("tbody"); matrix.appendChild(tbody);
-    var rowEls = {};
+    var rowEls = {}, projBtns = {};
     projects.forEach(function(name){
       var pcs = pcsFor(name);
       var row = stripRows[name] || null;
       var tr = document.createElement("tr");
-      tr.setAttribute("data-proj", name); tr.tabIndex = 0;
+      tr.setAttribute("data-proj", name);
       var tdProj = cellWrap(tr, "m-col-proj");
-      var nm = document.createElement("span"); nm.textContent = name; tdProj.appendChild(nm);
+      // 首列是真正的按钮：项目名 + 箭头，aria-expanded / aria-controls 跟着展开状态走
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "matrix-proj-btn";
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-controls", "stratProjectDetail");
+      var nm = document.createElement("span"); nm.className = "matrix-proj-name"; nm.textContent = name;
+      var arrow = document.createElement("span"); arrow.className = "matrix-arrow"; arrow.setAttribute("aria-hidden", "true");
+      var chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chev.setAttribute("class", "icon"); chev.setAttribute("viewBox", "0 0 16 16");
+      chev.setAttribute("aria-hidden", "true"); chev.setAttribute("focusable", "false");
+      var chevPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      chevPath.setAttribute("d", "M6 3.5 10.5 8 6 12.5");
+      chev.appendChild(chevPath); arrow.appendChild(chev);
+      btn.appendChild(nm); btn.appendChild(arrow);
+      tdProj.appendChild(btn); projBtns[name] = btn;
       var ptexts = pcs.map(function(p){ return p.textContent || ""; }).join(" ");
       var stale = !!(row && row.classList && row.classList.contains("strat-stale")) ||
         pcs.some(function(p){ return !!p.querySelector(".strat-flag"); });
@@ -3676,53 +3764,88 @@ _TIP_SCRIPT = r"""
       tdProg.appendChild(buildProgress(name, row, pcs));
       var tdNew = cellWrap(tr, "m-col-new");
       var rise = parseRising(name);
-      var allZero = rise.has && !rise.rising && !rise.near && !rise.high;
       var newWrap = document.createElement("div");
-      [["冒头", rise.rising, "ok"], ["临线", rise.near, "warn"], ["高曝低评", rise.high, "warn"]].forEach(function(def, i){
+      newWrap.className = "matrix-pills";
+      [["冒头", rise.rising, "ok"], ["临线", rise.near, "warn"], ["高曝低评", rise.high, "warn"]].forEach(function(def){
         var sp = document.createElement("span");
         sp.className = "stat-pill " + (def[1] ? def[2] : "muted");
         sp.textContent = def[0] + " " + def[1];
-        if (i) newWrap.appendChild(document.createTextNode(" "));
-        newWrap.appendChild(sp);
+        newWrap.appendChild(sp);            // 换行靠 flex-wrap + gap，不再插占位空格
       });
-      if (!rise.has) { newWrap.innerHTML = ""; var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—"; newWrap.appendChild(dash); }
+      if (!rise.has) {
+        while (newWrap.firstChild) newWrap.removeChild(newWrap.firstChild);
+        var dash = document.createElement("span"); dash.className = "matrix-sub"; dash.textContent = "—";
+        newWrap.appendChild(dash);
+      }
       tdNew.appendChild(newWrap);
       var tdHot = cellWrap(tr, "m-col-hot"); tdHot.appendChild(buildHotPin(name, row));
       var tdIdx = cellWrap(tr, "m-col-idx"); tdIdx.appendChild(buildSpark(name));
       var tdPend = cellWrap(tr, "m-col-pend"); tdPend.appendChild(buildPending(name));
       tbody.appendChild(tr); rowEls[name] = tr;
     });
+    // 行内非交互区域也能切换；链接、按钮自己（除首列那个）不冒泡成误触
     matrix.addEventListener("click", function(ev){
-      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest("a[href]")) return;
+      var tr = t.closest("tr[data-proj]");
       if (!tr) return;
       toggleDetail(tr.getAttribute("data-proj"), tr);
     });
-    matrix.addEventListener("keydown", function(ev){
-      if (ev.key !== "Enter" && ev.key !== " ") return;
-      var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-proj]") : null;
-      if (!tr) return;
-      ev.preventDefault(); toggleDetail(tr.getAttribute("data-proj"), tr);
-    });
     viewBar.parentNode.insertBefore(matrix, viewBar.nextSibling);
+    // 详情只有一份：挂在当前行紧邻的下一条 tr 里（td 跨当前可见列），详情行自己不带 data-proj
+    var detailRow = document.createElement("tr");
+    detailRow.className = "matrix-detail-row";
+    var detailCell = document.createElement("td");
+    detailRow.appendChild(detailCell);
     var detail = document.createElement("div");
-    detail.id = "stratProjectDetail"; detail.className = "strat-project-detail"; detail.hidden = true;
-    matrix.parentNode.insertBefore(detail, matrix.nextSibling);
+    detail.id = "stratProjectDetail"; detail.className = "strat-project-detail";
+    detailCell.appendChild(detail);
+    function visibleCols(){
+      var n = 0;
+      Array.prototype.forEach.call(htr.children, function(th){
+        if (!th.hidden && (!th.getClientRects || th.getClientRects().length)) n++;
+      });
+      return n || htr.children.length;
+    }
+    function detachDetail(){
+      if (detailRow.parentNode) detailRow.parentNode.removeChild(detailRow);
+    }
+    function parkDetail(){
+      detachDetail();
+      detail.innerHTML = "";
+    }
+    function placeDetail(tr, keepContent){
+      detachDetail();
+      if (!keepContent) detail.innerHTML = "";
+      detailCell.setAttribute("colspan", String(visibleCols()));
+      if (tr && tr.parentNode) tr.parentNode.insertBefore(detailRow, tr.nextSibling);
+    }
+    parkDetail();
 
     var selectedProj = null, currentTopic = "", viewMode = "matrix";
     var classicEls = Array.prototype.slice.call(content.children).filter(function(el){
       return el !== header && el !== kpi && el !== cockpit && el !== viewBar &&
-        el !== matrix && el !== detail && !(el.classList && el.classList.contains("strat-filter-note"));
+        el !== matrix && !(el.classList && el.classList.contains("strat-filter-note"));
     });
+    function markRows(){
+      Object.keys(rowEls).forEach(function(k){
+        if (rowEls[k].classList) rowEls[k].classList.toggle("on", k === selectedProj);
+        if (projBtns[k]) projBtns[k].setAttribute("aria-expanded", String(k === selectedProj));
+      });
+    }
     function clearDetail(){
-      selectedProj = null; detail.hidden = true; detail.innerHTML = "";
-      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.remove("on"); });
+      selectedProj = null;
+      parkDetail();
+      markRows();
     }
     function toggleDetail(name, tr){
       if (!name) return;
       if (selectedProj === name) { clearDetail(); return; }
       selectedProj = name;
-      Object.keys(rowEls).forEach(function(k){ if (rowEls[k].classList) rowEls[k].classList.toggle("on", k === name); });
-      detail.innerHTML = ""; detail.hidden = false;
+      markRows();
+      placeDetail(tr || rowEls[name]);
+      detail.innerHTML = "";
       var h = document.createElement("h2"); h.textContent = "项目详情 · " + name; detail.appendChild(h);
       var pcs = pcsByProj[name] || [];
       var shown = 0, grouped = {};
@@ -3753,6 +3876,30 @@ _TIP_SCRIPT = r"""
         empty.textContent = "该项目当前没有需要展开的有效卡片。";
         detail.appendChild(empty);
       }
+      // 焦点留在触发按钮上，不跳到总表末尾
+      if (projBtns[name]) { try { projBtns[name].focus({preventScroll: true}); } catch (e) {} }
+    }
+    // 这一块里有没有看得见的内容：自己被藏起来的（含没开的口径抽屉）都不算
+    function bwHasContent(el){
+      if (!el || el.hidden) return false;
+      var tag = el.tagName;
+      if (tag === "SVG" || tag === "TABLE" || tag === "SELECT" || tag === "DETAILS") return true;
+      var kids = el.children;
+      if (kids && kids.length) {
+        for (var i = 0; i < kids.length; i++) if (bwHasContent(kids[i])) return true;
+      }
+      var txt = "";
+      for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) txt += n.nodeValue || "";
+      return !!txt.replace(/\s+/g, "").length;
+    }
+    // 顶层专题标题下面一片空白（只剩没开的口径抽屉、或卡片全被项目筛选藏了）→ 不摆裸标题
+    function sectionEmpty(h2){
+      var sib = h2.nextElementSibling;
+      while (sib && !(sib.tagName === "H2" && sib.id)) {
+        if (bwHasContent(sib)) return false;
+        sib = sib.nextElementSibling;
+      }
+      return true;
     }
     function setClassicVisible(pred){
       classicEls.forEach(function(el){
@@ -3770,16 +3917,14 @@ _TIP_SCRIPT = r"""
       matrix.hidden = viewMode !== "matrix";
       viewBar.hidden = false;
       if (viewMode === "matrix") {
-        if (detail.hidden === false || selectedProj) {
-          // keep open only if selected row still exists
-        }
         setClassicVisible(function(el){
-          if (el.tagName === "H2" && el.id) return true;
-          if (el.classList && el.classList.contains("sub-drawer")) return true;
+          if (el.classList && el.classList.contains("sub-drawer")) return !el.hidden;   // 没开的口径抽屉不摆
+          if (el.tagName === "H2" && el.id) return !sectionEmpty(el);                     // 空专题不摆裸标题
           return false;
         });
-        if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) detail.hidden = false;
-        else clearDetail();
+        if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) {
+          placeDetail(rowEls[selectedProj], true);
+        } else clearDetail();
       } else if (viewMode === "topics") {
         clearDetail();
         showTopic(currentTopic || firstSectionId());
@@ -3793,6 +3938,31 @@ _TIP_SCRIPT = r"""
       for (var i = 0; i < ids.length; i++) if (ids[i]) return ids[i];
       return "";
     }
+    // 先把目标内容恢复出来，再定位到标题下方、避开吸顶条（顶栏 56 + 呼吸 16）
+    function positionBelow(el){
+      if (!el) return;
+      try {
+        var y = el.getBoundingClientRect().top + (window.pageYOffset || 0) - 72;
+        window.scrollTo(0, Math.max(0, Math.round(y)));
+      } catch (e) {
+        try { el.scrollIntoView(); } catch (e2) {}
+      }
+    }
+    function restoreAndGo(id){
+      var target = id ? document.getElementById(id) : null;
+      if (!target) return false;
+      var top = topLevelOf(target);
+      var chrome = !top || top === header || top === kpi || top === cockpit ||
+        top === viewBar || top === matrix;
+      if (!chrome && viewMode !== "full") {
+        viewMode = "topics"; currentTopic = id;
+        applyCurrentView();
+        showTopic(id);
+      }
+      if (window.bwReveal) window.bwReveal(id);
+      positionBelow(target);
+      return true;
+    }
     function showTopic(id){
       var target = id ? document.getElementById(id) : null;
       if (!target) { currentTopic = firstSectionId(); target = currentTopic ? document.getElementById(currentTopic) : null; }
@@ -3800,8 +3970,7 @@ _TIP_SCRIPT = r"""
       currentTopic = id || target.id || currentTopic;
       var top = topLevelOf(target);
       if (!top) return;
-      if (top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) {
-        // chrome target: show classic the same as matrix? just leave current
+      if (top === header || top === kpi || top === cockpit || top === viewBar || top === matrix) {
         return;
       }
       var group = [];
@@ -3832,16 +4001,15 @@ _TIP_SCRIPT = r"""
       if (!a) return;
       var id = (a.getAttribute("href") || "").slice(1);
       if (!id) return;
-      var target = document.getElementById(id);
-      if (!target) return;
-      var top = topLevelOf(target);
-      if (!top || top === header || top === kpi || top === cockpit || top === viewBar || top === matrix || top === detail) return;
-      if (viewMode === "full") { if (window.bwReveal) window.bwReveal(id); return; }
-      viewMode = "topics"; currentTopic = id;
-      applyCurrentView();
-      showTopic(id);
-      if (window.bwReveal) window.bwReveal(id);
+      restoreAndGo(id);
     }, true);
+    window.addEventListener("hashchange", function(){
+      if (location.hash) restoreAndGo(location.hash.slice(1));
+    });
+    window.addEventListener("popstate", function(){
+      if (location.hash) restoreAndGo(location.hash.slice(1));
+    });
+    window.bwStrategyMatrixRefresh = function(){ applyCurrentView(); };
     function applyFilter(label){
       Object.keys(rowEls).forEach(function(name){
         rowEls[name].hidden = !!label && name !== label;
@@ -3851,6 +4019,8 @@ _TIP_SCRIPT = r"""
     window.bwStrategyMatrixFilter = applyFilter;
     viewMode = "matrix";
     applyCurrentView();
+    // 带 hash 首次进入：先把目标内容恢复出来，再定位到标题下方、避开吸顶条
+    if (location.hash) restoreAndGo(location.hash.slice(1));
   }
 
   function bwEnhanceOpsSchedule(){
@@ -3893,70 +4063,76 @@ _TIP_SCRIPT = r"""
       for (var j = 0; j < sections.length; j++) if (sectionCode(sections[j]) === code) return sections[j];
       return null;
     }
+    function attr(el, name){ return (el && el.getAttribute) ? (el.getAttribute(name) || "") : ""; }
+
+    // —— 幂等采集：首帧和每次刷新都重读结构化 data 属性（不解析 .mn-line 文案猜状态）——
     var projects = [];
-    function collectRows(info, container, kindAttr){
-      var trs = container.querySelectorAll ? container.querySelectorAll("tbody tr") : [];
+    var CARD_STATUS = {
+      ready: ["整理好了", "sched-status-ok"],
+      building: ["正在整理", "sched-status-warn"],
+      failed: ["没整理成", "sched-status-bad"],
+      none: ["还没有卡", ""],
+      unread: ["这次没读到", ""],
+      unlinked: ["未对上代号", "sched-status-warn"]
+    };
+    function collectRows(info, holder, kind){
+      if (!holder || !holder.querySelectorAll) return;
+      var trs = holder.querySelectorAll("tr[data-ops-row=" + kind + "]");
       for (var i = 0; i < trs.length; i++) {
         var tr = trs[i];
-        var tds = tr.querySelectorAll ? tr.querySelectorAll("td") : [];
-        if (tds.length < 2) continue;
-        var del = tr.querySelector ? tr.querySelector("[data-ops-delete]") : null;
-        var rid = del ? (del.getAttribute("data-ops-delete") || "") : "";
-        if (kindAttr === "node") {
-          var d1 = parseDay(tds[0].textContent);
-          if (!d1) continue;
-          info.rows.push({kind: "节点", kindAttr: "node", date: fmtDay(d1), day: d1,
-            title: (tds[1].textContent || "").trim(), target: "", code: info.code, record: rid,
-            row: tr, project: info});
-        } else if (kindAttr === "metric") {
-          var dayTd = tds[2] || tds[1];
-          var d2 = parseDay(dayTd ? dayTd.textContent : "");
-          if (!d2) continue;
-          var titleTxt = (tds[0].textContent || "").replace(/\s*·.*$/, "").trim();
-          info.rows.push({kind: "指标", kindAttr: "metric", date: fmtDay(d2), day: d2,
-            title: titleTxt, target: tds[1] ? (tds[1].textContent || "").trim() : "",
-            code: info.code, record: rid, row: tr, project: info});
-        } else if (kindAttr === "files") {
-          var kindTxt = (tds[1].textContent || "").trim();
-          var d3 = parseDay(tds[0].textContent);
-          if (d3 && kindTxt === "方向") info.directionDates.push(fmtDay(d3));
+        var day = parseDay(attr(tr, "data-ops-day"));
+        if (!day) continue;
+        var date = fmtDay(day);
+        if (kind === "files") {
+          if (attr(tr, "data-ops-kind") === "方向") info.directionDates.push(date);
+          continue;
         }
+        info.rows.push({
+          kind: kind === "node" ? "节点" : "指标", kindAttr: kind, date: date, day: day,
+          title: attr(tr, "data-ops-text"), target: attr(tr, "data-ops-target"),
+          code: info.code, record: attr(tr, "data-ops-record"), project: info
+        });
       }
     }
-    Array.prototype.forEach.call(sections, function(sec){
-      var code = sectionCode(sec); if (!code) return;
-      var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
-      if (!box) return;
-      var info = {code: code, section: sec, box: box, rows: [], directionDates: []};
-      var containers = box.querySelectorAll("[data-ops-rows]");
-      for (var i = 0; i < containers.length; i++) {
-        var kindAttr = containers[i].getAttribute("data-ops-rows");
-        if (kindAttr === "node" || kindAttr === "metric" || kindAttr === "files") {
-          collectRows(info, containers[i], kindAttr);
+    function collect(){
+      projects = [];
+      Array.prototype.forEach.call(sections, function(sec){
+        var box = sec.querySelector ? sec.querySelector(".addbox[data-code]") : null;
+        if (!box) return;
+        var code = attr(box, "data-code");
+        if (!code) return;
+        var info = {code: code, section: sec, box: box, rows: [], directionDates: [],
+                    linked: true, cardStatus: "", cardVersion: "", nodes: 0, nextNode: ""};
+        ["node", "metric", "files"].forEach(function(kind){
+          collectRows(info, box.querySelector ? box.querySelector("[data-ops-rows=" + kind + "]") : null, kind);
+        });
+        var st = box.querySelector ? box.querySelector("[data-ops-state]") : null;
+        if (st) {
+          info.linked = attr(st, "data-ops-linked") === "1";
+          info.cardStatus = attr(st, "data-card-status");
+          info.cardVersion = attr(st, "data-card-version");
         }
-      }
-      var text = (sec.textContent || "");
-      var cardText = "";
-      var lines = box.querySelectorAll(".mn-line");
-      for (var li = 0; li < lines.length; li++) {
-        var lt = (lines[li].textContent || "").trim();
-        if (/整理好了|正在整理|没整理成|还没有卡|背景卡/.test(lt)) cardText += " " + lt;
-      }
-      var linked = text.indexOf("还没对上") < 0 && text.indexOf("没对上写作台") < 0;
-      info.status = "—"; info.statusCls = "";
-      if (!linked) { info.status = "未对上代号"; info.statusCls = "sched-status-warn"; }
-      else if (cardText.indexOf("整理好了") >= 0) { info.status = "整理好了"; info.statusCls = "sched-status-ok"; }
-      else if (cardText.indexOf("正在整理") >= 0) { info.status = "正在整理"; info.statusCls = "sched-status-warn"; }
-      else if (cardText.indexOf("没整理成") >= 0) { info.status = "没整理成"; info.statusCls = "sched-status-bad"; }
-      var vm = cardText.match(/第\s*(\d+)\s*版/);
-      info.version = vm ? ("第 " + vm[1] + " 版") : "—";
-      var latest = "";
-      for (var di = 0; di < info.directionDates.length; di++) {
-        if (info.directionDates[di] > latest) latest = info.directionDates[di];
-      }
-      info.latestDirection = latest || "未传";
-      projects.push(info);
-    });
+        var pair = CARD_STATUS[info.cardStatus] || ["—", ""];
+        info.status = pair[0];
+        info.statusCls = pair[1];
+        info.version = info.cardVersion ? ("第 " + info.cardVersion + " 版") : "—";
+        // 「最近方向确定日」：有效方向记录里最大的「哪天定的」，不取上传时刻。
+        var latest = "";
+        for (var di = 0; di < info.directionDates.length; di++) {
+          if (info.directionDates[di] > latest) latest = info.directionDates[di];
+        }
+        info.latestDirection = latest || "未传";
+        var next = "";
+        for (var ni = 0; ni < info.rows.length; ni++) {
+          var row = info.rows[ni];
+          if (row.kindAttr !== "node") continue;
+          info.nodes += 1;
+          if (row.date >= today && (next === "" || row.date < next)) next = row.date;
+        }
+        info.nextNode = next;
+        projects.push(info);
+      });
+    }
 
     function allItems(){
       var out = [];
@@ -3966,19 +4142,16 @@ _TIP_SCRIPT = r"""
       return out;
     }
     function findRowFor(item){
-      if (item.row && item.row.parentNode) return item.row;
       var sec = sectionByCode(item.code); if (!sec) return null;
-      var container = sec.querySelector("[data-ops-rows=" + item.kindAttr + "]");
-      if (!container) return null;
-      if (item.record) {
-        var btn = container.querySelector("[data-ops-delete='" + item.record + "']");
-        if (btn && btn.closest) return btn.closest("tr");
-      }
-      var trs = container.querySelectorAll("tbody tr");
+      var container = sec.querySelector ? sec.querySelector("[data-ops-rows=" + item.kindAttr + "]") : null;
+      if (!container || !container.querySelectorAll) return null;
+      var trs = container.querySelectorAll("tr[data-ops-row=" + item.kindAttr + "]");
+      var fallback = null;
       for (var i = 0; i < trs.length; i++) {
-        if (trs[i].textContent.indexOf(item.title) >= 0) return trs[i];
+        if (item.record && attr(trs[i], "data-ops-record") === item.record) return trs[i];
+        if (!fallback && attr(trs[i], "data-ops-text").indexOf(item.title) >= 0) fallback = trs[i];
       }
-      return null;
+      return fallback;
     }
     function openAncestors(el){
       var p = el ? el.parentNode : null;
@@ -4084,13 +4257,22 @@ _TIP_SCRIPT = r"""
         if (textInput && textInput.focus) { try { textInput.focus(); } catch (e) {} }
       });
     }
-    var picker = null;
-    function closePicker(){
+
+    // —— 弹层：贴实际按钮（距按钮不超过 12px），靠边自动翻向并留 8px 视口内距；Esc 关闭后焦点回原按钮 ——
+    var picker = null, pickerTrigger = null, pickerOutside = null, pickerKey = null;
+    function closePicker(restore){
+      if (pickerKey && document.removeEventListener) document.removeEventListener("keydown", pickerKey, true);
+      if (pickerOutside && document.removeEventListener) document.removeEventListener("pointerdown", pickerOutside, true);
       if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
-      picker = null;
+      picker = null; pickerKey = null; pickerOutside = null;
+      var t = pickerTrigger; pickerTrigger = null;
+      if (restore !== false && t && t.focus && (!document.body || !document.body.contains || document.body.contains(t))) {
+        try { t.focus({preventScroll: true}); } catch (e) { try { t.focus(); } catch (e2) {} }
+      }
     }
     function openPicker(trigger, dayStr){
-      closePicker();
+      closePicker(false);
+      pickerTrigger = trigger;
       var p = document.createElement("div");
       p.className = "ops-sched-picker"; p.setAttribute("role", "dialog");
       p.setAttribute("aria-label", "记事项");
@@ -4122,36 +4304,46 @@ _TIP_SCRIPT = r"""
       ok.disabled = !psel.value;
       psel.addEventListener("change", function(){ ok.disabled = !psel.value; hint.textContent = psel.value ? ("将记到 " + psel.value + " 的「" + ksel.value + "」") : (curCode ? "单项目视图下默认选当前项目，可改。" : "全部项目视图下先选归属项目。"); });
       ksel.addEventListener("change", function(){ if (psel.value) hint.textContent = "将记到 " + psel.value + " 的「" + ksel.value + "」"; });
-      cancel.addEventListener("click", closePicker);
+      cancel.addEventListener("click", function(){ closePicker(true); });
       ok.addEventListener("click", function(){
         var code = psel.value, kind = ksel.value;
         if (!code) { hint.textContent = "先选归属项目"; ok.disabled = true; return; }
-        closePicker();
-        addToForm(code, kind, dayStr, trigger);
+        var t = pickerTrigger;
+        closePicker(false);
+        addToForm(code, kind, dayStr, t);
       });
       acts.appendChild(cancel); acts.appendChild(ok); p.appendChild(acts);
       document.body.appendChild(p);
-      var rect = trigger && trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : {left: 16, bottom: 80};
+      var rect = (trigger && trigger.getBoundingClientRect) ? trigger.getBoundingClientRect()
+        : {left: 16, top: 80, bottom: 108, right: 44};
       var vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
       var w = p.offsetWidth || 260, h = p.offsetHeight || 180;
-      var left = Math.max(12, Math.min(rect.left, vw - w - 12));
-      var top = rect.bottom + 6;
-      if (top + h > vh - 12) top = Math.max(12, rect.top - h - 6);
+      var margin = 8, gap = 6;
+      var left = Math.max(margin, Math.min(rect.left, vw - w - margin));
+      var top = rect.bottom + gap;
+      if (top + h > vh - margin) {
+        var above = rect.top - h - gap;
+        top = above >= margin ? above : Math.max(margin, vh - h - margin);
+      }
       p.style.left = Math.round(left) + "px"; p.style.top = Math.round(top) + "px";
       picker = p;
+      pickerKey = function(ev){
+        if (!ev || ev.key !== "Escape") return;
+        if (ev.preventDefault) ev.preventDefault();
+        closePicker(true);
+      };
+      if (document.addEventListener) document.addEventListener("keydown", pickerKey, true);
       setTimeout(function(){
-        function outside(ev){
-          if (!picker) { document.removeEventListener("pointerdown", outside, true); return; }
-          if (picker.contains && !picker.contains(ev.target)) { closePicker(); document.removeEventListener("pointerdown", outside, true); }
-        }
-        document.addEventListener("pointerdown", outside, true);
+        pickerOutside = function(ev){
+          if (!picker) return;
+          if (picker.contains && !picker.contains(ev.target)) closePicker(true);
+        };
+        if (document.addEventListener) document.addEventListener("pointerdown", pickerOutside, true);
       }, 0);
-      document.addEventListener("keydown", function keyEsc(ev){
-        if (ev.key === "Escape") { closePicker(); document.removeEventListener("keydown", keyEsc, true); }
-      }, true);
+      if (psel.focus) { try { psel.focus({preventScroll: true}); } catch (e) { try { psel.focus(); } catch (e2) {} } }
     }
 
-    // build panel
+    // build panel（首帧建一次；后面只重画 #opsSchedMain 和状态表 tbody，事件也只在首帧绑一次）
     var panel = document.createElement("section");
     panel.id = "opsSchedulePanel";
     var head = document.createElement("div"); head.className = "ops-sched-head";
@@ -4163,7 +4355,7 @@ _TIP_SCRIPT = r"""
       var b = document.createElement("button"); b.type = "button"; b.textContent = def[1];
       b.setAttribute("data-sched-view", def[0]);
       b.setAttribute("aria-pressed", def[0] === "biweekly" ? "true" : "false");
-      b.addEventListener("click", function(){ viewMode = def[0]; renderAll(); });
+      b.addEventListener("click", function(){ state.viewMode = def[0]; renderAll(); });
       viewSeg.appendChild(b); viewBtns[def[0]] = b;
     });
     head.appendChild(viewSeg);
@@ -4180,79 +4372,110 @@ _TIP_SCRIPT = r"""
     var mainBox = document.createElement("div"); mainBox.id = "opsSchedMain";
     body.appendChild(mainBox);
     var statusTitle = document.createElement("p"); statusTitle.className = "mn-line";
-    statusTitle.textContent = "项目背景卡总览（最近方向上传日 · 背景卡版" + "本 · 整理状态）";
+    statusTitle.textContent = "跨项目状态（节点 · 最近方向确定日 · 背景卡状态 · 可用版本）";
     body.appendChild(statusTitle);
     var tableWrap = document.createElement("div"); tableWrap.className = "tablewrap";
     var table = document.createElement("table"); table.id = "opsStatusTable"; table.className = "ops-sched-table";
     var thead = document.createElement("thead");
     var htr = document.createElement("tr");
-    ["项目代号", "最近方向上传日", "背景卡版" + "本", "整理状态"].forEach(function(t){
+    ["项目代号", "节点", "最近方向确定日", "背景卡状态", "可用版本"].forEach(function(t){
       var th = document.createElement("th"); th.textContent = t; htr.appendChild(th);
     });
     thead.appendChild(htr); table.appendChild(thead);
     var tbody = document.createElement("tbody");
-    projects.forEach(function(info){
-      var tr = document.createElement("tr"); tr.setAttribute("data-proj", info.code);
-      var td1 = document.createElement("td"); td1.textContent = info.code; tr.appendChild(td1);
-      var td2 = document.createElement("td"); td2.textContent = info.latestDirection; tr.appendChild(td2);
-      var td3 = document.createElement("td"); td3.textContent = info.version; tr.appendChild(td3);
-      var td4 = document.createElement("td"); td4.textContent = info.status;
-      if (info.statusCls) td4.className = info.statusCls;
-      tr.appendChild(td4);
-      tr.addEventListener("click", function(){
-        switchProject(info.code, tr, function(){
-          var sec = sectionByCode(info.code);
-          if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "start"});
-        });
-      });
-      tbody.appendChild(tr);
-    });
     table.appendChild(tbody); tableWrap.appendChild(table); body.appendChild(tableWrap);
     panel.appendChild(body);
 
     var baseToday = new Date(today + "T00:00:00Z");
-    var rangeStart = addDays(today, -2);
-    var monthAnchor = (function(){ var d = parseDay(today); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); })();
-    var viewMode = "biweekly";
+    // viewMode / rangeStart / monthAnchor / 已展开的日期 / 折叠状态都留在这里，刷新不清。
+    var state = {
+      viewMode: "biweekly",
+      rangeStart: addDays(today, -2),
+      monthAnchor: (function(){ var d = parseDay(today); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); })(),
+      expanded: {}
+    };
+    function byDayMap(){
+      var byDay = {}, items = allItems();
+      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      return byDay;
+    }
+    function makeItem(item, rel){
+      var btn = document.createElement("button"); btn.type = "button";
+      btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
+      btn.setAttribute("data-sched-kind", item.kindAttr);
+      btn.setAttribute("data-sched-code", item.code);
+      btn.setAttribute("data-sched-record", item.record || "");
+      btn.setAttribute("data-sched-date", item.date);
+      // 事项名在上，项目和类型在下。
+      var ttl = document.createElement("span"); ttl.className = "ttl";
+      ttl.textContent = item.title + (item.target ? "（目标 " + item.target + "）" : "");
+      var knd = document.createElement("span"); knd.className = "kind";
+      knd.textContent = item.code + " · " + item.kind;
+      btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title + (item.target ? " · 目标 " + item.target : "");
+      btn.appendChild(ttl); btn.appendChild(knd);
+      btn.addEventListener("click", function(){ locateItem(item, btn); });
+      return btn;
+    }
+    function makeMore(dstr, list){
+      var expanded = !!state.expanded[dstr];
+      var more = document.createElement("button"); more.type = "button";
+      more.className = "ops-sched-more";
+      more.setAttribute("data-sched-more", dstr);
+      more.setAttribute("aria-expanded", expanded ? "true" : "false");
+      more.textContent = expanded ? "收起" : ("另 " + (list.length - 2) + " 项");
+      more.addEventListener("click", function(ev){
+        var t = (ev && ev.currentTarget) ? ev.currentTarget : more;
+        var day = attr(t, "data-sched-more") || dstr;
+        if (state.expanded[day]) delete state.expanded[day]; else state.expanded[day] = true;
+        // 展开、收起都回到触发处
+        renderAll({focus: {kind: "more", day: day}});
+      });
+      return more;
+    }
+    function makeAdd(dstr){
+      var addBtn = document.createElement("button"); addBtn.type = "button";
+      addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
+      addBtn.setAttribute("aria-label", dstr + " 记节点或指标");
+      addBtn.setAttribute("data-day", dstr);
+      addBtn.addEventListener("click", function(ev){
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        // 只认点的那一个按钮（event.currentTarget）和它自己的 data-day，不读循环结束后的共享变量。
+        var t = (ev && ev.currentTarget) ? ev.currentTarget : addBtn;
+        openPicker(t, attr(t, "data-day") || dstr);
+      });
+      addBtn.addEventListener("keydown", function(ev){
+        if (!ev || (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar")) return;
+        if (ev.preventDefault) ev.preventDefault();
+        var t = ev.currentTarget || addBtn;
+        openPicker(t, attr(t, "data-day") || dstr);
+      });
+      return addBtn;
+    }
+    function fillItems(dayEl, dstr, rel, list){
+      var box = document.createElement("div"); box.className = "ops-sched-items";
+      var expanded = !!state.expanded[dstr];
+      var shown = expanded ? list : list.slice(0, 2);
+      for (var i = 0; i < shown.length; i++) box.appendChild(makeItem(shown[i], rel));
+      if (list.length > 2) box.appendChild(makeMore(dstr, list));
+      dayEl.appendChild(box);
+    }
     function renderBiweekly(){
       var wrap = document.createElement("div"); wrap.className = "ops-sched-strip"; wrap.id = "opsSchedGrid";
-      var byDay = {};
-      var items = allItems();
-      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      var byDay = byDayMap();
       for (var k = 0; k < 14; k++) {
-        var dstr = addDays(rangeStart, k);
+        var dstr = addDays(state.rangeStart, k);
         var d = parseDay(dstr);
         var rel = relClass(d, baseToday);
         var list = byDay[dstr] || [];
         var dayEl = document.createElement("div");
-        dayEl.className = "ops-sched-day" + (list.length ? " has-items" : "") + (rel.cls ? " " + rel.cls : "");
+        dayEl.className = "ops-sched-day" + (rel.cls ? " " + rel.cls : "");
         dayEl.setAttribute("data-day", dstr);
         var dh = document.createElement("div"); dh.className = "ops-sched-day-head";
-        var dl = document.createElement("span"); dl.textContent = dstr.slice(5);
-        var dr = document.createElement("span"); dr.textContent = rel.label;
+        var dl = document.createElement("span"); dl.className = "ops-sched-date"; dl.textContent = dstr.slice(5);
+        var dr = document.createElement("span"); dr.className = "ops-sched-rel"; dr.textContent = rel.label;
         dh.appendChild(dl); dh.appendChild(dr); dayEl.appendChild(dh);
-        for (var j = 0; j < list.length; j++) {
-          (function(item){
-            var btn = document.createElement("button"); btn.type = "button";
-            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
-            btn.setAttribute("data-sched-kind", item.kindAttr);
-            btn.setAttribute("data-sched-code", item.code);
-            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
-            var ttl = document.createElement("span"); ttl.className = "ttl";
-            ttl.textContent = item.title + (item.target ? "（目标 " + item.target + "）" : "");
-            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title + (item.target ? " · 目标 " + item.target : "");
-            btn.appendChild(knd); btn.appendChild(ttl);
-            btn.addEventListener("click", function(){ locateItem(item, btn); });
-            dayEl.appendChild(btn);
-          })(list[j]);
-        }
-        var addBtn = document.createElement("button"); addBtn.type = "button";
-        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
-        addBtn.setAttribute("aria-label", dstr + " 记节点或指标");
-        (function(dayStr){
-          addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); });
-        })(dstr);
-        dayEl.appendChild(addBtn);
+        fillItems(dayEl, dstr, rel, list);
+        dayEl.appendChild(makeAdd(dstr));
         wrap.appendChild(dayEl);
       }
       return wrap;
@@ -4262,69 +4485,126 @@ _TIP_SCRIPT = r"""
       ["一", "二", "三", "四", "五", "六", "日"].forEach(function(w){
         var h = document.createElement("div"); h.className = "m-head"; h.textContent = w; grid.appendChild(h);
       });
-      var y = monthAnchor.getUTCFullYear(), m = monthAnchor.getUTCMonth();
+      var y = state.monthAnchor.getUTCFullYear(), m = state.monthAnchor.getUTCMonth();
       var firstDow = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
       var daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-      var byDay = {}, items = allItems();
-      for (var i = 0; i < items.length; i++) (byDay[items[i].date] = byDay[items[i].date] || []).push(items[i]);
+      var byDay = byDayMap();
+      // 月初补位：透明、不可聚焦（里面没有任何可点的控件，也不给 data-day）
       for (var e = 0; e < firstDow; e++) {
-        var ec = document.createElement("div"); ec.className = "m-cell empty"; grid.appendChild(ec);
+        var ec = document.createElement("div"); ec.className = "m-cell is-pad";
+        ec.setAttribute("aria-hidden", "true");
+        grid.appendChild(ec);
       }
       for (var dd = 1; dd <= daysInMonth; dd++) {
         var dstr = fmtDay(new Date(Date.UTC(y, m, dd)));
         var d = parseDay(dstr);
         var rel = relClass(d, baseToday);
         var list = byDay[dstr] || [];
+        var expanded = !!state.expanded[dstr];
         var cell = document.createElement("div");
-        cell.className = "m-cell" + (rel.cls ? " " + rel.cls : "") + (list.length ? "" : " empty");
+        // 真实空日：.is-quiet，线、日期和新增都留着
+        cell.className = "m-cell" + (rel.cls ? " " + rel.cls : "") + (list.length ? "" : " is-quiet");
         cell.setAttribute("data-day", dstr);
+        cell.setAttribute("data-expanded", expanded ? "1" : "0");
         var mh = document.createElement("div"); mh.className = "m-day";
-        var dnum = document.createElement("span"); dnum.textContent = dd + " 日";
-        var drel = document.createElement("span"); drel.textContent = rel.label;
-        mh.appendChild(dnum); mh.appendChild(drel); cell.appendChild(mh);
-        for (var j = 0; j < list.length; j++) {
-          (function(item){
-            var btn = document.createElement("button"); btn.type = "button";
-            btn.className = "ops-sched-item" + (rel.cls ? " " + rel.cls : "");
-            btn.setAttribute("data-sched-kind", item.kindAttr);
-            btn.setAttribute("data-sched-code", item.code);
-            var knd = document.createElement("span"); knd.className = "kind"; knd.textContent = item.kind + " · " + item.code;
-            var ttl = document.createElement("span"); ttl.className = "ttl"; ttl.textContent = item.title;
-            btn.title = item.date + " · " + item.code + " · " + item.kind + " · " + item.title;
-            btn.appendChild(knd); btn.appendChild(ttl);
-            btn.addEventListener("click", function(){ locateItem(item, btn); });
-            cell.appendChild(btn);
-          })(list[j]);
-        }
-        var addBtn = document.createElement("button"); addBtn.type = "button";
-        addBtn.className = "ops-sched-add"; addBtn.textContent = "+"; addBtn.title = "记节点 / 指标";
-        (function(dayStr){ addBtn.addEventListener("click", function(ev){ ev.stopPropagation(); openPicker(addBtn, dayStr); }); })(dstr);
-        cell.appendChild(addBtn);
+        var pick = document.createElement("button"); pick.type = "button";
+        pick.className = "ops-sched-day-btn";
+        pick.setAttribute("data-sched-day", dstr);
+        pick.setAttribute("aria-expanded", expanded ? "true" : "false");
+        pick.setAttribute("aria-label", dstr + (list.length ? ("，" + list.length + " 项") : "，没有事项"));
+        pick.textContent = dd + " 日";
+        pick.addEventListener("click", function(ev){
+          var t = (ev && ev.currentTarget) ? ev.currentTarget : pick;
+          var day = attr(t, "data-sched-day") || dstr;
+          if (state.expanded[day]) delete state.expanded[day]; else state.expanded[day] = true;
+          renderAll({focus: {kind: "day", day: day}});
+        });
+        var cnt = document.createElement("span"); cnt.className = "ops-sched-count";
+        cnt.textContent = list.length ? (list.length + " 项") : "";
+        var drel = document.createElement("span"); drel.className = "m-rel ops-sched-rel"; drel.textContent = rel.label;
+        mh.appendChild(pick); mh.appendChild(drel); mh.appendChild(cnt); cell.appendChild(mh);
+        fillItems(cell, dstr, rel, list);
+        cell.appendChild(makeAdd(dstr));
         grid.appendChild(cell);
       }
       return grid;
     }
-    function renderAll(){
+    function renderStatus(){
+      while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+      projects.forEach(function(info){
+        var tr = document.createElement("tr"); tr.setAttribute("data-proj", info.code);
+        var td1 = document.createElement("td"); td1.textContent = info.code; tr.appendChild(td1);
+        var td2 = document.createElement("td");
+        td2.textContent = info.nodes + " 个" + (info.nextNode ? (" · 最近 " + info.nextNode) : "");
+        tr.appendChild(td2);
+        var td3 = document.createElement("td"); td3.textContent = info.latestDirection; tr.appendChild(td3);
+        var td4 = document.createElement("td"); td4.textContent = info.status;
+        if (info.statusCls) td4.className = info.statusCls;
+        tr.appendChild(td4);
+        var td5 = document.createElement("td"); td5.textContent = info.version; tr.appendChild(td5);
+        tr.addEventListener("click", function(){
+          switchProject(info.code, tr, function(){
+            var sec = sectionByCode(info.code);
+            if (sec && sec.scrollIntoView) sec.scrollIntoView({block: "start"});
+          });
+        });
+        tbody.appendChild(tr);
+      });
+    }
+    function captureFocus(){
+      var a = document.activeElement;
+      if (!a || !a.getAttribute || !mainBox.contains || !mainBox.contains(a)) return null;
+      if (a.getAttribute("data-sched-more")) return {kind: "more", day: a.getAttribute("data-sched-more")};
+      if (a.getAttribute("data-sched-day")) return {kind: "day", day: a.getAttribute("data-sched-day")};
+      if ((" " + (a.className || "") + " ").indexOf(" ops-sched-add ") >= 0) return {kind: "add", day: a.getAttribute("data-day")};
+      if ((" " + (a.className || "") + " ").indexOf(" ops-sched-item ") >= 0) {
+        return {kind: "item", record: a.getAttribute("data-sched-record") || "",
+                date: a.getAttribute("data-sched-date") || ""};
+      }
+      return null;
+    }
+    function restoreFocus(f){
+      if (!f || !mainBox.querySelectorAll) return;
+      var all = mainBox.querySelectorAll("button"), hit = null;
+      for (var i = 0; i < all.length; i++) {
+        var b = all[i];
+        if (f.kind === "more" && b.getAttribute("data-sched-more") === f.day) { hit = b; break; }
+        if (f.kind === "day" && b.getAttribute("data-sched-day") === f.day) { hit = b; break; }
+        if (f.kind === "add" && (" " + (b.className || "") + " ").indexOf(" ops-sched-add ") >= 0 &&
+            b.getAttribute("data-day") === f.day) { hit = b; break; }
+        if (f.kind === "item" && (" " + (b.className || "") + " ").indexOf(" ops-sched-item ") >= 0 &&
+            (b.getAttribute("data-sched-record") || "") === f.record &&
+            (b.getAttribute("data-sched-date") || "") === f.date) { hit = b; break; }
+      }
+      if (hit && hit.focus) { try { hit.focus({preventScroll: true}); } catch (e) { try { hit.focus(); } catch (e2) {} } }
+    }
+    function renderAll(opts){
+      opts = opts || {};
+      var keep = opts.focus || captureFocus();
       Object.keys(viewBtns).forEach(function(k){
-        viewBtns[k].setAttribute("aria-pressed", k === viewMode ? "true" : "false");
+        viewBtns[k].setAttribute("aria-pressed", k === state.viewMode ? "true" : "false");
       });
       while (mainBox.firstChild) mainBox.removeChild(mainBox.firstChild);
-      mainBox.appendChild(viewMode === "month" ? renderMonth() : renderBiweekly());
+      mainBox.appendChild(state.viewMode === "month" ? renderMonth() : renderBiweekly());
+      renderStatus();
+      if (keep) restoreFocus(keep);
     }
     prevBtn.addEventListener("click", function(){
-      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() - 1, 1)); }
-      else { rangeStart = addDays(rangeStart, -14); }
+      if (state.viewMode === "month") {
+        state.monthAnchor = new Date(Date.UTC(state.monthAnchor.getUTCFullYear(), state.monthAnchor.getUTCMonth() - 1, 1));
+      } else { state.rangeStart = addDays(state.rangeStart, -14); }
       renderAll();
     });
     nextBtn.addEventListener("click", function(){
-      if (viewMode === "month") { monthAnchor = new Date(Date.UTC(monthAnchor.getUTCFullYear(), monthAnchor.getUTCMonth() + 1, 1)); }
-      else { rangeStart = addDays(rangeStart, 14); }
+      if (state.viewMode === "month") {
+        state.monthAnchor = new Date(Date.UTC(state.monthAnchor.getUTCFullYear(), state.monthAnchor.getUTCMonth() + 1, 1));
+      } else { state.rangeStart = addDays(state.rangeStart, 14); }
       renderAll();
     });
     todayBtn.addEventListener("click", function(){
-      rangeStart = addDays(today, -2);
+      state.rangeStart = addDays(today, -2);
       var td = parseDay(today);
-      monthAnchor = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth(), 1));
+      state.monthAnchor = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth(), 1));
       renderAll();
     });
     collapseBtn.addEventListener("click", function(){
@@ -4333,7 +4613,16 @@ _TIP_SCRIPT = r"""
       collapseBtn.textContent = hidden ? "展开日程" : "收起";
       collapseBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
     });
-    renderAll();
+    // 首次渲染与后续刷新共用同一个幂等采集 + 重画入口；失败回 false，由调用方明示「已保存，日程未更新」。
+    function refresh(){
+      try {
+        collect();
+        renderAll();
+        return true;
+      } catch (e) { return false; }
+    }
+    if (typeof window !== "undefined") window.bwRefreshOpsSchedule = refresh;
+    refresh();
     var anchor = document.getElementById("opsSay");
     if (anchor && anchor.parentNode === content) content.insertBefore(panel, anchor.nextSibling);
     else if (header && header.parentNode === content) content.insertBefore(panel, header.nextSibling);
@@ -4818,7 +5107,8 @@ _SCRIPT = r"""
       }).then(function(){ lockBtnWidth(btn, false); spinIcon(btn, false); });
   });
   // ---- 待办：按项目分页 ----
-  // 每个项目一个 tab。tab 上的数字是这一页里当前没被筛掉的行数。
+  // 每个项目一个 tab。tab 上的数字是这个项目**主表**里、当前筛选下还没处理完的行数。
+  // D-233 U1：全部项目那一页签由服务端画；老页面（缓存里的旧 HTML）这里补一个。
   var crossAll = false;
   var todosHost = document.getElementById("todos");
   var tabsHost = document.querySelector("#todos .tabs");
@@ -4827,18 +5117,20 @@ _SCRIPT = r"""
     allTabBtn.type = "button"; allTabBtn.setAttribute("role", "tab");
     allTabBtn.className = "tab"; allTabBtn.dataset.tab = "__all__"; allTabBtn.dataset.project = "";
     allTabBtn.setAttribute("aria-selected", "false"); allTabBtn.tabIndex = -1;
-    allTabBtn.innerHTML = "<span class=tab-name>全部项目</span><span class=tab-count><span class='cnt'>0</span></span>";
+    allTabBtn.innerHTML = "<span class=tab-name>全部项目</span><span class=tab-count><span class='cnt'>0</span>" +
+      "<span class=tab-unit>行未结</span></span>";
     tabsHost.insertBefore(allTabBtn, tabsHost.firstChild);
   }
-  // 跨项目视角快捷胶囊：全部 / 最急（排除通道故障的刷新失败）/ 有负面（转交评论区）
+  // 快捷问题筛选：全部问题 / 最急（排除通道故障的刷新失败）/ 有负面（转交评论区）。
+  // D-233 U1：这三个只改「问题」这一项——不清项目、不清关键词、不清流量、不清状态。
   var crossPills = {};
   (function(){
     var states = document.querySelector(".work-states");
     if (!states || !document.createElement || states.querySelector(".cross-pills")) return;
     var wrap = document.createElement("span");
     wrap.className = "seg cross-pills"; wrap.setAttribute("role", "group");
-    wrap.setAttribute("aria-label", "跨项目视图");
-    [["all", "跨项目全部"], ["r", "最急"], ["reason:有负面", "有负面"]].forEach(function(def){
+    wrap.setAttribute("aria-label", "快捷问题筛选");
+    [["all", "全部问题"], ["r", "最急"], ["reason:有负面", "有负面"]].forEach(function(def){
       var b = document.createElement("button");
       b.type = "button"; b.dataset.crossView = def[0];
       b.setAttribute("aria-pressed", def[0] === "all" ? "true" : "false");
@@ -4872,34 +5164,22 @@ _SCRIPT = r"""
       else cell.insertBefore(tag, cell.firstChild);
     }
   }
+  // 快捷问题筛选的三个数：在**当前范围、关键词、流量、状态**下，分别再套上各自的问题条件。
+  // 两组可以重叠（一条既最急又有负面），所以不能相加当总数；也不跟「问题」下拉框联动
+  // ——下拉框选了什么，这三个数各自还是「切过去会看到几行」。
   function updateCrossCounts(){
-    if (!crossPills || !crossPills.all) return;
-    var rows = document.querySelectorAll("#todos table.todos:not(.fold-t) tbody tr[data-rec]");
-    var allN = 0, urgentN = 0, negN = 0;
-    for (var i = 0; i < rows.length; i++) {
-      var tr = rows[i];
-      if (tr.hidden || tr.dataset.obsolete === "true") continue;
-      var state = tr.dataset.workState || "pending";
-      if (state === "resolved") continue;
-      allN++;
-      if (rowSeverity(tr) === "r") urgentN++;
-      if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) negN++;
-    }
-    crossPills.all.textContent = "跨项目全部 " + allN;
-    crossPills.r.textContent = "最急 " + urgentN;
-    crossPills["reason:有负面"].textContent = "有负面 " + negN;
-    var allTab = document.querySelector("#todos .tab[data-tab='__all__'] .cnt");
-    if (allTab) allTab.textContent = String(allN);
+    if (!crossPills || !crossPills.all || !lastView) return;
+    crossPills.all.textContent = "全部问题 " + lastView.pillAll;
+    crossPills.r.textContent = "最急 " + lastView.pillUrgent;
+    crossPills["reason:有负面"].textContent = "有负面 " + lastView.pillNegative;
   }
   function syncCrossPillState(){
     if (!crossPills || !crossPills.all) return;
     var wanted = reasonFilter ? reasonFilter.value : "all";
-    var clearAll = !!(box && (box.value || "").trim()) || !!(flowFilter && flowFilter.value);
     Object.keys(crossPills).forEach(function(key){
-      var on = crossAll && wanted === key && (key !== "all" || !clearAll);
-      crossPills[key].setAttribute("aria-pressed", on ? "true" : "false");
+      crossPills[key].setAttribute("aria-pressed", wanted === key ? "true" : "false");
     });
-    if (crossAll && wanted === "reason:有负面") {
+    if (wanted === "reason:有负面") {
       crossHint.textContent = "负面帖请点行打开右侧抽屉「转交评论区」";
       crossHint.hidden = false;
     } else {
@@ -4918,16 +5198,10 @@ _SCRIPT = r"""
       if (workProject.dispatchEvent) workProject.dispatchEvent(new Event("change"));
     }
   }
+  // 快捷问题筛选：只改「问题」。项目、关键词、流量、状态一律不动（D-233 U1）。
+  // 「全部项目」那一页签才切范围，别把两件事混在一个按钮里。
   function setCrossFilter(value){
-    setProjectToAll();
-    if (flowFilter) flowFilter.selectedIndex = 0;
-    if (box) box.value = "";
-    if (value === "all") {
-      if (reasonFilter) reasonFilter.value = "all";
-    } else if (reasonFilter) {
-      reasonFilter.value = value;
-    }
-    showAll(true);
+    if (reasonFilter) reasonFilter.value = value === "all" ? "all" : value;
     applyWorkFilter();
   }
   var tabs = Array.prototype.slice.call(document.querySelectorAll("#todos .tab"));
@@ -4945,33 +5219,29 @@ _SCRIPT = r"""
     for (var i = 0; i < rows.length; i++) if (shown(rows[i])) n++;
     return n;
   }
+  // 页签计数（D-233 U1）：**只**来自主表里当前筛选命中的行，按项目聚合；
+  // 「全部项目」= 各项目之和。work_stats 一律不写页签（那是整张表、含老帖和临查的
+  // 另一套口径），它只给项目详情里的全量进度用（renderProjectRows）。
+  // 已处理视图下，页签和结果一起切到「已加载的已处理集合」，不冒充主表未结。
   function recount(){
-    panels.forEach(function(p){
-      var tab = document.querySelector("#todos .tab[data-tab='" + p.dataset.tab + "']");
-      var cnt = tab ? tab.querySelector(".cnt") : null;
-      // 「还没处理完」= 待处理 + 正在处理，连老帖一起算，**不跟筛选走**：它要和右边
-      // 进度条后面那两个数对得上。有 work_stats 就用它（整张表的数，不受页面最多画
-      // 多少行的限制）；还没拿到才数页面上的行。已处理的行 hidden，不算。
-      var open = function(tr){ return !tr.hidden; };
-      var mainRows = p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec]");
-      var stats = tab ? projectStats(tab.dataset.project) : null;
-      var old = stats ? stats.old : Array.prototype.filter.call(
-        p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec][data-old], .fold tr[data-rec]"), open).length;
-      if (cnt) cnt.textContent = stats ? stats.pending + stats.processing
-        : Array.prototype.filter.call(p.querySelectorAll("tr[data-rec]"), open).length;
+    if (!lastView) { updateTodoView(); return; }
+    var sum = 0, unit = workFilter === "resolved" ? "行已处理" : "行未结";
+    tabs.forEach(function(t){
+      if (t.dataset.tab === "__all__") return;
+      var name = t.dataset.project || "", n = Number(lastView.tabCounts[name] || 0);
+      sum += n;
+      var cnt = t.querySelector(".cnt");
       if (cnt) {
-        var worst = "";
-        mainRows.forEach(function(tr){
-          if (!open(tr)) return;
-          liveReasons(tr).forEach(function(r){ var cls = reasonClass(r); if (cls === "r" || (!worst && cls)) worst = cls; });
-        }); cnt.className = "cnt" + (worst ? " " + worst : "");
+        cnt.textContent = String(n);
+        var worst = lastView.worst[name] || "";
+        cnt.className = "cnt" + (worst ? " " + worst : "");
       }
-      // 底下老帖折叠区的条数，和 tab 上那句淡色的「其中 N 行是老帖」
-      var foldN = p.querySelector(".foldN");
-      if (foldN) foldN.textContent = countShown(p.querySelectorAll(".fold tr[data-rec]"));
-      var more = tab ? tab.querySelector(".more") : null;
-      if (more) { more.innerHTML = "其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"; more.hidden = !old; }
+      var u = t.querySelector(".tab-unit"); if (u) u.textContent = unit;
     });
+    var allTab = document.querySelector("#todos .tab[data-tab='__all__'] .cnt");
+    if (allTab) allTab.textContent = String(sum);
+    var allUnit = document.querySelector("#todos .tab[data-tab='__all__'] .tab-unit");
+    if (allUnit) allUnit.textContent = unit;
   }
   // 一个项目名下（可能几张表）的 work_stats 加起来；还没拿到就是 null。
   function projectStats(label){
@@ -4991,6 +5261,13 @@ _SCRIPT = r"""
     var prev = activeTab();
     var entering = !prev || prev.dataset.tab !== "__all__" || !crossAll;
     crossAll = true;
+    // 回到「全部项目」：项目下拉也回到全部，否则刚修好的 scopeHit 还拿旧项目限制计数、快捷数和已处理记录。
+    if (workProject && workProject.value) {
+      workProject.value = "";
+      loadNotes();
+      renderWorkStats();
+      if (reportsActivated) loadReports();
+    }
     tabs.forEach(function(t){
       var on = t.dataset.tab === "__all__";
       t.classList.toggle("on", on);
@@ -5067,6 +5344,11 @@ _SCRIPT = r"""
   var reasonFilter = document.getElementById("reasonFilter");
   var flowFilter = document.getElementById("flowFilter");
   var workLive = document.getElementById("workLive");
+  // 处理进度那句话在窄处会被截断：同步写进 title，悬停看得到全文（登录过期那句另在顶栏完整显示）。
+  function liveSay(text){
+    if (!workLive) return;
+    workLive.textContent = text; workLive.title = text;
+  }
   var workStats = [], workFilter = "all", overviewEpoch = 0, overviewBusy = false;
   var persistentWarning = "";
   var reportDate = document.getElementById("reportDate");
@@ -5111,32 +5393,24 @@ _SCRIPT = r"""
       return alts.some(function(term){ return hay.indexOf(term) >= 0; });
     });
   }
-  // 搜索结果那一行：当前项目里找到几条；没有的话在哪几个项目里，点一下就过去。
+  // 「当前显示 / 查找结果」那一行（D-233 U1）：只说当前范围和全部条件命中的实际列表行数，
+  // 数字只出现一次，不再追加一排重复的项目按钮；只命中折叠老帖时直说主表无匹配，并给
+  // 按项目查看的入口。这一行始终占位（不显示时也留着高度），筛选来回时下面的表不跳。
   function renderFindResult(terms){
-    var out = document.getElementById("findResult"); if (!out) return;
-    // 搜索框空着、但「问题」「流量状态」筛了：同样说各项目里有几条（跨项目找「有负面的爆贴」）。
-    var filtering = filtersOn();
-    if (!terms.length && !filtering) { out.hidden = true; out.textContent = ""; return; }
-    var current = activeTab(), here = 0, others = [], total = 0;
-    panels.forEach(function(p){
-      var n = countShown(p.querySelectorAll("tr[data-rec]"));
-      total += n;
-      if (current && p.dataset.tab === current.dataset.tab) here = n;
-      else if (n) others.push({tab: p.dataset.tab, name: p.dataset.project || "", n: n});
-    });
-    var resolved = 0, list = document.getElementById("resolvedList");
-    if (list) list.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){ if (!tr.hidden) resolved++; });
-    var isAllTab = !!(current && current.dataset.tab === "__all__");
-    if (isAllTab) here = total;
-    var name = isAllTab ? "全部项目" : (current ? (current.dataset.project || "当前项目") : "当前项目");
-    var html = here ? (isAllTab ? "找到 <b>" + here + "</b> 条" : "「" + esc(name) + "」里找到 <b>" + here + "</b> 条") +
-      (!terms.length ? "" : (here > 1 ? "，回车跳到第一条" : "，回车跳过去")) : (total ? "「" + esc(name) + "」里没有" : "");
-    if (others.length) html += (html ? "；" : "") + "在其他项目里：" + others.map(function(o){
-      return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
-    }).join("");
-    if (resolved) html += (html ? "；" : "") + "已处理记录里有 <b>" + resolved + "</b> 条（可撤销）";
-    if (!html) html = terms.length ? "没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。" :
-      "所有项目里都没有符合这几个筛选条件的待办。";
+    var out = document.getElementById("findResult"); if (!out || !lastView) return;
+    var v = lastView;
+    var html = "当前显示 <b>" + v.shown + "</b> 行";
+    if (terms.length && v.shown) html += v.shown > 1 ? "，回车跳到第一条" : "，回车跳过去";
+    if (!v.mainMatched && v.foldMatched) {
+      html += "；主表无匹配，已载入的折叠老帖匹配 <b>" + v.foldMatched + "</b> 行 · 按项目查看：" +
+        v.foldProjects.map(function(o){
+          return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
+        }).join("");
+    } else if (!v.shown && v.filtering) {
+      html += terms.length ? "；没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。"
+        : "；当前筛选下没有匹配的行。";
+    }
+    if (v.resolvedShown && workFilter !== "resolved") html += "；已处理记录里有 <b>" + v.resolvedShown + "</b> 条（可撤销）";
     out.innerHTML = html; out.hidden = false;
   }
   function jumpToFound(){
@@ -5217,17 +5491,77 @@ _SCRIPT = r"""
   // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里已失效 / 风控中的（服务端再核一遍）。
   // 风控标签按按钮上的 data-risk 认（配置里的名字，和服务端 handoff.exec_kinds 同一个）。
   var btnExec = document.getElementById("btnExec"), execN = document.getElementById("execN");
+  var queueBusy = false, execBusy = false;      // 在途的批量请求：双击只发一次
   function reasonsOf(tr){ try { return JSON.parse(tr.dataset.reasons || "[]"); } catch (e) { return []; } }
   function execable(tr){
     var reasons = reasonsOf(tr), risk = btnExec ? btnExec.dataset.risk : "";
     return reasons.indexOf("已失效") >= 0 || (!!risk && reasons.indexOf(risk) >= 0);
   }
+  // 批量条与表头（D-233 U1）：每轮按**看得见、允许批选**的行重算。
+  // 已选行数 / 涉及项目数 / 可排队数 / 可转交执行数分别给出来；没有适用对象的动作禁用；
+  // 表头 checked / indeterminate 跟着重算，0 行可选时禁用。隐藏或被移走的行清勾且不复活
+  // （clearInvisiblePicks），所以这里数到的永远是眼睛看得见的那一批。
+  function queuedMark(tr){ return !!(tr && tr.querySelector("td.when .chip")); }
+  function syncHeadBoxes(){
+    var tables = Array.prototype.slice.call(document.querySelectorAll("#todos table.todos:not(.fold-t)"));
+    if (crossAll) {
+      // 跨项目同表只有第一个可见表头露出来：它的 disabled / checked / indeterminate 要按所有可见项目的可批选行算，
+      // 不能只看第一张表（第一张表全是 solo 时别的项目还能批选；第一张表选满也不等于全部选满）。
+      var all = [];
+      tables.forEach(function(tbl){
+        var panel = panelOf(tbl);
+        if (panel && panel.hidden) return;
+        Array.prototype.forEach.call(tbl.querySelectorAll("tbody .todoPick:not(.solo)"), function(x){
+          var tr = rowsOf(x);
+          if (tr && shown(tr) && !x.disabled) all.push(x);
+        });
+      });
+      var total = all.length, on = 0;
+      for (var i = 0; i < total; i++) if (all[i].checked) on++;
+      tables.forEach(function(tbl){
+        var head = tbl.querySelector(".todoAll"); if (!head) return;
+        head.disabled = total === 0;
+        head.checked = total > 0 && on === total;
+        head.indeterminate = on > 0 && on < total;
+      });
+      return;
+    }
+    for (var t = 0; t < tables.length; t++) {
+      var head = tables[t].querySelector(".todoAll");
+      if (!head) continue;
+      var boxes = Array.prototype.filter.call(
+        tables[t].querySelectorAll("tbody .todoPick:not(.solo)"), function(x){
+          var tr = rowsOf(x);
+          return tr && shown(tr) && !x.disabled;
+        });
+      var n = boxes.length, k = 0, picked = 0;
+      for (; k < n; k++) if (boxes[k].checked) picked++;
+      head.disabled = n === 0;
+      head.checked = n > 0 && picked === n;
+      head.indeterminate = picked > 0 && picked < n;
+    }
+  }
   function sync(){
-    var rows = pickedRows(), n = rows.length, m = rows.filter(execable).length;
+    var rows = pickedRows(), n = rows.length;
+    var m = rows.filter(execable).length;
+    var queueable = rows.filter(function(tr){ return !queuedMark(tr); }).length;
+    var names = [];
+    rows.forEach(function(tr){
+      var nm = projectOf(tr);
+      if (nm && names.indexOf(nm) < 0) names.push(nm);
+    });
     if (pickN) pickN.textContent = n;
-    if (btnQ) btnQ.disabled = n === 0;
+    if (btnQ) btnQ.disabled = queueable === 0 || queueBusy;
     if (execN) execN.textContent = m;
-    if (btnExec) btnExec.disabled = m === 0;
+    if (btnExec) btnExec.disabled = m === 0 || execBusy;
+    var scope = document.getElementById("queueScope");
+    if (scope) {
+      var text = "已选 " + n + " 行 · " + names.length + " 个项目 · 可排队 " +
+        queueable + " 行 · 可转交 " + m + " 行 · 机器五分钟内接手";
+      scope.textContent = text;
+      scope.title = text + "；只处理已勾选且看得见的行。";
+    }
+    syncHeadBoxes();
   }
   for (var i = 0; i < picks.length; i++) picks[i].addEventListener("change", sync);
   // 每一页表头一个「全选」，只管自己这一页里没被筛掉的行。
@@ -5235,14 +5569,14 @@ _SCRIPT = r"""
   var alls = document.querySelectorAll("#todos .todoAll");
   for (var a = 0; a < alls.length; a++) alls[a].addEventListener("change", function(ev){
     var head = ev.target;
+    head.indeterminate = false;
     if (crossAll) {
-      var ownTable = head.closest("table");
       panels.forEach(function(p){
         if (p.hidden) return;
         var table = p.querySelector("table.todos:not(.fold-t)");
         if (!table) return;
         var headBox = table.querySelector(".todoAll");
-        if (headBox && headBox !== head) headBox.checked = head.checked;
+        if (headBox && headBox !== head) { headBox.checked = head.checked; headBox.indeterminate = false; }
         var mine = table.querySelectorAll(".todoPick:not(.solo)");
         for (var i = 0; i < mine.length; i++) {
           var tr = rowsOf(mine[i]);
@@ -5283,68 +5617,126 @@ _SCRIPT = r"""
       tabs[next].focus();
       ev.preventDefault();
     });
+    // 页签多到一行放不下时给一个「查找项目」（D-233 U1）：打几个字就只剩匹配的页签，
+    // 回车跳到第一个匹配项。选中项目必须看得见——showTab 里会把那一页签滚进视口。
+    if (tabs.length > 8 && document.createElement && tabsHost) {
+      var finder = document.createElement("input");
+      finder.type = "search"; finder.id = "tabFind"; finder.className = "tab-find";
+      finder.placeholder = "查找项目"; finder.setAttribute("aria-label", "查找项目");
+      finder.autocomplete = "off";
+      finder.addEventListener("input", function(){
+        var q = squash(finder.value);
+        tabs.forEach(function(t){
+          if (t.dataset.tab === "__all__") return;
+          t.hidden = !!(q && squash(t.dataset.project || "").indexOf(q) < 0);
+        });
+      });
+      finder.addEventListener("keydown", function(ev){
+        if (ev.key !== "Enter") return;
+        ev.preventDefault(); ev.stopPropagation();
+        var hit = tabs.filter(function(t){
+          return t.dataset.tab !== "__all__" && !t.hidden; })[0];
+        if (hit) { showTab(hit.dataset.tab, true); sync(); hit.scrollIntoView({block: "nearest", inline: "nearest"}); }
+      });
+      tabsHost.appendChild(finder);
+    }
   }
   if (btnQ) btnQ.addEventListener("click", function(){
     var rows = selected();
-    if (!rows.length) return;
-    var prow = pickedRows(), names = [];
+    if (!rows.length || queueBusy) return;              // 双击只发一次
+    var prow = pickedRows(), names = [], soloN = 0, tables = {};
     prow.forEach(function(tr){
-      var p = panelOf(tr); var nm = (p && p.dataset.project) || tr.dataset.project || "";
+      var nm = projectOf(tr);
       if (nm && names.indexOf(nm) < 0) names.push(nm);
+      if (tr.dataset.tbl) tables[tr.dataset.tbl] = true;
+      if (tr.querySelector(".todoPick.solo")) soloN++;
     });
     var cur = activeTab();
     var who;
     if (names.length > 1) who = "「" + names[0] + "」等 " + names.length + " 个项目共 ";
     else if (names.length === 1) who = "「" + names[0] + "」";
     else who = cur && cur.dataset.project ? "「" + cur.dataset.project + "」" : "";
-    var askQueue = names.length > 1
-      ? "给" + who + rows.length + " 行勾上「排队刷新」？\n\n" +
-        "面板不发付费请求——机器五分钟内接手，" +
-        "花费和你在飞书里手工勾完全一样。"
-      : "给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
-        "面板不发付费请求——机器五分钟内接手，" +
-        "花费和你在飞书里手工勾完全一样。";
+    var tableCount = Object.keys(tables).length;
+    var scopeLine = "范围：" + (tableCount > 1 ? "跨 " + tableCount + " 张表、" : "单表、") +
+      (names.length > 1 ? "跨项目，" : "单项目，") + "只含已勾选且看得见的行" +
+      (soloN ? "（其中 " + soloN + " 行是老帖 / 未巡查，单独勾的）" : "") + "。";
+    var askQueue = "给" + who + (names.length > 1 ? rows.length + " 行" : "这 " + rows.length + " 行") +
+      "勾上「排队刷新」？\n\n" + scopeLine +
+      "\n费用：面板不发付费请求——机器五分钟内接手，花费和你在飞书里手工勾完全一样。";
+    function markQueued(okKeys){
+      var marked = 0;
+      prow.forEach(function(tr){
+        var key = rowKey(tr);
+        if (!okKeys[key]) return;
+        marked++;
+        var cell = tr.querySelector("td.when");
+        if (cell && !cell.querySelector(".chip")) {
+          var chip = document.createElement("span");
+          chip.className = "chip"; chip.textContent = "排队中";
+          cell.appendChild(document.createTextNode(" "));
+          cell.appendChild(chip);
+        }
+        var box = tr.querySelector(".todoPick"); if (box) box.checked = false;   // 成功清勾
+      });
+      return marked;
+    }
     function goQueue(){
-      btnQ.disabled = true;
+      queueBusy = true; btnQ.disabled = true;
       if (qOut) qOut.textContent = "勾选中…";
+      var wanted = {};
+      rows.forEach(function(r){ wanted[r.table_id + "/" + r.record_id] = true; });
       fetch("/api/queue", {method: "POST",
         headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
         body: JSON.stringify({rows: rows})})
         .then(function(r){ return r.json().then(function(j){
+          if (r.status === 401) { stopPollingOn401(); throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); }
           if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
           return j; }); })
         .then(function(j){
-          // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见
-          // _todo_table）。这是页面上唯一能分开「同样的错」和「还没刷回来」的
-          // 信号：标记在，这一行看到的就还是旧结果；标记没了、「最近检查」变新，
-          // 才是这次刷回来的结论。
-          // 只标服务端说**真勾上了**的那些 record_id。按「我勾了哪些」标是错的：
-          // 被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书。
-          var queuedRecords = j.queued_records || [];
-          for (var m = 0; m < picks.length; m++) {
-            var tr2 = rowsOf(picks[m]);
-            if (!tr2 || queuedRecords.indexOf(tr2.dataset.rec) < 0) continue;
-            var cell = tr2.querySelector("td.when");
-            if (cell && !cell.querySelector(".chip")) {
-              var chip = document.createElement("span");
-              chip.className = "chip"; chip.textContent = "排队中";
-              cell.appendChild(document.createTextNode(" "));
-              cell.appendChild(chip);
-            }
+          // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见 _todo_table）。
+          // 只标服务端说**真勾上了**的那些行，而且按 table_id + record_id 认：
+          // 只给 record_id 的话，同名短号跨表会把别的表的行标错（test_design 那条断言的升级版）。
+          // 返回里没提交过的 ID 一律不认（服务端不会返回，出现就是异常）。
+          var okKeys = {};
+          if (Array.isArray(j.queued_keys)) {
+            j.queued_keys.forEach(function(k){ if (wanted[k]) okKeys[k] = true; });
+          } else if (Array.isArray(j.queued_records)) {
+            // 老服务端只给 record_id：只有这个短号在本次提交里唯一时才算数。
+            var seen = {};
+            rows.forEach(function(r){ seen[r.record_id] = (seen[r.record_id] || 0) + 1; });
+            (j.queued_records || []).forEach(function(rec){
+              if (seen[rec] !== 1) return;
+              rows.forEach(function(r){ if (r.record_id === rec) okKeys[r.table_id + "/" + r.record_id] = true; });
+            });
           }
-          var msg = j.queued
-            ? "已勾 " + j.queued + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
+          var marked = markQueued(okKeys);
+          var left = rows.length - marked;
+          var msg = marked
+            ? "已勾 " + marked + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
             : "一行都没勾上。";
           if (j.skipped && j.skipped.length) msg += " 没勾的：" + j.skipped.join("；") + "。";
-          if (j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
+          if (j.failures && j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
+          if (left > 0) msg += " 另有 " + left + " 行没确认成功，勾还留着——要重试就再点一次（只发这几行）。";
           if (qOut) qOut.textContent = msg;
-          // 交完就把勾清掉。留着的话按钮重新变可点、数字还是原来那个，
-          // 看着像没成功，运营会再点一次——不会翻倍花钱，但会白白再跑一次全量取数。
-          for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-          for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
           sync();
         })
-        .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
+        .catch(function(err){
+          // 超时 / 断网 / 回应读不懂：结果未知。**不自动重发**，先读回核实。
+          if (qOut) qOut.textContent = "结果未确认：" + errText(err) + "。没有自动重发，正在读回核实…";
+          // 必须把读回核实的 Promise 返回给调用链：失败时 queueBusy 要一直保持到读回和勾选对账结束，
+          // 否则慢轮询期间按钮会被提前放开，用户再点一次就会重发结果未知的同一批行。
+          return refreshWork().then(function(){
+            var okKeys = {};
+            prow.forEach(function(tr){ if (queuedMark(tr)) okKeys[rowKey(tr)] = true; });
+            var marked = markQueued(okKeys);
+            var left = rows.length - marked;
+            if (qOut) qOut.textContent = "读回核实：已排队 " + marked + " 行" +
+              (left ? "；另有 " + left + " 行没确认，勾还留着，要重试请手动再点一次。" : "。") +
+              "（没有自动重发。）";
+            sync();
+          });
+        })
+        .then(function(){ queueBusy = false; sync(); });
     }
     bwAskOr(btnQ, {text: askQueue, ok: "排队刷新", title: "排队刷新"}, goQueue);
   });
@@ -5357,85 +5749,102 @@ _SCRIPT = r"""
   var execCopy = document.getElementById("execCopy");
   if (btnExec) btnExec.addEventListener("click", function(){
     var picked = pickedRows().filter(execable);
-    if (!picked.length) return;
-    var groups = [];
+    if (!picked.length || execBusy) return;             // 双击只发一次
+    var groups = [], names = [];
     picked.forEach(function(tr){
       var tbl = tr.dataset.tbl, g = null;
       for (var i = 0; i < groups.length; i++) if (groups[i].table === tbl) { g = groups[i]; break; }
       if (!g) {
-        var p = panelOf(tr);
-        g = {table: tbl, name: (p && p.dataset.project) || tr.dataset.project || tbl, rows: []};
+        g = {table: tbl, name: projectOf(tr) || tbl, rows: []};
         groups.push(g);
       }
+      if (names.indexOf(g.name) < 0) names.push(g.name);
       g.rows.push(tr);
     });
-    btnExec.disabled = true;
-    if (qOut) qOut.textContent = "保存中…";
-    var texts = [], summaries = [], failures = [];
-    var recordCount = 0, repeatCount = 0, otherCount = 0;
-    function runGroup(idx){
-      if (idx >= groups.length) { finish(); return; }
-      var group = groups[idx];
-      overviewEpoch++; reportEpoch++;
-      fetch("/api/handoff-exec", {method: "POST",
-        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
-        body: JSON.stringify({table_id: group.table, rows: group.rows.map(function(tr){
-          return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
-                  checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
-        .then(function(r){ return r.json().then(function(j){
-          if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
-          return j; }); })
-        .then(function(j){
-          overviewEpoch++; reportEpoch++;
-          var at = j.exec_handoff_at_ms || {};
-          (j.records || []).forEach(function(rec){
-            var tr = findTodo(group.table, rec, false); if (!tr) return;
-            if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
-            updateRowState(tr, "processing");
-            var cell = tr.querySelector("td.reasons");
-            if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+    var askExec = "把已勾选的 " + picked.length + " 行里已失效 / 风控中的行转交执行？\n\n" +
+      "范围：按表拆成 " + groups.length + " 单（" + names.join("、") + "），只含已勾选且看得见的行。\n" +
+      "费用：面板不发消息、不发付费请求；名单在下面，自己复制发给执行的同事。";
+    function goExec(){
+      execBusy = true; btnExec.disabled = true;
+      if (qOut) qOut.textContent = "保存中…";
+      var texts = [], summaries = [], failures = [], confirmed = {};
+      var recordCount = 0, repeatCount = 0, otherCount = 0;
+      function runGroup(idx){
+        if (idx >= groups.length) { finish(); return; }
+        var group = groups[idx];
+        overviewEpoch++; reportEpoch++;
+        fetch("/api/handoff-exec", {method: "POST",
+          headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+          body: JSON.stringify({table_id: group.table, rows: group.rows.map(function(tr){
+            return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
+                    checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
+          .then(function(r){ return r.json().then(function(j){
+            if (r.status === 401) { stopPollingOn401(); var e0 = new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); e0.status = 401; throw e0; }
+            if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+            return j; }); })
+          .then(function(j){
+            overviewEpoch++; reportEpoch++;
+            var at = j.exec_handoff_at_ms || {};
+            // 只按服务端明确回的行、按 table_id + record_id 定位（findTodo 带表名），
+            // 不按短号跨表猜；没回的行不算成功。
+            (j.records || []).forEach(function(rec){
+              var tr = findTodo(group.table, rec, false); if (!tr) return;
+              confirmed[group.table + "/" + rec] = true;
+              if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
+              updateRowState(tr, "processing");
+              var cell = tr.querySelector("td.reasons");
+              if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+            });
+            if (j.text) texts.push(String(j.text));
+            recordCount += (j.records || []).length;
+            repeatCount += (j.repeat || []).length;
+            if (j.other) otherCount += Number(j.other) || 0;
+            if (j.work_stats) workStats = j.work_stats;
+            if (j.warning) persistentWarning = String(j.warning);
+            var gmsg = group.name + " " + ((j.records || []).length) + " 行";
+            if (j.skipped && j.skipped.length) {
+              gmsg += "（跳过 " + j.skipped.length + " 行：" + j.skipped.join("；") + "）";
+            }
+            summaries.push(gmsg);
+            runGroup(idx + 1);
+          })
+          .catch(function(err){
+            failures.push(group.name + " 失败：" + errText(err));
+            if (err && err.status === 409) refreshWork();
+            runGroup(idx + 1);
           });
-          if (j.text) texts.push(String(j.text));
-          recordCount += (j.records || []).length;
-          repeatCount += (j.repeat || []).length;
-          if (j.other) otherCount += Number(j.other) || 0;
-          if (j.work_stats) workStats = j.work_stats;
-          if (j.warning) persistentWarning = String(j.warning);
-          var gmsg = group.name + " " + ((j.records || []).length) + " 行";
-          if (j.skipped && j.skipped.length) {
-            gmsg += "（跳过 " + j.skipped.length + " 行：" + j.skipped.join("；") + "）";
-          }
-          summaries.push(gmsg);
-          runGroup(idx + 1);
-        })
-        .catch(function(err){
-          failures.push(group.name + " 失败：" + errText(err));
-          if (err && err.status === 409) refreshWork();
-          runGroup(idx + 1);
-        });
-    }
-    function finish(){
-      if (execText) execText.value = texts.join("\n\n");
-      if (execBox) execBox.hidden = !texts.length;
-      renderWorkStats();
-      var msg = "";
-      if (groups.length > 1) {
-        msg = "已按项目拆为 " + groups.length + " 单转交执行：" + summaries.join("、") +
-          (texts.length ? "。名单在下面，复制发给执行的同事。" : "。");
-      } else if (summaries.length) {
-        msg = "已转交执行 " + recordCount + " 行" +
-          (repeatCount ? "（其中 " + repeatCount + " 行之前转交过，没重复记）" : "") +
-          "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
       }
-      if (otherCount) msg += "另 " + otherCount + " 行不是已失效 / 风控中，没放进名单。";
-      if (failures.length) msg += (msg ? " " : "") + "没成的：" + failures.join("；") + "。";
-      if (qOut) qOut.textContent = persistentWarning || msg;
-      for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-      for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
-      applyWorkFilter(); recount(); sync();
-      refreshWork(); loadReports(); loadTrend(true);
+      function finish(){
+        if (execText) execText.value = texts.join("\n\n");
+        if (execBox) execBox.hidden = !texts.length;
+        renderWorkStats();
+        var msg = "";
+        if (groups.length > 1) {
+          msg = "已按项目拆为 " + groups.length + " 单转交执行：" + summaries.join("、") +
+            (texts.length ? "。名单在下面，复制发给执行的同事。" : "。");
+        } else if (summaries.length) {
+          msg = "已转交执行 " + recordCount + " 行" +
+            (repeatCount ? "（其中 " + repeatCount + " 行之前转交过，没重复记）" : "") +
+            "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
+        }
+        if (otherCount) msg += "另 " + otherCount + " 行不是已失效 / 风控中，没放进名单。";
+        if (failures.length) msg += (msg ? " " : "") + "没成的：" + failures.join("；") + "。";
+        // 只清确认成功的行的勾；明确失败 / 没回应的行留着，供手动重试（不自动重发）。
+        var left = 0;
+        picked.forEach(function(tr){
+          var box = tr.querySelector(".todoPick");
+          if (confirmed[tr.dataset.tbl + "/" + tr.dataset.rec]) { if (box) box.checked = false; }
+          else left++;
+        });
+        if (left) msg += (msg ? " " : "") + "另有 " + left + " 行没确认成功，勾还留着，要重试请手动再点一次。";
+        if (qOut) qOut.textContent = persistentWarning || msg;
+        execBusy = false;
+        applyWorkFilter(); sync();
+        refreshWork(); loadReports(); loadTrend(true);
+      }
+      runGroup(0);
     }
-    runGroup(0);
+    bwAskOr(btnExec, {text: askExec, ok: "转交执行", title: "转交执行"}, goExec);
   });
   if (execCopy) execCopy.addEventListener("click", function(){
     if (!execText || !execText.value) return;
@@ -5633,13 +6042,14 @@ _SCRIPT = r"""
     return tags.length ? '<span class="flow" title="流量状态">' + esc(tags.join(" · ")) + '</span>' : '';
   }
   // 「问题」：全部 / 紧急（红）/ 预警（黄）/ 其他，或者只看某一个原因（reason:有负面）。
-  function reasonHit(tr){
-    var wanted = reasonFilter ? reasonFilter.value : "all";
-    if (wanted === "all") return true;
+  // 纯函数写法：快捷问题那三个数要拿「别的条件」去算，不能跟着下拉框走。
+  function reasonHitFor(tr, wanted){
+    if (!wanted || wanted === "all") return true;
     if (wanted.indexOf("reason:") === 0) return listOf(tr.dataset.reasons).indexOf(wanted.slice(7)) >= 0;
     var severity = rowSeverity(tr);
     return wanted === "other" ? !severity : severity === wanted;
   }
+  function reasonHit(tr){ return reasonHitFor(tr, reasonFilter ? reasonFilter.value : "all"); }
   // 「流量状态」：选项的值是一串标签，这一行流量状态里有其中任何一个就算（「爆贴或大爆」「待确认」连老名字）。
   function flowHit(tr){
     var want = flowFilter ? listOf(flowFilter.value) : [];
@@ -5687,15 +6097,11 @@ _SCRIPT = r"""
       }
     }
   }
+  // work_stats 只用在**项目详情**那一行（renderProjectRows / renderProjectSummary）：
+  // 它是整张表的全量处理进度，含老帖和临查，按行算——和主表页签的口径不一样，
+  // 所以绝不反写页签，也不再写上面那排状态按钮（D-233 U1）。
   function renderWorkStats(){
-    var totals = {pending:0, processing:0, resolved:0};
-    workStats.forEach(function(s){
-      if (workProject && workProject.value && s.table_id !== workProject.value) return;
-      Object.keys(totals).forEach(function(k){ totals[k] += Number(s[k] || 0); });
-    });
-    setText("workPending", totals.pending); setText("workProcessing", totals.processing);
-    setText("workResolved", totals.resolved);
-    if (workLive && persistentWarning) workLive.textContent = persistentWarning;
+    if (persistentWarning) liveSay(persistentWarning);
     renderProjectRows();
   }
   function renderProjectSummary(tab, sum, latest, found){
@@ -5708,13 +6114,13 @@ _SCRIPT = r"""
       p.insertBefore(el, p.firstChild);
     }
     if (!found) { el.textContent = "这个项目暂时没有待办统计。"; return; }
-    var txt = "待处理 " + sum.pending + " · 正在处理 " + sum.processing + " ｜ 已处理 " + sum.resolved;
+    var txt = "待处理 " + sum.pending + " · 正在处理 " + sum.processing + " ｜ 已处理 " + sum.resolved +
+      "（含老帖和临查，按行）";
     if (latest !== null) txt += " · 最近检查 " + chinaTime(latest, true);
-    if (sum.old) txt += " · 其中老帖 " + sum.old + " 行";
     el.textContent = txt;
   }
-  // 项目行上的进度条、三个数、最近检查时间：按 work_stats（和上面那排筛选按钮同一份数，
-  // 单位是行，含归档 / 临时检查的行）。一个项目名下有几张表就加起来。
+  // 项目详情里的进度条、三个数、最近检查时间：按 work_stats（单位是行，含归档 / 临时检查的行）。
+  // 一个项目名下有几张表就加起来。**不写页签上的计数**。
   function renderProjectRows(){
     var keys = ["pending", "processing", "resolved"], names = {pending:"待处理", processing:"正在处理", resolved:"已处理"};
     tabs.forEach(function(tab){
@@ -5728,10 +6134,6 @@ _SCRIPT = r"""
           latest = s.latest_checked_ms;
       });
       var total = sum.pending + sum.processing + sum.resolved;
-      var cnt = tab.querySelector(".cnt"), more = tab.querySelector(".more");
-      if (found && cnt) cnt.textContent = sum.pending + sum.processing;
-      if (found && more) { more.innerHTML = "其中 " + Number(sum.old) + " 行是老帖<span class=nw>（不再自动查）</span>";
-        more.hidden = !sum.old; }
       bar.hidden = !found || !total;
       keys.forEach(function(k){
         var seg = bar.querySelector(".p-" + k);
@@ -5744,20 +6146,19 @@ _SCRIPT = r"""
       renderProjectSummary(tab, sum, latest, found);
     });
   }
+  // 「清空筛选」：回到**当前项目**的未结默认条件（关键词、问题、流量清空，状态回未结）。
+  // 不切项目——「全部项目」那一页签才切范围（D-233 U1）。
   function clearWorkFilters(){
     if (box) box.value = "";
     if (reasonFilter) reasonFilter.value = "all";
     if (flowFilter) flowFilter.selectedIndex = 0;
-    if (workbench) {
-      var all = workbench.querySelector("button[data-work-filter=all]");
-      if (all) all.click();
+    if (workFilter !== "all") {
+      workFilter = "all";
+      if (workbench) workbench.querySelectorAll("button[data-work-filter]").forEach(function(x){
+        x.setAttribute("aria-pressed", x.dataset.workFilter === "all" ? "true" : "false");
+      });
     }
-    if (workProject && workProject.value) {
-      workProject.value = "";
-      workProject.dispatchEvent(new Event("change"));
-    } else {
-      applyWorkFilter();
-    }
+    applyWorkFilter();
     if (box) box.focus();
   }
   function scopeEmptyBox(){
@@ -5785,22 +6186,179 @@ _SCRIPT = r"""
     document.getElementById("todos").appendChild(box);
     return box;
   }
-  function applyWorkFilter(){
-    var terms = searchTerms(box ? box.value : "");
-    var clear = document.getElementById("workClear");
-    if (clear) clear.hidden = !(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all");
-    var visibleTodos = 0;
-    document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
-      var state = tr.dataset.workState || "pending";
-      var hit = rowMatches(tr, terms);
-      var owner = panelOf(tr);
-      if (workProject && workProject.value && owner && owner.dataset.project === projectLabel() &&
-          tr.dataset.tbl !== workProject.value) hit = false;
-      tr.style.display = hit && reasonHit(tr) && flowHit(tr) &&
-        (workFilter === "all" || state === workFilter) ? "" : "none";
-      tr.hidden = state === "resolved" || tr.dataset.obsolete === "true";
-      if (tr.style.display !== "none" && !tr.hidden) visibleTodos++;
+  // ---- 统一更新入口（D-233 U1）----
+  // 每轮：先按 table_id + record_id 去重并确定所在集合 → 再筛选 → 聚合 → 更新界面。
+  // SSR 初值、applyOverview、applyWorkFilter、recount、sync、renderFindResult、
+  // updateCrossCounts、renderProjectRows 全部走这里，口径只有一份。
+  var lastView = null;
+  function rowKey(tr){ return (tr.dataset.tbl || "") + "/" + (tr.dataset.rec || ""); }
+  function projectOf(tr){
+    var p = panelOf(tr);
+    return (p && p.dataset.project) || tr.dataset.project || "";
+  }
+  function stateOf(tr){ return tr.dataset.workState || "pending"; }
+  function collectRows(){
+    var seen = {}, main = [], fold = [], resolved = [], dupes = [];
+    Array.prototype.forEach.call(document.querySelectorAll("#todos tr[data-rec]"), function(tr){
+      if (tr.dataset.obsolete === "true") {
+        // 拿着焦点暂时留下的 obsolete 行不让它继续可见/可勾；下一轮它不在集合里就移走。
+        tr.hidden = true;
+        if (tr.style) tr.style.display = "none";
+        var pk = tr.querySelector(".todoPick"); if (pk) pk.checked = false;
+        return;
+      }
+      var key = rowKey(tr);
+      if (seen[key]) { dupes.push(tr); return; }              // 同一张表的同一行只算一次
+      seen[key] = true;
+      (tr.closest("details.fold") ? fold : main).push(tr);
     });
+    dupes.forEach(function(tr){ if (!tr.dataset.busy && tr.parentNode) tr.parentNode.removeChild(tr); });
+    var seenR = {};
+    Array.prototype.forEach.call(document.querySelectorAll("#resolvedList tr[data-rec]"), function(tr){
+      var key = rowKey(tr);
+      if (seenR[key]) { if (tr.parentNode) tr.parentNode.removeChild(tr); return; }
+      seenR[key] = true; resolved.push(tr);
+    });
+    return {main: main, fold: fold, resolved: resolved};
+  }
+  // 查询条件：关键词 + 流量（**不含**问题、**不含**状态、**不含**当前项目范围）。
+  function queryHit(tr, terms){
+    if (!rowMatches(tr, terms)) return false;
+    if (!flowHit(tr)) return false;
+    return true;
+  }
+  // 范围 + 关键词 + 流量：当前选中的项目只控制结果区（行、当前显示、快捷数、已处理），
+  // 各项目页签的计数仍由 queryHit 跨项目单独聚合。
+  function scopeHit(tr, terms){
+    if (!queryHit(tr, terms)) return false;
+    if (workProject && workProject.value) {
+      var wanted = projectLabel();
+      if (wanted) {
+        var owner = panelOf(tr);
+        var proj = (owner && owner.dataset.project) || tr.dataset.project || "";
+        if (proj !== wanted) return false;
+      }
+    }
+    return true;
+  }
+  function stateHit(tr){
+    var st = stateOf(tr);
+    if (st === "resolved") return false;
+    if (workFilter === "resolved") return false;               // 已处理视图只看已处理集合
+    return workFilter === "all" ? true : st === workFilter;
+  }
+  function countsChipsHtml(counts){
+    var names = Object.keys(counts).sort(function(a, b){
+      return counts[b] - counts[a] || (a < b ? -1 : (a > b ? 1 : 0)); });
+    if (!names.length) return '<span class="muted">—</span>';
+    var help = reasonHelp || {};
+    return names.map(function(name){
+      var title = help[name] ? ' title="' + attr(help[name]) + '"' : '';
+      return '<span class="chip ' + reasonClass(name) + '"' + title + '>' + esc(name) + " " + counts[name] + "</span>";
+    }).join("");
+  }
+  function updateTodoView(){
+    var terms = searchTerms(box ? box.value : "");
+    var sets = collectRows();
+    var wantedReason = reasonFilter ? reasonFilter.value : "all";
+    var view = {
+      filtering: !!(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all"),
+      tabCounts: {}, worst: {}, shown: 0, mainMatched: 0,
+      foldMatched: 0, foldProjects: [], foldLoaded: {}, foldReasons: {}, foldMatchedByProject: {},
+      pillAll: 0, pillUrgent: 0, pillNegative: 0,
+      open: 0, pending: 0, processing: 0, resolvedShown: 0
+    };
+    function addWorst(bucket, name, tr){
+      var worst = bucket[name] || "";
+      liveReasons(tr).forEach(function(r){
+        var cls = reasonClass(r);
+        if (cls === "r" || (!worst && cls)) worst = cls;
+      });
+      bucket[name] = worst;
+    }
+    function foldEntry(tr, matched, inScope){
+      var name = projectOf(tr);
+      view.foldLoaded[name] = (view.foldLoaded[name] || 0) + 1;
+      if (!matched) return;
+      view.foldReasons[name] = view.foldReasons[name] || {};
+      liveReasons(tr).forEach(function(r){
+        view.foldReasons[name][r] = (view.foldReasons[name][r] || 0) + 1;
+      });
+      if (inScope) {
+        view.foldMatched++;
+        view.foldMatchedByProject[name] = (view.foldMatchedByProject[name] || 0) + 1;
+      }
+    }
+    sets.main.forEach(function(tr){
+      var queryOk = queryHit(tr, terms);
+      var inScope = scopeHit(tr, terms);
+      var reasonOk = reasonHitFor(tr, wantedReason);
+      var st = stateOf(tr);
+      tr.hidden = st === "resolved";
+      var matched = queryOk && reasonOk && stateHit(tr);
+      tr.style.display = matched ? "" : "none";
+      if (inScope && reasonOk) {                               // 状态计数：当前范围内，不加状态限制
+        if (st === "pending") { view.pending++; view.open++; }
+        else if (st === "processing") { view.processing++; view.open++; }
+      }
+      if (inScope && stateHit(tr)) {                           // 快捷问题三个数：当前范围，不加问题条件
+        view.pillAll++;
+        if (rowSeverity(tr) === "r") view.pillUrgent++;
+        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
+      }
+      if (inScope && matched) { view.mainMatched++; view.shown++; }
+      if (!matched) return;
+      // 各项目页签跨项目聚合（不受当前选中项目限制），全部 = 各项目之和。
+      var name = projectOf(tr);
+      view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
+      addWorst(view.worst, name, tr);
+    });
+    sets.fold.forEach(function(tr){
+      var matched = queryHit(tr, terms) && reasonHitFor(tr, wantedReason) && stateHit(tr);
+      var inScope = scopeHit(tr, terms);
+      tr.hidden = stateOf(tr) === "resolved";
+      tr.style.display = matched ? "" : "none";
+      foldEntry(tr, matched, inScope);
+    });
+    view.foldProjects = panels.filter(function(p){
+      return (view.foldMatchedByProject[p.dataset.project] || 0) > 0;
+    }).map(function(p){
+      var name = p.dataset.project || "";
+      return {tab: p.dataset.tab, name: name, n: view.foldMatchedByProject[name] || 0};
+    });
+    // 已处理集合：只在已加载的 resolved 行里算，不冒充主表未结；当前项目只露本项目的记录。
+    var resolvedTabCounts = {}, resolvedWorst = {};
+    sets.resolved.forEach(function(tr){
+      var inScope = scopeHit(tr, terms);
+      var reasonOk = reasonHitFor(tr, wantedReason);
+      tr.hidden = !(inScope && reasonOk);
+      if (inScope && reasonOk) view.resolvedShown++;
+      if (workFilter === "resolved" && inScope) {              // 快捷问题数：不过当前问题条件
+        view.pillAll++;
+        if (rowSeverity(tr) === "r") view.pillUrgent++;
+        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
+      }
+    });
+    if (workFilter === "resolved") {
+      // 各项目页签跨项目合计：按所有 resolved 行算（不因当前选了一个项目把别的页签写成 0）。
+      resolvedTabCounts = {}; resolvedWorst = {};
+      sets.resolved.forEach(function(tr){
+        if (!(queryHit(tr, terms) && reasonHitFor(tr, wantedReason))) return;
+        var rname = projectOf(tr) || tr.dataset.project || "";
+        resolvedTabCounts[rname] = (resolvedTabCounts[rname] || 0) + 1;
+        addWorst(resolvedWorst, rname, tr);
+      });
+      view.shown = view.resolvedShown;
+      view.tabCounts = resolvedTabCounts; view.worst = resolvedWorst;
+      view.mainMatched = view.resolvedShown;
+    }
+    lastView = view;
+    // 「清空筛选」常驻显示，没有可清的条件时禁用（位置固定，筛选来回不跳）。
+    var clear = document.getElementById("workClear");
+    // 当前项目只是范围、不是可清条件：保留了当前项目但关键词/问题/流量/状态都回默认时，清空按钮也该禁用。
+    if (clear) clear.disabled = !(terms.length || filtersOn() || workFilter !== "all");
+    setText("workOpen", view.open); setText("workPending", view.pending);
+    setText("workProcessing", view.processing); setText("workResolved", view.resolvedShown);
     if (crossAll) {
       ensureProjectTags();
       var firstHead = null;
@@ -5826,25 +6384,34 @@ _SCRIPT = r"""
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) matched = true; });
       if (!matched) panels.forEach(function(p){ p.hidden = true; });
     }
-    var resolvedList = document.getElementById("resolvedList"), count = 0;
-    if (resolvedList) resolvedList.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){
-      var hit = (!workProject || !workProject.value || tr.dataset.tbl === workProject.value) &&
-        rowMatches(tr, terms);
-      hit = hit && reasonHit(tr) && flowHit(tr);
-      tr.hidden = !hit; if (hit) count++;
-    });
+    var resolvedList = document.getElementById("resolvedList");
     if (resolvedList) {
-      resolvedList.hidden = !count || (workFilter !== "all" && workFilter !== "resolved");
-      if (workFilter === "resolved" && count) resolvedList.open = true;
-      setText("resolvedCount", "已处理记录 · " + count + " 行（可撤销）");
+      resolvedList.hidden = !view.resolvedShown || (workFilter !== "all" && workFilter !== "resolved");
+      if (workFilter === "resolved" && view.resolvedShown) resolvedList.open = true;
+      setText("resolvedCount", "已处理记录 · " + view.resolvedShown + " 行（可撤销）");
     }
+    // 折叠老帖入口：单独按当前条件统计已载入的折叠行；「已处理」视图下整块收起。
+    panels.forEach(function(p){
+      var fold = p.querySelector("details.fold"); if (!fold) return;
+      var name = p.dataset.project || "";
+      var loaded = view.foldLoaded[name] || 0;
+      var t = fold.querySelector(".fold-t");
+      if (t) {
+        t.innerHTML = view.filtering
+          ? "已载入的折叠老帖匹配 <b class=foldN>" + (view.foldMatchedByProject[name] || 0) +
+            "</b> 行 · 查看"
+          : "查看折叠老帖（已载入 <b class=foldN>" + loaded + "</b> 行）";
+      }
+      var chips = fold.querySelector(".fold-chips");
+      if (chips) chips.innerHTML = countsChipsHtml(view.foldReasons[name] || {});
+      fold.hidden = workFilter === "resolved";
+    });
     var scopeEmpty = scopeEmptyBox();
     if (scopeEmpty) {
-      var filtering = !!(terms.length || filtersOn() || wanted || workFilter !== "all");
-      var resolvedShown = workFilter === "resolved" && count > 0;
+      var resolvedShown = workFilter === "resolved" && view.resolvedShown > 0;
       var showScope = false, scopeMsg = "";
       if (wanted && !matched) { showScope = true; scopeMsg = "「" + wanted + "」当前暂无待办。"; }
-      else if (filtering && visibleTodos === 0 && !resolvedShown) {
+      else if (view.filtering && view.shown === 0 && !resolvedShown) {
         showScope = true;
         scopeMsg = wanted ? "「" + wanted + "」在当前筛选下没有匹配的行。" : "当前筛选下没有匹配的行。";
       }
@@ -5855,8 +6422,11 @@ _SCRIPT = r"""
     clearInvisiblePicks();
     updateCrossCounts();
     syncCrossPillState();
-    recount(); sync(); renderFindResult(terms);
+    recount();
+    renderFindResult(terms);
+    sync();
   }
+  function applyWorkFilter(){ updateTodoView(); }
   function updateRowState(tr, state){
     tr.dataset.workState = state;
     if (state === "resolved") { var pk = tr.querySelector(".todoPick"); if (pk) pk.checked = false; }
@@ -6158,7 +6728,7 @@ _SCRIPT = r"""
         '<th>帖子 / 素人</th><th>为什么</th><th>诊断信息</th><th>评论数</th><th>最近检查</th><th>处理</th></tr></thead><tbody></tbody>';
       var wrap = document.createElement("div"); wrap.className = "tablewrap todo-wrap"; wrap.appendChild(table);
       if (archived) { var fold = document.createElement("details"); fold.className = "fold";
-        fold.innerHTML = '<summary>还有 <b class="foldN">0</b> 行老帖也有异常（不再自动查）</summary>'; fold.appendChild(wrap); p.appendChild(fold);
+        fold.innerHTML = '<summary><span class="fold-t">查看折叠老帖（已载入 <b class="foldN">0</b> 行）</span><span class="fold-chips"><span class="muted">—</span></span></summary>'; fold.appendChild(wrap); p.appendChild(fold);
       } else { p.insertBefore(wrap, p.firstChild); var empty = p.querySelector(".tab-empty"); if (empty) empty.hidden = true; }
       var all = table.querySelector(".todoAll");
       if (all) all.addEventListener("change", function(){
@@ -6324,21 +6894,23 @@ _SCRIPT = r"""
     document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
       var k = tr.dataset.tbl + "/" + tr.dataset.rec;
       if (tr.dataset.busy || live[k] || done[k]) return;
-      var selected = tr.querySelector(".todoPick:checked");
-      if (!selected && !tr.contains(document.activeElement)) tr.dataset.obsolete = "true";
+      // 不在新一轮集合里的行：不再出现的直接移走（离开可见集的勾跟着消失，不复活）；
+      // 只有正拿着焦点的行先标 obsolete 留给下一轮，避免把键盘焦点扔到页顶。
+      if (tr.contains(document.activeElement)) tr.dataset.obsolete = "true";
+      else if (tr.parentNode) tr.parentNode.removeChild(tr);
     });
     document.querySelectorAll("#resolvedList tr[data-rec]").forEach(function(tr){
       if (!tr.dataset.busy && !done[tr.dataset.tbl + "/" + tr.dataset.rec]) tr.remove();
     });
     picks = document.querySelectorAll("#todos .todoPick"); alls = document.querySelectorAll("#todos .todoAll");
     renderWorkStats(); applyWorkFilter();
-    if (workLive) workLive.textContent = persistentWarning || "处理进度同步于 " + chinaTime(Date.now(), false);
+    liveSay(persistentWarning || "处理进度同步于 " + chinaTime(Date.now(), false));
   }
   function refreshWork(poll){
     if (!workbench || document.hidden || overviewBusy) return Promise.resolve();
     overviewBusy = true; var epoch = overviewEpoch;
     return getJson("/api/overview", poll).then(function(j){ if (epoch === overviewEpoch) applyOverview(j); })
-      .catch(function(e){ if (!authExpired && workLive) workLive.textContent = "同步延迟：" + errText(e); })
+      .catch(function(e){ if (!authExpired) liveSay("同步延迟：" + errText(e)); })
       .then(function(){ overviewBusy = false; });
   }
   function reportKey(){ return (workProject ? workProject.value : "") + "/" + (reportDate ? reportDate.value : ""); }
@@ -6403,18 +6975,18 @@ _SCRIPT = r"""
     if (!button) return;
     var loading = !!(known && known.status === "loading");
     button.disabled = !workProject || !workProject.value || loading;
-    button.textContent = loading ? "生成中…" : "重新生成";
+    button.textContent = loading ? "生成中…" : "AI 归纳（按次计费）";
   }
   function syncDraftState(){
     syncDraftButton();
     var known = draftState[reportKey()];
     if (!workProject || !workProject.value) {
-      setDraftState("选择单个项目后由 AI 自动归纳。", ""); return;
+      setDraftState("选单个项目后，点右边的按钮才请求 AI。", ""); return;
     }
-    if (!known) { setDraftState("展开每日汇报后自动归纳，也可以手动生成。", ""); return; }
+    if (!known) { setDraftState("还没请求过 AI：点右边的按钮才生成（按次计费）。", ""); return; }
     if (known.status === "loading") { setDraftState("AI 正在归纳本期内容特征…", ""); return; }
     if (known.status === "stored") {
-      setDraftState("这一期已用过 AI 草稿（改动保存在此浏览器）；要重新归纳点「重新生成」。", ""); return;
+      setDraftState("这一期已用过 AI 草稿（改动保存在此浏览器）；要重新归纳再点一次按钮。", ""); return;
     }
     setDraftState(draftMessage(known),
       known.status === "ok" ? "ok" : (known.status === "unavailable" ||
@@ -6469,11 +7041,15 @@ _SCRIPT = r"""
     } else setDraftState(draftMessage(j),
       j.status === "unavailable" || j.status === "insufficient_evidence" ? "" : "err");
   }
+  // D-233 U1：**只有点「AI 归纳（按次计费）」才发这个请求**。展开日报、切项目、换日期、
+  // 普通复制、剪贴板失败后的手动复制都不会走到这里；切项目 / 换日期也不继承付费意图
+  // （draftState 按「项目/日期」记，切过去是另一期，不会自动重新请求）。
   function requestDraft(force){
     var key = reportKey(), table = workProject ? workProject.value : "";
-    if (!table) { setDraftState("选择单个项目后由 AI 自动归纳。", ""); return; }
+    if (!table) { setDraftState("选单个项目后，点右边的按钮才请求 AI。", ""); return; }
     if (!reportDate) return;
     var known = draftState[key];
+    if (known && known.status === "loading") return;   // 并发点击只发一次
     if (!force && known) return;
     draftState[key] = {status: "loading"};
     var seq = draftSeq[key] = (draftSeq[key] || 0) + 1;
@@ -6492,6 +7068,7 @@ _SCRIPT = r"""
       headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
       body: JSON.stringify({date: reportDate.value, table_id: table, force: !!force})})
       .then(function(r){ return r.json().then(function(j){
+        if (r.status === 401) { stopPollingOn401(); throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); }
         if (!r.ok) { var err = new Error(j.error || ("HTTP " + r.status)); throw err; }
         return j; }); })
       .then(function(j){
@@ -6507,10 +7084,9 @@ _SCRIPT = r"""
       .catch(function(err){
         if (draftSeq[key] !== seq) return;
         stopDraftLoader("error");
-        // 失败记成终态：轮询只填空的这一期，不能每分钟重打一次付费接口。
-        // 要重试就点「重新生成」（force），服务端另有 30 秒冷却。
+        // 失败记成终态：不会自己再打一次付费接口，要重试就再点那个按钮。
         draftState[key] = {status: "error", error: "AI 草稿没生成出来：" + errText(err) +
-                                                   "。可人工填写，或点「重新生成」再试。"};
+                                                   "。可人工填写，或再点一次按钮重试。"};
         if (key === reportKey()) syncDraftState();
       });
   }
@@ -6570,20 +7146,14 @@ _SCRIPT = r"""
       .then(function(j){ if (epoch === trendEpoch) renderTrend(j); })
       .catch(function(err){ if (epoch === trendEpoch) renderTrend({periods: [], error: errText(err)}); });
   }
-  // 每日汇报展开着才算「打开了这一期日报」。只是点项目标签去处理待办，不该花钱。
+  // 每日汇报展开着才算「打开了这一期日报」——只用来决定要不要去读普通日报（免费）。
   function reportOpen(){
     var details = document.getElementById("workDetails"), daily = document.getElementById("dailyPanel");
     return !!(details && details.open && daily && daily.open);
   }
-  function maybeDraft(){
-    if (!workbench || !workProject || !workProject.value) return;
-    if (!reportOpen()) return;
-    if (!reportLoaded || !reportText || !reportText.value) return;
-    // 这一期只要动过手（生成过 / 失败过 / 没证据 / 没配 Key），就不再自动来第二次。
-    // 否则一次 429 会在页面开着的时候每分钟重打一次付费接口。
-    if (draftState[reportKey()]) return;
-    requestDraft(false);
-  }
+  // D-233 U1：自动归纳的钩子**取消**。展开日报、切项目、换日期、普通复制、
+  // 剪贴板失败后的手动复制都只读普通日报，一分钱不花；付费请求只从那个按钮进
+  // （requestDraft）。
   function composeReport(){
     if (!reportText) return;
     var text = currentReports.filter(function(r){ return r.display_mode !== "unavailable" && r.text; })
@@ -6756,7 +7326,6 @@ _SCRIPT = r"""
       if (j.error && !(j.reports || []).length) throw new Error(j.error);
       currentReports = j.reports || []; reportCache[key] = currentReports; reportLoaded = true;
       renderReports(); reportMessage.textContent = j.error || "统计同步于 " + chinaTime(Date.now(), false);
-      maybeDraft();
     }).catch(function(e){
       if (epoch !== reportEpoch || key !== reportKey()) return;
       reportMessage.textContent = "日报同步延迟：" + errText(e) + (reportLoaded ? "；已保留上次结果。" : "；暂时无法取得统计。");
@@ -6841,15 +7410,21 @@ _SCRIPT = r"""
     ["workDetails", "dailyPanel"].forEach(function(id){
       var fold = document.getElementById(id);
       if (fold) fold.addEventListener("toggle", function(){
-        if (fold.open) { activateReports(); maybeDraft(); loadTrend(false); }
+        // 展开只读普通日报和趋势（都免费），**不发**付费请求。
+        if (fold.open) { activateReports(); loadTrend(false); }
       });
     });
+    // 唯一的付费入口：点了才请求；已有内容或已有草稿时，覆盖前先确认。
     var draftButton = document.getElementById("draftReport");
     if (draftButton) draftButton.addEventListener("click", function(){
       if (!workProject.value) return;
+      var known = draftState[reportKey()];
+      if (known && known.status === "loading") return;      // 并发点击只发一次
       var filled = reportFeatures.value.trim() || reportCompetitors.value.trim();
-      if (filled) {
-        bwAskOr(draftButton, {text: "重新生成会用 AI 结果替换这两栏里已有的内容（AI 没给的项保持不动）。\n\n" +
+      var hasDraft = !!(known && (known.status === "ok" || known.status === "stored"));
+      if (filled || hasDraft) {
+        bwAskOr(draftButton, {text: "这一期已经有内容（AI 草稿或你写的字）。再点一次会用 AI 结果替换这两栏里已有的内容" +
+                              "（AI 没给的项保持不动），并且按次计费。\n\n" +
                               "要保留现在这些字就先取消，自己复制一份。", ok: "重新生成", title: "重新生成"}, function(){
           requestDraft(true);
         });
@@ -6892,11 +7467,13 @@ _SCRIPT = r"""
     // 定时拉的带 X-Panel-Poll：服务端不把它算成「有人在看」（见 Cache）。
     overviewTimer = setInterval(function(){ if (!document.hidden && !authExpired) refreshWork(true); }, 15000);
     reportTimer = setInterval(function(){ if (!document.hidden && !authExpired && reportsActivated) loadReports(true); }, 60000);
-    document.addEventListener("visibilitychange", function(){
+    function onVisibilityChange(){
       if (document.hidden || authExpired) return;
       refreshWork();
       if (reportsActivated) loadReports();
-    });
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("visibilitychange", onVisibilityChange);
   }
   setupMonitorExtras();
 
@@ -7313,7 +7890,7 @@ _SCRIPT = r"""
     if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = 0; }
     if (reportTimer) { clearInterval(reportTimer); reportTimer = 0; }
     var msg = "登录已过期，自动同步已暂停，请刷新页面重新登录。";
-    setText("workLive", msg);
+    liveSay(msg);
     setText("refreshStatus", msg);
     var rs = document.getElementById("refreshStatus");
     if (rs && rs.setAttribute) rs.setAttribute("data-state", "error");
@@ -9388,6 +9965,10 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool,
     收起不等于藏起来：以前是一行灰色小字，运营根本不知道有这一块。
     现在是一条带警示色左边线的条，条上就写着几行、各是什么问题。
     跟着项目标签走：每个项目只看得到自己的。
+
+    D-233 U1：入口上的数只说「已载入 N 行」——折叠区有 200 行的装载上限，
+    work_stats.old 又是另一套口径（含 24 小时内刚查过、已经回主表的归档帖），
+    两者相减推不出折叠数。筛选后由脚本改成「已载入的折叠老帖匹配 N 行 · 查看」。
     """
     if not todos:
         return ""
@@ -9406,8 +9987,8 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool,
                  "或者把链接贴到那一栏。</p>")
     return (
         "<details class=fold>"
-        f"<summary>{_icon('inbox')}<span class=fold-t>还有 <b class=foldN>{len(todos)}</b> "
-        f"行老帖也有异常（不再自动查）</span>{_counts_chips(counts)}"
+        f"<summary>{_icon('inbox')}<span class=fold-t>查看折叠老帖（已载入 <b class=foldN>{len(todos)}</b> 行）</span>"
+        f"<span class=fold-chips>{_counts_chips(counts)}</span>"
         "<span class=fold-hint><span class=fold-open>点开看</span>"
         "<span class=fold-close>收起</span></span></summary>"
         "<p class=fold-why>这些帖子发布超过了设定天数（默认 30 天），机器不再自动查，"
@@ -9504,9 +10085,11 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
                 "<div class=queuebar id=queueBar hidden><button type=button class=primary id=btnQueue disabled>"
                 "排队刷新（<span id=pickN>0</span>）</button>"
                 + (_exec_button(risk_tag) if resolvable else "") +
+                "<span class=queue-help id=queueScope>已选 0 行 · 0 个项目 · 可排队 0 行 · 可转交 0 行 · "
+                "机器五分钟内接手</span>"
                 "<span id=queueOut class=muted></span></div>"
                 + (_EXEC_BOX if resolvable else "") +
-                "<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
+                "<div id=todos class=cross-all><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
                 + _resolved_list(resolved, offset_hours))
     groups: dict = {}
     for label in project_order:
@@ -9521,31 +10104,33 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
     head = ("<tr><th><input type=checkbox class=todoAll "
             "title='全选这一页（已归档 / 没勾巡查的行不带）' aria-label='全选这一页'></th>" + _TODO_COLUMNS + "</tr>")
     tabs, panels = [], []
+    # D-233 U1：全部项目那一页签由服务端画（脚本原来是在浏览器里补的），SSR 初值和
+    # 之后每一轮 updateTodoView 算出来的是同一个口径：全部 = 各项目主表行之和。
+    tabs.append(
+        "<button type=button role=tab id='tab-__all__' class='tab on' "
+        "aria-selected=true data-tab='__all__' data-project=''>"
+        "<span class=tab-name>全部项目</span>"
+        "<span class=tab-count><span class='cnt'>"
+        f"{len(todos)}</span><span class=tab-unit>行未结</span></span></button>")
     for index, (label, (items, old)) in enumerate(groups.items()):
         tid = f"p{index}"
-        first = index == 0
         cnt_cls = ("cnt " + _worst_class(items)).strip()
-        # 「还没处理完」= 待处理 + 正在处理，连底下不再自动查的老帖一起算——和右边进度条
-        # 后面竖线前那两个数是同一个数。以前左边写「N 行要管 另 M 行已归档」、右边写
-        # 「待处理 X」，两边口径不同，要人自己换算（还以为「已归档」= 处理完了）。
-        # 老帖有两处：最近 24 小时有人查过的在主列表里（带「老帖·不自动查」标记），
-        # 其余在这一页最下面的折叠区。两处一起算。
-        old_open = len(old) + sum(1 for t in items if t.archived)
-        more = (f"<span class=more title='发布超过设定天数、机器不再自动查的老帖，问题还没处理；"
-                f"最近查过的在列表里，其余收在这一页最下面'>其中 {old_open} 行是老帖"
-                f"<span class=nw>（不再自动查）</span></span>" if old_open
-                else "<span class=more hidden></span>")
+        # D-233 U1：页签上的数**只**是这个项目主表里、当前筛选下还没处理完的行。
+        # 不再把折叠区里的老帖加进来（那会让「折叠老帖」和「主表未结」两个口径混在一个数里），
+        # 更不能用 work_stats 反写（那是整张表、含老帖和临查的另一套口径）。
+        # 每个项目不再挂老帖徽标：折叠区入口自己写着已载入几行。
         # 进度条、三个数和最近检查时间由脚本按 work_stats 填（renderProjectRows）：
-        # 它们跟着后台同步变，服务端只摆骨架。
+        # 它们是「项目详情」的全量处理进度，服务端只摆骨架。
         tabs.append(
             f"<button type=button role=tab id='tab-{tid}' "
-            f"class='tab{' on' if first else ''}' "
-            f"aria-selected={'true' if first else 'false'} data-tab='{tid}' "
+            f"class='tab' "
+            f"aria-selected=false data-tab='{tid}' "
             f"data-project='{_e(label)}' aria-controls='todos-{tid}'>"
             f"<span class=tab-name>{_e(label)}</span>"
-            f"<span class=tab-count title='左边这个数 = 右边的待处理 + 正在处理；"
-            f"已处理的收在最下面「已处理记录」里，可撤销'>"
-            f"<span class='{cnt_cls}'>{len(items) + len(old)}</span> 行还没处理完{more}</span>"
+            f"<span class=tab-count title='这个项目主表里、当前筛选下还没处理完的行"
+            f"（待处理 + 正在处理）；已处理的收在最下面「已处理记录」里，可撤销'>"
+            f"<span class='{cnt_cls}'>{len(items)}</span>"
+            f"<span class=tab-unit>行未结</span></span>"
             f"{_TAB_PROGRESS}</button>")
         if items:
             body = "".join(_todo_row(t, offset_hours, show_digest, main=True,
@@ -9558,20 +10143,22 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
         has_negative = any("有负面" in (getattr(t, "reasons", ()) or ()) for t in [*items, *old])
         hint = _todo_context_hint((project_context or {}).get(label)) if has_negative else ""
         panels.append(
-            f"<div class=tabpanel id='todos-{tid}' role=tabpanel data-tab='{tid}' "
+            f"<div class='tabpanel{' cross-head' if index == 0 else ''}' id='todos-{tid}' role=tabpanel data-tab='{tid}' "
             f"aria-labelledby='tab-{tid}' "
-            f"data-project='{_e(label)}'{'' if first else ' hidden'}>"
+            f"data-project='{_e(label)}'>"
             f"{hint}{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable, keep=keep)}</div>")
     # #todos 包住所有 tab 页：脚本里「所有待办行」仍然是 `#todos tbody tr`，
     # 「新」标记、筛选、勾选计数都不用知道有几页。
+    # D-233 U1：批量条上写清「已选几行、涉及几个项目、能排队几行、能转交几行」，
+    # 范围和接手时间也在同一句里；数字由脚本每轮重算（sync），服务端只给初值。
     return (f"""<div class=queuebar id=queueBar>
   <button type=button class=primary id=btnQueue disabled>排队刷新（<span id=pickN>0</span>）</button>
   {_exec_button(risk_tag) if resolvable else ''}
-  <span class=queue-help>只处理当前项目已勾选行，机器五分钟内接手。</span>
+  <span class=queue-help id=queueScope>已选 0 行 · 0 个项目 · 可排队 0 行 · 可转交 0 行 · 机器五分钟内接手</span>
   <span id=queueOut class=muted role=status aria-live=polite></span>
 </div>
 {_EXEC_BOX if resolvable else ''}
-<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'>{''.join(tabs)}</div>"""
+<div id=todos class=cross-all><div class=tabs role=tablist aria-label='按项目分开看'>{''.join(tabs)}</div>"""
             f"{''.join(panels)}</div>{_resolved_list(resolved, offset_hours)}")
 
 
@@ -10333,9 +10920,10 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
             "看余额本身不花钱。</p>")
 
 
-def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
+def _workbench(projects, *, resolvable: bool, reports=None, todos=(), main_count: int = 0) -> str:
     """轻量项目工作区。日报异步加载，初始页面不等待历史查询。
-    todos = 页面上所有的待办行（含老帖折叠区、已处理记录），给「流量状态」筛选框列选项。"""
+    todos = 页面上所有的待办行（含老帖折叠区、已处理记录），给「流量状态」筛选框列选项。
+    main_count = 主表未结行数（「当前显示」的 SSR 初值，和脚本每轮算的是同一个口径）。"""
     reason_picks = "".join(f"<option value='reason:{_e(r)}'>只看「{_e(r)}」</option>"
                            for r in _REASON_PICKS)
     options = "".join(f"<option value='{_e(p.table_id)}'>{_e(p.label)}</option>"
@@ -10364,14 +10952,15 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
       <select id=flowFilter title='这一行「流量状态」里有选中的那一样；和左边的「问题」一起用，比如「有负面」+「爆贴或大爆」'>
         {_flow_options(todos)}
       </select></label>
-    <button type=button class=sm id=workClear hidden>清空筛选</button>
+    <button type=button class=sm id=workClear disabled
+      title='回到当前项目的默认条件：关键词清空、全部问题、全部流量状态、未结'>清空筛选</button>
     <span class=work-source id=workSource>正在读取</span>
     <span class=work-live id=workLive role=status aria-live=polite>正在同步处理进度…</span>
   </div>
-  <div class=find-result id=findResult role=status aria-live=polite hidden></div>
+  <div class=find-result id=findResult role=status aria-live=polite>当前显示 <b>{main_count}</b> 行</div>
   <div class=work-states role=group aria-label='按待办处理状态筛选'>
-    <span class=caption>全部异常待办 · 行（含老帖 / 临时检查）</span>
-    <span class=seg><button type=button data-work-filter=all aria-pressed=true>全部</button>
+    <span class=caption>主表未结 · 行</span>
+    <span class=seg><button type=button data-work-filter=all aria-pressed=true>未结<b id=workOpen>—</b></button>
     <button type=button data-work-filter=pending aria-pressed=false>待处理<b id=workPending>—</b></button>
     <button type=button data-work-filter=processing aria-pressed=false>正在处理<b id=workProcessing>—</b></button>
     <button type=button data-work-filter=resolved aria-pressed=false>已处理<b id=workResolved>—</b></button></span>
@@ -10379,13 +10968,12 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
   <div class=daily-quick id=s-daily>
     <span class=daily-quick-t>每日汇报</span><span class=muted>每天 16:00 结算 · 跟着上面选的项目</span>
     <button type=button class='sm link' id=openReport>展开看</button>
-    <span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span>
     <button type=button class='sm copy' id=copyReport disabled>复制汇报</button>
     <span class='muted daily-quick-hint'>{_e(DAILY_COPY_HINT)}</span>
   </div>
   <details class=work-details id=workDetails>
-    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span><span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span></summary>
-    <div class=work-context>当前负面处理概览按帖子去重；上方全部异常按表行计数，两边数法不一样。</div>
+    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span></summary>
+    <div class=work-context>当前负面处理概览按帖子去重；上方主表未结按表行计数，两边数法不一样。</div>
     <div class=work-metrics aria-label='负面帖子处理概览' aria-live=polite>
       <div class=work-metric><span class=metric-label id=metricCheckedLabel>时段内已检查</span>
         <span class=metric-value><span id=metricChecked>—</span><small class=metric-unit>篇</small></span>
@@ -10423,8 +11011,10 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
         <details class=daily-fold id=reportNotes><summary>内容特征与疑似竞品<span class=muted>AI 归纳，可改</span></summary>
           <div class=draft-bar>
             <span id=draftLoader class=bw-loader-slot></span>
-            <span class=draft-state id=draftState role=status aria-live=polite>选择单个项目后由 AI 自动归纳。</span>
-            <button type=button class=sm id=draftReport disabled>重新生成</button>
+            <span class=draft-state id=draftState role=status aria-live=polite>选单个项目后，点右边的按钮才请求 AI。</span>
+            <button type=button class=sm id=draftReport disabled
+              title='只有点这个按钮才会请求 AI 归纳（按次计费）。展开日报、切项目、换日期、复制都不会触发'>AI 归纳（按次计费）</button>
+            <span class='muted daily-cost-tip'>只在这个按钮上花钱：点一次请求一次。</span>
           </div>
           <div class=daily-extra>
             <div><label for=reportFeatures>主要内容特征</label>
@@ -10448,11 +11038,11 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
 # 是错的。按代码核过：面板上「排队刷新」按钮写的就是飞书那一格；「启用」一张表、改「参数」（刷新频率、
 # 多扫最新评论、搜索检查）改的是之后每一轮花多少；每日汇报「内容特征与疑似竞品」那一栏是 AI 归纳的，
 # 按次计费。其余（已处理、转交、补列、建表、开权限、看余额）只读写飞书，不花钱。不写单价。
-# 「展开每日汇报」那半句（2026-12-13 复核）：侧栏「每日汇报（16:00）」、「展开看」、复制失败时都会把两层折叠打开，
-# 选了单个项目时一打开就自动做一次 AI 归纳（脚本 maybeDraft），所以要说清是「展开」花钱，不能笼统算进「其余按钮」。
+# D-233 U1：付费边界收成「只有点那个按钮才花钱」。展开日报、切项目、换日期、普通复制、剪贴板失败后的
+# 手动复制都不再暗中请求 AI（脚本里去掉了展开时自动归纳的那条路径），所以这句不再说「展开会花钱」。
 COST_LINE = ("会花钱的：勾「排队刷新」（飞书里勾、这里点「排队刷新」都算）；「老帖继续查」名单上的帖（停之前每轮都扣）；"
              "「加表 / 改配置」里「启用」一张表、改「参数」（之后每轮按它花）；"
-             "选了单个项目再展开每日汇报，会自动做一次 AI 归纳（点「重新生成」再做一次）；"
+             "每日汇报里点「AI 归纳（按次计费）」——只有点它才请求，展开、切项目、换日期、复制都不花钱；"
              "备用通道、搜索可见试跑（owner 用）。其余按钮不花钱。")
 # 「复制汇报」旁边那行小字：复制不用展开，但内容特征、竞品、注意点要展开了才看得到、填得上。
 DAILY_COPY_HINT = "要带上内容特征、竞品、注意点，先点「展开看」。"
@@ -10634,7 +11224,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,
-                todos=[*todos, *overview.archived_todos(), *overview.resolved])}
+                todos=[*todos, *overview.archived_todos(), *overview.resolved],
+                main_count=len(todos))}
 
     <h2 id=s-todo>要人管的行</h2>
     <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,
@@ -12138,7 +12729,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   + (index_head if board is not None else ""))
     # 后面再跟一句「没设执行期的项目：…」（owner 12-13，只改字）；一个都没有、执行期还没读到时是空串。
     index_line += _unset_period_line(board, periods)
-    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1>策略面板</h1>{answer}{index_line}"
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1 class=dsp>策略面板</h1>{answer}{index_line}"
               + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""
     if error:
@@ -12259,42 +12850,107 @@ _BOARD_SCRIPT = r"""
     rootEl.dataset.theme = next;
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
   });
-  // 搜索只改变当前可见的选项，已勾选的值仍随 GET 表单完整提交。
+  // 长选项组（D-233 U4）：0–12 项不注入工具；13–14 项注入、全显；15 项起默认只摆前 12 项和已选项。
+  // 搜索、只看已选都只改当前可见的选项（两个一起开取交集），不改 GET、不提交；已勾选的值照旧随表单走。
+  var pickSeq = 0;
   Array.prototype.forEach.call(document.querySelectorAll(".dl-form .dl-picks"), function(group){
     var rows = Array.from(group.querySelectorAll("label"));
-    if (rows.length < 6) return;
-    var tools = document.createElement("div");
-    tools.className = "pick-tools";
-    tools.innerHTML = "<input type=search placeholder='搜索选项' autocomplete=off>" +
-      "<button type=button class=sm aria-pressed=false>只看已选</button><span role=status></span>";
-    group.before(tools);
-    var input = tools.querySelector("input"), toggle = tools.querySelector("button");
+    if (rows.length < 13) return;
+    var HEAD = 12, LONG = rows.length >= 15;
+    if (!group.id) { pickSeq += 1; group.id = "dlPickGroup" + pickSeq; }
     var first = rows[0].querySelector("input");
     var name = {t:"项目", st:"状态", dir:"方向", tag:"流量状态", g:"分组"}[first.name] || "选项";
+    var tools = document.createElement("div");
+    tools.className = "pick-tools";
+    var input = document.createElement("input");
+    input.type = "search"; input.autocomplete = "off";
     input.placeholder = "搜索" + name;
     input.setAttribute("aria-label", input.placeholder);
-    var selectedOnly = false;
+    var toggle = document.createElement("button");
+    toggle.type = "button"; toggle.className = "sm pick-only";
+    toggle.setAttribute("aria-pressed", "false");
+    var clearBtn = document.createElement("button");
+    clearBtn.type = "button"; clearBtn.className = "sm ghost pick-clear";
+    clearBtn.textContent = "清除本组";
+    clearBtn.setAttribute("aria-label", "清除本组" + name);
+    var more = document.createElement("button");
+    more.type = "button"; more.className = "sm ghost pick-more";
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", group.id);
+    var status = document.createElement("span");
+    status.setAttribute("role", "status");
+    tools.appendChild(input); tools.appendChild(toggle); tools.appendChild(clearBtn);
+    if (LONG) tools.appendChild(more);
+    tools.appendChild(status);
+    group.before(tools);
+
+    var selectedOnly = false, expanded = false;
     function update(){
       var text = input.value.trim().toLowerCase(), checked = 0, shown = 0;
-      rows.forEach(function(row){
-        var selected = row.querySelector("input").checked;
+      var filtering = !!text || selectedOnly;
+      rows.forEach(function(row, i){
+        var box = row.querySelector("input");
+        var selected = box.checked;
         if (selected) checked++;
-        row.hidden = (selectedOnly && !selected) || row.textContent.toLowerCase().indexOf(text) < 0;
-        if (!row.hidden) shown++;
+        var match = (!selectedOnly || selected) && row.textContent.toLowerCase().indexOf(text) >= 0;
+        var keep = match && (filtering || !LONG || expanded || i < HEAD || selected);
+        row.hidden = !keep;
+        if (keep) shown++;
       });
       toggle.setAttribute("aria-pressed", String(selectedOnly));
       toggle.textContent = selectedOnly ? "显示全部" : "只看已选";
-      tools.querySelector("span").textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+      if (LONG) {
+        more.hidden = filtering;
+        more.setAttribute("aria-expanded", String(expanded));
+        more.textContent = expanded ? ("收起，保留前 " + HEAD + " 项及已选")
+                                    : ("展开全部 " + rows.length + " 项");
+      }
+      status.textContent = (shown ? "" : "没有匹配项 · ") + "已选 " + checked + " / " + rows.length;
+    }
+    function ping(){
+      try { group.dispatchEvent(new Event("change", {bubbles: true})); } catch (e) {}
     }
     input.addEventListener("input", update);
     input.addEventListener("keydown", function(e){ if (e.key === "Enter") e.preventDefault(); });
     group.addEventListener("change", update);
     toggle.addEventListener("click", function(){
-      selectedOnly = !selectedOnly;
-      input.value = "";
+      selectedOnly = !selectedOnly;          // 不清搜索词：两个一起开取交集
+      update();
+    });
+    clearBtn.addEventListener("click", function(){
+      rows.forEach(function(row){ row.querySelector("input").checked = false; });   // 只改本组草稿，不提交
+      update(); ping();
+    });
+    more.addEventListener("click", function(){
+      expanded = !expanded;                  // 收起 / 展开都保留已编辑的勾选，不自动提交
       update();
     });
     update();
+  });
+  // 草稿没提交：改了任何一个字段就在顶部提交旁边挂一句「尚未应用」，改回原值就消失。
+  Array.prototype.forEach.call(document.querySelectorAll("form.dl-form"), function(form){
+    var dirty = document.createElement("span");
+    dirty.className = "dl-dirty"; dirty.setAttribute("role", "status"); dirty.hidden = true;
+    dirty.textContent = "尚未应用";
+    var host = form.querySelector(".dl-go-top");
+    if (host) host.appendChild(dirty); else form.appendChild(dirty);
+    var fields = Array.prototype.slice.call(form.querySelectorAll("input,select,textarea"))
+      .filter(function(f){ return !!f.name && f.type !== "submit" && f.type !== "button"; });
+    var base = fields.map(function(f){ return (f.type === "checkbox" || f.type === "radio") ? f.checked : f.value; });
+    function sync(){
+      dirty.hidden = !fields.some(function(f, i){
+        return ((f.type === "checkbox" || f.type === "radio") ? f.checked : f.value) !== base[i];
+      });
+    }
+    form.addEventListener("input", sync);
+    form.addEventListener("change", sync);
+    sync();
+    // 提交回到第一页：页码这类导航项不带过去；来源、身份、看法、排序都在表单里，照旧带着。
+    form.addEventListener("submit", function(){
+      Array.prototype.forEach.call(form.querySelectorAll("input[name=page],input[name=offset]"), function(f){
+        if (f.parentNode) f.parentNode.removeChild(f);
+      });
+    });
   });
   // 「复制数字」：页面上已经拼好的那段制表符分隔的字，粘到表格里一格一个数。不发请求。
   Array.prototype.forEach.call(document.querySelectorAll("button[data-copy]"), function(b){
@@ -12672,6 +13328,34 @@ def _dl_select(name: str, options: list, chosen: str, label: str) -> str:
         for v, t in options) + "</select>")
 
 
+# D-233 U4：展开后顶部是主动作、底部是次操作，两个都是同一个 GET 表单。
+_DL_GO_TOP = "<div class='wide dl-go dl-go-top'><button type=submit class=primary>筛选</button></div>"
+
+
+def _dl_head(cells: tuple, sorted_index: Optional[int] = None, descending: bool = True) -> str:
+    """结果表表头：实际排序列加重并标方向（aria-sort + 箭头），其余照旧。"""
+    out = []
+    for i, cell in enumerate(cells):
+        text, cls = cell if isinstance(cell, tuple) else (cell, "")
+        if i == sorted_index:
+            cls = (cls + " sorted").strip()
+            arrow = "↓" if descending else "↑"
+            order = "descending" if descending else "ascending"
+            out.append(f"<th class='{cls}' aria-sort={order}>{text}"
+                       f"<span class=sort-dir aria-hidden=true>{arrow}</span></th>")
+        elif cls:
+            out.append(f"<th class='{cls}'>{text}</th>" if " " in cls else f"<th class={cls}>{text}</th>")
+        else:
+            out.append(f"<th>{text}</th>")
+    return "<tr>" + "".join(out) + "</tr>"
+
+
+def _dl_scope(count: int, unit: str, conds: int) -> str:
+    """导出旁常显的范围：导出只按已生效的查询走，改条件里没提交的草稿不算。"""
+    what = f"当前生效的 {conds} 个条件" if conds else "全部"
+    return f"<span class=dl-scope>导出范围：{what}（{count} {unit}）</span>"
+
+
 def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Settings, via: str = "") -> str:
     """数据大库的筛选（普通 GET 表单）。via = 从策略面板点进来的（board.VIA_STRATEGY）：表单、「清空」带着它。"""
     tags = settings.tags
@@ -12687,7 +13371,7 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
             (board_mod.CAT_SUPER, tags.super_hot),
             (board_mod.CAT_PREP, "爆贴预备（人打的）"), (board_mod.CAT_BOOST, "建议投流（人打的）")]
     return (
-        f"<form class=dl-form method=get action=/data>{_via_input(via)}"
+        f"<form class=dl-form method=get action=/data>{_via_input(via)}{_DL_GO_TOP}"
         f"<div class=wide><span class=lbl>项目（都不勾 = 所有项目）</span>"
         f"{_dl_picks('t', [t for t, _ in found.projects], query.tables, projects)}</div>"
         "<div><span class=lbl>发布时间</span>"
@@ -12724,12 +13408,20 @@ def _dl_form(query: "board_mod.Query", found: "board_mod.Found", settings: Setti
         "aria-label=搜></div>"
         f"<div><span class=lbl>排序</span>"
         f"{_dl_select('sort', list(board_mod.SORTS.items()), query.sort, '排序')}</div>"
-        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        "<div class='wide dl-go'><button type=submit class=secondary>筛选</button>"
         f"<a href='{_e(_via_href('/data', via))}'>清空</a></div></form>")
 
 
 def _urlencode(params: list) -> str:
     return urlencode(params)
+
+
+# 数据大库结果表的列（顺序即列序），以及每种排序落在哪一列上。
+_DL_HEAD = ("项目", "素人编号", "内容", "帖子", "发布时间", ("评论数", "right nowrap"),
+            ("曝光量", "right nowrap"), "巡查状态", "流量状态", "方向", "置顶状态", "最近检查")
+_DL_SORT_COL = {board_mod.SORT_COMMENTS: 5, board_mod.SORT_EXPOSURE: 6,
+                board_mod.SORT_PUBLISH: 4, board_mod.SORT_CHECKED: 11,
+                board_mod.SORT_DIRECTION: 9}
 
 
 def _dl_row(post: "board_mod.Post", now_ms: int, offset_hours: float) -> str:
@@ -12781,7 +13473,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     top = _bd_top("/data", _bd_where("数据大库", via), via=via)
     header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
-              "<h1>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
+              "<h1 class=dsp>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
               "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
               "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
     notes = ""
@@ -12828,16 +13520,15 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
                     + (f"页面上只摆前 {board_mod.DISPLAY_LIMIT} 篇，全部在导出的 CSV 里。"
                        if len(posts) > board_mod.DISPLAY_LIMIT else "") + "</p>")
     # 「导出 CSV」跟在「共 N 篇」后面（2026-12-13；以前在筛选表单最下面，筛选收进「改条件」以后带了条件就看不见）。
-    # 一篇都没有就不摆。
+    # 一篇都没有就不摆。范围常显在导出旁边：CSV 只按已生效的查询走。
     params = board_mod.query_params(query)
     conds = _cond_count(params)
     if posts:
         export = "/data.csv" + ("?" + _urlencode(params) if params else "")
-        summary_line = (f"<div class=dl-sumrow>{summary_line}"
+        scope = _dl_scope(len(posts), "篇", conds)
+        summary_line = (f"<div class=dl-sumrow>{summary_line[:-4]}{scope}</p>"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{len(posts)} 篇）</a></div>")
-        head = ("<tr><th>项目</th><th>素人编号</th><th>内容</th><th>帖子</th><th>发布时间</th>"
-                "<th class=right>评论数</th><th class=right>曝光量</th><th>巡查状态</th><th>流量状态</th><th>方向</th><th>置顶状态</th>"
-                "<th>最近检查</th></tr>")
+        head = _dl_head(_DL_HEAD, _DL_SORT_COL.get(query.sort))
         rows = "".join(_dl_row(p, now_ms, offset_hours) for p in posts[:board_mod.DISPLAY_LIMIT])
         table = (f"<div class=tablewrap><table class='dl'><thead>{head}</thead>"
                  f"<tbody>{rows}</tbody></table></div>")
@@ -12855,6 +13546,11 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
 # ---------- 素人发帖（/people），口径见 people.py ----------
 
 _PP_IDLE = (15, 30)
+# 素人发帖两张结果表的列（顺序即列序）与排序落在哪一列上。
+_PP_POSTS_HEAD = ("编号", "项目", "素人编号", "类型", "发帖日期", "平台", "帖子", "飞书")
+_PP_PEOPLE_HEAD = ("素人编号", "类型", "最近发帖", ("多少天没发", "right"), ("发帖次数", "right"),
+                   ("项目数", "right"), "发过的项目（篇数）", "最早发帖")
+_PP_SORT_COL = {people_mod.SORT_LAST: 2, people_mod.SORT_POSTS: 4, people_mod.SORT_BRANDS: 5}
 
 
 def _pp_link(query: "people_mod.Query", **change) -> str:
@@ -12922,8 +13618,8 @@ def _pp_form(query: "people_mod.Query", found: "people_mod.Found") -> str:
             f"<div><span class=lbl>排序</span>"
             f"{_dl_select('sort', list(people_mod.PEOPLE_SORTS.items()), query.sort, '排序')}</div>")
     return (
-        f"<form class=dl-form method=get action=/people>{hidden}{fields}"
-        "<div class='wide dl-go'><button type=submit class=primary>筛选</button>"
+        f"<form class=dl-form method=get action=/people>{hidden}{_DL_GO_TOP}{fields}"
+        "<div class='wide dl-go'><button type=submit class=secondary>筛选</button>"
         f"<a href='/people?view={_e(query.view)}'>清空</a></div></form>")
 
 
@@ -12977,7 +13673,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
     top = _bd_top("/people", _bd_where("素人发帖"))
     # 「品牌」那一列其实是面板上的项目名（登记表里的名字），页面上一律叫「项目」（2026-12-13，全站一个叫法）。
     header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
-              "<h1>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
+              "<h1 class=dsp>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
               "「发帖明细」一篇一行（编号、项目、素人编号、发帖日期）；「按素人」一人一行，"
               "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
               "素人编号纯数字的是<b>纯素人</b>，带前缀的是<b>粉丝团</b>，两边可以分开筛。</p></header>")
@@ -13021,8 +13717,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  f"<a href='/people?view=posts&amp;from={(today - _days(29)).isoformat()}'>最近 30 天发的</a>"
                  "</p>")
         if rows_found:
-            head = ("<tr><th>编号</th><th>项目</th><th>素人编号</th><th>类型</th><th>发帖日期</th><th>平台</th>"
-                    "<th>帖子</th><th>飞书</th></tr>")
+            head = _dl_head(_PP_POSTS_HEAD)
             body = "".join(_pp_entry_row(e) for e in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
                      f"<tbody>{body}</tbody></table></div>")
@@ -13051,9 +13746,8 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
                  + "<a href='/people?view=people&amp;idle=15&amp;sort=brands'>15 天以上没发，发过的项目多的在前</a>"
                  + "</p>")
         if rows_found:
-            head = ("<tr><th>素人编号</th><th>类型</th><th>最近发帖</th><th class=right>多少天没发</th>"
-                    "<th class=right>发帖次数</th><th class=right>项目数</th><th>发过的项目（篇数）</th>"
-                    "<th>最早发帖</th></tr>")
+            head = _dl_head(_PP_PEOPLE_HEAD, _PP_SORT_COL.get(query.sort),
+                            descending=query.sort != people_mod.SORT_LAST)
             body = "".join(_pp_person_row(p, query, today)
                            for p in rows_found[:people_mod.DISPLAY_LIMIT])
             table = (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
@@ -13072,6 +13766,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
         summary_line = (f"<div class=dl-sumrow>{summary_line}"
                         f"<button type=button class='sm primary' data-copy={copy_id}>{copy_label}</button>"
                         f"<span class=muted>{_e(copy_hint)}</span>"
+                        f"{_dl_scope(count, unit, conds)}"
                         f"<a class=act href='{_e(export)}'>导出 CSV（{count} {unit}）</a></div>"
                         f"<label class=sr-only for={copy_id}>{_e(copy_label)}</label>"
                         f"<textarea id={copy_id} class=daily-text readonly hidden>"

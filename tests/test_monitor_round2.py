@@ -238,8 +238,9 @@ class TestCostLine(unittest.TestCase):
         for thing in ("排队刷新", "老帖继续查", "「启用」一张表", "「参数」", "AI 归纳",
                       "备用通道", "搜索可见试跑"):
             self.assertIn(thing, panel_view.COST_LINE)
-        # 展开每日汇报（侧栏、「展开看」）选了单个项目就自动做一次 AI 归纳：要说是「展开」花钱（复核）。
-        self.assertIn("选了单个项目再展开每日汇报，会自动做一次 AI 归纳", panel_view.COST_LINE)
+        # D-233：只有点「AI 归纳（按次计费）」才请求；展开、切项目、换日期、复制都不花钱。
+        self.assertIn("每日汇报里点「AI 归纳（按次计费）」——只有点它才请求，展开、切项目、换日期、复制都不花钱",
+                      panel_view.COST_LINE)
         self.assertTrue(panel_view.COST_LINE.startswith("会花钱的："))
         self.assertIsNone(re.search(r"¥\s*\d", panel_view.COST_LINE), "不写单价")
         manual = (ROOT / "docs" / "运营手册.md").read_text(encoding="utf-8")

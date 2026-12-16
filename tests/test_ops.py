@@ -1123,7 +1123,7 @@ class TestPage(unittest.TestCase):
         html = page()
         self.assertIn("<span class='chip r'>剩 2 天</span>", html)
         self.assertIn("过了 3 天", html)
-        self.assertIn("<td>剩 19 天</td>", html)
+        self.assertIn("<td data-label=还剩几天>剩 19 天</td>", html)
         self.assertLess(html.index("示例节点一"), html.index("示例节点三"), "按日期排")
 
     def test_past_nodes_fold_under_the_table(self):
@@ -1146,7 +1146,8 @@ class TestPage(unittest.TestCase):
 
     def test_metrics_files_findings(self):
         html = page()
-        self.assertIn("<td>爆贴 <span class=muted>· 系统自己数：爆贴</span></td><td>10篇</td><td>2026-12-31</td>", html,
+        self.assertIn("<td data-label=名称>爆贴 <span class=muted>· 系统自己数：爆贴</span></td>"
+                      "<td data-label=目标>10篇</td><td data-label=截止日>2026-12-31</td>", html,
                       "目标照人写的原话摆；名字后面说系统自己数哪一样")
         self.assertIn("href='/ops/file?record=recF1&amp;i=0'", html)
         self.assertIn(">周会纪要.docx</a>", html)
@@ -1193,9 +1194,10 @@ class TestPage(unittest.TestCase):
     def test_upload_form(self):
         html = page()
         self.assertIn("<form data-ops=upload id='up-DEMO'>", html)
-        self.assertIn("<button type=submit class='sm primary'>上传</button></p>"
+        self.assertIn("<div class=upload-foot><button type=submit class='sm primary'>上传</button>"
+                      "<span class='mn-line muted upload-hint'>支持 PDF、Word（.docx）、TXT、Markdown，10 MB 以内</span></div>"
                       "<div class=out id='out-DEMO-up' role=status aria-live=polite></div></form>", html)
-        self.assertIn("能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。", html)
+        self.assertNotIn("能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。", html)
         self.assertNotIn("存成 .md", html)
         self.assertIn("accept='.pdf,.docx,.md,.txt'", html)
         self.assertIn("name=kind value='方向' checked", html)
@@ -1445,9 +1447,14 @@ class TestDeskLinkPage(unittest.TestCase):
 
     def test_code_list_unreadable(self):
         html = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=None)
-        self.assertTrue(top_of(html, "示例乐园第一期").endswith(
-            "aria-live=polite></div><p class='mn-line'>写作台：SLLY</p>"
-            f"<p class='mn-line'>{ops_view.NO_DESK_PROJECT}</p><div class=share>"), "只这一句，没有「换」")
+        top = top_of(html, "示例乐园第一期")
+        # D-233 U2：头上先有一份结构化状态（data-ops-state），后面还是原来那两句，没有「换」。
+        self.assertTrue(top.endswith(
+            "aria-live=polite></div><span class=ops-state data-ops-state data-ops-linked='1' "
+            "data-card-status='none' data-card-version='' hidden></span>"
+            "<p class='mn-line'>写作台：SLLY</p>"
+            f"<p class='mn-line'>{ops_view.NO_DESK_PROJECT}</p><div class=share>"), top[-320:])
+        self.assertNotIn("<summary>换</summary>", top, "只这一句，没有「换」")
         self.assertIn("<p class='mn-line'>还没对上写作台代号；这次没读到写作台的代号表，过一会儿刷新</p>",
                       top_of(html, "样例山庄"))
         self.assertNotIn("data-ops=desk_code", html, "没读到就不给选")
@@ -1490,8 +1497,10 @@ class TestDeskLinkPage(unittest.TestCase):
         rows = [row("recM1", "2026-12-31", "DEMO", "指标", "爆贴", target="180-200"),
                 row("recM2", "2026-12-31", "DEMO", "指标", "示例搜索排名", target="进入搜索前三")]
         html = page(rows)
-        self.assertIn("<td>爆贴 <span class=muted>· 系统自己数：爆贴</span></td><td>180-200</td>", html)
-        self.assertIn("<td>示例搜索排名 <span class=muted>· 自己核</span></td><td>进入搜索前三</td>", html)
+        self.assertIn("<td data-label=名称>爆贴 <span class=muted>· 系统自己数：爆贴</span></td>"
+                      "<td data-label=目标>180-200</td>", html)
+        self.assertIn("<td data-label=名称>示例搜索排名 <span class=muted>· 自己核</span></td>"
+                      "<td data-label=目标>进入搜索前三</td>", html)
         self.assertIn(f"<p class='mn-line muted'>{ops_view.TARGET_HELP}</p>", html)
         self.assertIn(f"<p class='mn-line muted'>{ops_view.NAME_HELP}</p>", html)
         self.assertIn("placeholder='目标，比如 10、180-200'", html)
@@ -1513,6 +1522,7 @@ class TestScript(unittest.TestCase):
     var form = el({elements: [el({name: "code", type: "hidden", value: "DEMO"}),
                               el({name: "kind", type: "radio", value: "方向", checked: true}),
                               el({name: "kind", type: "radio", value: "知识", checked: false}),
+                              el({name: "day", type: "date", value: "2026-12-11"}),
                               el({name: "note", type: "text", value: "一句话"}),
                               el({name: "paste", type: "textarea", value: PASTE}), fileInput]});
     form.getAttribute = function(k){ return k === "data-ops" ? "upload" : null; };
@@ -1549,8 +1559,8 @@ class TestScript(unittest.TestCase):
     def test_upload_sends_base64_and_the_name(self):
         got = self.run_script('[{name: "周会纪要.md", size: 3, b64: "IyBh"}]')
         self.assertEqual(got["calls"], [{"url": "/api/ops/upload", "token": "tok", "body": {
-            "code": "DEMO", "kind": "方向", "note": "一句话", "paste": "", "filename": "周会纪要.md",
-            "content_b64": "IyBh"}}])
+            "code": "DEMO", "kind": "方向", "day": "2026-12-11", "note": "一句话", "paste": "",
+            "filename": "周会纪要.md", "content_b64": "IyBh"}}])
         # 刷新回来写在哪：上传那张表单自己的结果位置（就在「上传」按钮下面），不写到块顶上（12-12 排期第 9 行）。
         self.assertEqual((got["said"], got["reloaded"]), ({"code": "", "text": "已交给写作台", "at": "out-DEMO-up"}, True))
 
@@ -1914,7 +1924,8 @@ class TestOpsNight1213(unittest.TestCase):
         part = block(page(), "DEMO")
         self.assertIn("<div class=row><button type=button class=sm data-pick-file>选文件</button>"
                       "<input type=file name=file hidden accept='.pdf,.docx,.md,.txt' aria-label=文件>"
-                      "<span class=muted data-file-name>还没选文件</span></div>", part)
+                      "<span class=muted data-file-name>还没选文件</span>"
+                      "<button type=button class=sm data-clear-file hidden>清除</button></div>", part)
         self.assertEqual(len(primaries(re.sub(r"<template\b.*?</template>", "", part, flags=re.S))), 1,
                          "还是只有「上传」一个填色按钮")
 
@@ -2158,7 +2169,10 @@ class TestOpsNightScript(unittest.TestCase):
     var shown = el({}), fileInput = el({}), pick = el({});
     var clicked = 0;
     fileInput.click = function(){ clicked += 1; };
-    var upForm = {querySelector: function(sel){ return sel === "input[type=file]" ? fileInput : shown; }};
+    var upForm = {querySelector: function(sel){
+      if (sel === "input[type=file]") return fileInput;
+      if (sel === "[data-file-name]") return shown;
+      return null; }};
     pick.closest = function(){ return upForm; };
     var hint = el({hidden: true}), nameInput = el({});
     nameInput.form = {querySelector: function(){ return hint; }};

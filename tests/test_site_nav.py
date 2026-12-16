@@ -387,7 +387,7 @@ class TestPeopleSayProject(unittest.TestCase):
     def test_posts_view(self):
         html = people_page()
         self.assertIn("<title>素人发帖</title>", html)
-        self.assertIn("<h1>素人发帖</h1>", html)
+        self.assertIn("<h1 class=dsp>素人发帖</h1>", html)
         self.assertNotIn("素人发帖明细", html)
         self.assertIn("所有项目的执行单汇成一张", html)
         self.assertNotIn("所有品牌", html)

@@ -955,9 +955,9 @@ class TestPage(unittest.TestCase):
                 row("recM2", "2026-12-31", "DEMO", "指标", "笔记数量", target="180-200"),
                 row("recM3", "2026-12-31", "DEMO", "指标", "互动量", target="5 万")]
         html = page(rows)
-        self.assertIn("<td>爆贴（原话：爆文） <span class=muted>· 系统自己数：爆贴</span></td>", html)
-        self.assertIn("<td>笔记数量 <span class=muted>· 系统自己数：篇数</span></td>", html)
-        self.assertIn("<td>互动量 <span class=muted>· 自己核</span></td>", html)
+        self.assertIn("<td data-label=名称>爆贴（原话：爆文） <span class=muted>· 系统自己数：爆贴</span></td>", html)
+        self.assertIn("<td data-label=名称>笔记数量 <span class=muted>· 系统自己数：篇数</span></td>", html)
+        self.assertIn("<td data-label=名称>互动量 <span class=muted>· 自己核</span></td>", html)
         self.assertEqual(ops_view.NAME_HELP,
                          "名字写成 篇数 / 爆贴 / 大爆 / 置顶（或常见说法，比如爆文、笔记数）系统就自己数；括号里可以留原话，"
                          "比如「爆贴（爆文）」。别的也能存，进度自己核。")

@@ -269,13 +269,17 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_only_rows_the_server_says_it_queued_get_the_marker(self):
         """勾成功的行就地标「排队中」——面板上分开「同样的错」和「还没刷回来」
-        的唯一信号。判据必须是服务端回的 queued_records（真写进飞书的
-        record_id），不能是「我勾了哪些」：被拒的表、整表写炸的、逐行失败的行
-        都在勾选里，却一个都没进飞书，标了就是假的。"""
-        success = self.js[self.js.index("queued_records"):]
+        的唯一信号。判据必须是服务端回的真勾上了的行，而且要按 table_id + record_id 认：
+        只给 record_id 的话，同名短号跨表会把别的表的行标错（D-233 U1）。
+        被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书，标了就是假的。"""
+        success = self.js[self.js.index("queued_keys"):]
         success = success[:success.index("sync();")]
         self.assertIn("排队中", success)
-        self.assertIn("queuedRecords.indexOf(tr2.dataset.rec) < 0) continue", success)
+        self.assertIn('r.table_id + "/" + r.record_id', success)
+        self.assertIn("if (wanted[k]) okKeys[k] = true;", success,
+                      "服务端回的键必须是本次提交过的，不认没提交过的 ID")
+        self.assertIn("seen[rec] !== 1", success,
+                      "老服务端只给 record_id 时，同名短号在本次提交里不唯一就不许标")
         self.assertNotIn("skipped_tables", self.js,
                          "标记判据退回到了「按被拒的表排除」——那漏掉写失败的行")
 
@@ -300,11 +304,13 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_select_all_is_per_page(self):
         """一个全局「全选」会把别的项目页里的行也勾上——正好是上一条要防的事。
-        所以每页表头一个，只管自己那张表。"""
+        所以每页表头一个，只管自己那张表（跨项目视角下点一个表头，等于把当前看得见的
+        几张表一起勾上，但每张表仍只管自己的行）。"""
         self.assertNotIn('getElementById("todoAll")', self.js)
         handler = self.js[self.js.index('querySelectorAll("#todos .todoAll")'):]
-        handler = handler[:handler.index("sync();")]
-        self.assertIn('closest("table")', handler)
+        handler = handler[:handler.index("\n  });")]
+        self.assertIn('head.closest("table")', handler)
+        self.assertIn('table.querySelector(".todoAll")', handler)
 
     def test_the_last_project_page_is_remembered_locally(self):
         """重载后回到同一页。存本地：这是每个人自己的阅读位置，不是共享状态。"""
@@ -337,7 +343,10 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_find_tells_where_the_matches_are_and_enter_jumps(self):
         self.assertIn("renderFindResult(terms)", self.js)
-        self.assertIn("在其他项目里", self.js)
+        self.assertIn("当前显示", self.js, "「当前显示」的数字只出现一次")
+        self.assertNotIn("在其他项目里", self.js,
+                         "D-233 U1：查找结果不再追加一排重复的项目按钮")
+        self.assertIn("按项目查看", self.js, "只命中折叠老帖时给按项目查看的入口")
         self.assertIn('e.key === "Enter"', self.js)
         self.assertIn("jumpToFound()", self.js)
         self.assertIn("tr.dataset.find = findText(t)", self.js)
@@ -372,25 +381,27 @@ class TestQueueingIsHonest(unittest.TestCase):
         self.assertIn('pickBox.removeAttribute("title")', self.js)
 
 
-class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
-    """AI 草稿是「自动填、人工改」，所以两条硬约束：按需触发、不覆盖人写的东西。"""
+class TestReportDraftIsExplicitAndHarmless(unittest.TestCase):
+    """AI 草稿是「点了才生成、人工改」，硬约束：只有那个按钮发付费请求、不覆盖人写的东西。
+    （D-233 U1：原来展开日报 / 切项目会自动归纳，那条路径已经取消。）"""
 
     def setUp(self):
         self.js = panel_view._SCRIPT
 
-    def test_the_polling_path_never_calls_the_model_directly(self):
-        """轮询每 60 秒跑一次 loadReports；模型调用只能挂在它的成功回调之后，
-        而且由 draftState 挡住重复请求。"""
+    def test_the_model_is_only_called_from_the_explicit_button(self):
+        """付费请求只能挂在 requestDraft 里，而 requestDraft 只能由那个按钮触发。"""
         body = self.js[self.js.index("function requestDraft("):]
         body = body[:body.index("\n  }")]
         self.assertIn("/api/report-ai", body)
         self.assertNotIn("/api/report-ai", self.js[:self.js.index("function requestDraft(")])
+        self.assertNotIn("maybeDraft", self.js, "自动归纳的钩子已经取消，展开/切项目不再花钱")
+        self.assertEqual(self.js.count("requestDraft(true)"), 2,
+                         "只有按钮那两处（确认后 / 无需确认）会发付费请求")
 
-    def test_only_one_project_triggers_a_draft(self):
-        body = self.js[self.js.index("function maybeDraft("):]
+    def test_only_one_project_can_be_drafted(self):
+        body = self.js[self.js.index("function requestDraft("):]
         body = body[:body.index("\n  }")]
         self.assertIn("workProject.value", body)
-        self.assertIn("reportLoaded", body)
         self.assertIn("draftState", body)
 
     def test_existing_human_text_is_never_overwritten(self):
@@ -413,11 +424,13 @@ class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
         notes = notes[:notes.index("\n  }")]
         self.assertIn("known.unapplied", notes)
 
-    def test_a_tab_click_with_the_report_folded_costs_nothing(self):
-        body = self.js[self.js.index("function maybeDraft("):]
-        body = body[:body.index("\n  }")]
-        self.assertIn("if (!reportOpen()) return;", body)
-        self.assertIn('addEventListener("toggle"', self.js)
+    def test_opening_the_report_costs_nothing(self):
+        """展开外层「项目数据与每日汇报」和内层「每日汇报」只读普通日报和趋势，不发付费请求。"""
+        self.assertNotIn("maybeDraft", self.js)
+        toggle = self.js[self.js.index('["workDetails", "dailyPanel"].forEach'):]
+        toggle = toggle[:toggle.index("});\n    }")]
+        self.assertIn("activateReports()", toggle)
+        self.assertNotIn("requestDraft", toggle)
 
     def test_a_field_the_operator_cleared_is_not_refilled_after_reload(self):
         notes = self.js[self.js.index("function loadNotes("):]
@@ -435,18 +448,14 @@ class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
 
     def test_a_failed_draft_is_not_retried_by_polling(self):
         """**踩过的坑**：失败只记成 undefined，60 秒轮询会每分钟再打一次付费接口。
-        现在只要这一期动过手就不再自动来第二次，重试只能靠「重新生成」。"""
-        body = self.js[self.js.index("function maybeDraft("):]
-        body = body[:body.index("\n  }")]
-        self.assertIn("if (draftState[reportKey()]) return;", body)
-        self.assertNotIn('known.status === "ok"', body,
-                         "还在按状态挑着重试——失败态会漏过去")
+        现在没有自动路径，重试只能靠再点那个按钮。"""
         retry = self.js[self.js.index("function requestDraft("):]
         retry = retry[:retry.index("var seq = draftSeq[key]")]
         self.assertIn("if (!force && known) return;", retry)
+        self.assertIn('known.status === "loading"', retry, "并发点击只发一次")
 
     def test_failure_keeps_the_fields_editable_and_says_what_happened(self):
-        self.assertIn("可人工填写，或点「重新生成」再试", self.js)
+        self.assertIn("可人工填写，或再点一次按钮重试", self.js)
         self.assertIn("AI 草稿没生成出来", self.js)
 
     def test_the_status_line_reflects_the_current_window_only(self):
@@ -556,29 +565,63 @@ class TestFlatRules(unittest.TestCase):
         self.assertRegex(self.css, r"\.workbench,\.login,\.top-status\{overflow:clip\}")
 
     def test_no_shadows(self):
-        """阴影走受控 Token 白名单（D-229 U1/U3）：只允许 :root 定义的阴影 Token。"""
-        allowed = ("--shadow-sheet", "--shadow-card", "--shadow-card-hover", "--shadow-float",
-                   "--shadow-btn-primary", "--shadow-btn-primary-hover", "--shadow-btn-press",
-                   "--shadow-btn-sec", "--shadow-btn-sec-hover", "--shadow-btn-sec-press", "--shadow-well")
+        """零阴影（D-233）：整份样式里只许抽屉那一条 `var(--shadow-sheet)`。
+
+        D-229 那套受控阴影 Token 白名单（键面、卡片、浮层、凹槽）整套退场——静止态只用平面、
+        字重、留白和分隔线组织信息。骨架亮带与真实抽屉原有的分层例外独立保留，所以这里只放行
+        抽屉这一个 Token，别的 `box-shadow` 一律不行，`none` / `inherit` 除外。"""
         found = []
         for v in re.findall(r"box-shadow\s*:\s*([^;}]+)", self.css):
             val = v.strip()
-            if val in ("none", "inherit"):
-                continue
-            if any(f"var({tok})" in val for tok in allowed):
+            if val in ("none", "inherit") or val == "var(--shadow-sheet)":
                 continue
             found.append(val)
-        self.assertEqual(found, [], f"阴影只允许受控 Token：{found}")
+        self.assertEqual(found, [], f"除抽屉 --shadow-sheet 外不许有阴影：{found}")
+        # 白名单本身也得跟着退场：Token 还在，别的规则迟早会再引用它。
+        tokens = set(re.findall(r"(--shadow-[\w-]+)\s*:", self.css))
+        self.assertEqual(tokens, {"--shadow-sheet"},
+                         f"阴影 Token 只该剩抽屉那一个：{sorted(tokens)}")
 
     def test_no_backdrop_filter(self):
         self.assertNotIn("backdrop-filter", self.css, "毛玻璃零豁免")
+
+    def test_static_workspaces_never_lift_on_hover(self):
+        """D-233：静态工作区没有 hover 位移，也没有卡片投影。
+
+        `.pc` / `.addbox` / `a.card` / 分段轨与滑块都只靠底色、字重和分隔线组织信息；
+        可点击的首页卡片用底色和箭头提示，整卡不抬升。"""
+        for selector in (".pc", ".addbox", "a.card"):
+            for part in re.findall(r"([^{}]+)\{([^{}]*)\}", self.css):
+                if part[0].strip() != selector:
+                    continue
+                self.assertNotIn("box-shadow", part[1], f"{selector} 还有投影")
+                self.assertNotRegex(part[1], r"transition:[^;}]*transform",
+                                    f"{selector} 还在为抬升做 transform 过渡")
+        # 整份样式里不许再有「悬停抬升」这个动作
+        for sel, decls in re.findall(r"([^{}]+)\{([^{}]*)\}", self.css):
+            if ":hover" not in sel:
+                continue
+            self.assertNotRegex(decls, r"translateY\(-\d",
+                                f"悬停时往上抬：{sel.strip()}")
+        # 箭头提示保留（可点击卡片靠它说明「能点进去」）
+        self.assertIn(".portal-cards .card:hover .go,a.act:hover .go{transform:translateX(3px)}", self.css)
+        self.assertIn("a.card:hover{background:var(--fill)}", self.css,
+                      "可点击的首页卡片悬停要换底色")
+
+    def test_opening_a_drawer_or_dialog_never_scales_the_main_column(self):
+        """D-233：弹窗和抽屉打开时 `.main` 不缩放。
+
+        抽屉连切时主表像素位置、吸顶和滚动都要稳——背景整体缩一下正好把这三样都挪了。"""
+        self.assertNotIn('body[data-modal-open="1"] .main', self.css,
+                         "弹窗 / 抽屉打开时还在动 .main")
+        self.assertNotRegex(self.css, r"\.main\{[^}]*transform", "`.main` 上还有 transform")
 
     def test_the_only_gradient_is_the_skeleton_shimmer(self):
         """渐变的唯一豁免是骨架屏微光——判据和设计系统那个机器闸一致：
         看命中行前后有没有 skeleton / shimmer / 骨架 的标记。
         D-226 另允许横向滚动边缘遮罩（mask-image / -webkit-mask-image 的透明度渐变，
         不是色板背景渐变）：声明属性名必须是 mask-image / -webkit-mask-image。
-        D-229 U3 另允许 tactile-btn 触感键面微顶光 Token（:root / 深色块内的 180deg 微渐变）。"""
+        D-233 起 D-229 的 tactile-btn 触感键面微顶光豁免退场：按钮常态 / 悬停 / 按下都不许有渐变。"""
         lines = panel_view._STYLE.splitlines()
         for i, line in enumerate(lines):
             if "gradient(" not in line:
@@ -586,9 +629,8 @@ class TestFlatRules(unittest.TestCase):
             if re.search(r"^\s*-?(?:webkit-)?mask-image\s*:.*gradient\(", line):
                 continue
             ctx = "\n".join(lines[max(0, i - 3):i + 1]).lower()
-            self.assertTrue("骨架" in ctx or "shimmer" in ctx
-                            or "skeleton" in ctx or "tactile-btn" in ctx,
-                            f"非骨架屏 / 非触感 Token 的渐变：{line.strip()}")
+            self.assertTrue("骨架" in ctx or "shimmer" in ctx or "skeleton" in ctx,
+                            f"非骨架屏的渐变：{line.strip()}")
 
 
 class TestNoEmojiIcons(unittest.TestCase):
@@ -987,13 +1029,39 @@ class TestV61Grammar(unittest.TestCase):
         self.assertLessEqual(weights, {"400", "600", "700", "800", "900"}, f"粗细：{sorted(weights)}")
 
     def test_buttons_press_with_scale_and_a_darker_fill_together(self):
-        """D-229 U3：按下是物理下沉 1px + 按压态键面 / 内凹阴影一起切换。"""
-        rule = re.search(r"(?m)^button:active:not\(:disabled\)\{([^}]+)\}", self.css)
-        self.assertIsNotNone(rule)
-        body = rule.group(1)
-        self.assertIn("translateY(1px)", body)
-        self.assertIn("background:", body)
-        self.assertIn("box-shadow:", body)
+        """D-233：按下是「看得见的按压反馈」，不再是物理下沉 1px。
+
+        主动作（.primary）按下时底色换成 --primary-dark、同时短促缩到 scale(.97)——transform
+        不动布局，松开复原；次操作只换底色、不缩放。两种都不带阴影、内阴影和上下位移。"""
+        css = self.css
+        self.assertNotIn("translateY(1px)", css, "按钮还在往下沉 1px（位移不是平面反馈）")
+        primary = re.search(r"(?m)^button\.primary:active:not\(:disabled\)\{([^}]+)\}", css)
+        self.assertIsNotNone(primary, "主动作没有按压态")
+        body = primary.group(1)
+        self.assertIn("transform:scale(.97)", body, "主动作按下没有短促缩放")
+        self.assertIn("background:var(--primary-dark)", body, "主动作按下没有换更深的底色")
+        self.assertNotIn("box-shadow", body, "按压态还有阴影")
+        plain = re.search(r"(?m)^button:active:not\(:disabled\)\{([^}]+)\}", css)
+        self.assertIsNotNone(plain, "次操作没有按压态")
+        self.assertIn("background:", plain.group(1), "次操作按下不换底色，等于没反馈")
+        self.assertNotIn("transform", plain.group(1), "次操作按下不该缩放——只有主动作缩")
+        for name in ("danger",):
+            rule = re.search(rf"(?m)^button\.{name}:active:not\(:disabled\)\{{([^}}]+)\}}", css)
+            self.assertIsNotNone(rule, f"button.{name} 没有按压态")
+            self.assertNotIn("box-shadow", rule.group(1))
+        # 减少动效时按压缩放要去掉（去位移、缩放、弹性）
+        reduce = re.search(r"@media \(prefers-reduced-motion:reduce\)\{(.*?)\n\}", css, re.S)
+        self.assertIsNotNone(reduce)
+        self.assertIn("button:active:not(:disabled){transform:none}", reduce.group(1))
+
+    def test_buttons_have_no_face_or_press_tokens_left(self):
+        """D-229 的拟物键面 Token 整套退场：规则里不许再引用它们（不留半截退路）。"""
+        for token in ("--btn-face-primary", "--btn-face-primary-hover", "--btn-face-primary-press",
+                      "--btn-face-sec", "--btn-face-sec-hover", "--btn-face-sec-press", "--btn-face-ter",
+                      "--shadow-btn-primary", "--shadow-btn-primary-hover", "--shadow-btn-press",
+                      "--shadow-btn-sec", "--shadow-btn-sec-hover", "--shadow-btn-sec-press",
+                      "--shadow-well", "--shadow-card", "--shadow-card-hover", "--shadow-float"):
+            self.assertNotIn(token, self.css, f"拟物 Token {token} 还在样式里")
 
     def test_filled_buttons_never_hard_code_white_text(self):
         """[ONFILL]：主色 / 危险色填充上的字走 --on-primary / --on-danger——深色模式下亮青上
@@ -1041,6 +1109,23 @@ class TestEmbeddedFonts(unittest.TestCase):
                 r"class='(?:n|big) num'>[^<]*<small>([^<]+)</small>", html)]
         return texts
 
+    def _dsp_title_pages(self):
+        """D-233 起大标题也用显示字体排的那几页：{页名: (h1 开标签上的属性, h1 的字, 整页 HTML)}。"""
+        from xhsearch import board as board_mod, ops_view, people as people_mod
+        pages = {
+            "strategy": panel_view.strategy_page(board=None, error="", fetched_at=0.0),
+            "data": panel_view.data_page(query=board_mod.Query(), problems=[], found=None,
+                                         error="", fetched_at=0.0),
+            "people": panel_view.people_page(query=people_mod.Query(), problems=[], found=None,
+                                             error="", fetched_at=0.0),
+            "ops": ops_view.page(notes=None, manual=None, labels=[], closed=(), now_ms=0, desk=None),
+        }
+        out = {}
+        for name, html in pages.items():
+            m = re.search(r"<h1([^>]*)>([^<]+)</h1>", html)
+            out[name] = (m.group(1) if m else "", m.group(2) if m else "", html)
+        return out
+
     def test_the_login_title_is_not_a_display_text(self):
         """登录页的大标题是工作台首页的标题（PANEL_PORTAL_TITLE，变量里的字，子集收不全），
         用系统黑体排（.login h1），所以上面那条不收它；这条钉住它确实不走显示字体。"""
@@ -1058,10 +1143,41 @@ class TestEmbeddedFonts(unittest.TestCase):
         texts = self._display_texts()
         self.assertIn(panel_view.LOGIN_SAY, texts)
         self.assertIn("积分", texts)
+        texts += [t for _attrs, t, _html in self._dsp_title_pages().values()]
         missing = {c for t in texts for c in t if not c.isspace()} - covered
         self.assertEqual(missing, set(), "这些字不在 BW Display 子集里，"
                          "把它们写进 panel_fonts.DISPLAY_TEXT 再跑 tools/build_panel_fonts.py")
         self.assertLessEqual(set(panel_fonts.DISPLAY_TEXT) - {" "}, covered)
+
+    def test_only_covered_page_titles_use_the_display_font(self):
+        """D-233：只有字已补进子集的那几页大标题才收回系统字体覆盖。
+
+        样式里 `.bd-page h1:not(.dsp)` / `.strat-page h1:not(.dsp)` 走系统黑体，
+        挂了 .dsp 的 h1 走 BW Display；运营面板靠 `.ops-app` 外壳走显示字体（不改那一页的字节）；
+        流量看板的「流量看板」不在子集里，那一页不挂，否则三个字会退回系统字、一个标题两种粗细。"""
+        from xhsearch import board as board_mod, panel_fonts
+        css = css_without_comments()
+        self.assertIn(".strat-page h1:not(.dsp),.strat-page .content>h2{font-family:var(--f-sans)}", css)
+        self.assertIn(".bd-page h1:not(.dsp),.bd-page .content>h2{font-family:var(--f-sans)}", css)
+        self.assertIn(".ops-app .bd-page h1{font-family:var(--f-dsp)}", css)
+        covered = set(panel_fonts.covered_chars())
+        for name, (attrs, text, html) in self._dsp_title_pages().items():
+            self.assertTrue(text, f"{name} 页没有 h1")
+            self.assertLessEqual({c for c in text if not c.isspace()}, covered,
+                                 f"{name} 页大标题有字不在子集里")
+            if name == "ops":
+                # 运营面板靠外壳那一条，不在 h1 上挂类（那一页的字节由上传那条线管）
+                self.assertNotIn("class=dsp", attrs)
+                self.assertIn("class='app ops-app'", html, "运营面板的外壳类没了")
+            else:
+                self.assertIn("class=dsp", attrs, f"{name} 页的大标题没挂 .dsp")
+        board = panel_view.board_page(query=board_mod.BoardQuery(), problems=[], board=None,
+                                      error="", fetched_at=0.0)
+        m = re.search(r"<h1([^>]*)>([^<]+)</h1>", board)
+        self.assertIsNotNone(m)
+        self.assertNotIn("class=dsp", m.group(1), "流量看板的大标题不该走显示字体")
+        self.assertFalse({c for c in m.group(2) if not c.isspace()} <= covered,
+                         "流量看板的字已经补进子集了——那就把 .dsp 挂上，别让这条测试挡着")
 
     def test_display_font_rules_match_the_text_the_test_collects(self):
         """上一条只查它认得的那几种元素；样式里新加一条用显示字体的规则而没在这里登记，
@@ -1070,7 +1186,7 @@ class TestEmbeddedFonts(unittest.TestCase):
         users = {sel.strip() for sel, decls in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
                  if "var(--f-dsp)" in decls}
         self.assertEqual(users, {"h1", ".content>h2", ".kpi .n small", ".login .field .say",
-                                 ".card .big small"})
+                                 ".card .big small", ".ops-app .bd-page h1"})
 
     def test_the_fonts_ship_with_their_licence(self):
         from xhsearch import panel_fonts

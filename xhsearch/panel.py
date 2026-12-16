@@ -4726,6 +4726,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 真勾上了的行。前端只给它们标「排队中」：拒掉的表、整表写炸的、
         # 逐行失败的，一个都不在里面——标了就是在替 cron 做一个它不会兑现的承诺。
         queued_records: list[str] = []
+        # D-233 U1：同一张短号（record_id）可能出现在不同的表里，只给 record_id
+        # 前端没法确定勾上的是哪一张表的那一行。带上 table_id 的键是新增字段，
+        # queued_records 原样保留，老前端照旧能用。
+        queued_keys: list[str] = []
         for (app_token, table_id), record_ids in grouped.items():
             try:
                 result = self.deps.queueing.queue(app_token, table_id, record_ids)
@@ -4738,11 +4742,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             queued += result.queued
             failures.extend(result.failures)
             queued_records.extend(result.record_ids)
+            queued_keys.extend(f"{table_id}/{rid}" for rid in result.record_ids)
         if grouped:
             self.deps.cache.refresh()
         return self._send_json(200, {"queued": queued, "failures": failures,
                                      "skipped": skipped,
-                                     "queued_records": queued_records})
+                                     "queued_records": queued_records,
+                                     "queued_keys": queued_keys})
 
     def _projects_payload(self) -> dict:
         projects = self.deps.projects

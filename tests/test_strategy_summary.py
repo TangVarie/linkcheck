@@ -216,7 +216,7 @@ class TestMissingAndFailed(unittest.TestCase):
         html = panel_view.strategy_page(board=None, error="", fetched_at=0, summary_blocks=[(rv.title(), None)])
         for bad in ("copySummary", "复制小结", "<textarea"):
             self.assertNotIn(bad, html)
-        self.assertIn("<header class=ph><p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p><h1>策略面板</h1>"
+        self.assertIn("<header class=ph><p class=eb>策略 · 内部，勿外发 · 飞书还没读到</p><h1 class=dsp>策略面板</h1>"
                       "<p class=lede>这一页只看不改、不花钱。</p></header>", html)
 
 
@@ -230,8 +230,8 @@ class TestButton(unittest.TestCase):
         self.assertIn("<p class=eb>搜索指数填到 12-13</p>", header)
         self.assertLess(header.index("<p class=strat-decide>"), header.index("<p class=eb>搜索指数填到 12-13</p>"))
         # 不在标题和第一句中间另占一行：按钮在小标那一行里，textarea 藏着，h1 后面紧跟第一句。
-        self.assertLess(header.index(BUTTON), header.index("<h1>"))
-        self.assertIn("<h1>策略面板</h1><p class=strat-decide>", header)
+        self.assertLess(header.index(BUTTON), header.index("<h1"))
+        self.assertIn("<h1 class=dsp>策略面板</h1><p class=strat-decide>", header)
         self.assertEqual(html.count("data-copy=copySummary"), 1)
         self.assertEqual(html.count("id=copySummary"), 1)
 

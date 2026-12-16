@@ -854,7 +854,7 @@ class TestRendering(unittest.TestCase):
         """本地跑、别的平台跑都读不到它——那就整块不显示，
         而不是显示一个「版本 」或者硬编一个假值。"""
         page = self._page(self._snap())
-        self.assertNotIn("版本", page)
+        self.assertIsNone(re.search(r"<span class=muted>版本\\b", page), "没有 commit 时页脚不该出现版本块")
 
     def test_no_external_resources(self):
         page = self._page(self._snap())
@@ -2604,22 +2604,24 @@ class TestTodosAreSplitByProject(unittest.TestCase):
                                        total_rows=len(todos), todos=todos)
 
     def _todos_block(self, page):
-        start = page.index("<div id=todos>")
+        start = page.index("<div id=todos")
         return page[start:page.index("<h2 id=s-proj>", start)]
 
     def _tabs(self, page):
         # tab 上的 id 是无障碍关联（aria-controls / aria-labelledby）用的，
         # 用非捕获组匹配，捕获顺序与断言里的下标保持原样。
+        # D-233 U1：页签上的数只数主表未结行，单位写在 .tab-unit 里；
+        # 「全部项目」那一页签（data-tab='__all__'）不在这个匹配里。
         return re.findall(
             r"<button type=button role=tab (?:id='tab-p\d+' )?class='tab( on)?' "
             r"aria-selected=(true|false) "
             r"data-tab='(p\d+)' data-project='([^']*)' aria-controls='todos-\3'>"
             r"<span class=tab-name>\4</span><span class=tab-count[^>]*>"
-            r"<span class='(cnt[^']*)'>(\d+)</span> 行还没处理完", page)
+            r"<span class='(cnt[^']*)'>(\d+)</span><span class=tab-unit>行未结</span>", page)
 
     def _panels(self, page):
         return re.findall(
-            r"<div class=tabpanel id='todos-(p\d+)' role=tabpanel data-tab='\1' "
+            r"<div class='tabpanel(?: cross-head)?' id='todos-(p\d+)' role=tabpanel data-tab='\1' "
             r"aria-labelledby='tab-\1' "
             r"data-project='([^']*)'( hidden)?>", page)
 
@@ -2629,16 +2631,22 @@ class TestTodosAreSplitByProject(unittest.TestCase):
         tabs = self._tabs(page)
         self.assertEqual([(t[3], t[5]) for t in tabs], [("甲", "2"), ("乙", "1")])
         panels = self._panels(page)
-        self.assertEqual([(p[1], bool(p[2])) for p in panels], [("甲", False), ("乙", True)],
-                         "第一页展开、其余 hidden——不靠 JS 也先能看到一页")
+        self.assertEqual([(p[1], bool(p[2])) for p in panels], [("甲", False), ("乙", False)],
+                         "默认是「全部项目」：各项目页都摊开，不靠 JS 也先能看到全部")
         self.assertEqual([(bool(t[0]), t[1]) for t in tabs],
-                         [(True, "true"), (False, "false")])
+                         [(False, "false"), (False, "false")])
+        all_tab = re.search(r"<button type=button role=tab id='tab-__all__' class='tab on' "
+                            r"aria-selected=true data-tab='__all__' data-project=''>"
+                            r"<span class=tab-name>全部项目</span><span class=tab-count>"
+                            r"<span class='cnt'>(\d+)</span>", page)
+        self.assertIsNotNone(all_tab, "全部项目那一页签由服务端画，初值 = 各项目之和")
+        self.assertEqual(all_tab.group(1), "3")
 
     def test_rows_land_in_their_own_project_page(self):
         page = self._page([self._snap("甲", "ta", [["有负面"]]),
                            self._snap("乙", "tb", [["风控中"], ["刷新失败"]])])
         block = self._todos_block(page)
-        pages = re.split(r"<div class=tabpanel ", block)[1:]
+        pages = re.split(r"<div class='tabpanel", block)[1:]
         self.assertEqual(len(pages), 2)
         self.assertIn("data-project='甲'", pages[0])
         self.assertEqual(pages[0].count("data-tbl='ta'"), 1)
@@ -3107,9 +3115,9 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
 
     def _panel(self, page, label):
         """某个项目那一页的 HTML。"""
-        at = page.index(f"role=tabpanel data-tab='p", page.index("<div id=todos>"))
+        at = page.index("role=tabpanel data-tab='p", page.index("<div id=todos"))
         while True:
-            end = page.find("<div class=tabpanel ", at + 1)
+            end = page.find("<div class='tabpanel", at + 1)
             chunk = page[at:end if end > 0 else page.index("<h2 id=s-proj>")]
             if f"data-project='{label}'" in chunk[:200]:
                 return chunk
@@ -3130,8 +3138,8 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         page = self._page(self._two_projects())
         tugo, xiwu = self._panel(page, "TUGE"), self._panel(page, "XIWU")
         self.assertIn("<details class=fold>", tugo)
-        self.assertIn("还有 <b class=foldN>2</b> 行老帖也有异常（不再自动查）", tugo)
-        self.assertIn("还有 <b class=foldN>1</b> 行老帖也有异常（不再自动查）", xiwu)
+        self.assertIn("查看折叠老帖（已载入 <b class=foldN>2</b> 行）", tugo)
+        self.assertIn("查看折叠老帖（已载入 <b class=foldN>1</b> 行）", xiwu)
         self.assertNotIn("帖子b1", tugo, "别的项目的老帖不摊在这一页")
         self.assertNotIn("帖子a1", xiwu)
         self.assertNotIn("id=s-side", page, "不再有一个汇总所有项目的区")
@@ -3152,11 +3160,12 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
     def test_a_project_with_only_old_problems_still_gets_a_tab(self):
         page = self._page(self._two_projects())
         tab = re.search(r"data-project='XIWU'[^>]*><span class=tab-name>XIWU</span>"
-                        r"<span class=tab-count[^>]*><span class='cnt[^']*'>(\d+)</span> 行还没处理完"
-                        r"<span class=more[^>]*>其中 (\d+) 行是老帖<span class=nw>（不再自动查）</span></span>", page)
-        self.assertIsNotNone(tab, "只有老帖的项目也要有 tab，上面写着其中几行是老帖")
-        self.assertEqual(tab.groups(), ("1", "1"),
-                         "左边的数连老帖一起算：和进度条后面的待处理 + 正在处理对得上")
+                        r"<span class=tab-count[^>]*><span class='cnt[^']*'>(\d+)</span>"
+                        r"<span class=tab-unit>行未结</span></span>", page)
+        self.assertIsNotNone(tab, "只有老帖的项目也要有 tab")
+        self.assertEqual(tab.group(1), "0",
+                         "D-233 U1：页签只数主表未结行，折叠区里的老帖不进这个数（入口自己写着已载入几行）")
+        self.assertNotIn("class=more", page, "每个项目不再挂一个老帖徽标")
         self.assertIn("class=tab-empty", self._panel(page, "XIWU"))
         self.assertNotIn("没有需要处理的行", page)
 
@@ -3210,9 +3219,9 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
         self.assertEqual(rows, {"n": "todoPick", "old": "todoPick solo", "ad": "todoPick solo"})
         self.assertIn(">老帖·不自动查</span>", main)
         self.assertIn(">未巡查</span>", main)
-        self.assertIn(">3</span> 行还没处理完", page, "tab 上的数把它们算进去")
-        self.assertIn(">其中 1 行是老帖<span class=nw>", page,
-                      "最近查过、回到主列表的老帖也是老帖（Codex 在 #100 上指出只数了折叠区）")
+        self.assertIn(">3</span><span class=tab-unit>行未结", page,
+                      "tab 上的数只数主表未结行，这三行都在主表里")
+        self.assertNotIn("class=more", page, "D-233 U1：每个项目不再挂一个老帖徽标")
         self.assertIn("data-old=1", main, "主列表里的老帖行带标记，脚本数得到")
 
     def test_select_all_skips_solo_rows_in_the_script(self):
@@ -3229,7 +3238,7 @@ class TestAdhocAndArchivedSections(unittest.TestCase):
                                     todos=[self._todo("r", "<b>x</b>", archived=True,
                                                       diagnosis="<script>1</script>")])
         page = self._page([p])
-        block = page[page.index("<div id=todos>"):page.index("id=s-proj")]
+        block = page[page.index("<div id=todos"):page.index("id=s-proj")]
         self.assertNotIn("<script>1</script>", block)
         self.assertNotIn("<b><b>x</b></b>", block)
 
