@@ -3807,12 +3807,16 @@ _TIP_SCRIPT = r"""
       });
       return n || htr.children.length;
     }
-    function parkDetail(){
+    function detachDetail(){
       if (detailRow.parentNode) detailRow.parentNode.removeChild(detailRow);
+    }
+    function parkDetail(){
+      detachDetail();
       detail.innerHTML = "";
     }
-    function placeDetail(tr){
-      parkDetail();
+    function placeDetail(tr, keepContent){
+      detachDetail();
+      if (!keepContent) detail.innerHTML = "";
       detailCell.setAttribute("colspan", String(visibleCols()));
       if (tr && tr.parentNode) tr.parentNode.insertBefore(detailRow, tr.nextSibling);
     }
@@ -3918,7 +3922,7 @@ _TIP_SCRIPT = r"""
           return false;
         });
         if (selectedProj && rowEls[selectedProj] && !rowEls[selectedProj].hidden) {
-          placeDetail(rowEls[selectedProj]);
+          placeDetail(rowEls[selectedProj], true);
         } else clearDetail();
       } else if (viewMode === "topics") {
         clearDetail();
@@ -6164,7 +6168,13 @@ _SCRIPT = r"""
   function collectRows(){
     var seen = {}, main = [], fold = [], resolved = [], dupes = [];
     Array.prototype.forEach.call(document.querySelectorAll("#todos tr[data-rec]"), function(tr){
-      if (tr.dataset.obsolete === "true") return;             // 忽略 obsolete
+      if (tr.dataset.obsolete === "true") {
+        // 拿着焦点暂时留下的 obsolete 行不让它继续可见/可勾；下一轮它不在集合里就移走。
+        tr.hidden = true;
+        if (tr.style) tr.style.display = "none";
+        var pk = tr.querySelector(".todoPick"); if (pk) pk.checked = false;
+        return;
+      }
       var key = rowKey(tr);
       if (seen[key]) { dupes.push(tr); return; }              // 同一张表的同一行只算一次
       seen[key] = true;
@@ -6179,10 +6189,24 @@ _SCRIPT = r"""
     });
     return {main: main, fold: fold, resolved: resolved};
   }
-  // 范围 + 关键词 + 流量（**不含**问题、**不含**状态）：快捷问题那三个数在它之上再套条件。
-  function scopeHit(tr, terms){
+  // 查询条件：关键词 + 流量（**不含**问题、**不含**状态、**不含**当前项目范围）。
+  function queryHit(tr, terms){
     if (!rowMatches(tr, terms)) return false;
     if (!flowHit(tr)) return false;
+    return true;
+  }
+  // 范围 + 关键词 + 流量：当前选中的项目只控制结果区（行、当前显示、快捷数、已处理），
+  // 各项目页签的计数仍由 queryHit 跨项目单独聚合。
+  function scopeHit(tr, terms){
+    if (!queryHit(tr, terms)) return false;
+    if (workProject && workProject.value) {
+      var wanted = projectLabel();
+      if (wanted) {
+        var owner = panelOf(tr);
+        var proj = (owner && owner.dataset.project) || tr.dataset.project || "";
+        if (proj !== wanted) return false;
+      }
+    }
     return true;
   }
   function stateHit(tr){
@@ -6208,75 +6232,92 @@ _SCRIPT = r"""
     var view = {
       filtering: !!(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all"),
       tabCounts: {}, worst: {}, shown: 0, mainMatched: 0,
-      foldMatched: 0, foldProjects: [], foldLoaded: {}, foldReasons: {},
+      foldMatched: 0, foldProjects: [], foldLoaded: {}, foldReasons: {}, foldMatchedByProject: {},
       pillAll: 0, pillUrgent: 0, pillNegative: 0,
       open: 0, pending: 0, processing: 0, resolvedShown: 0
     };
-    function foldEntry(tr, matched){
-      var name = projectOf(tr);
-      view.foldLoaded[name] = (view.foldLoaded[name] || 0) + 1;
-      if (!matched) return;
-      view.foldMatched++;
-      view.foldReasons[name] = view.foldReasons[name] || {};
-      liveReasons(tr).forEach(function(r){
-        view.foldReasons[name][r] = (view.foldReasons[name][r] || 0) + 1;
-      });
-    }
-    sets.main.forEach(function(tr){
-      var scoped = scopeHit(tr, terms);
-      var reasonOk = reasonHitFor(tr, wantedReason);
-      var st = stateOf(tr);
-      tr.hidden = st === "resolved";
-      var matched = scoped && reasonOk && stateHit(tr);
-      tr.style.display = matched ? "" : "none";
-      if (scoped && reasonOk) {                               // 状态计数：不加状态限制
-        if (st === "pending") { view.pending++; view.open++; }
-        else if (st === "processing") { view.processing++; view.open++; }
-      }
-      if (scoped && stateHit(tr)) {                            // 快捷问题三个数的基数
-        view.pillAll++;
-        if (rowSeverity(tr) === "r") view.pillUrgent++;
-        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
-      }
-      if (!matched) return;
-      var name = projectOf(tr);
-      view.mainMatched++; view.shown++;
-      view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
-      var worst = view.worst[name] || "";
+    function addWorst(bucket, name, tr){
+      var worst = bucket[name] || "";
       liveReasons(tr).forEach(function(r){
         var cls = reasonClass(r);
         if (cls === "r" || (!worst && cls)) worst = cls;
       });
-      view.worst[name] = worst;
+      bucket[name] = worst;
+    }
+    function foldEntry(tr, matched, inScope){
+      var name = projectOf(tr);
+      view.foldLoaded[name] = (view.foldLoaded[name] || 0) + 1;
+      if (!matched) return;
+      view.foldReasons[name] = view.foldReasons[name] || {};
+      liveReasons(tr).forEach(function(r){
+        view.foldReasons[name][r] = (view.foldReasons[name][r] || 0) + 1;
+      });
+      if (inScope) {
+        view.foldMatched++;
+        view.foldMatchedByProject[name] = (view.foldMatchedByProject[name] || 0) + 1;
+      }
+    }
+    sets.main.forEach(function(tr){
+      var queryOk = queryHit(tr, terms);
+      var inScope = scopeHit(tr, terms);
+      var reasonOk = reasonHitFor(tr, wantedReason);
+      var st = stateOf(tr);
+      tr.hidden = st === "resolved";
+      var matched = queryOk && reasonOk && stateHit(tr);
+      tr.style.display = matched ? "" : "none";
+      if (inScope && reasonOk) {                               // 状态计数：当前范围内，不加状态限制
+        if (st === "pending") { view.pending++; view.open++; }
+        else if (st === "processing") { view.processing++; view.open++; }
+      }
+      if (inScope && stateHit(tr)) {                           // 快捷问题三个数：当前范围，不加问题条件
+        view.pillAll++;
+        if (rowSeverity(tr) === "r") view.pillUrgent++;
+        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
+      }
+      if (inScope && matched) { view.mainMatched++; view.shown++; }
+      if (!matched) return;
+      // 各项目页签跨项目聚合（不受当前选中项目限制），全部 = 各项目之和。
+      var name = projectOf(tr);
+      view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
+      addWorst(view.worst, name, tr);
     });
     sets.fold.forEach(function(tr){
-      var matched = scopeHit(tr, terms) && reasonHitFor(tr, wantedReason) && stateHit(tr);
+      var matched = queryHit(tr, terms) && reasonHitFor(tr, wantedReason) && stateHit(tr);
+      var inScope = scopeHit(tr, terms);
       tr.hidden = stateOf(tr) === "resolved";
       tr.style.display = matched ? "" : "none";
-      foldEntry(tr, matched);
+      foldEntry(tr, matched, inScope);
     });
     view.foldProjects = panels.filter(function(p){
-      return (view.foldReasons[p.dataset.project] || null) &&
-        Object.keys(view.foldReasons[p.dataset.project]).length;
+      return (view.foldMatchedByProject[p.dataset.project] || 0) > 0;
     }).map(function(p){
-      var counts = view.foldReasons[p.dataset.project];
-      var n = 0; Object.keys(counts).forEach(function(k){ n += counts[k]; });
-      return {tab: p.dataset.tab, name: p.dataset.project || "", n: n};
+      var name = p.dataset.project || "";
+      return {tab: p.dataset.tab, name: name, n: view.foldMatchedByProject[name] || 0};
     });
-    // 已处理集合：只在已加载的 resolved 行里算，不冒充主表未结。
+    // 已处理集合：只在已加载的 resolved 行里算，不冒充主表未结；当前项目只露本项目的记录。
+    var resolvedTabCounts = {}, resolvedWorst = {};
     sets.resolved.forEach(function(tr){
-      var hit = scopeHit(tr, terms) && reasonHitFor(tr, wantedReason);
-      tr.hidden = !hit;
-      if (hit) view.resolvedShown++;
+      var inScope = scopeHit(tr, terms);
+      var reasonOk = reasonHitFor(tr, wantedReason);
+      tr.hidden = !(inScope && reasonOk);
+      if (inScope && reasonOk) view.resolvedShown++;
+      if (workFilter === "resolved" && inScope) {              // 快捷问题数：不过当前问题条件
+        view.pillAll++;
+        if (rowSeverity(tr) === "r") view.pillUrgent++;
+        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
+      }
     });
     if (workFilter === "resolved") {
-      view.shown = view.resolvedShown;
-      view.tabCounts = {}; view.worst = {};
+      // 各项目页签跨项目合计：按所有 resolved 行算（不因当前选了一个项目把别的页签写成 0）。
+      resolvedTabCounts = {}; resolvedWorst = {};
       sets.resolved.forEach(function(tr){
-        if (tr.hidden) return;
-        var name = projectOf(tr) || tr.dataset.project || "";
-        view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
+        if (!(queryHit(tr, terms) && reasonHitFor(tr, wantedReason))) return;
+        var rname = projectOf(tr) || tr.dataset.project || "";
+        resolvedTabCounts[rname] = (resolvedTabCounts[rname] || 0) + 1;
+        addWorst(resolvedWorst, rname, tr);
       });
+      view.shown = view.resolvedShown;
+      view.tabCounts = resolvedTabCounts; view.worst = resolvedWorst;
       view.mainMatched = view.resolvedShown;
     }
     lastView = view;
@@ -6325,8 +6366,7 @@ _SCRIPT = r"""
       var t = fold.querySelector(".fold-t");
       if (t) {
         t.innerHTML = view.filtering
-          ? "已载入的折叠老帖匹配 <b class=foldN>" + (view.foldReasons[name]
-              ? Object.keys(view.foldReasons[name]).reduce(function(a, k){ return a + view.foldReasons[name][k]; }, 0) : 0) +
+          ? "已载入的折叠老帖匹配 <b class=foldN>" + (view.foldMatchedByProject[name] || 0) +
             "</b> 行 · 查看"
           : "查看折叠老帖（已载入 <b class=foldN>" + loaded + "</b> 行）";
       }
