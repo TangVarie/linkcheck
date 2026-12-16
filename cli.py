@@ -1831,6 +1831,11 @@ SEARCH_TRIAL_USAGE = """用法：python3 cli.py search-trial [选项]
                       repeat2  隔一天再查一遍（最多 45 次）
                       depth    前两个词翻到第 10 页（最多 20 次）
   --report-only     不查，只按已经拿到的页重新出一份报告
+  --repair-first-only K07[,K12]
+                    只做定向修复：对账本里旧的第 1 页「没给翻页用的值」记录（nosid），
+                    只重拿这些词的第 1 页一次，不翻后面的页、不动其他词和其他页。
+                    K 编号看账本/面板；默认只预览不发请求，也不改账本；加 --apply 才执行
+  --apply           配合 --repair-first-only：真正发出重拿第 1 页的请求
   --state 哪儿      账本和拿到过的页存在哪：
                       local     本机的目录里（默认；开发用，见 --state-dir）
                       registry  登记表 base 的「面板设置」表里——**面板用的就是这一份**，
@@ -1847,6 +1852,7 @@ def _search_trial_options(args: list[str]) -> dict:
     拼错的 `--dry-run`，就是把演练跑成了真花钱。"""
     from xhsearch import visibility
     options = {"dry_run": False, "report_only": False, "show_keywords": False,
+               "repair_first_only": [], "apply": False,
                "round": visibility.DEFAULT_ROUND, "state_dir": "", "state": "local"}
     rest = list(args)
     while rest:
@@ -1857,6 +1863,14 @@ def _search_trial_options(args: list[str]) -> dict:
             options["report_only"] = True
         elif flag == "--show-keywords":
             options["show_keywords"] = True
+        elif flag == "--apply":
+            options["apply"] = True
+        elif flag == "--repair-first-only":
+            if not rest or rest[0].startswith("-"):
+                sys.exit(f"--repair-first-only 后面要跟 K 编号，例如 K07 或 K07,K12\n\n{SEARCH_TRIAL_USAGE}")
+            if options["repair_first_only"]:
+                sys.exit("--repair-first-only 只能给一次")
+            options["repair_first_only"] = _search_trial_repair_labels(rest.pop(0))
         elif flag in ("--round", "--state-dir", "--state"):
             if not rest:
                 sys.exit(f"{flag} 后面要跟一个值\n\n{SEARCH_TRIAL_USAGE}")
@@ -1875,7 +1889,32 @@ def _search_trial_options(args: list[str]) -> dict:
         sys.exit("--state registry 的账本存在登记表 base 里，不用 --state-dir；两个只能给一个")
     if options["dry_run"] and options["report_only"]:
         sys.exit("--dry-run 和 --report-only 只能用一个")
+    if options["apply"] and not options["repair_first_only"]:
+        sys.exit("--apply 只能和 --repair-first-only 一起用")
+    if options["repair_first_only"]:
+        if options["report_only"]:
+            sys.exit("--repair-first-only 和 --report-only 只能用一个")
+        if options["dry_run"] and options["apply"]:
+            sys.exit("--dry-run 和 --apply 只能用一个")
     return options
+
+
+def _search_trial_repair_labels(raw: str) -> list[str]:
+    """把 --repair-first-only 的 K07,K12 解析成 ['K07','K12']；格式不对当场退出。"""
+    text = str(raw or "").strip()
+    parts = [part.strip() for part in text.split(",")]
+    if not text or any(not part for part in parts):
+        sys.exit(f"--repair-first-only 要写 K 编号，例如 K07 或 K07,K12\n\n{SEARCH_TRIAL_USAGE}")
+    labels: list[str] = []
+    for part in parts:
+        matched = re.fullmatch(r"[Kk](\d{1,3})", part)
+        if not matched or int(matched.group(1)) < 1:
+            sys.exit(f"--repair-first-only 的编号看不懂：{part!r}（要 K07 这样的编号）\n\n{SEARCH_TRIAL_USAGE}")
+        label = f"K{int(matched.group(1)):02d}"
+        if label in labels:
+            sys.exit(f"--repair-first-only 里有重复的编号：{label}")
+        labels.append(label)
+    return labels
 
 
 def _search_trial_tables(selected: list[str] | None) -> list[tuple[str, feishu.Bitable]]:
@@ -1964,6 +2003,8 @@ def cmd_search_trial(args: list[str], selected: list[str] | None = None) -> int:
     options = _search_trial_options(args)
     round_ = visibility.ROUNDS[options["round"]]
     dry_run, report_only = options["dry_run"], options["report_only"]
+    repair = bool(options["repair_first_only"])
+    preview = dry_run or report_only or (repair and not options["apply"])
     in_registry = options["state"] == "registry"
     state_dir = None
     if not in_registry:
@@ -1975,7 +2016,7 @@ def cmd_search_trial(args: list[str], selected: list[str] | None = None) -> int:
 
     settings = build_settings()
     key = _api_keys().get(providers.TIKHUB, "")
-    if not key and not dry_run and not report_only:
+    if not key and not preview:
         sys.exit("没配 TIKHUB_API_KEY：搜索只走 TikHub（和巡查用的是同一个 Key）。一分钱没花")
     store = _search_trial_store() if in_registry else None
     # 真跑的时候**先拿锁、再读账本**，一直拿到最后一次存盘。反过来（先读账本，读表、
@@ -1983,7 +2024,7 @@ def cmd_search_trial(args: list[str], selected: list[str] | None = None) -> int:
     # 它拿到的页会被再付一遍钱，存盘时还会把它记的账盖掉，上限就按少记的账在查。
     # 本机的目录用文件锁；存在登记表 base 里的用那张表里的租约（面板也看它）。
     lease = None
-    if not dry_run and not report_only:
+    if not preview:
         try:
             if store is not None:
                 from xhsearch import trial
@@ -2028,7 +2069,8 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         sys.exit(str(exc))
 
     groups = _search_trial_rows(_search_trial_tables(selected), settings)
-    resolver = None if dry_run else shortlink.Resolver()
+    repair = bool(options.get("repair_first_only"))
+    resolver = None if (dry_run or (repair and not options.get("apply"))) else shortlink.Resolver()
 
     def resolve(url: str):
         if lease is not None:
@@ -2038,6 +2080,9 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
     if lease is not None:
         lease.keepalive()
     info = visibility.intake(groups, resolve=resolve if resolver else None)
+    if repair:
+        return _search_trial_repair(options, round_, state, info, settings, key, selected,
+                                    store=store, state_dir=state_dir, lease=lease)
     if not info.keywords:
         if info.sentence_cells:
             print(f"有 {info.sentence_cells} 格「{settings.fields.search_keywords}」像一句话"
@@ -2126,12 +2171,101 @@ def _search_trial_locked(options: dict, round_, state_dir, settings: Settings, k
         elif result.todo:
             print(f"  还差 {result.todo} 页没拿到。再跑同一条命令只补这几页")
 
+    return _search_trial_report(round_, state, info, settings, selected, store, state_dir, result)
+
+
+def _search_trial_repair_targets(labels: list[str], round_, state, info):
+    """把 K 编号落成（编号, 词, 哈希）；不允许的当场返回一句拒跑原因。"""
+    from xhsearch import visibility
+
+    by_number: dict[int, list[str]] = {}
+    for digest, number in (state.data.get("keywords") or {}).items():
+        if isinstance(number, int) and not isinstance(number, bool):
+            by_number.setdefault(number, []).append(digest)
+    word_by_digest = {visibility.keyword_hash(word): word for word in info.keywords}
+    targets: list[tuple[int, str, str]] = []
+    for label in labels:
+        number = int(label[1:])
+        digests = by_number.get(number) or []
+        if len(digests) != 1:
+            return f"{label} 在账本里不存在或编号不唯一，不能定向修复"
+        digest = digests[0]
+        record = state.page(round_.name, digest, 1)
+        if record is None:
+            return f"{label} 没有第 1 页记录，不能定向修复"
+        if not (record.get("nosid") and record.get("ids")):
+            return f"{label} 不是旧的第 1 页「没给翻页用的值」记录（没有 nosid），不用修"
+        word = word_by_digest.get(digest)
+        if not word:
+            return f"{label} 对应的词现在不在开了「搜索检查」的表里，找不到原词，不能定向修复"
+        targets.append((number, word, digest))
+    return targets
+
+
+def _search_trial_repair(options: dict, round_, state, info, settings: Settings, key: str,
+                         selected: list[str] | None, *, store=None, state_dir=None,
+                         lease=None) -> int:
+    """定向修复旧 nosid 第 1 页：默认只预览；--apply 才每个词只重拿第 1 页一次。"""
+    from xhsearch import balance as balance_mod, visibility
+
+    targets = _search_trial_repair_targets(options["repair_first_only"], round_, state, info)
+    if isinstance(targets, str):
+        sys.exit(targets + "。一分钱没花")
+    price = providers.get_provider(providers.TIKHUB).yuan_per_call("xhs", providers.SEARCH)
+    for number, word, digest in targets:
+        record = state.page(round_.name, digest, 1) or {}
+        shown = f" = {word}" if options.get("show_keywords") else ""
+        print(f"  K{number:02d}{shown}：第 1 页 {len(record.get('ids') or [])} 篇，旧记录没有翻页会话值；只重拿这一页")
+    total = len(targets)
+    print(f"定向修复：{total} 个词，每个词只重拿第 1 页 1 次（最多 {total} 次请求，约 ¥{total * price:.2f}）；"
+          "不翻第 2、3 页，不动其他词和其他页。")
+    print(f"账本当前 {state.calls} 次 / ¥{state.yuan:.2f}，总上限 {visibility.MAX_CALLS} 次 / ¥{visibility.MAX_YUAN:.0f}。")
+    if state.calls + total > visibility.MAX_CALLS or state.yuan + total * price > visibility.MAX_YUAN + 1e-9:
+        sys.exit(f"账本剩下的额度不够修这 {total} 个词。一分钱没花")
+    if not options.get("apply"):
+        print("这是预览：没发任何请求，也没改账本；确认后加 --apply 执行。")
+        return 0
+    if not key:
+        sys.exit("没配 TIKHUB_API_KEY：搜索只走 TikHub。一分钱没花")
+    if lease is not None:
+        problem = lease.check()
+        if problem:
+            sys.exit(f"{problem}。一分钱没花")
+    before = _tikhub_balance_usd(balance_mod, key)
+    result = visibility.repair_first_only(
+        round_, [(word, digest) for _number, word, digest in targets], state, key,
+        guard=lease.check if lease is not None else None, log=print)
+    if (lease is not None and lease.lost) or getattr(state, "superseded", False):
+        print("⏹ 另一个试跑接手了，账本和报告以它的为准，这一边不出报告")
+        return 1
+    if result.requests and before is not None:
+        after = _tikhub_balance_usd(balance_mod, key)
+        if after is not None:
+            state.data["balance"].append(
+                visibility.record_balance_reconciliation(
+                    round_.name, result, balance_before_usd=before,
+                    balance_after_usd=after, at=int(time.time())))
+    print(f"■ 定向修复：新拿到 {result.fetched} 页，没拿到 {result.failed} 页；"
+          f"发了 {result.requests} 次请求，按多了算 ¥{result.yuan:.2f}"
+          + (f"（TikHub 写明不扣费的 {result.free} 次没记钱）" if result.free else ""))
+    if result.no_session:
+        print("  重拿后第 1 页仍没给翻页用的会话值；后面的页还是翻不了")
+    if result.stopped:
+        print(f"⏹ 中途停了：{result.stopped}。已经响应重拿的词照常保存，其余没发")
+    print("  这次只重拿了第 1 页；后面第 2、3 页要不要补，再跑普通 search-trial（或在面板上继续）。")
+    return _search_trial_report(round_, state, info, settings, selected, store, state_dir, result)
+
+
+def _search_trial_report(round_, state, info, settings: Settings, selected: list[str] | None,
+                         store, state_dir, result) -> int:
+    from xhsearch import visibility
+
     # 只报表里现在有的词（交给 `select` 的那些）：删掉的词还记在这一轮里，报告只说一句有几个。
     # 用 --table 只点了一部分表时不这么做：别的表的词不在这一次读到的词里，可它们没被删掉。
     report = visibility.build_report(
         state, info.posts, tz=settings.display.tz(),
         comment_floor=settings.thresholds.tier_evaluating, intake_info=info,
-        current_words=None if selected else {digest for _word, digest in ordered})
+        current_words=None if selected else {visibility.keyword_hash(w) for w in info.keywords})
     print()
     print(visibility.render_report(report))
     if store is not None and result is None:
