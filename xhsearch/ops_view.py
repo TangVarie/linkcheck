@@ -164,6 +164,20 @@ KIND_KNOWLEDGE = "知识（产品资料、卖点、禁用词，甲方给的）"
 NOTE_SHOWN = f"这句会显示在策略面板上（最多显示 {direction_notes.BRIEF_MAX} 字）"
 PICK_FILE = "选文件"
 NO_FILE = "还没选文件"
+# D-233 U3：上传表单自己那几句（已选文件旁边的「清除」、二选一的提示、分开说的「已存表」「已送达写作台」、
+# 网络断开结果未知时只给一个只读核实入口）。校验用的那几句照 ops.py 的原话（脚本先就地指出、零提交）。
+CLEAR_FILE = "清除"
+UPLOAD_HINT = "支持 PDF、Word（.docx）、TXT、Markdown，10 MB 以内"
+UPLOAD_EXCL_TITLE = "文件和粘贴的文字只能二选一"
+UPLOAD_EXCL_TO_FILE = "已经粘贴了文字：文件和粘贴的文字只能二选一。改用文件会清掉粘贴的文字，别的输入不动。"
+UPLOAD_EXCL_TO_PASTE = "已经选了文件：文件和粘贴的文字只能二选一。改用粘贴的文字会清掉已选的文件，别的输入不动。"
+UPLOAD_USE_FILE = "用文件"
+UPLOAD_USE_PASTE = "用粘贴的文字"
+UPLOAD_SAVED_ROW = "已存表"
+UPLOAD_SAVED_DESK = "已送达写作台"
+UPLOAD_NOT_DESK = "没送达写作台"
+UPLOAD_NET_UNKNOWN = "网络断了，这次有没有写进去说不准：先别重发，先核实。"
+UPLOAD_VERIFY = "刷新这一页核实"
 NODES_PAST = "已过的 {n} 个"
 NODES_NONE_AHEAD = "接下来没有要到的节点。"
 FINDINGS = "策略记的发现（{n} 条）"
@@ -317,6 +331,22 @@ def _metric_name(value: str) -> str:
 def _name_hint() -> str:
     """指标名称框下面那一句的位置（脚本往里写；空着不占地方）。"""
     return "<p class='mn-line name-hint' data-name-hint hidden></p>"
+
+
+def _field_err(name: str) -> str:
+    """上传表单里某个字段就地报错的位置（脚本往里写；空着不占地方）。D-233 U3。"""
+    return f"<p class='mn-line field-err' data-err={name} hidden></p>"
+
+
+# D-233 U3：上传表单自己那几条样式。跟着 /ops 这一页走（样式表是几个页面共用的，不往里加）。
+_OPS_STYLE = (
+    ".upload-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px 0 0}"
+    ".upload-foot button.primary{min-width:88px;box-shadow:none;background-image:none;filter:none}"
+    ".upload-foot .upload-hint{margin:0}"
+    ".upload-foot button[hidden]{display:none}"
+    ".field-err{margin:4px 0 0;color:var(--danger-deep)}"
+    ".field-err[hidden]{display:none}"
+)
 
 
 def _table(head: tuple, rows: list, cls: str = "") -> str:
@@ -557,16 +587,23 @@ def _files(code: str, notes, today, *, desk_on: bool, ai_on: bool = False) -> st
         f"<label><input type=radio name=kind value='{pn.KNOWLEDGE}'> {_e(KIND_KNOWLEDGE)}</label></div>"
         f"<div class=row>{_day_input(today.isoformat(), DAY_FILE)}"
         f"{_text_input('note', '', '一句话说明（方向必填，100 字以内）', ops.MAX_NOTE, required=False)}</div>"
+        f"{_field_err('day')}{_field_err('note')}"
         f"{_line(_e(NOTE_SHOWN), 'mn-line muted')}"
         # 「选文件」（12-13 夜）：原来是浏览器自带的那个灰框。换成和别的一样的灰按钮，真的文件框 hidden、
         # 按钮点了由页面脚本点它；选了以后把文件名写在旁边。交的时候还是照 input[type=file] 取。
+        # D-233 U3：选了文件旁边多一个「清除」（只清文件，别的输入不动）。
         f"<div class=row><button type=button class=sm data-pick-file>{_e(PICK_FILE)}</button>"
         f"<input type=file name=file hidden accept='{','.join(ops.EXTENSIONS)}' aria-label=文件>"
-        f"<span class=muted data-file-name>{_e(NO_FILE)}</span></div>"
+        f"<span class=muted data-file-name>{_e(NO_FILE)}</span>"
+        f"<button type=button class=sm data-clear-file hidden>{_e(CLEAR_FILE)}</button></div>"
+        f"{_field_err('file')}"
         f"<textarea name=paste rows=4 maxlength={ops.MAX_PASTE_CHARS} "
         "placeholder='或者把文字直接粘贴在这里（和上面的文件二选一）' aria-label=粘贴的文字></textarea>"
-        "<p class=mn-line>能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。</p>"
-        f"<p class=mn-line>{_submit(UPLOAD, primary=True)}</p>{_out(_up_id(code))}</form></div>")
+        f"{_field_err('paste')}"
+        # D-233 U3：左边一个平面主按钮（至少 88px），右边写清支持哪几种格式、多大以内；窄屏换行。
+        f"<div class=upload-foot>{_submit(UPLOAD, primary=True)}"
+        f"<span class='mn-line muted upload-hint'>{_e(UPLOAD_HINT)}</span></div>"
+        f"{_out(_up_id(code))}</form></div>")
     return "".join(parts)
 
 
@@ -979,7 +1016,8 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
               "<div class=out id=opsSay role=status aria-live=polite></div>")
     side = (f"<aside class=side><div class=brand>{_LOGO}<span>运营</span></div>"
             f"<div id=opsSideMount></div></aside>")
-    inner = f"<div class='app ops-app'>{side}<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div></div>"
+    inner = (f"<style>{_OPS_STYLE}</style>"
+             f"<div class='app ops-app'>{side}<div class='main bd-page'>{top}<div class=content>{header}{body}</div></div></div>")
     return _shell(TITLE, inner, csrf=csrf, theme_in_body=False, script=_BOARD_SCRIPT + _OPS_SCRIPT)
 
 
@@ -1115,6 +1153,29 @@ _NAME_TEXT = json.dumps({
     "guesses": [["置顶", "置顶"], ["大爆", "大爆"], ["爆", "爆贴"], ["篇", "篇数"], ["笔记", "篇数"], ["发", "篇数"]],
     "guess": NAME_GUESS, "use": NAME_USE, "none": NAME_NONE, "nofile": NO_FILE,
 }, ensure_ascii=False).replace("<", "\\u003c")
+# D-233 U3：上传表单那几句。校验用的那几句逐字照 ops.py（`parse_upload` / `check_day` / `check_text` /
+# `check_filename` / `check_file`），页面这一头只是先就地指出、零提交，后端口径一个字不改。
+_UPLOAD_TEXT = json.dumps({
+    "clear": CLEAR_FILE,
+    "exclTitle": UPLOAD_EXCL_TITLE, "exclToFile": UPLOAD_EXCL_TO_FILE, "exclToPaste": UPLOAD_EXCL_TO_PASTE,
+    "useFile": UPLOAD_USE_FILE, "usePaste": UPLOAD_USE_PASTE,
+    "savedRow": UPLOAD_SAVED_ROW, "savedDesk": UPLOAD_SAVED_DESK, "notDesk": UPLOAD_NOT_DESK,
+    "netUnknown": UPLOAD_NET_UNKNOWN, "verify": UPLOAD_VERIFY,
+    "errContent": "选一个文件，或者把文字粘贴进来",
+    "errBoth": "文件和粘贴的文字只能二选一",
+    "errDayEmpty": "日期空着",
+    "errDayBad": pn.REASONS["date_bad"],
+    "errNoteEmpty": "一句话说明空着",
+    "errNoteLong": f"一句话说明最多 {ops.MAX_NOTE} 个字，现在 {{n}} 个",
+    "errName": "文件名不对：换个短一点的名字再传",
+    "errExt": "只收 " + " ".join(ops.EXTENSIONS) + " 文件",
+    "errEmptyFile": "文件是空的",
+    "errSize": "文件超过 10 MB",
+    "errPasteLong": "粘贴的文字有 {n} 字，写作台一次最多收 4 万字，请删减后再传",
+    "errPasteBytes": "粘贴的文字超过 10 MB",
+    "ext": list(ops.EXTENSIONS), "maxNote": ops.MAX_NOTE, "maxPaste": ops.MAX_PASTE_CHARS,
+    "maxName": ops.MAX_FILENAME, "maxBytes": ops.MAX_FILE_BYTES, "direction": pn.DIRECTION,
+}, ensure_ascii=False).replace("<", "\\u003c")
 _OPS_SCRIPT = r"""
 (function(){
   var token = document.body.dataset.csrf || "";
@@ -1130,6 +1191,7 @@ _OPS_SCRIPT = r"""
   var MAX = 10 * 1024 * 1024;
   var DRAFT = __DRAFT_TEXT__;
   var NAME = __NAME_TEXT__;
+  var UP = __UPLOAD_TEXT__;
   var DIRTY_MSG = {
     leave: "项目「{codes}」还有未保存的草稿，离开这一页会丢失这些内容，确定离开？",
     logout: "项目「{codes}」还有未保存的草稿，退出或切换账号会清空这些内容，确定退出？",
@@ -1229,6 +1291,42 @@ _OPS_SCRIPT = r"""
     where.appendChild(retryBtn);
     return retryBtn;
   }
+  // D-233 U3：「已存表」和「已送达写作台」分开说（只读回执，不改后端那句话）。
+  function receiptNotes(rc){
+    if (!rc || !rc.row_saved) return [];
+    return [{key: "row", text: UP.savedRow},
+            {key: "desk", text: rc.desk_delivered ? UP.savedDesk : UP.notDesk}];
+  }
+  function appendReceiptNotes(where, rc){
+    var notes = receiptNotes(rc);
+    if (!where || !notes.length || !document.createElement) return null;
+    var box = document.createElement("span");
+    box.className = "ops-receipt";
+    box.setAttribute("data-ops-receipt", "1");
+    notes.forEach(function(n, i){
+      if (i) box.appendChild(document.createTextNode(" "));
+      var s = document.createElement("span");
+      s.setAttribute("data-receipt", n.key);
+      s.textContent = n.text;
+      box.appendChild(s);
+    });
+    where.appendChild(document.createTextNode(" "));
+    where.appendChild(box);
+    return box;
+  }
+  // 网络断开、写入结果未知：不重发、不给「重试」，只给一个只读核实入口（刷新这一页自己看）。
+  function appendVerifyStep(where){
+    if (!where || !document.createElement) return null;
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "sm"; b.textContent = UP.verify;
+    b.setAttribute("data-ops-verify", "1");
+    b.addEventListener("click", function(){
+      if (typeof location !== "undefined" && location.reload) location.reload();
+    });
+    where.appendChild(document.createTextNode(" "));
+    where.appendChild(b);
+    return b;
+  }
   // 刷新前记下的那句话：摆回刚点的那个按钮 / 那一行下面（找不到就摆项目块顶上，再找不到摆页面顶上），滚到眼前。
   // 传完文件那句话后面带「AI 找节点和指标」（服务端回了 draft、这一页有 AI 才带），点一下读刚传的那一份。
   var where = null;
@@ -1242,6 +1340,7 @@ _OPS_SCRIPT = r"""
         openUp(where);
         tell(where, kept.text, "");
         offer = appendDraftOffer(where, kept.draft);
+        appendReceiptNotes(where, kept.receipt);
         // 成功的几秒后淡出；带着按钮的留着（按钮还要点）；只成了一半的（stay：文件存了但写作台没收下、
         // 没对上代号、写作台没接上……）也留着，到下一次操作才清，免得人没看见要照着做的那句。
         if (!offer && !kept.stay) mark(where, "ok");
@@ -1455,6 +1554,126 @@ _OPS_SCRIPT = r"""
     var fmeta = f ? (f.name + ":" + f.size + ":" + (f.lastModified || 0)) : "";
     return [b.code || "", b.kind || "", b.day || "", b.note || "", b.paste || "", fmeta].join("|");
   }
+  // —— D-233 U3：已选文件、清除、二选一、就地指出 ——
+  function chosenFiles(input){
+    return (input && input.files && input.files.length) ? Array.prototype.slice.call(input.files) : [];
+  }
+  // 把文件框里的文件换成 `files`（空 = 清掉）。真浏览器用 DataTransfer 补回去；补不回去就只清、不硬来。
+  function setChosenFiles(input, files){
+    files = files || [];
+    if (!files.length) {
+      try { input.value = ""; } catch (e) {}
+      try { input.files = []; } catch (e) {}
+      return true;
+    }
+    try {
+      if (typeof DataTransfer === "function") {
+        var dt = new DataTransfer();
+        files.forEach(function(f){ dt.items.add(f); });
+        input.files = dt.files;
+        return true;
+      }
+    } catch (e) {}
+    try { input.files = files; return true; } catch (e) {}
+    return false;
+  }
+  function showFileName(form){
+    var input = form.querySelector ? form.querySelector("input[type=file]") : null;
+    var f = input && input.files && input.files[0];
+    var shown = form.querySelector ? form.querySelector("[data-file-name]") : null;
+    if (shown) shown.textContent = f ? f.name : NAME.nofile;
+    var clearBtn = form.querySelector ? form.querySelector("button[data-clear-file]") : null;
+    if (clearBtn) clearBtn.hidden = !f;
+    return f;
+  }
+  function setFieldErr(form, name, text){
+    var slot = form.querySelector ? form.querySelector("[data-err=" + name + "]") : null;
+    if (slot && slot.getAttribute && slot.getAttribute("data-err") === name) {
+      slot.textContent = text || "";
+      slot.hidden = !text;
+    }
+    var el = form.querySelector ? form.querySelector("[name=" + name + "]") : null;
+    if (!el || !el.setAttribute) return;
+    if (text) el.setAttribute("aria-invalid", "true");
+    else if (el.removeAttribute) el.removeAttribute("aria-invalid");
+  }
+  function clearUploadErrs(form){
+    ["day", "note", "file", "paste"].forEach(function(n){ setFieldErr(form, n, ""); });
+  }
+  // 「清除」：只清文件，别的输入一个字不动。
+  function clearChosenFile(form){
+    var input = form.querySelector ? form.querySelector("input[type=file]") : null;
+    if (!input) return;
+    setChosenFiles(input, []);
+    input._opsPrevFiles = [];
+    showFileName(form);
+    setFieldErr(form, "file", "");
+  }
+  function squeezeDay(raw){
+    var text = String(raw || "");
+    if (text.normalize) { try { text = text.normalize("NFKC"); } catch (e) {} }
+    return text.replace(/\s+/g, "");
+  }
+  function realDay(y, m, d){
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    var dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+  // 照 project_notes.parse_day / period_check._DATE_FORMS 那几种写法认；认不出的交给后端（后端口径不动）。
+  function dayOk(raw){
+    var text = squeezeDay(raw);
+    if (!text) return false;
+    var m = /^([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})$/.exec(text)
+         || /^([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})[日号]?$/.exec(text)
+         || /^([0-9]{4})([0-9]{2})([0-9]{2})$/.exec(text);
+    if (m) return realDay(+m[1], +m[2], +m[3]);
+    var s = /^([0-9]{1,2})(?:[-/.]|月)([0-9]{1,2})[日号]?$/.exec(text);
+    if (!s) return false;
+    var mo = +s[1], d = +s[2];
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
+  }
+  function utf8Bytes(text){
+    try { if (typeof TextEncoder === "function") return new TextEncoder().encode(text).length; } catch (e) {}
+    return String(text).length;
+  }
+  // 缺内容、方向缺说明（方向必填、100 字以内）、日期、格式 / 大小不对：就地指出具体字段，一个请求都不发。
+  function validateUpload(form, body, file){
+    fresh();
+    clearUploadErrs(form);
+    var pasted = String(body.paste || "").trim();
+    var note = String(body.note || "").trim();
+    var day = String(body.day || "").trim();
+    var bad = [];
+    if (file && pasted) bad.push(["paste", UP.errBoth]);
+    else if (!file && !pasted) bad.push(["file", UP.errContent]);
+    if (!day) bad.push(["day", UP.errDayEmpty]);
+    else if (!dayOk(day)) bad.push(["day", UP.errDayBad]);
+    if (body.kind === UP.direction && !note) bad.push(["note", UP.errNoteEmpty]);
+    else if (note.length > UP.maxNote) bad.push(["note", UP.errNoteLong.replace("{n}", String(note.length))]);
+    if (file) {
+      var name = String(file.name || "").replace(/\\/g, "/").split("/").pop();
+      var lower = name.toLowerCase();
+      var okExt = UP.ext.some(function(x){ return lower.slice(-x.length) === x; });
+      if (!name || name.length > UP.maxName || /[\u0000-\u001f]/.test(name)) bad.push(["file", UP.errName]);
+      else if (!okExt) bad.push(["file", UP.errExt]);
+      else if (!file.size) bad.push(["file", UP.errEmptyFile]);
+      else if (file.size > UP.maxBytes) bad.push(["file", UP.errSize]);
+    } else if (pasted) {
+      if (pasted.length > UP.maxPaste) bad.push(["paste", UP.errPasteLong.replace("{n}", String(pasted.length))]);
+      else if (utf8Bytes(pasted) > UP.maxBytes) bad.push(["paste", UP.errPasteBytes]);
+    }
+    if (!bad.length) return true;
+    bad.forEach(function(b){ setFieldErr(form, b[0], b[1]); });
+    fail(form.querySelector ? form.querySelector(".out") : null, bad[0][1], true);
+    var first = bad[0][0];
+    var focusEl = form.querySelector ? form.querySelector(first === "file" ? "button[data-pick-file]" : "[name=" + first + "]") : null;
+    if (focusEl) {
+      openUp(focusEl);
+      show(focusEl, "center");
+      if (focusEl.focus) { try { focusEl.focus({preventScroll: true}); } catch (e) { focusEl.focus(); } }
+    }
+    return false;
+  }
   function formFp(form){
     if (!form || !form.elements) return "";
     var parts = [];
@@ -1486,13 +1705,15 @@ _OPS_SCRIPT = r"""
       Array.prototype.forEach.call(form.elements, function(el){
         if (!el || !el.name || el.type === "hidden" || el.type === "submit") return;
         if (el.type === "file") {
-          try { el.value = ""; } catch (e) {}
+          setChosenFiles(el, []);
+          el._opsPrevFiles = [];
         } else if (el.name === "note" || el.name === "paste") {
           el.value = "";
+          if (el.name === "paste") el._opsPrev = "";
         }
       });
-      var fileLabel = form.querySelector && form.querySelector("[data-file-name]");
-      if (fileLabel) fileLabel.textContent = NAME.nofile;
+      showFileName(form);
+      clearUploadErrs(form);
       form._pending = null;
       snapshotFormBaseline(form);
     }
@@ -1744,6 +1965,7 @@ _OPS_SCRIPT = r"""
       toast.textContent = text;
       mark(toast, (stay || retryBtn) ? "" : "ok");
     }
+    return target;
   }
   function retryPendingUpload(uploadForm){
     if (!uploadForm || uploadForm._opsBusy) return;
@@ -1820,6 +2042,7 @@ _OPS_SCRIPT = r"""
         });
         var retryFn = null;
         var uploadHandled = false;
+        var receiptOn = (action === "upload" || action === "resend") ? rc : null;
         if (uploadForm && rc && rc.row_saved && rc.record_id) {
           var unfinished = Array.isArray(rc.unfinished) ? rc.unfinished : [];
           if (unfinished.length === 0) {
@@ -1864,6 +2087,7 @@ _OPS_SCRIPT = r"""
           setBusy(form, btn, false);
           fail(out, j.error || j.message || "没成，稍后再试。", userMovedFocus);
           if (retryFn && out) appendRetryStep(out, retryFn);
+          if (receiptOn && out) appendReceiptNotes(out, receiptOn);
           if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
             var errDelta = activeNow.getBoundingClientRect().top - anchorTop;
             if (Math.abs(errDelta) > 1) {
@@ -1884,7 +2108,8 @@ _OPS_SCRIPT = r"""
             if (!ctx.fp || uploadFp(uploadForm) === ctx.fp) resetConfirmedForm(uploadForm, "upload");
           }
           setBusy(form, btn, false);
-          placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
+          var noticeAt = placeInPlaceNotice(at, code, out, text, stay, j.draft, retryFn, true);
+          if (receiptOn) appendReceiptNotes(noticeAt, receiptOn);
           refreshDraftMenu();
           if (userMovedFocus) {
             if (anchorTop !== null && typeof window !== "undefined" && window.scrollBy && activeNow.getBoundingClientRect) {
@@ -1917,11 +2142,14 @@ _OPS_SCRIPT = r"""
         if (at) keep.at = at;
         if (j.draft) keep.draft = j.draft;
         if (stay) keep.stay = true;
+        if (receiptOn) keep.receipt = {row_saved: !!receiptOn.row_saved, desk_delivered: !!receiptOn.desk_delivered};
         try { remember(keep); } catch (e) {}
         location.reload();
       }).catch(function(){
+        // 网络断开：这次有没有写进去说不准 —— 不重发、不给「重试」，只给一个只读核实入口。
         setBusy(form, btn, false);
-        fail(out, "网络断了，没成，稍后再试。");
+        fail(out, UP.netUnknown);
+        appendVerifyStep(out);
       });
     });
     if (!stage) return pending;
@@ -1937,16 +2165,71 @@ _OPS_SCRIPT = r"""
     return o;
   }
   // 「选文件」（12-13 夜）：按钮点了去点藏着的文件框；选了以后文件名写在旁边，没选写「还没选文件」。
+  // D-233 U3：旁边多一个「清除」（只清文件）；文件和粘贴的文字二选一，先问一句，取消就都留原值。
+  function bindUploadForm(form, pickBtn){
+    if (!form || form._opsUploadBound) return;
+    var input = form.querySelector ? form.querySelector("input[type=file]") : null;
+    if (!input) return;
+    form._opsUploadBound = true;
+    var pasteEl = form.querySelector ? form.querySelector("textarea[name=paste]") : null;
+    if (pasteEl && pasteEl._opsPrev === undefined) pasteEl._opsPrev = String(pasteEl.value || "");
+    input._opsPrevFiles = chosenFiles(input);
+    if (pickBtn) pickBtn.addEventListener("click", function(){ input.click(); });
+    input.addEventListener("change", function(){
+      var now = chosenFiles(input);
+      var pasted = pasteEl ? String(pasteEl.value || "").trim() : "";
+      if (!now.length) {
+        input._opsPrevFiles = [];
+        showFileName(form);
+        setFieldErr(form, "file", "");
+        return;
+      }
+      if (pasted) {
+        // 粘贴非空时换成文件：先问。取消就把文件框恢复成原来那份，粘贴的字一个字不动。
+        bwAskOr(pickBtn || input, {text: UP.exclToFile, ok: UP.useFile, title: UP.exclTitle}, function(){
+          if (pasteEl) { pasteEl.value = ""; pasteEl._opsPrev = ""; }
+          input._opsPrevFiles = now;
+          showFileName(form);
+          setFieldErr(form, "paste", "");
+        }, function(){
+          setChosenFiles(input, input._opsPrevFiles || []);
+          showFileName(form);
+        });
+        return;
+      }
+      input._opsPrevFiles = now;
+      showFileName(form);
+      setFieldErr(form, "file", "");
+    });
+    var clearBtn = form.querySelector ? form.querySelector("button[data-clear-file]") : null;
+    if (clearBtn) clearBtn.addEventListener("click", function(){ clearChosenFile(form); });
+    if (pasteEl) {
+      pasteEl.addEventListener("input", function(){
+        if (pasteEl._opsAsking) return;
+        var text = String(pasteEl.value || "");
+        var hasFile = !!(input.files && input.files[0]);
+        if (hasFile && text.trim()) {
+          // 已选文件时改成粘贴：先问。取消就恢复粘贴框原来的字，文件留着。
+          var before = pasteEl._opsPrev !== undefined ? pasteEl._opsPrev : "";
+          pasteEl._opsAsking = true;
+          bwAskOr(pickBtn || input, {text: UP.exclToPaste, ok: UP.usePaste, title: UP.exclTitle}, function(){
+            pasteEl._opsAsking = false;
+            clearChosenFile(form);
+            pasteEl._opsPrev = text;
+          }, function(){
+            pasteEl._opsAsking = false;
+            pasteEl.value = before;
+            showFileName(form);
+          });
+          return;
+        }
+        pasteEl._opsPrev = text;
+      });
+    }
+  }
   Array.prototype.forEach.call(document.querySelectorAll("button[data-pick-file]"), function(b){
     var form = b.closest ? b.closest("form") : null;
-    var input = form ? form.querySelector("input[type=file]") : null;
-    var shown = form ? form.querySelector("[data-file-name]") : null;
-    if (!input) return;
-    b.addEventListener("click", function(){ input.click(); });
-    input.addEventListener("change", function(){
-      var file = input.files && input.files[0];
-      if (shown) shown.textContent = file ? file.name : NAME.nofile;
-    });
+    bindUploadForm(form, b);
   });
   // 指标名称（12-13 夜）：框失焦时照 project_notes.auto_metric 的认法看系统数不数得了；数不了就在框下说一句，
   // 猜得出是哪一种的带一个「用「篇数」」按钮，点了把字换进去。
@@ -2023,24 +2306,22 @@ _OPS_SCRIPT = r"""
     var file = input && input.files && input.files[0];
     var fp = uploadFp(form);
     var pending = form._pending;
-    if (pending && pending.fp === fp && pending.row_saved && pending.record_id) {
-      if (pending.file_stored && !pending.desk_delivered) {
-        post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
-             {form: form, uploadForm: form, action: "resend", code: pending.code || body.code, fp: fp});
-        return;
-      }
-      if (!pending.file_stored) {
-        body.resume_record_id = pending.record_id;
-        if (pending.desk_delivered) body.skip_desk = true;
-      }
+    // 行已存、文件已落库、只差送达写作台 —— 重试只走 /api/ops/resend（不重传文件、不重建行）。
+    if (pending && pending.fp === fp && pending.row_saved && pending.record_id && pending.file_stored && !pending.desk_delivered) {
+      post("/api/ops/resend", {record_id: pending.record_id}, out, btn, done,
+           {form: form, uploadForm: form, action: "resend", code: pending.code || body.code, fp: fp});
+      return;
+    }
+    // 无效输入：就地指出具体字段，一个请求都不发。
+    if (!validateUpload(form, body, file)) return;
+    if (pending && pending.fp === fp && pending.row_saved && pending.record_id && !pending.file_stored) {
+      body.resume_record_id = pending.record_id;
+      if (pending.desk_delivered) body.skip_desk = true;
     }
     if (!file) {
       post("/api/ops/upload", body, out, btn, done, {form: form, action: "upload", fp: fp});
       return;
     }
-    fresh();
-    if (body.paste && body.paste.trim()) { fail(out, "文件和粘贴的文字只能二选一"); return; }
-    if (file.size > MAX) { fail(out, "文件超过 10 MB"); return; }
     setBusy(form, btn, true);
     var readStage = out ? opsStage(out, "working") : null;
     var reader = new FileReader();
@@ -2615,4 +2896,5 @@ _OPS_SCRIPT = r"""
   }
 })();
 """.replace("__DRAFT_TEXT__", _DRAFT_TEXT).replace("__NAME_TEXT__", _NAME_TEXT).replace(
+    "__UPLOAD_TEXT__", _UPLOAD_TEXT).replace(
     "__BOTH_ASK__", json.dumps(BOTH_ASK, ensure_ascii=False).replace("<", "\\u003c"))

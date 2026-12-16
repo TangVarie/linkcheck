@@ -1193,9 +1193,10 @@ class TestPage(unittest.TestCase):
     def test_upload_form(self):
         html = page()
         self.assertIn("<form data-ops=upload id='up-DEMO'>", html)
-        self.assertIn("<button type=submit class='sm primary'>上传</button></p>"
+        self.assertIn("<div class=upload-foot><button type=submit class='sm primary'>上传</button>"
+                      "<span class='mn-line muted upload-hint'>支持 PDF、Word（.docx）、TXT、Markdown，10 MB 以内</span></div>"
                       "<div class=out id='out-DEMO-up' role=status aria-live=polite></div></form>", html)
-        self.assertIn("能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。", html)
+        self.assertNotIn("能传 PDF、Word（.docx）、TXT、Markdown，10 MB 以内。", html)
         self.assertNotIn("存成 .md", html)
         self.assertIn("accept='.pdf,.docx,.md,.txt'", html)
         self.assertIn("name=kind value='方向' checked", html)
@@ -1513,6 +1514,7 @@ class TestScript(unittest.TestCase):
     var form = el({elements: [el({name: "code", type: "hidden", value: "DEMO"}),
                               el({name: "kind", type: "radio", value: "方向", checked: true}),
                               el({name: "kind", type: "radio", value: "知识", checked: false}),
+                              el({name: "day", type: "date", value: "2026-12-11"}),
                               el({name: "note", type: "text", value: "一句话"}),
                               el({name: "paste", type: "textarea", value: PASTE}), fileInput]});
     form.getAttribute = function(k){ return k === "data-ops" ? "upload" : null; };
@@ -1549,8 +1551,8 @@ class TestScript(unittest.TestCase):
     def test_upload_sends_base64_and_the_name(self):
         got = self.run_script('[{name: "周会纪要.md", size: 3, b64: "IyBh"}]')
         self.assertEqual(got["calls"], [{"url": "/api/ops/upload", "token": "tok", "body": {
-            "code": "DEMO", "kind": "方向", "note": "一句话", "paste": "", "filename": "周会纪要.md",
-            "content_b64": "IyBh"}}])
+            "code": "DEMO", "kind": "方向", "day": "2026-12-11", "note": "一句话", "paste": "",
+            "filename": "周会纪要.md", "content_b64": "IyBh"}}])
         # 刷新回来写在哪：上传那张表单自己的结果位置（就在「上传」按钮下面），不写到块顶上（12-12 排期第 9 行）。
         self.assertEqual((got["said"], got["reloaded"]), ({"code": "", "text": "已交给写作台", "at": "out-DEMO-up"}, True))
 
@@ -1914,7 +1916,8 @@ class TestOpsNight1213(unittest.TestCase):
         part = block(page(), "DEMO")
         self.assertIn("<div class=row><button type=button class=sm data-pick-file>选文件</button>"
                       "<input type=file name=file hidden accept='.pdf,.docx,.md,.txt' aria-label=文件>"
-                      "<span class=muted data-file-name>还没选文件</span></div>", part)
+                      "<span class=muted data-file-name>还没选文件</span>"
+                      "<button type=button class=sm data-clear-file hidden>清除</button></div>", part)
         self.assertEqual(len(primaries(re.sub(r"<template\b.*?</template>", "", part, flags=re.S))), 1,
                          "还是只有「上传」一个填色按钮")
 
@@ -2158,7 +2161,10 @@ class TestOpsNightScript(unittest.TestCase):
     var shown = el({}), fileInput = el({}), pick = el({});
     var clicked = 0;
     fileInput.click = function(){ clicked += 1; };
-    var upForm = {querySelector: function(sel){ return sel === "input[type=file]" ? fileInput : shown; }};
+    var upForm = {querySelector: function(sel){
+      if (sel === "input[type=file]") return fileInput;
+      if (sel === "[data-file-name]") return shown;
+      return null; }};
     pick.closest = function(){ return upForm; };
     var hint = el({hidden: true}), nameInput = el({});
     nameInput.form = {querySelector: function(){ return hint; }};
