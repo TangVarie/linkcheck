@@ -71,24 +71,9 @@ _STYLE = """
   --skel:rgba(22,65,63,.07);--skel-band:rgba(255,255,255,.75);
   --scrim:rgba(15,19,24,.48);
   --shadow-sheet:0 -8px 32px rgba(0,0,0,.1);
-  /* D-229 触感材质（kubai-skeuomorphic-buttons）：五级键面与卡片微抬升，全部走 Token */
-  --btn-face-primary:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.08) 100%),var(--primary); /* tactile-btn */
-  --btn-face-primary-hover:linear-gradient(180deg,rgba(255,255,255,.13) 0%,rgba(0,0,0,.04) 100%),var(--primary); /* tactile-btn */
-  --btn-face-primary-press:linear-gradient(180deg,rgba(0,0,0,.16) 0%,rgba(255,255,255,.04) 100%),var(--primary-dark); /* tactile-btn */
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.95) 0%,rgba(243,244,246,.92) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,1) 0%,rgba(255,255,255,.96) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.05) 0%,rgba(255,255,255,.5) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(0,0,0,.03) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-primary:inset 0 1px 0 rgba(255,255,255,.20),inset 0 -1px 0 rgba(0,0,0,.24),0 1px 2px rgba(0,0,0,.18),0 4px 10px -3px rgba(22,65,63,.28);
-  --shadow-btn-primary-hover:inset 0 1px 0 rgba(255,255,255,.24),inset 0 -1px 0 rgba(0,0,0,.22),0 2px 4px rgba(0,0,0,.20),0 8px 16px -5px rgba(22,65,63,.32);
-  --shadow-btn-press:inset 0 1px 2px rgba(0,0,0,.38),inset 0 0 0 rgba(0,0,0,0),0 1px 1px rgba(0,0,0,.12),0 0 0 0 rgba(0,0,0,0);
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.06),0 3px 8px -3px rgba(0,0,0,.08);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(0,0,0,.06),0 2px 4px rgba(0,0,0,.08),0 6px 14px -4px rgba(0,0,0,.10);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.14),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.9),0 0 0 0 rgba(0,0,0,0);
-  --shadow-well:inset 0 1px 2px rgba(0,0,0,.14);
-  --shadow-card:0 1px 2px rgba(0,0,0,.04),0 4px 12px -4px rgba(22,65,63,.06);
-  --shadow-card-hover:0 2px 5px rgba(0,0,0,.06),0 10px 22px -6px rgba(22,65,63,.12);
-  --shadow-float:0 4px 12px -2px rgba(0,0,0,.10),0 16px 32px -8px rgba(0,0,0,.16);
+  /* D-233（2026-12-16）：D-229 那套拟物键面 / 卡片微抬升的 Token 全部退场——静止态只用平面、
+   * 字重、留白和分隔线组织信息，按钮、卡片、浮层都不再有投影、内阴影、渐变和高光。
+   * 唯一留着的是抽屉的 --shadow-sheet（真实抽屉原有的分层例外）。 */
   /* D-229 弹性入场（kubai-elastic-entrances）：URL ?motion=tune 调参台实时改这些变量 */
   --m-speed:1;--m-squash:.86;--m-cross:.96;--m-offset:6px;
   --m-stagger:30ms;--m-dur-fold:280ms;--m-dur-card:320ms;
@@ -123,13 +108,6 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -146,13 +124,6 @@ _STYLE = """
   --hl:rgba(255,255,255,.1);--hl2:rgba(255,255,255,.5);--rule:#6AC1BD;
   --skel:rgba(255,255,255,.07);--skel-band:rgba(255,255,255,.06);
   --tint-danger:rgba(232,87,92,.16);--tint-warning:rgba(255,162,77,.16);--tint-success:rgba(33,177,131,.16);
-  --btn-face-sec:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(0,0,0,.10) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-hover:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.04) 100%),var(--surface); /* tactile-btn */
-  --btn-face-sec-press:linear-gradient(180deg,rgba(0,0,0,.22) 0%,rgba(255,255,255,.03) 100%),var(--bg2); /* tactile-btn */
-  --btn-face-ter:linear-gradient(180deg,rgba(255,255,255,.08) 0%,rgba(0,0,0,.12) 100%),var(--bg2); /* tactile-btn */
-  --shadow-btn-sec:inset 0 1px 0 rgba(255,255,255,.12),inset 0 -1px 0 rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.30),0 3px 8px -3px rgba(0,0,0,.28);
-  --shadow-btn-sec-hover:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.32),0 2px 4px rgba(0,0,0,.32),0 6px 14px -4px rgba(0,0,0,.34);
-  --shadow-btn-sec-press:inset 0 1px 2px rgba(0,0,0,.5),inset 0 0 0 rgba(0,0,0,0),0 1px 0 rgba(255,255,255,.12),0 0 0 0 rgba(0,0,0,0);
   --logo-l:none;--logo-d:block;
   --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='rgba(255,255,255,.55)' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme:dark;
@@ -246,7 +217,7 @@ code{padding:1px 6px;background:var(--fill);font:400 var(--mi)/1.6 var(--f-mono)
 /* ---------- 页头：小标 → d2 标题 → 导语（每屏一句最大的话） ---------- */
 .ph{margin:0 0 32px}
 .eb{margin:0;font-size:var(--sm);font-weight:600;color:var(--t3)}
-h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;line-height:1.2;
+h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;line-height:40px;
   color:var(--t1);text-wrap:balance}
 .lede{margin:8px 0 0;font-size:var(--lede);line-height:1.75;color:var(--t2)}
 .lede b{font-weight:700;color:var(--t1)}
@@ -256,7 +227,7 @@ h1{margin:8px 0 0;font-family:var(--f-dsp);font-size:var(--d2);font-weight:900;l
 h2{display:flex;align-items:baseline;gap:12px;margin:0;font-size:var(--body);font-weight:700;
   line-height:1.4;color:var(--t1)}
 .content>h2{margin:48px 0 16px;font-family:var(--f-dsp);font-size:var(--d3);font-weight:900;
-  line-height:1.3}
+  line-height:32px}
 /* 侧栏走原生 hash 跳转，目标会被顶到视口最上沿——而 .top 是 56px 的 sticky，正好盖在那儿。
  * 56 顶栏 + 16 呼吸，和侧栏高亮脚本的判线（72）是同一个数。 */
 h2[id]{scroll-margin-top:72px}
@@ -398,42 +369,43 @@ tr.fresh .todo-title::after{content:"新";margin-left:8px;font-size:var(--mi);fo
 .problem li{margin:4px 0}
 .problem a,.note a{color:inherit}
 
-/* ---------- 控件（D-229 U3）：五级触感键面与按压（kubai-skeuomorphic-buttons） ---------- */
-/* 默认（secondary）：白键微凸起；.primary / .danger 实体键面；.tertiary 灰槽；.ghost 透明；.link 文字链。 */
+/* ---------- 控件（D-233）：平面五级键面，静止态只有底色、字重和一条线 ---------- */
+/* 默认（secondary）：表面底 + 细线；.primary / .danger 实色；.tertiary 填充底无描边；.ghost 透明；.link 文字链。
+ * 常态 / 悬停 / 按下 / 聚焦 / 禁用一律没有投影、内阴影、渐变、高光厚边和上下位移：
+ * 悬停只换底色；主动作按下才短促缩到 .97（transform，不动布局），松开复原。 */
 button{display:inline-flex;align-items:center;justify-content:center;height:40px;margin:0;padding:0 16px;
   border:1px solid var(--border-strong);border-radius:var(--radius-control);
-  background:var(--btn-face-sec);color:var(--t1);box-shadow:var(--shadow-btn-sec);
+  background:var(--surface);color:var(--t1);
   font:600 var(--sm)/1 var(--f-sans);white-space:nowrap;cursor:pointer;
-  transition:transform 120ms var(--ease-strong),box-shadow 140ms var(--ease-out),
-    background-color 160ms var(--ease-out),color 160ms var(--ease-out)}
-button:hover:not(:disabled){background:var(--btn-face-sec-hover);box-shadow:var(--shadow-btn-sec-hover)}
-button:active:not(:disabled){background:var(--btn-face-sec-press);box-shadow:var(--shadow-btn-sec-press);transform:translateY(1px)}
-button:disabled{background:var(--fill);color:var(--t4);border-color:transparent;box-shadow:none;cursor:not-allowed;transform:none}
-button.primary{background:var(--btn-face-primary);color:var(--on-primary);border-color:transparent;box-shadow:var(--shadow-btn-primary)}
-button.primary:hover:not(:disabled){background:var(--btn-face-primary-hover);box-shadow:var(--shadow-btn-primary-hover)}
-button.primary:active:not(:disabled){background:var(--btn-face-primary-press);box-shadow:var(--shadow-btn-press)}
-button.primary:disabled{background:var(--fill);color:var(--t4);box-shadow:none}
-button.tertiary{background:var(--btn-face-ter);border-color:transparent;box-shadow:var(--shadow-well);color:var(--t2)}
-button.tertiary:hover:not(:disabled){background:var(--btn-face-ter);color:var(--t1)}
-button.tertiary:active:not(:disabled){background:var(--btn-face-sec-press);box-shadow:var(--shadow-well);transform:translateY(1px)}
+  transition:background-color var(--t-hover) var(--ease-out),color var(--t-hover) var(--ease-out),
+    transform var(--t-press) var(--ease-strong)}
+button:hover:not(:disabled){background:var(--fill)}
+button:active:not(:disabled){background:var(--bg2)}
+button:disabled{background:var(--fill);color:var(--t4);border-color:transparent;cursor:not-allowed}
+button.primary{background:var(--primary);color:var(--on-primary);border-color:transparent}
+button.primary:hover:not(:disabled){background:var(--primary-dark)}
+button.primary:active:not(:disabled){background:var(--primary-dark);transform:scale(.97)}
+button.primary:disabled{background:var(--fill);color:var(--t4)}
+button.tertiary{background:var(--fill);border-color:transparent;color:var(--t2)}
+button.tertiary:hover:not(:disabled){background:var(--border);color:var(--t1)}
+button.tertiary:active:not(:disabled){background:var(--bg2)}
 button.sm{height:36px;padding:0 12px}
-button.danger{background:var(--danger);color:var(--on-danger);border-color:transparent;box-shadow:var(--shadow-btn-primary)}
-button.danger:hover:not(:disabled){background:var(--danger-deep);box-shadow:var(--shadow-btn-primary-hover)}
-button.danger:active:not(:disabled){background:var(--danger-deep);box-shadow:var(--shadow-btn-press)}
+button.danger{background:var(--danger);color:var(--on-danger);border-color:transparent}
+button.danger:hover:not(:disabled){background:var(--danger-deep)}
+button.danger:active:not(:disabled){background:var(--danger-deep);transform:scale(.97)}
 button .icon{margin-right:8px}
 /* 夹在一句说明里的按钮：缩成行内高度，不把整行撑开 */
 .muted button{height:32px;margin:2px 0;padding:0 12px;vertical-align:middle}
 /* 行里、抽屉里的文字按钮（「详情」「撤销」「关闭」）：和文字链同一个样子 */
-button.link{height:auto;min-height:28px;margin-left:12px;padding:0;background:none;border:0;box-shadow:none;font-weight:600;
+button.link{height:auto;min-height:28px;margin-left:12px;padding:0;background:none;border:0;font-weight:600;
   color:var(--t1);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;
   text-decoration-color:var(--hl2);transition:text-decoration-color var(--t-hover) var(--ease-out)}
-button.link:hover:not(:disabled),button.link:active:not(:disabled){background:none;box-shadow:none;
-  text-decoration-color:currentColor;transform:none}
-button.ghost{background:transparent;border-color:transparent;box-shadow:none}
-button.ghost:hover:not(:disabled){background:var(--fill);box-shadow:none}
-button.ghost:active:not(:disabled){background:var(--fill);box-shadow:var(--shadow-well);transform:translateY(1px)}
+button.link:hover:not(:disabled),button.link:active:not(:disabled){background:none;
+  text-decoration-color:currentColor}
+button.ghost{background:transparent;border-color:transparent}
+button.ghost:hover:not(:disabled),button.ghost:active:not(:disabled){background:var(--fill)}
 /* 深浅模式开关：有顶栏的页面放在顶栏工具区（幽灵图标按钮）；登录页没有顶栏，右下角悬浮 */
-.theme-btn{width:36px;height:36px;padding:0;background:transparent;border-color:transparent;box-shadow:none;color:var(--t2)}
+.theme-btn{width:36px;height:36px;padding:0;background:transparent;border-color:transparent;color:var(--t2)}
 .theme-btn .icon{margin:0}
 /* 浅色露月亮、深色露太阳（_THEME_BTN 两个都画）：借标志那对 token，手动切换和跟随系统都跟着翻 */
 .theme-btn .i-moon{display:var(--logo-l)}
@@ -1152,10 +1124,10 @@ tr.resolvedNote button.link{margin-left:8px}
   table.keep-rows td[data-k]::before{content:attr(data-k);display:block;font-size:var(--mi);color:var(--t3)}
 }
 /* ---------- 策略面板（/strategy）----------
- * 这一页的标题字（策略、爆、置顶、归档……）不在 BW Display 子集里（panel_fonts.DISPLAY_TEXT）；
- * 照用显示字体的话，一个标题里一半是 BW Display、一半退回系统字。重出子集要 fonttools 和源字体
- * （tools/build_panel_fonts.py），没出之前这一页的两级标题用系统黑体，粗细照旧。 */
-.strat-page h1,.strat-page .content>h2{font-family:var(--f-sans)}
+ * D-233（2026-12-16）：大标题「策略面板」四个字已补进 BW Display 子集（panel_fonts.DISPLAY_TEXT），
+ * 页面在 h1 上挂 .dsp 走显示字体；章节标题（项目、自己查（数据大库）、这一期做出来没有……）
+ * 仍不在子集里，继续用系统黑体，粗细照旧——半截退回系统字会粗细对不上。 */
+.strat-page h1:not(.dsp),.strat-page .content>h2{font-family:var(--f-sans)}
 .strat-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .strat-page .eb{color:var(--t2)}
 /* 策略页的折叠条不用警告黄（12-13 交接前，方案 30）：白底细线、图标灰，条上的数照旧加粗、不用警告色。
@@ -1193,7 +1165,7 @@ ul.strat-due li{margin:2px 0}
 /* 折叠里的清单①③④、其他项目标题照章节标题（.content>h2）的样子，字体同这一页的标题用系统黑体
  * （不用显示字体，理由见上面 .strat-page h1）；紧跟开头那句的第一个不再空 48px。 */
 .strat-hand>h2{margin:48px 0 16px;font-family:var(--f-sans);font-size:var(--d3);font-weight:900;
-  line-height:1.3}
+  line-height:32px}
 @media (max-width:900px){.strat-hand>h2{margin-top:40px}}
 .strat-hand>.lede+h2{margin-top:0}
 /* 清单②收在块①下面那个折叠里（PR-5a）：标题照上面那样，紧跟折叠条，不空 48px。 */
@@ -1237,10 +1209,9 @@ p.strat-group{margin-top:24px}
 .strat-fixed b{color:var(--t1)}
 /* 「这一期做出来没有」（period_view）：一个项目一小段——一句（粗）、灰字注、建议、至多 3 张卡、一张图、两个折叠。
  * 卡是浅底容器（12 圆角）；长名字、长网址在窄屏折行，不撑宽页面。 */
+/* D-233：静态工作区不再有卡片投影和 hover 抬升——层级交给底色、字重和分隔线。 */
 .pc{margin:0 0 20px;padding:20px 24px;background:var(--surface);border:1px solid var(--border-strong);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card);
-  transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
-.pc:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+  border-radius:var(--radius-container)}
 .pc-h{margin:0;font-size:var(--sm);line-height:1.6;color:var(--t3);overflow-wrap:anywhere}
 .pc-h b{color:var(--t1)}
 .pc-say{margin:4px 0 0;font-size:var(--body);font-weight:400;line-height:1.65;
@@ -1401,10 +1372,14 @@ a.card p.who{margin-top:4px;font-weight:600;color:var(--t1)}
   .portal-cards{grid-template-columns:minmax(0,1fr)}
 }
 /* ---------- 流量看板（/board）、数据大库（/data）----------
- * 标题字不在 BW Display 子集里（同策略面板那一条），两级标题用系统黑体。
+ * D-233（2026-12-16）：「数据大库」「素人发帖」两组字已补进 BW Display 子集，页面在 h1 上挂 .dsp
+ * 走显示字体；「流量看板」三个字仍不在子集里，那一页的 h1 继续用系统黑体。章节标题一律系统黑体。
  * 看板那张表要能直接截屏发出去：整块白底、格子线全画（和运营自己那张表格一个样子），
  * 数字居中加粗，0 退成浅字，一眼看得出哪几格有事。这是这套面板里唯一画竖线的表。 */
-.bd-page h1,.bd-page .content>h2{font-family:var(--f-sans)}
+.bd-page h1:not(.dsp),.bd-page .content>h2{font-family:var(--f-sans)}
+/* 运营面板（/ops）的外壳是 .ops-app，大标题「运营面板」四个字已在子集里：走显示字体。
+ * 这一条只动字体，不改 ops_view.py——那一页的字节由上传那条线管。 */
+.ops-app .bd-page h1{font-family:var(--f-dsp)}
 .bd-page .top .tools>a{font-size:var(--sm);font-weight:600;white-space:nowrap}
 .bd-page .top .tools>a.on{color:var(--primary);text-decoration:none}
 /* 顶栏左边的「在哪」（「监控面板 › 流量看板」「策略面板 › 数据大库」）手机上也要看得到：上面窄屏那条把
@@ -1593,21 +1568,19 @@ dialog.bw-dialog::backdrop{background:var(--scrim)}
 .bw-pop-msg{margin:0 0 10px;white-space:pre-line;overflow-wrap:anywhere}
 .bw-pop-acts{display:flex;justify-content:flex-end;gap:8px}
 
-/* ---------- D-229 · 全宽信息层级 + 触感动效 + 连续性 ---------- */
-.seg{box-shadow:var(--shadow-well)}
-.seg button{box-shadow:none}
-.seg-slide{box-shadow:var(--shadow-btn-sec)}
+/* ---------- D-233 · 平面信息层级 + 连续性 ----------
+ * D-229 那套「轨是凹槽、滑块是凸键、卡片悬停抬升」的拟物写法整套退场：轨和滑块都是平面，
+ * 可点击的首页卡片靠底色和箭头提示，整卡不抬升。 */
 .portal-cards .card .go,a.act .go{transition:transform var(--t-hover) var(--ease-out)}
 .portal-cards .card:hover .go,a.act:hover .go{transform:translateX(3px)}
-a.card{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),
-  box-shadow var(--t-hover) var(--ease-out),background-color var(--t-hover) var(--ease-out)}
-a.card:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
+a.card{transition:background-color var(--t-hover) var(--ease-out)}
+a.card:hover{background:var(--fill)}
 /* 策略面板三栏决断驾驶舱（JS 首帧增强挂载；SSR 仍是原来的 5 段裸文字） */
 .strat-hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr);
   gap:16px;margin:16px 0 8px;align-items:stretch}
 .strat-hero-card{position:relative;min-width:0;padding:18px 20px;background:var(--surface);
   border:1px solid var(--border-strong);border-top:2px solid var(--primary);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border-radius:var(--radius-container)}
 .strat-hero-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 .strat-hero-card .strat-decide,.strat-hero-card .strat-answer{margin:0}
 .strat-hero-card .strat-answer+.strat-answer{margin-top:8px}
@@ -1646,8 +1619,6 @@ ul.strat-due.strat-due-list{padding-left:0}
 /* 运营面板宽屏双栏（JS 在首帧把节点/指标与资料/发现分列；SSR 标签原样不动） */
 .ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 24px;margin-top:12px}
 .ops-col{min-width:0;display:flex;flex-direction:column;gap:16px}
-.addbox{box-shadow:var(--shadow-card);transition:transform var(--t-hover) var(--ease-out),box-shadow var(--t-hover) var(--ease-out)}
-.addbox:hover{transform:translateY(-2px);box-shadow:var(--shadow-card-hover)}
 @media (max-width:1100px){
   .strat-hero{grid-template-columns:minmax(0,1fr)}
   .ops-cols{grid-template-columns:minmax(0,1fr)}
@@ -1669,15 +1640,14 @@ ul.strat-due.strat-due-list{padding-left:0}
 .top-status[data-state=ok]:not(:empty){animation:m-toast calc(280ms * var(--m-speed)) var(--ease-bounce) both,
   m-toast-out var(--t-sm) var(--ease-out) 3000ms both}
 @keyframes m-toast-out{to{opacity:0;transform:translateY(-8px) scale(.97);visibility:hidden}}
-/* 共享悬停提示（Preset 2f）与确认气泡 / 对话框 / 抽屉退让 */
+/* 共享悬停提示（Preset 2f）与确认气泡 / 对话框 / 抽屉入场。
+ * D-233：弹窗和抽屉打开时 .main 不再缩放——抽屉连切时主表像素位置、吸顶和滚动都得稳。 */
 #bwTip.on{animation:m-tip calc(140ms * var(--m-speed)) var(--ease-enter) both}
 @keyframes m-tip{from{opacity:0;translate:0 4px;scale:.97}to{opacity:1;translate:0 0;scale:1}}
 .bw-pop{animation:m-pop calc(360ms * var(--m-speed)) var(--ease-bounce) both}
 @keyframes m-pop{from{opacity:.2;transform:translateY(calc(-1 * var(--m-offset))) scale(var(--m-cross),var(--m-squash))}to{opacity:1;transform:none}}
 dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spring-dialog) both}
 @keyframes m-dialog{from{opacity:0;transform:translateY(8px) scale(.94)}to{opacity:1;transform:none}}
-.main{transition:transform calc(var(--m-dur-card) * var(--m-speed)) var(--ease-recede)}
-body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:scale(.988)}
 .drawer{animation:drawer-in calc(260ms * var(--m-speed)) var(--ease-enter) both}
 /* 顶部状态条的可访问性偏好降级 */
 @media (prefers-reduced-motion:no-preference){
@@ -1691,17 +1661,15 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 /* ?motion=tune 实时滑块调参台（仅显式打开时由脚本挂载） */
 #bwMotionTuner{position:fixed;left:16px;bottom:16px;z-index:160;width:min(280px,calc(100vw - 32px));
   padding:12px 14px;background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-float);font-size:var(--mi);color:var(--t2)}
+  border-radius:var(--radius-container);font-size:var(--mi);color:var(--t2)}
 #bwMotionTuner .mt-h{margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 #bwMotionTuner .mt-row{display:grid;grid-template-columns:78px minmax(0,1fr) 44px;align-items:center;gap:8px;margin:4px 0}
 #bwMotionTuner input[type=range]{width:100%;height:auto;padding:0;accent-color:var(--primary);background:transparent}
 #bwMotionTuner .mt-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #bwMotionTuner .mt-acts button{height:28px;padding:0 8px;font-size:var(--mi)}
 @media (prefers-reduced-motion:reduce){
-  .main{transition:none;transform:none!important}
   .fold-anim,.fold-inner{transition:none!important;opacity:1!important;transform:none!important}
   .m-anim,.top-status:not(:empty),#bwTip.on,.bw-pop,dialog.bw-dialog[open],.drawer{animation-name:fade-in!important}
-  body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:none}
 }
 /* ---------- D-230 · 策略/运营工作台对齐（侧栏 + 四格 KPI + 逐条结构化决断台 + 静默收拢） ---------- */
 .side-filter{padding:8px 12px 4px}
@@ -1720,7 +1688,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .strat-cockpit{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;
   margin:16px 0 8px;align-items:start}
 .strat-card{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--border-strong);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border-radius:var(--radius-container)}
 .strat-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
 .strat-side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
 .decide-list{display:flex;flex-direction:column;margin:8px 0 0}
@@ -1763,8 +1731,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .sub-drawer[hidden]{display:none}
 .strat-page .content h2{align-items:center}
 .pc-quiet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin:16px 0 0}
-.pc.is-quiet{padding:12px 16px;margin:0;box-shadow:none}
-.pc.is-quiet:hover{transform:none;box-shadow:none}
+.pc.is-quiet{padding:12px 16px;margin:0}
 .pc.is-quiet .pc-say{font-size:var(--sm)}
 .pc-quiet-fold{margin:16px 0 0}
 .pc-quiet-fold .pc-quiet-grid{margin:12px 0 0}
@@ -1912,7 +1879,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 }
 /* 运营面板双周日程与三列状态表 */
 #opsSchedulePanel{margin:0 0 16px;padding:14px 18px;background:var(--surface);
-  border:1px solid var(--border-strong);border-radius:var(--radius-container);box-shadow:var(--shadow-card)}
+  border:1px solid var(--border-strong);border-radius:var(--radius-container)}
 .ops-sched-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .ops-sched-title{margin:0;font-size:var(--body);font-weight:700;color:var(--t1)}
 .ops-sched-head .seg{height:32px}
@@ -1959,7 +1926,7 @@ body[data-modal-open="1"] .main,body:has(.drawer:not([hidden])) .main{transform:
 .ops-sched-table td.sched-status-ok{color:var(--success-deep);font-weight:600}
 .ops-sched-picker{position:fixed;z-index:150;width:min(260px,calc(100vw - 32px));padding:12px 14px;
   background:var(--surface);border:1px solid var(--border-strong);border-top:2px solid var(--rule);
-  border-radius:var(--radius-container);box-shadow:var(--shadow-float);font-size:var(--mi);color:var(--t2)}
+  border-radius:var(--radius-container);font-size:var(--mi);color:var(--t2)}
 .ops-sched-picker label{display:block;margin:6px 0 2px;font-weight:600;color:var(--t1)}
 .ops-sched-picker select{width:100%}
 .ops-sched-picker .pick-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
@@ -12138,7 +12105,7 @@ def strategy_page(*, board: Optional["strategy_mod.Board"], error: str, fetched_
                   + (index_head if board is not None else ""))
     # 后面再跟一句「没设执行期的项目：…」（owner 12-13，只改字）；一个都没有、执行期还没读到时是空串。
     index_line += _unset_period_line(board, periods)
-    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1>策略面板</h1>{answer}{index_line}"
+    header = (f"<header class=ph><p class=eb>{eyebrow}</p>{copy}<h1 class=dsp>策略面板</h1>{answer}{index_line}"
               + ("" if board is not None else f"<p class=lede>{lede}</p>") + "</header>")
     problem = ""
     if error:
@@ -12781,7 +12748,7 @@ def data_page(*, query: "board_mod.Query", problems: list, found: Optional["boar
     fetched_ms = int(fetched_at * 1000) if fetched_at else None
     top = _bd_top("/data", _bd_where("数据大库", via), via=via)
     header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
-              "<h1>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
+              "<h1 class=dsp>数据大库</h1><p class=lede>所有项目的帖子在一个地方筛，不用一张张开表。"
               "<b>一篇一行</b>（同一张表里同一篇的几行合成一篇，显示最近查过的那一行）；"
               "没勾巡查的也在里面，状态停在最后一次检查。</p></header>")
     notes = ""
@@ -12977,7 +12944,7 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
     top = _bd_top("/people", _bd_where("素人发帖"))
     # 「品牌」那一列其实是面板上的项目名（登记表里的名字），页面上一律叫「项目」（2026-12-13，全站一个叫法）。
     header = (f"<header class=ph>{_bd_eyebrow(fetched_ms, now_ms, offset_hours)}"
-              "<h1>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
+              "<h1 class=dsp>素人发帖</h1><p class=lede>所有项目的执行单汇成一张，不用一张张开表复制。"
               "「发帖明细」一篇一行（编号、项目、素人编号、发帖日期）；「按素人」一人一行，"
               "能筛<b>最近一次发帖</b>在哪天之前的人。发帖日期按<b>发布时间</b>（北京日期）。"
               "素人编号纯数字的是<b>纯素人</b>，带前缀的是<b>粉丝团</b>，两边可以分开筛。</p></header>")

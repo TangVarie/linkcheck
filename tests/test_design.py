@@ -556,29 +556,63 @@ class TestFlatRules(unittest.TestCase):
         self.assertRegex(self.css, r"\.workbench,\.login,\.top-status\{overflow:clip\}")
 
     def test_no_shadows(self):
-        """阴影走受控 Token 白名单（D-229 U1/U3）：只允许 :root 定义的阴影 Token。"""
-        allowed = ("--shadow-sheet", "--shadow-card", "--shadow-card-hover", "--shadow-float",
-                   "--shadow-btn-primary", "--shadow-btn-primary-hover", "--shadow-btn-press",
-                   "--shadow-btn-sec", "--shadow-btn-sec-hover", "--shadow-btn-sec-press", "--shadow-well")
+        """零阴影（D-233）：整份样式里只许抽屉那一条 `var(--shadow-sheet)`。
+
+        D-229 那套受控阴影 Token 白名单（键面、卡片、浮层、凹槽）整套退场——静止态只用平面、
+        字重、留白和分隔线组织信息。骨架亮带与真实抽屉原有的分层例外独立保留，所以这里只放行
+        抽屉这一个 Token，别的 `box-shadow` 一律不行，`none` / `inherit` 除外。"""
         found = []
         for v in re.findall(r"box-shadow\s*:\s*([^;}]+)", self.css):
             val = v.strip()
-            if val in ("none", "inherit"):
-                continue
-            if any(f"var({tok})" in val for tok in allowed):
+            if val in ("none", "inherit") or val == "var(--shadow-sheet)":
                 continue
             found.append(val)
-        self.assertEqual(found, [], f"阴影只允许受控 Token：{found}")
+        self.assertEqual(found, [], f"除抽屉 --shadow-sheet 外不许有阴影：{found}")
+        # 白名单本身也得跟着退场：Token 还在，别的规则迟早会再引用它。
+        tokens = set(re.findall(r"(--shadow-[\w-]+)\s*:", self.css))
+        self.assertEqual(tokens, {"--shadow-sheet"},
+                         f"阴影 Token 只该剩抽屉那一个：{sorted(tokens)}")
 
     def test_no_backdrop_filter(self):
         self.assertNotIn("backdrop-filter", self.css, "毛玻璃零豁免")
+
+    def test_static_workspaces_never_lift_on_hover(self):
+        """D-233：静态工作区没有 hover 位移，也没有卡片投影。
+
+        `.pc` / `.addbox` / `a.card` / 分段轨与滑块都只靠底色、字重和分隔线组织信息；
+        可点击的首页卡片用底色和箭头提示，整卡不抬升。"""
+        for selector in (".pc", ".addbox", "a.card"):
+            for part in re.findall(r"([^{}]+)\{([^{}]*)\}", self.css):
+                if part[0].strip() != selector:
+                    continue
+                self.assertNotIn("box-shadow", part[1], f"{selector} 还有投影")
+                self.assertNotRegex(part[1], r"transition:[^;}]*transform",
+                                    f"{selector} 还在为抬升做 transform 过渡")
+        # 整份样式里不许再有「悬停抬升」这个动作
+        for sel, decls in re.findall(r"([^{}]+)\{([^{}]*)\}", self.css):
+            if ":hover" not in sel:
+                continue
+            self.assertNotRegex(decls, r"translateY\(-\d",
+                                f"悬停时往上抬：{sel.strip()}")
+        # 箭头提示保留（可点击卡片靠它说明「能点进去」）
+        self.assertIn(".portal-cards .card:hover .go,a.act:hover .go{transform:translateX(3px)}", self.css)
+        self.assertIn("a.card:hover{background:var(--fill)}", self.css,
+                      "可点击的首页卡片悬停要换底色")
+
+    def test_opening_a_drawer_or_dialog_never_scales_the_main_column(self):
+        """D-233：弹窗和抽屉打开时 `.main` 不缩放。
+
+        抽屉连切时主表像素位置、吸顶和滚动都要稳——背景整体缩一下正好把这三样都挪了。"""
+        self.assertNotIn('body[data-modal-open="1"] .main', self.css,
+                         "弹窗 / 抽屉打开时还在动 .main")
+        self.assertNotRegex(self.css, r"\.main\{[^}]*transform", "`.main` 上还有 transform")
 
     def test_the_only_gradient_is_the_skeleton_shimmer(self):
         """渐变的唯一豁免是骨架屏微光——判据和设计系统那个机器闸一致：
         看命中行前后有没有 skeleton / shimmer / 骨架 的标记。
         D-226 另允许横向滚动边缘遮罩（mask-image / -webkit-mask-image 的透明度渐变，
         不是色板背景渐变）：声明属性名必须是 mask-image / -webkit-mask-image。
-        D-229 U3 另允许 tactile-btn 触感键面微顶光 Token（:root / 深色块内的 180deg 微渐变）。"""
+        D-233 起 D-229 的 tactile-btn 触感键面微顶光豁免退场：按钮常态 / 悬停 / 按下都不许有渐变。"""
         lines = panel_view._STYLE.splitlines()
         for i, line in enumerate(lines):
             if "gradient(" not in line:
@@ -586,9 +620,8 @@ class TestFlatRules(unittest.TestCase):
             if re.search(r"^\s*-?(?:webkit-)?mask-image\s*:.*gradient\(", line):
                 continue
             ctx = "\n".join(lines[max(0, i - 3):i + 1]).lower()
-            self.assertTrue("骨架" in ctx or "shimmer" in ctx
-                            or "skeleton" in ctx or "tactile-btn" in ctx,
-                            f"非骨架屏 / 非触感 Token 的渐变：{line.strip()}")
+            self.assertTrue("骨架" in ctx or "shimmer" in ctx or "skeleton" in ctx,
+                            f"非骨架屏的渐变：{line.strip()}")
 
 
 class TestNoEmojiIcons(unittest.TestCase):
@@ -987,13 +1020,39 @@ class TestV61Grammar(unittest.TestCase):
         self.assertLessEqual(weights, {"400", "600", "700", "800", "900"}, f"粗细：{sorted(weights)}")
 
     def test_buttons_press_with_scale_and_a_darker_fill_together(self):
-        """D-229 U3：按下是物理下沉 1px + 按压态键面 / 内凹阴影一起切换。"""
-        rule = re.search(r"(?m)^button:active:not\(:disabled\)\{([^}]+)\}", self.css)
-        self.assertIsNotNone(rule)
-        body = rule.group(1)
-        self.assertIn("translateY(1px)", body)
-        self.assertIn("background:", body)
-        self.assertIn("box-shadow:", body)
+        """D-233：按下是「看得见的按压反馈」，不再是物理下沉 1px。
+
+        主动作（.primary）按下时底色换成 --primary-dark、同时短促缩到 scale(.97)——transform
+        不动布局，松开复原；次操作只换底色、不缩放。两种都不带阴影、内阴影和上下位移。"""
+        css = self.css
+        self.assertNotIn("translateY(1px)", css, "按钮还在往下沉 1px（位移不是平面反馈）")
+        primary = re.search(r"(?m)^button\.primary:active:not\(:disabled\)\{([^}]+)\}", css)
+        self.assertIsNotNone(primary, "主动作没有按压态")
+        body = primary.group(1)
+        self.assertIn("transform:scale(.97)", body, "主动作按下没有短促缩放")
+        self.assertIn("background:var(--primary-dark)", body, "主动作按下没有换更深的底色")
+        self.assertNotIn("box-shadow", body, "按压态还有阴影")
+        plain = re.search(r"(?m)^button:active:not\(:disabled\)\{([^}]+)\}", css)
+        self.assertIsNotNone(plain, "次操作没有按压态")
+        self.assertIn("background:", plain.group(1), "次操作按下不换底色，等于没反馈")
+        self.assertNotIn("transform", plain.group(1), "次操作按下不该缩放——只有主动作缩")
+        for name in ("danger",):
+            rule = re.search(rf"(?m)^button\.{name}:active:not\(:disabled\)\{{([^}}]+)\}}", css)
+            self.assertIsNotNone(rule, f"button.{name} 没有按压态")
+            self.assertNotIn("box-shadow", rule.group(1))
+        # 减少动效时按压缩放要去掉（去位移、缩放、弹性）
+        reduce = re.search(r"@media \(prefers-reduced-motion:reduce\)\{(.*?)\n\}", css, re.S)
+        self.assertIsNotNone(reduce)
+        self.assertIn("button:active:not(:disabled){transform:none}", reduce.group(1))
+
+    def test_buttons_have_no_face_or_press_tokens_left(self):
+        """D-229 的拟物键面 Token 整套退场：规则里不许再引用它们（不留半截退路）。"""
+        for token in ("--btn-face-primary", "--btn-face-primary-hover", "--btn-face-primary-press",
+                      "--btn-face-sec", "--btn-face-sec-hover", "--btn-face-sec-press", "--btn-face-ter",
+                      "--shadow-btn-primary", "--shadow-btn-primary-hover", "--shadow-btn-press",
+                      "--shadow-btn-sec", "--shadow-btn-sec-hover", "--shadow-btn-sec-press",
+                      "--shadow-well", "--shadow-card", "--shadow-card-hover", "--shadow-float"):
+            self.assertNotIn(token, self.css, f"拟物 Token {token} 还在样式里")
 
     def test_filled_buttons_never_hard_code_white_text(self):
         """[ONFILL]：主色 / 危险色填充上的字走 --on-primary / --on-danger——深色模式下亮青上
@@ -1041,6 +1100,23 @@ class TestEmbeddedFonts(unittest.TestCase):
                 r"class='(?:n|big) num'>[^<]*<small>([^<]+)</small>", html)]
         return texts
 
+    def _dsp_title_pages(self):
+        """D-233 起大标题也用显示字体排的那几页：{页名: (h1 开标签上的属性, h1 的字, 整页 HTML)}。"""
+        from xhsearch import board as board_mod, ops_view, people as people_mod
+        pages = {
+            "strategy": panel_view.strategy_page(board=None, error="", fetched_at=0.0),
+            "data": panel_view.data_page(query=board_mod.Query(), problems=[], found=None,
+                                         error="", fetched_at=0.0),
+            "people": panel_view.people_page(query=people_mod.Query(), problems=[], found=None,
+                                             error="", fetched_at=0.0),
+            "ops": ops_view.page(notes=None, manual=None, labels=[], closed=(), now_ms=0, desk=None),
+        }
+        out = {}
+        for name, html in pages.items():
+            m = re.search(r"<h1([^>]*)>([^<]+)</h1>", html)
+            out[name] = (m.group(1) if m else "", m.group(2) if m else "", html)
+        return out
+
     def test_the_login_title_is_not_a_display_text(self):
         """登录页的大标题是工作台首页的标题（PANEL_PORTAL_TITLE，变量里的字，子集收不全），
         用系统黑体排（.login h1），所以上面那条不收它；这条钉住它确实不走显示字体。"""
@@ -1058,10 +1134,41 @@ class TestEmbeddedFonts(unittest.TestCase):
         texts = self._display_texts()
         self.assertIn(panel_view.LOGIN_SAY, texts)
         self.assertIn("积分", texts)
+        texts += [t for _attrs, t, _html in self._dsp_title_pages().values()]
         missing = {c for t in texts for c in t if not c.isspace()} - covered
         self.assertEqual(missing, set(), "这些字不在 BW Display 子集里，"
                          "把它们写进 panel_fonts.DISPLAY_TEXT 再跑 tools/build_panel_fonts.py")
         self.assertLessEqual(set(panel_fonts.DISPLAY_TEXT) - {" "}, covered)
+
+    def test_only_covered_page_titles_use_the_display_font(self):
+        """D-233：只有字已补进子集的那几页大标题才收回系统字体覆盖。
+
+        样式里 `.bd-page h1:not(.dsp)` / `.strat-page h1:not(.dsp)` 走系统黑体，
+        挂了 .dsp 的 h1 走 BW Display；运营面板靠 `.ops-app` 外壳走显示字体（不改那一页的字节）；
+        流量看板的「流量看板」不在子集里，那一页不挂，否则三个字会退回系统字、一个标题两种粗细。"""
+        from xhsearch import board as board_mod, panel_fonts
+        css = css_without_comments()
+        self.assertIn(".strat-page h1:not(.dsp),.strat-page .content>h2{font-family:var(--f-sans)}", css)
+        self.assertIn(".bd-page h1:not(.dsp),.bd-page .content>h2{font-family:var(--f-sans)}", css)
+        self.assertIn(".ops-app .bd-page h1{font-family:var(--f-dsp)}", css)
+        covered = set(panel_fonts.covered_chars())
+        for name, (attrs, text, html) in self._dsp_title_pages().items():
+            self.assertTrue(text, f"{name} 页没有 h1")
+            self.assertLessEqual({c for c in text if not c.isspace()}, covered,
+                                 f"{name} 页大标题有字不在子集里")
+            if name == "ops":
+                # 运营面板靠外壳那一条，不在 h1 上挂类（那一页的字节由上传那条线管）
+                self.assertNotIn("class=dsp", attrs)
+                self.assertIn("class='app ops-app'", html, "运营面板的外壳类没了")
+            else:
+                self.assertIn("class=dsp", attrs, f"{name} 页的大标题没挂 .dsp")
+        board = panel_view.board_page(query=board_mod.BoardQuery(), problems=[], board=None,
+                                      error="", fetched_at=0.0)
+        m = re.search(r"<h1([^>]*)>([^<]+)</h1>", board)
+        self.assertIsNotNone(m)
+        self.assertNotIn("class=dsp", m.group(1), "流量看板的大标题不该走显示字体")
+        self.assertFalse({c for c in m.group(2) if not c.isspace()} <= covered,
+                         "流量看板的字已经补进子集了——那就把 .dsp 挂上，别让这条测试挡着")
 
     def test_display_font_rules_match_the_text_the_test_collects(self):
         """上一条只查它认得的那几种元素；样式里新加一条用显示字体的规则而没在这里登记，
@@ -1070,7 +1177,7 @@ class TestEmbeddedFonts(unittest.TestCase):
         users = {sel.strip() for sel, decls in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
                  if "var(--f-dsp)" in decls}
         self.assertEqual(users, {"h1", ".content>h2", ".kpi .n small", ".login .field .say",
-                                 ".card .big small"})
+                                 ".card .big small", ".ops-app .bd-page h1"})
 
     def test_the_fonts_ship_with_their_licence(self):
         from xhsearch import panel_fonts

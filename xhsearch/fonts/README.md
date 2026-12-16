@@ -6,7 +6,7 @@
 
 | 文件 | 是什么 | 来源 | 大小 |
 |---|---|---|---|
-| `display.woff2` | Noto Sans SC 900（= 思源黑体 Heavy，设计系统 BW Display 的底字）的子集，只收面板标题、登录页那一句、大数字单位里用到的字 | npm `@fontsource/noto-sans-sc@5.3.1` 的 `files/noto-sans-sc-*-900-normal.woff2` | 约 8 KB |
+| `display.woff2` | Noto Sans SC 900（= 思源黑体 Heavy，设计系统 BW Display 的底字）的子集，只收面板标题、登录页那一句、大数字单位里用到的字 | npm `@fontsource/noto-sans-sc@5.3.1` 的 `files/noto-sans-sc-*-900-normal.woff2` | 约 13 KB |
 | `display.chars.txt` | 上面那份子集收了哪些字；`tests/test_design.py` 拿它查页面上的标题字是不是都在 | 出子集时写下 | — |
 | `archivo.woff2` | Archivo 可变字体，轴收窄到 wght 400–900、wdth 100–125，字符收窄到拉丁、数字和常用标点 | 设计系统包 `components/fonts/archivo.woff2` | 约 46 KB |
 | `OFL.txt` | 两份字体的版权声明与 SIL Open Font License 1.1 全文 | 字体自带的版权记录；许可证全文取自上面 npm 包的 `LICENSE` | — |
