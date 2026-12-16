@@ -54,7 +54,9 @@ class TestSsrAndScriptGuards(unittest.TestCase):
         self.assertLess(html.index("id=todoList"), html.index("<details class=monitor-help open>"))
         self.assertIn(f"<p class=lede-cost>{panel_view._e(panel_view.COST_LINE)}</p>", html)
         self.assertIn("daily-cost-tip", html)
-        self.assertIn("（选单项目展开可能触发付费 AI）", html)
+        # D-233 U1：付费提示只出现在真正的付费入口上，展开不再触发 AI。
+        self.assertIn("AI 归纳（按次计费）", html)
+        self.assertNotIn("（选单项目展开可能触发付费 AI）", html)
         self.assertIn("function activateReports(", panel_view._SCRIPT)
         self.assertIn("function stopPollingOn401(", panel_view._SCRIPT)
 
@@ -197,6 +199,10 @@ class TestMonitorEfficiencyBrowser(unittest.TestCase):
         page.wait_for_timeout(80)
         self.assertEqual(page.locator("#execN").inner_text(), "3")
         page.locator("#btnExec").click()
+        page.wait_for_timeout(120)
+        # D-233 U1：批量动作先确认范围和费用；取消零请求。
+        self.assertEqual(sum(1 for c in calls if c[1] == "/api/handoff-exec"), 0)
+        page.locator("dialog.bw-dialog[open] [data-bw-ok]").click()
         page.wait_for_timeout(500)
         posts = [c for c in calls if c[1] == "/api/handoff-exec"]
         self.assertEqual(len(posts), 3)

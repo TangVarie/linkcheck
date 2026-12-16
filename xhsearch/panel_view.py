@@ -1820,35 +1820,48 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .monitor-page .work-head select,.monitor-page .work-head input{height:26px;font-size:var(--mi)}
 .monitor-page .work-head .field-label select{min-width:104px}
 .monitor-page .work-find{flex:0 0 160px;min-width:120px}
-.monitor-page .work-source{padding:1px 6px}
-.monitor-page .work-live{margin-left:0;white-space:nowrap}
-.monitor-page .work-states{padding:0 10px 2px;gap:6px}
+.monitor-page .work-source{padding:1px 6px;white-space:nowrap;flex:none}
+.monitor-page .work-live{margin-left:0;white-space:nowrap;flex:0 1 auto;min-width:0;overflow:hidden;
+  text-overflow:ellipsis}
+.monitor-page .work-states{padding:0 10px 2px;gap:6px;flex-wrap:nowrap;overflow-x:auto}
 .monitor-page .work-states .seg{height:26px}
 .monitor-page .work-states .seg button{height:20px;padding:0 7px;font-size:var(--mi)}
+.monitor-page .work-states .caption{white-space:nowrap}
+.monitor-page .work-states .cross-hint{white-space:nowrap}
 .monitor-page .work-details>summary{padding:2px 10px;font-size:var(--mi)}
 .monitor-page .daily-quick{flex-wrap:nowrap;overflow-x:auto;padding:2px 10px;gap:6px;white-space:nowrap}
 .monitor-page .daily-quick button{height:22px;padding:0 6px;font-size:var(--mi)}
 .monitor-page .daily-quick-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;margin-left:0}
 .monitor-page .daily-cost-tip{font-size:var(--mi);color:var(--t3)}
 .monitor-page #s-work{margin-top:6px}
-.monitor-page #s-todo{margin:4px 0;font-size:var(--body);line-height:1.3}
+.monitor-page #s-todo{margin:2px 0;font-size:var(--body);line-height:1.3}
 .monitor-page #s-todo + #s-keep{margin-top:8px}
-.monitor-page .todo-panel{padding:8px 10px 10px}
-.monitor-page .queuebar{margin-bottom:6px;gap:8px}
+.monitor-page .todo-panel{padding:4px 10px 8px}
+.monitor-page .queuebar{margin-bottom:4px;gap:8px;position:sticky;top:56px;z-index:20;
+  flex-wrap:nowrap;background:var(--surface);border-bottom:1px solid var(--hl)}
 .monitor-page .queuebar .primary{height:28px}
+.monitor-page .queuebar .queue-help{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.monitor-page #queueOut{flex:1 1 120px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 「当前显示 / 查找结果」：始终占一行的高度，筛选来回时下面的表不跳（首行位置四态一致）。 */
+.monitor-page .find-result{padding:0 10px 2px;min-height:20px;font-size:var(--mi);line-height:20px;
+  white-space:nowrap;overflow-x:auto}
 .monitor-page .tabs{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding:0 0 2px;
-  margin-bottom:6px;border-top:0;border-bottom:0}
+  margin-bottom:4px;border-top:0;border-bottom:0}
 .monitor-page #todos thead th{height:24px;padding:0 6px;font-size:var(--mi)}
 .monitor-page .tabs .tab{display:inline-flex;align-items:center;gap:5px;width:auto;min-height:30px;
   height:30px;padding:0 8px;margin:0;border:1px solid var(--border);border-radius:0;
   background:var(--surface);flex:none}
+.monitor-page .tabs .tab[hidden]{display:none}
 .monitor-page .tabs .tab.on{border-color:var(--primary);background:var(--tint-primary);color:var(--primary)}
 .monitor-page .tabs .tab.on::before{content:none}
 .monitor-page .tabs .tab .more,.monitor-page .tabs .tab .pbar,
 .monitor-page .tabs .tab .tab-states,.monitor-page .tabs .tab .tab-latest{display:none}
 .monitor-page .tabs .tab-count{display:inline-flex;align-items:center;gap:4px;font-size:0;color:var(--t3)}
 .monitor-page .tabs .tab-count .cnt{font-size:var(--mi)}
+.monitor-page .tabs .tab-count .tab-unit{font-size:var(--mi);white-space:nowrap}
 .monitor-page .tabs .tab .tab-name{font-size:var(--sm)}
+.monitor-page .tabs .tab-find{flex:none;width:120px;height:24px;margin:0 0 0 4px;padding:0 6px;
+  font-size:var(--mi);border:1px solid var(--border);border-radius:0;background:var(--surface)}
 .proj-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:28px;padding:4px 8px;
   margin:0 0 8px;background:var(--fill);border-radius:calc(var(--radius-control) - 4px);
   font-size:var(--mi);color:var(--t2)}
@@ -5083,7 +5096,8 @@ _SCRIPT = r"""
       }).then(function(){ lockBtnWidth(btn, false); spinIcon(btn, false); });
   });
   // ---- 待办：按项目分页 ----
-  // 每个项目一个 tab。tab 上的数字是这一页里当前没被筛掉的行数。
+  // 每个项目一个 tab。tab 上的数字是这个项目**主表**里、当前筛选下还没处理完的行数。
+  // D-233 U1：全部项目那一页签由服务端画；老页面（缓存里的旧 HTML）这里补一个。
   var crossAll = false;
   var todosHost = document.getElementById("todos");
   var tabsHost = document.querySelector("#todos .tabs");
@@ -5092,18 +5106,20 @@ _SCRIPT = r"""
     allTabBtn.type = "button"; allTabBtn.setAttribute("role", "tab");
     allTabBtn.className = "tab"; allTabBtn.dataset.tab = "__all__"; allTabBtn.dataset.project = "";
     allTabBtn.setAttribute("aria-selected", "false"); allTabBtn.tabIndex = -1;
-    allTabBtn.innerHTML = "<span class=tab-name>全部项目</span><span class=tab-count><span class='cnt'>0</span></span>";
+    allTabBtn.innerHTML = "<span class=tab-name>全部项目</span><span class=tab-count><span class='cnt'>0</span>" +
+      "<span class=tab-unit>行未结</span></span>";
     tabsHost.insertBefore(allTabBtn, tabsHost.firstChild);
   }
-  // 跨项目视角快捷胶囊：全部 / 最急（排除通道故障的刷新失败）/ 有负面（转交评论区）
+  // 快捷问题筛选：全部问题 / 最急（排除通道故障的刷新失败）/ 有负面（转交评论区）。
+  // D-233 U1：这三个只改「问题」这一项——不清项目、不清关键词、不清流量、不清状态。
   var crossPills = {};
   (function(){
     var states = document.querySelector(".work-states");
     if (!states || !document.createElement || states.querySelector(".cross-pills")) return;
     var wrap = document.createElement("span");
     wrap.className = "seg cross-pills"; wrap.setAttribute("role", "group");
-    wrap.setAttribute("aria-label", "跨项目视图");
-    [["all", "跨项目全部"], ["r", "最急"], ["reason:有负面", "有负面"]].forEach(function(def){
+    wrap.setAttribute("aria-label", "快捷问题筛选");
+    [["all", "全部问题"], ["r", "最急"], ["reason:有负面", "有负面"]].forEach(function(def){
       var b = document.createElement("button");
       b.type = "button"; b.dataset.crossView = def[0];
       b.setAttribute("aria-pressed", def[0] === "all" ? "true" : "false");
@@ -5137,34 +5153,22 @@ _SCRIPT = r"""
       else cell.insertBefore(tag, cell.firstChild);
     }
   }
+  // 快捷问题筛选的三个数：在**当前范围、关键词、流量、状态**下，分别再套上各自的问题条件。
+  // 两组可以重叠（一条既最急又有负面），所以不能相加当总数；也不跟「问题」下拉框联动
+  // ——下拉框选了什么，这三个数各自还是「切过去会看到几行」。
   function updateCrossCounts(){
-    if (!crossPills || !crossPills.all) return;
-    var rows = document.querySelectorAll("#todos table.todos:not(.fold-t) tbody tr[data-rec]");
-    var allN = 0, urgentN = 0, negN = 0;
-    for (var i = 0; i < rows.length; i++) {
-      var tr = rows[i];
-      if (tr.hidden || tr.dataset.obsolete === "true") continue;
-      var state = tr.dataset.workState || "pending";
-      if (state === "resolved") continue;
-      allN++;
-      if (rowSeverity(tr) === "r") urgentN++;
-      if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) negN++;
-    }
-    crossPills.all.textContent = "跨项目全部 " + allN;
-    crossPills.r.textContent = "最急 " + urgentN;
-    crossPills["reason:有负面"].textContent = "有负面 " + negN;
-    var allTab = document.querySelector("#todos .tab[data-tab='__all__'] .cnt");
-    if (allTab) allTab.textContent = String(allN);
+    if (!crossPills || !crossPills.all || !lastView) return;
+    crossPills.all.textContent = "全部问题 " + lastView.pillAll;
+    crossPills.r.textContent = "最急 " + lastView.pillUrgent;
+    crossPills["reason:有负面"].textContent = "有负面 " + lastView.pillNegative;
   }
   function syncCrossPillState(){
     if (!crossPills || !crossPills.all) return;
     var wanted = reasonFilter ? reasonFilter.value : "all";
-    var clearAll = !!(box && (box.value || "").trim()) || !!(flowFilter && flowFilter.value);
     Object.keys(crossPills).forEach(function(key){
-      var on = crossAll && wanted === key && (key !== "all" || !clearAll);
-      crossPills[key].setAttribute("aria-pressed", on ? "true" : "false");
+      crossPills[key].setAttribute("aria-pressed", wanted === key ? "true" : "false");
     });
-    if (crossAll && wanted === "reason:有负面") {
+    if (wanted === "reason:有负面") {
       crossHint.textContent = "负面帖请点行打开右侧抽屉「转交评论区」";
       crossHint.hidden = false;
     } else {
@@ -5183,16 +5187,10 @@ _SCRIPT = r"""
       if (workProject.dispatchEvent) workProject.dispatchEvent(new Event("change"));
     }
   }
+  // 快捷问题筛选：只改「问题」。项目、关键词、流量、状态一律不动（D-233 U1）。
+  // 「全部项目」那一页签才切范围，别把两件事混在一个按钮里。
   function setCrossFilter(value){
-    setProjectToAll();
-    if (flowFilter) flowFilter.selectedIndex = 0;
-    if (box) box.value = "";
-    if (value === "all") {
-      if (reasonFilter) reasonFilter.value = "all";
-    } else if (reasonFilter) {
-      reasonFilter.value = value;
-    }
-    showAll(true);
+    if (reasonFilter) reasonFilter.value = value === "all" ? "all" : value;
     applyWorkFilter();
   }
   var tabs = Array.prototype.slice.call(document.querySelectorAll("#todos .tab"));
@@ -5210,33 +5208,29 @@ _SCRIPT = r"""
     for (var i = 0; i < rows.length; i++) if (shown(rows[i])) n++;
     return n;
   }
+  // 页签计数（D-233 U1）：**只**来自主表里当前筛选命中的行，按项目聚合；
+  // 「全部项目」= 各项目之和。work_stats 一律不写页签（那是整张表、含老帖和临查的
+  // 另一套口径），它只给项目详情里的全量进度用（renderProjectRows）。
+  // 已处理视图下，页签和结果一起切到「已加载的已处理集合」，不冒充主表未结。
   function recount(){
-    panels.forEach(function(p){
-      var tab = document.querySelector("#todos .tab[data-tab='" + p.dataset.tab + "']");
-      var cnt = tab ? tab.querySelector(".cnt") : null;
-      // 「还没处理完」= 待处理 + 正在处理，连老帖一起算，**不跟筛选走**：它要和右边
-      // 进度条后面那两个数对得上。有 work_stats 就用它（整张表的数，不受页面最多画
-      // 多少行的限制）；还没拿到才数页面上的行。已处理的行 hidden，不算。
-      var open = function(tr){ return !tr.hidden; };
-      var mainRows = p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec]");
-      var stats = tab ? projectStats(tab.dataset.project) : null;
-      var old = stats ? stats.old : Array.prototype.filter.call(
-        p.querySelectorAll("table.todos:not(.fold-t) tr[data-rec][data-old], .fold tr[data-rec]"), open).length;
-      if (cnt) cnt.textContent = stats ? stats.pending + stats.processing
-        : Array.prototype.filter.call(p.querySelectorAll("tr[data-rec]"), open).length;
+    if (!lastView) { updateTodoView(); return; }
+    var sum = 0, unit = workFilter === "resolved" ? "行已处理" : "行未结";
+    tabs.forEach(function(t){
+      if (t.dataset.tab === "__all__") return;
+      var name = t.dataset.project || "", n = Number(lastView.tabCounts[name] || 0);
+      sum += n;
+      var cnt = t.querySelector(".cnt");
       if (cnt) {
-        var worst = "";
-        mainRows.forEach(function(tr){
-          if (!open(tr)) return;
-          liveReasons(tr).forEach(function(r){ var cls = reasonClass(r); if (cls === "r" || (!worst && cls)) worst = cls; });
-        }); cnt.className = "cnt" + (worst ? " " + worst : "");
+        cnt.textContent = String(n);
+        var worst = lastView.worst[name] || "";
+        cnt.className = "cnt" + (worst ? " " + worst : "");
       }
-      // 底下老帖折叠区的条数，和 tab 上那句淡色的「其中 N 行是老帖」
-      var foldN = p.querySelector(".foldN");
-      if (foldN) foldN.textContent = countShown(p.querySelectorAll(".fold tr[data-rec]"));
-      var more = tab ? tab.querySelector(".more") : null;
-      if (more) { more.innerHTML = "其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"; more.hidden = !old; }
+      var u = t.querySelector(".tab-unit"); if (u) u.textContent = unit;
     });
+    var allTab = document.querySelector("#todos .tab[data-tab='__all__'] .cnt");
+    if (allTab) allTab.textContent = String(sum);
+    var allUnit = document.querySelector("#todos .tab[data-tab='__all__'] .tab-unit");
+    if (allUnit) allUnit.textContent = unit;
   }
   // 一个项目名下（可能几张表）的 work_stats 加起来；还没拿到就是 null。
   function projectStats(label){
@@ -5332,6 +5326,11 @@ _SCRIPT = r"""
   var reasonFilter = document.getElementById("reasonFilter");
   var flowFilter = document.getElementById("flowFilter");
   var workLive = document.getElementById("workLive");
+  // 处理进度那句话在窄处会被截断：同步写进 title，悬停看得到全文（登录过期那句另在顶栏完整显示）。
+  function liveSay(text){
+    if (!workLive) return;
+    workLive.textContent = text; workLive.title = text;
+  }
   var workStats = [], workFilter = "all", overviewEpoch = 0, overviewBusy = false;
   var persistentWarning = "";
   var reportDate = document.getElementById("reportDate");
@@ -5376,32 +5375,24 @@ _SCRIPT = r"""
       return alts.some(function(term){ return hay.indexOf(term) >= 0; });
     });
   }
-  // 搜索结果那一行：当前项目里找到几条；没有的话在哪几个项目里，点一下就过去。
+  // 「当前显示 / 查找结果」那一行（D-233 U1）：只说当前范围和全部条件命中的实际列表行数，
+  // 数字只出现一次，不再追加一排重复的项目按钮；只命中折叠老帖时直说主表无匹配，并给
+  // 按项目查看的入口。这一行始终占位（不显示时也留着高度），筛选来回时下面的表不跳。
   function renderFindResult(terms){
-    var out = document.getElementById("findResult"); if (!out) return;
-    // 搜索框空着、但「问题」「流量状态」筛了：同样说各项目里有几条（跨项目找「有负面的爆贴」）。
-    var filtering = filtersOn();
-    if (!terms.length && !filtering) { out.hidden = true; out.textContent = ""; return; }
-    var current = activeTab(), here = 0, others = [], total = 0;
-    panels.forEach(function(p){
-      var n = countShown(p.querySelectorAll("tr[data-rec]"));
-      total += n;
-      if (current && p.dataset.tab === current.dataset.tab) here = n;
-      else if (n) others.push({tab: p.dataset.tab, name: p.dataset.project || "", n: n});
-    });
-    var resolved = 0, list = document.getElementById("resolvedList");
-    if (list) list.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){ if (!tr.hidden) resolved++; });
-    var isAllTab = !!(current && current.dataset.tab === "__all__");
-    if (isAllTab) here = total;
-    var name = isAllTab ? "全部项目" : (current ? (current.dataset.project || "当前项目") : "当前项目");
-    var html = here ? (isAllTab ? "找到 <b>" + here + "</b> 条" : "「" + esc(name) + "」里找到 <b>" + here + "</b> 条") +
-      (!terms.length ? "" : (here > 1 ? "，回车跳到第一条" : "，回车跳过去")) : (total ? "「" + esc(name) + "」里没有" : "");
-    if (others.length) html += (html ? "；" : "") + "在其他项目里：" + others.map(function(o){
-      return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
-    }).join("");
-    if (resolved) html += (html ? "；" : "") + "已处理记录里有 <b>" + resolved + "</b> 条（可撤销）";
-    if (!html) html = terms.length ? "没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。" :
-      "所有项目里都没有符合这几个筛选条件的待办。";
+    var out = document.getElementById("findResult"); if (!out || !lastView) return;
+    var v = lastView;
+    var html = "当前显示 <b>" + v.shown + "</b> 行";
+    if (terms.length && v.shown) html += v.shown > 1 ? "，回车跳到第一条" : "，回车跳过去";
+    if (!v.mainMatched && v.foldMatched) {
+      html += "；主表无匹配，已载入的折叠老帖匹配 <b>" + v.foldMatched + "</b> 行 · 按项目查看：" +
+        v.foldProjects.map(function(o){
+          return '<button type="button" class="sm" data-find-tab="' + attr(o.tab) + '">' + esc(o.name) + " " + o.n + "</button>";
+        }).join("");
+    } else if (!v.shown && v.filtering) {
+      html += terms.length ? "；没找到。可以试试素人编号、标题里的几个字，或帖子链接里的那串 ID。"
+        : "；当前筛选下没有匹配的行。";
+    }
+    if (v.resolvedShown && workFilter !== "resolved") html += "；已处理记录里有 <b>" + v.resolvedShown + "</b> 条（可撤销）";
     out.innerHTML = html; out.hidden = false;
   }
   function jumpToFound(){
@@ -5482,17 +5473,55 @@ _SCRIPT = r"""
   // 「转交执行」和「排队刷新」共用勾选框，只算勾着的行里已失效 / 风控中的（服务端再核一遍）。
   // 风控标签按按钮上的 data-risk 认（配置里的名字，和服务端 handoff.exec_kinds 同一个）。
   var btnExec = document.getElementById("btnExec"), execN = document.getElementById("execN");
+  var queueBusy = false, execBusy = false;      // 在途的批量请求：双击只发一次
   function reasonsOf(tr){ try { return JSON.parse(tr.dataset.reasons || "[]"); } catch (e) { return []; } }
   function execable(tr){
     var reasons = reasonsOf(tr), risk = btnExec ? btnExec.dataset.risk : "";
     return reasons.indexOf("已失效") >= 0 || (!!risk && reasons.indexOf(risk) >= 0);
   }
+  // 批量条与表头（D-233 U1）：每轮按**看得见、允许批选**的行重算。
+  // 已选行数 / 涉及项目数 / 可排队数 / 可转交执行数分别给出来；没有适用对象的动作禁用；
+  // 表头 checked / indeterminate 跟着重算，0 行可选时禁用。隐藏或被移走的行清勾且不复活
+  // （clearInvisiblePicks），所以这里数到的永远是眼睛看得见的那一批。
+  function queuedMark(tr){ return !!(tr && tr.querySelector("td.when .chip")); }
+  function syncHeadBoxes(){
+    var tables = document.querySelectorAll("#todos table.todos:not(.fold-t)");
+    for (var t = 0; t < tables.length; t++) {
+      var head = tables[t].querySelector(".todoAll");
+      if (!head) continue;
+      var boxes = Array.prototype.filter.call(
+        tables[t].querySelectorAll("tbody .todoPick:not(.solo)"), function(x){
+          var tr = rowsOf(x);
+          return tr && shown(tr) && !x.disabled;
+        });
+      var n = boxes.length, on = 0;
+      for (var k = 0; k < n; k++) if (boxes[k].checked) on++;
+      head.disabled = n === 0;
+      head.checked = n > 0 && on === n;
+      head.indeterminate = on > 0 && on < n;
+    }
+  }
   function sync(){
-    var rows = pickedRows(), n = rows.length, m = rows.filter(execable).length;
+    var rows = pickedRows(), n = rows.length;
+    var m = rows.filter(execable).length;
+    var queueable = rows.filter(function(tr){ return !queuedMark(tr); }).length;
+    var names = [];
+    rows.forEach(function(tr){
+      var nm = projectOf(tr);
+      if (nm && names.indexOf(nm) < 0) names.push(nm);
+    });
     if (pickN) pickN.textContent = n;
-    if (btnQ) btnQ.disabled = n === 0;
+    if (btnQ) btnQ.disabled = queueable === 0 || queueBusy;
     if (execN) execN.textContent = m;
-    if (btnExec) btnExec.disabled = m === 0;
+    if (btnExec) btnExec.disabled = m === 0 || execBusy;
+    var scope = document.getElementById("queueScope");
+    if (scope) {
+      var text = "已选 " + n + " 行 · " + names.length + " 个项目 · 可排队 " +
+        queueable + " 行 · 可转交 " + m + " 行 · 机器五分钟内接手";
+      scope.textContent = text;
+      scope.title = text + "；只处理已勾选且看得见的行。";
+    }
+    syncHeadBoxes();
   }
   for (var i = 0; i < picks.length; i++) picks[i].addEventListener("change", sync);
   // 每一页表头一个「全选」，只管自己这一页里没被筛掉的行。
@@ -5500,14 +5529,14 @@ _SCRIPT = r"""
   var alls = document.querySelectorAll("#todos .todoAll");
   for (var a = 0; a < alls.length; a++) alls[a].addEventListener("change", function(ev){
     var head = ev.target;
+    head.indeterminate = false;
     if (crossAll) {
-      var ownTable = head.closest("table");
       panels.forEach(function(p){
         if (p.hidden) return;
         var table = p.querySelector("table.todos:not(.fold-t)");
         if (!table) return;
         var headBox = table.querySelector(".todoAll");
-        if (headBox && headBox !== head) headBox.checked = head.checked;
+        if (headBox && headBox !== head) { headBox.checked = head.checked; headBox.indeterminate = false; }
         var mine = table.querySelectorAll(".todoPick:not(.solo)");
         for (var i = 0; i < mine.length; i++) {
           var tr = rowsOf(mine[i]);
@@ -5548,68 +5577,124 @@ _SCRIPT = r"""
       tabs[next].focus();
       ev.preventDefault();
     });
+    // 页签多到一行放不下时给一个「查找项目」（D-233 U1）：打几个字就只剩匹配的页签，
+    // 回车跳到第一个匹配项。选中项目必须看得见——showTab 里会把那一页签滚进视口。
+    if (tabs.length > 8 && document.createElement && tabsHost) {
+      var finder = document.createElement("input");
+      finder.type = "search"; finder.id = "tabFind"; finder.className = "tab-find";
+      finder.placeholder = "查找项目"; finder.setAttribute("aria-label", "查找项目");
+      finder.autocomplete = "off";
+      finder.addEventListener("input", function(){
+        var q = squash(finder.value);
+        tabs.forEach(function(t){
+          if (t.dataset.tab === "__all__") return;
+          t.hidden = !!(q && squash(t.dataset.project || "").indexOf(q) < 0);
+        });
+      });
+      finder.addEventListener("keydown", function(ev){
+        if (ev.key !== "Enter") return;
+        ev.preventDefault(); ev.stopPropagation();
+        var hit = tabs.filter(function(t){
+          return t.dataset.tab !== "__all__" && !t.hidden; })[0];
+        if (hit) { showTab(hit.dataset.tab, true); sync(); hit.scrollIntoView({block: "nearest", inline: "nearest"}); }
+      });
+      tabsHost.appendChild(finder);
+    }
   }
   if (btnQ) btnQ.addEventListener("click", function(){
     var rows = selected();
-    if (!rows.length) return;
-    var prow = pickedRows(), names = [];
+    if (!rows.length || queueBusy) return;              // 双击只发一次
+    var prow = pickedRows(), names = [], soloN = 0, tables = {};
     prow.forEach(function(tr){
-      var p = panelOf(tr); var nm = (p && p.dataset.project) || tr.dataset.project || "";
+      var nm = projectOf(tr);
       if (nm && names.indexOf(nm) < 0) names.push(nm);
+      if (tr.dataset.tbl) tables[tr.dataset.tbl] = true;
+      if (tr.querySelector(".todoPick.solo")) soloN++;
     });
     var cur = activeTab();
     var who;
     if (names.length > 1) who = "「" + names[0] + "」等 " + names.length + " 个项目共 ";
     else if (names.length === 1) who = "「" + names[0] + "」";
     else who = cur && cur.dataset.project ? "「" + cur.dataset.project + "」" : "";
-    var askQueue = names.length > 1
-      ? "给" + who + rows.length + " 行勾上「排队刷新」？\n\n" +
-        "面板不发付费请求——机器五分钟内接手，" +
-        "花费和你在飞书里手工勾完全一样。"
-      : "给" + who + "这 " + rows.length + " 行勾上「排队刷新」？\n\n" +
-        "面板不发付费请求——机器五分钟内接手，" +
-        "花费和你在飞书里手工勾完全一样。";
+    var tableCount = Object.keys(tables).length;
+    var scopeLine = "范围：" + (tableCount > 1 ? "跨 " + tableCount + " 张表、" : "单表、") +
+      (names.length > 1 ? "跨项目，" : "单项目，") + "只含已勾选且看得见的行" +
+      (soloN ? "（其中 " + soloN + " 行是老帖 / 未巡查，单独勾的）" : "") + "。";
+    var askQueue = "给" + who + (names.length > 1 ? rows.length + " 行" : "这 " + rows.length + " 行") +
+      "勾上「排队刷新」？\n\n" + scopeLine +
+      "\n费用：面板不发付费请求——机器五分钟内接手，花费和你在飞书里手工勾完全一样。";
+    function markQueued(okKeys){
+      var marked = 0;
+      prow.forEach(function(tr){
+        var key = rowKey(tr);
+        if (!okKeys[key]) return;
+        marked++;
+        var cell = tr.querySelector("td.when");
+        if (cell && !cell.querySelector(".chip")) {
+          var chip = document.createElement("span");
+          chip.className = "chip"; chip.textContent = "排队中";
+          cell.appendChild(document.createTextNode(" "));
+          cell.appendChild(chip);
+        }
+        var box = tr.querySelector(".todoPick"); if (box) box.checked = false;   // 成功清勾
+      });
+      return marked;
+    }
     function goQueue(){
-      btnQ.disabled = true;
+      queueBusy = true; btnQ.disabled = true;
       if (qOut) qOut.textContent = "勾选中…";
+      var wanted = {};
+      rows.forEach(function(r){ wanted[r.table_id + "/" + r.record_id] = true; });
       fetch("/api/queue", {method: "POST",
         headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
         body: JSON.stringify({rows: rows})})
         .then(function(r){ return r.json().then(function(j){
+          if (r.status === 401) { stopPollingOn401(); throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); }
           if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
           return j; }); })
         .then(function(j){
-          // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见
-          // _todo_table）。这是页面上唯一能分开「同样的错」和「还没刷回来」的
-          // 信号：标记在，这一行看到的就还是旧结果；标记没了、「最近检查」变新，
-          // 才是这次刷回来的结论。
-          // 只标服务端说**真勾上了**的那些 record_id。按「我勾了哪些」标是错的：
-          // 被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书。
-          var queuedRecords = j.queued_records || [];
-          for (var m = 0; m < picks.length; m++) {
-            var tr2 = rowsOf(picks[m]);
-            if (!tr2 || queuedRecords.indexOf(tr2.dataset.rec) < 0) continue;
-            var cell = tr2.querySelector("td.when");
-            if (cell && !cell.querySelector(".chip")) {
-              var chip = document.createElement("span");
-              chip.className = "chip"; chip.textContent = "排队中";
-              cell.appendChild(document.createTextNode(" "));
-              cell.appendChild(chip);
-            }
+          // 勾成功的行就地标上「排队中」——和服务端渲染的是同一个标记（见 _todo_table）。
+          // 只标服务端说**真勾上了**的那些行，而且按 table_id + record_id 认：
+          // 只给 record_id 的话，同名短号跨表会把别的表的行标错（test_design 那条断言的升级版）。
+          // 返回里没提交过的 ID 一律不认（服务端不会返回，出现就是异常）。
+          var okKeys = {};
+          if (Array.isArray(j.queued_keys)) {
+            j.queued_keys.forEach(function(k){ if (wanted[k]) okKeys[k] = true; });
+          } else if (Array.isArray(j.queued_records)) {
+            // 老服务端只给 record_id：只有这个短号在本次提交里唯一时才算数。
+            var seen = {};
+            rows.forEach(function(r){ seen[r.record_id] = (seen[r.record_id] || 0) + 1; });
+            (j.queued_records || []).forEach(function(rec){
+              if (seen[rec] !== 1) return;
+              rows.forEach(function(r){ if (r.record_id === rec) okKeys[r.table_id + "/" + r.record_id] = true; });
+            });
           }
-          var msg = j.queued
-            ? "已勾 " + j.queued + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
+          var marked = markQueued(okKeys);
+          var left = rows.length - marked;
+          var msg = marked
+            ? "已勾 " + marked + " 行并标了「排队中」，机器五分钟内接手。标记消失、「最近检查」变新，才是刷回来的新结论；在那之前看到的还是旧的。"
             : "一行都没勾上。";
           if (j.skipped && j.skipped.length) msg += " 没勾的：" + j.skipped.join("；") + "。";
-          if (j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
+          if (j.failures && j.failures.length) msg += " " + j.failures.length + " 行写入失败：" + j.failures.join("；");
+          if (left > 0) msg += " 另有 " + left + " 行没确认成功，勾还留着——要重试就再点一次（只发这几行）。";
           if (qOut) qOut.textContent = msg;
-          // 交完就把勾清掉。留着的话按钮重新变可点、数字还是原来那个，
-          // 看着像没成功，运营会再点一次——不会翻倍花钱，但会白白再跑一次全量取数。
-          for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-          for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
           sync();
         })
-        .catch(function(err){ if (qOut) qOut.textContent = errText(err); btnQ.disabled = false; });
+        .catch(function(err){
+          // 超时 / 断网 / 回应读不懂：结果未知。**不自动重发**，先读回核实。
+          if (qOut) qOut.textContent = "结果未确认：" + errText(err) + "。没有自动重发，正在读回核实…";
+          refreshWork().then(function(){
+            var okKeys = {};
+            prow.forEach(function(tr){ if (queuedMark(tr)) okKeys[rowKey(tr)] = true; });
+            var marked = markQueued(okKeys);
+            var left = rows.length - marked;
+            if (qOut) qOut.textContent = "读回核实：已排队 " + marked + " 行" +
+              (left ? "；另有 " + left + " 行没确认，勾还留着，要重试请手动再点一次。" : "。") +
+              "（没有自动重发。）";
+            sync();
+          });
+        })
+        .then(function(){ queueBusy = false; sync(); });
     }
     bwAskOr(btnQ, {text: askQueue, ok: "排队刷新", title: "排队刷新"}, goQueue);
   });
@@ -5622,85 +5707,102 @@ _SCRIPT = r"""
   var execCopy = document.getElementById("execCopy");
   if (btnExec) btnExec.addEventListener("click", function(){
     var picked = pickedRows().filter(execable);
-    if (!picked.length) return;
-    var groups = [];
+    if (!picked.length || execBusy) return;             // 双击只发一次
+    var groups = [], names = [];
     picked.forEach(function(tr){
       var tbl = tr.dataset.tbl, g = null;
       for (var i = 0; i < groups.length; i++) if (groups[i].table === tbl) { g = groups[i]; break; }
       if (!g) {
-        var p = panelOf(tr);
-        g = {table: tbl, name: (p && p.dataset.project) || tr.dataset.project || tbl, rows: []};
+        g = {table: tbl, name: projectOf(tr) || tbl, rows: []};
         groups.push(g);
       }
+      if (names.indexOf(g.name) < 0) names.push(g.name);
       g.rows.push(tr);
     });
-    btnExec.disabled = true;
-    if (qOut) qOut.textContent = "保存中…";
-    var texts = [], summaries = [], failures = [];
-    var recordCount = 0, repeatCount = 0, otherCount = 0;
-    function runGroup(idx){
-      if (idx >= groups.length) { finish(); return; }
-      var group = groups[idx];
-      overviewEpoch++; reportEpoch++;
-      fetch("/api/handoff-exec", {method: "POST",
-        headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
-        body: JSON.stringify({table_id: group.table, rows: group.rows.map(function(tr){
-          return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
-                  checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
-        .then(function(r){ return r.json().then(function(j){
-          if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
-          return j; }); })
-        .then(function(j){
-          overviewEpoch++; reportEpoch++;
-          var at = j.exec_handoff_at_ms || {};
-          (j.records || []).forEach(function(rec){
-            var tr = findTodo(group.table, rec, false); if (!tr) return;
-            if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
-            updateRowState(tr, "processing");
-            var cell = tr.querySelector("td.reasons");
-            if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+    var askExec = "把已勾选的 " + picked.length + " 行里已失效 / 风控中的行转交执行？\n\n" +
+      "范围：按表拆成 " + groups.length + " 单（" + names.join("、") + "），只含已勾选且看得见的行。\n" +
+      "费用：面板不发消息、不发付费请求；名单在下面，自己复制发给执行的同事。";
+    function goExec(){
+      execBusy = true; btnExec.disabled = true;
+      if (qOut) qOut.textContent = "保存中…";
+      var texts = [], summaries = [], failures = [], confirmed = {};
+      var recordCount = 0, repeatCount = 0, otherCount = 0;
+      function runGroup(idx){
+        if (idx >= groups.length) { finish(); return; }
+        var group = groups[idx];
+        overviewEpoch++; reportEpoch++;
+        fetch("/api/handoff-exec", {method: "POST",
+          headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
+          body: JSON.stringify({table_id: group.table, rows: group.rows.map(function(tr){
+            return {record_id: tr.dataset.rec, reasons: reasonsOf(tr),
+                    checked_at_ms: tr.dataset.checked ? Number(tr.dataset.checked) : null}; })})})
+          .then(function(r){ return r.json().then(function(j){
+            if (r.status === 401) { stopPollingOn401(); var e0 = new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); e0.status = 401; throw e0; }
+            if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+            return j; }); })
+          .then(function(j){
+            overviewEpoch++; reportEpoch++;
+            var at = j.exec_handoff_at_ms || {};
+            // 只按服务端明确回的行、按 table_id + record_id 定位（findTodo 带表名），
+            // 不按短号跨表猜；没回的行不算成功。
+            (j.records || []).forEach(function(rec){
+              var tr = findTodo(group.table, rec, false); if (!tr) return;
+              confirmed[group.table + "/" + rec] = true;
+              if (at[rec]) tr.dataset.execHandoff = String(at[rec]);
+              updateRowState(tr, "processing");
+              var cell = tr.querySelector("td.reasons");
+              if (cell && !cell.querySelector(".exec-handoff")) cell.insertAdjacentHTML("beforeend", EXEC_CHIP);
+            });
+            if (j.text) texts.push(String(j.text));
+            recordCount += (j.records || []).length;
+            repeatCount += (j.repeat || []).length;
+            if (j.other) otherCount += Number(j.other) || 0;
+            if (j.work_stats) workStats = j.work_stats;
+            if (j.warning) persistentWarning = String(j.warning);
+            var gmsg = group.name + " " + ((j.records || []).length) + " 行";
+            if (j.skipped && j.skipped.length) {
+              gmsg += "（跳过 " + j.skipped.length + " 行：" + j.skipped.join("；") + "）";
+            }
+            summaries.push(gmsg);
+            runGroup(idx + 1);
+          })
+          .catch(function(err){
+            failures.push(group.name + " 失败：" + errText(err));
+            if (err && err.status === 409) refreshWork();
+            runGroup(idx + 1);
           });
-          if (j.text) texts.push(String(j.text));
-          recordCount += (j.records || []).length;
-          repeatCount += (j.repeat || []).length;
-          if (j.other) otherCount += Number(j.other) || 0;
-          if (j.work_stats) workStats = j.work_stats;
-          if (j.warning) persistentWarning = String(j.warning);
-          var gmsg = group.name + " " + ((j.records || []).length) + " 行";
-          if (j.skipped && j.skipped.length) {
-            gmsg += "（跳过 " + j.skipped.length + " 行：" + j.skipped.join("；") + "）";
-          }
-          summaries.push(gmsg);
-          runGroup(idx + 1);
-        })
-        .catch(function(err){
-          failures.push(group.name + " 失败：" + errText(err));
-          if (err && err.status === 409) refreshWork();
-          runGroup(idx + 1);
-        });
-    }
-    function finish(){
-      if (execText) execText.value = texts.join("\n\n");
-      if (execBox) execBox.hidden = !texts.length;
-      renderWorkStats();
-      var msg = "";
-      if (groups.length > 1) {
-        msg = "已按项目拆为 " + groups.length + " 单转交执行：" + summaries.join("、") +
-          (texts.length ? "。名单在下面，复制发给执行的同事。" : "。");
-      } else if (summaries.length) {
-        msg = "已转交执行 " + recordCount + " 行" +
-          (repeatCount ? "（其中 " + repeatCount + " 行之前转交过，没重复记）" : "") +
-          "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
       }
-      if (otherCount) msg += "另 " + otherCount + " 行不是已失效 / 风控中，没放进名单。";
-      if (failures.length) msg += (msg ? " " : "") + "没成的：" + failures.join("；") + "。";
-      if (qOut) qOut.textContent = persistentWarning || msg;
-      for (var k = 0; k < picks.length; k++) picks[k].checked = false;
-      for (var a2 = 0; a2 < alls.length; a2++) alls[a2].checked = false;
-      applyWorkFilter(); recount(); sync();
-      refreshWork(); loadReports(); loadTrend(true);
+      function finish(){
+        if (execText) execText.value = texts.join("\n\n");
+        if (execBox) execBox.hidden = !texts.length;
+        renderWorkStats();
+        var msg = "";
+        if (groups.length > 1) {
+          msg = "已按项目拆为 " + groups.length + " 单转交执行：" + summaries.join("、") +
+            (texts.length ? "。名单在下面，复制发给执行的同事。" : "。");
+        } else if (summaries.length) {
+          msg = "已转交执行 " + recordCount + " 行" +
+            (repeatCount ? "（其中 " + repeatCount + " 行之前转交过，没重复记）" : "") +
+            "，这些行进入正在处理。名单在下面，复制发给执行的同事。";
+        }
+        if (otherCount) msg += "另 " + otherCount + " 行不是已失效 / 风控中，没放进名单。";
+        if (failures.length) msg += (msg ? " " : "") + "没成的：" + failures.join("；") + "。";
+        // 只清确认成功的行的勾；明确失败 / 没回应的行留着，供手动重试（不自动重发）。
+        var left = 0;
+        picked.forEach(function(tr){
+          var box = tr.querySelector(".todoPick");
+          if (confirmed[tr.dataset.tbl + "/" + tr.dataset.rec]) { if (box) box.checked = false; }
+          else left++;
+        });
+        if (left) msg += (msg ? " " : "") + "另有 " + left + " 行没确认成功，勾还留着，要重试请手动再点一次。";
+        if (qOut) qOut.textContent = persistentWarning || msg;
+        execBusy = false;
+        applyWorkFilter(); sync();
+        refreshWork(); loadReports(); loadTrend(true);
+      }
+      runGroup(0);
     }
-    runGroup(0);
+    bwAskOr(btnExec, {text: askExec, ok: "转交执行", title: "转交执行"}, goExec);
   });
   if (execCopy) execCopy.addEventListener("click", function(){
     if (!execText || !execText.value) return;
@@ -5898,13 +6000,14 @@ _SCRIPT = r"""
     return tags.length ? '<span class="flow" title="流量状态">' + esc(tags.join(" · ")) + '</span>' : '';
   }
   // 「问题」：全部 / 紧急（红）/ 预警（黄）/ 其他，或者只看某一个原因（reason:有负面）。
-  function reasonHit(tr){
-    var wanted = reasonFilter ? reasonFilter.value : "all";
-    if (wanted === "all") return true;
+  // 纯函数写法：快捷问题那三个数要拿「别的条件」去算，不能跟着下拉框走。
+  function reasonHitFor(tr, wanted){
+    if (!wanted || wanted === "all") return true;
     if (wanted.indexOf("reason:") === 0) return listOf(tr.dataset.reasons).indexOf(wanted.slice(7)) >= 0;
     var severity = rowSeverity(tr);
     return wanted === "other" ? !severity : severity === wanted;
   }
+  function reasonHit(tr){ return reasonHitFor(tr, reasonFilter ? reasonFilter.value : "all"); }
   // 「流量状态」：选项的值是一串标签，这一行流量状态里有其中任何一个就算（「爆贴或大爆」「待确认」连老名字）。
   function flowHit(tr){
     var want = flowFilter ? listOf(flowFilter.value) : [];
@@ -5952,15 +6055,11 @@ _SCRIPT = r"""
       }
     }
   }
+  // work_stats 只用在**项目详情**那一行（renderProjectRows / renderProjectSummary）：
+  // 它是整张表的全量处理进度，含老帖和临查，按行算——和主表页签的口径不一样，
+  // 所以绝不反写页签，也不再写上面那排状态按钮（D-233 U1）。
   function renderWorkStats(){
-    var totals = {pending:0, processing:0, resolved:0};
-    workStats.forEach(function(s){
-      if (workProject && workProject.value && s.table_id !== workProject.value) return;
-      Object.keys(totals).forEach(function(k){ totals[k] += Number(s[k] || 0); });
-    });
-    setText("workPending", totals.pending); setText("workProcessing", totals.processing);
-    setText("workResolved", totals.resolved);
-    if (workLive && persistentWarning) workLive.textContent = persistentWarning;
+    if (persistentWarning) liveSay(persistentWarning);
     renderProjectRows();
   }
   function renderProjectSummary(tab, sum, latest, found){
@@ -5973,13 +6072,13 @@ _SCRIPT = r"""
       p.insertBefore(el, p.firstChild);
     }
     if (!found) { el.textContent = "这个项目暂时没有待办统计。"; return; }
-    var txt = "待处理 " + sum.pending + " · 正在处理 " + sum.processing + " ｜ 已处理 " + sum.resolved;
+    var txt = "待处理 " + sum.pending + " · 正在处理 " + sum.processing + " ｜ 已处理 " + sum.resolved +
+      "（含老帖和临查，按行）";
     if (latest !== null) txt += " · 最近检查 " + chinaTime(latest, true);
-    if (sum.old) txt += " · 其中老帖 " + sum.old + " 行";
     el.textContent = txt;
   }
-  // 项目行上的进度条、三个数、最近检查时间：按 work_stats（和上面那排筛选按钮同一份数，
-  // 单位是行，含归档 / 临时检查的行）。一个项目名下有几张表就加起来。
+  // 项目详情里的进度条、三个数、最近检查时间：按 work_stats（单位是行，含归档 / 临时检查的行）。
+  // 一个项目名下有几张表就加起来。**不写页签上的计数**。
   function renderProjectRows(){
     var keys = ["pending", "processing", "resolved"], names = {pending:"待处理", processing:"正在处理", resolved:"已处理"};
     tabs.forEach(function(tab){
@@ -5993,10 +6092,6 @@ _SCRIPT = r"""
           latest = s.latest_checked_ms;
       });
       var total = sum.pending + sum.processing + sum.resolved;
-      var cnt = tab.querySelector(".cnt"), more = tab.querySelector(".more");
-      if (found && cnt) cnt.textContent = sum.pending + sum.processing;
-      if (found && more) { more.innerHTML = "其中 " + Number(sum.old) + " 行是老帖<span class=nw>（不再自动查）</span>";
-        more.hidden = !sum.old; }
       bar.hidden = !found || !total;
       keys.forEach(function(k){
         var seg = bar.querySelector(".p-" + k);
@@ -6009,20 +6104,19 @@ _SCRIPT = r"""
       renderProjectSummary(tab, sum, latest, found);
     });
   }
+  // 「清空筛选」：回到**当前项目**的未结默认条件（关键词、问题、流量清空，状态回未结）。
+  // 不切项目——「全部项目」那一页签才切范围（D-233 U1）。
   function clearWorkFilters(){
     if (box) box.value = "";
     if (reasonFilter) reasonFilter.value = "all";
     if (flowFilter) flowFilter.selectedIndex = 0;
-    if (workbench) {
-      var all = workbench.querySelector("button[data-work-filter=all]");
-      if (all) all.click();
+    if (workFilter !== "all") {
+      workFilter = "all";
+      if (workbench) workbench.querySelectorAll("button[data-work-filter]").forEach(function(x){
+        x.setAttribute("aria-pressed", x.dataset.workFilter === "all" ? "true" : "false");
+      });
     }
-    if (workProject && workProject.value) {
-      workProject.value = "";
-      workProject.dispatchEvent(new Event("change"));
-    } else {
-      applyWorkFilter();
-    }
+    applyWorkFilter();
     if (box) box.focus();
   }
   function scopeEmptyBox(){
@@ -6050,22 +6144,144 @@ _SCRIPT = r"""
     document.getElementById("todos").appendChild(box);
     return box;
   }
-  function applyWorkFilter(){
-    var terms = searchTerms(box ? box.value : "");
-    var clear = document.getElementById("workClear");
-    if (clear) clear.hidden = !(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all");
-    var visibleTodos = 0;
-    document.querySelectorAll("#todos tr[data-rec]").forEach(function(tr){
-      var state = tr.dataset.workState || "pending";
-      var hit = rowMatches(tr, terms);
-      var owner = panelOf(tr);
-      if (workProject && workProject.value && owner && owner.dataset.project === projectLabel() &&
-          tr.dataset.tbl !== workProject.value) hit = false;
-      tr.style.display = hit && reasonHit(tr) && flowHit(tr) &&
-        (workFilter === "all" || state === workFilter) ? "" : "none";
-      tr.hidden = state === "resolved" || tr.dataset.obsolete === "true";
-      if (tr.style.display !== "none" && !tr.hidden) visibleTodos++;
+  // ---- 统一更新入口（D-233 U1）----
+  // 每轮：先按 table_id + record_id 去重并确定所在集合 → 再筛选 → 聚合 → 更新界面。
+  // SSR 初值、applyOverview、applyWorkFilter、recount、sync、renderFindResult、
+  // updateCrossCounts、renderProjectRows 全部走这里，口径只有一份。
+  var lastView = null;
+  function rowKey(tr){ return (tr.dataset.tbl || "") + "/" + (tr.dataset.rec || ""); }
+  function projectOf(tr){
+    var p = panelOf(tr);
+    return (p && p.dataset.project) || tr.dataset.project || "";
+  }
+  function stateOf(tr){ return tr.dataset.workState || "pending"; }
+  function collectRows(){
+    var seen = {}, main = [], fold = [], resolved = [], dupes = [];
+    Array.prototype.forEach.call(document.querySelectorAll("#todos tr[data-rec]"), function(tr){
+      if (tr.dataset.obsolete === "true") return;             // 忽略 obsolete
+      var key = rowKey(tr);
+      if (seen[key]) { dupes.push(tr); return; }              // 同一张表的同一行只算一次
+      seen[key] = true;
+      (tr.closest("details.fold") ? fold : main).push(tr);
     });
+    dupes.forEach(function(tr){ if (!tr.dataset.busy && tr.parentNode) tr.parentNode.removeChild(tr); });
+    var seenR = {};
+    Array.prototype.forEach.call(document.querySelectorAll("#resolvedList tr[data-rec]"), function(tr){
+      var key = rowKey(tr);
+      if (seenR[key]) { if (tr.parentNode) tr.parentNode.removeChild(tr); return; }
+      seenR[key] = true; resolved.push(tr);
+    });
+    return {main: main, fold: fold, resolved: resolved};
+  }
+  // 范围 + 关键词 + 流量（**不含**问题、**不含**状态）：快捷问题那三个数在它之上再套条件。
+  function scopeHit(tr, terms){
+    if (!rowMatches(tr, terms)) return false;
+    if (!flowHit(tr)) return false;
+    var owner = panelOf(tr);
+    if (workProject && workProject.value && owner && owner.dataset.project === projectLabel() &&
+        tr.dataset.tbl !== workProject.value) return false;
+    return true;
+  }
+  function stateHit(tr){
+    var st = stateOf(tr);
+    if (st === "resolved") return false;
+    if (workFilter === "resolved") return false;               // 已处理视图只看已处理集合
+    return workFilter === "all" ? true : st === workFilter;
+  }
+  function countsChipsHtml(counts){
+    var names = Object.keys(counts).sort(function(a, b){
+      return counts[b] - counts[a] || (a < b ? -1 : (a > b ? 1 : 0)); });
+    if (!names.length) return '<span class="muted">—</span>';
+    var help = reasonHelp || {};
+    return names.map(function(name){
+      var title = help[name] ? ' title="' + attr(help[name]) + '"' : '';
+      return '<span class="chip ' + reasonClass(name) + '"' + title + '>' + esc(name) + " " + counts[name] + "</span>";
+    }).join("");
+  }
+  function updateTodoView(){
+    var terms = searchTerms(box ? box.value : "");
+    var sets = collectRows();
+    var wantedReason = reasonFilter ? reasonFilter.value : "all";
+    var view = {
+      filtering: !!(terms.length || filtersOn() || (workProject && workProject.value) || workFilter !== "all"),
+      tabCounts: {}, worst: {}, shown: 0, mainMatched: 0,
+      foldMatched: 0, foldProjects: [], foldLoaded: {}, foldReasons: {},
+      pillAll: 0, pillUrgent: 0, pillNegative: 0,
+      open: 0, pending: 0, processing: 0, resolvedShown: 0
+    };
+    function foldEntry(tr, matched){
+      var name = projectOf(tr);
+      view.foldLoaded[name] = (view.foldLoaded[name] || 0) + 1;
+      if (!matched) return;
+      view.foldMatched++;
+      view.foldReasons[name] = view.foldReasons[name] || {};
+      liveReasons(tr).forEach(function(r){
+        view.foldReasons[name][r] = (view.foldReasons[name][r] || 0) + 1;
+      });
+    }
+    sets.main.forEach(function(tr){
+      var scoped = scopeHit(tr, terms);
+      var reasonOk = reasonHitFor(tr, wantedReason);
+      var st = stateOf(tr);
+      tr.hidden = st === "resolved";
+      var matched = scoped && reasonOk && stateHit(tr);
+      tr.style.display = matched ? "" : "none";
+      if (scoped && reasonOk) {                               // 状态计数：不加状态限制
+        if (st === "pending") { view.pending++; view.open++; }
+        else if (st === "processing") { view.processing++; view.open++; }
+      }
+      if (scoped && stateHit(tr)) {                            // 快捷问题三个数的基数
+        view.pillAll++;
+        if (rowSeverity(tr) === "r") view.pillUrgent++;
+        if (listOf(tr.dataset.reasons).indexOf("有负面") >= 0) view.pillNegative++;
+      }
+      if (!matched) return;
+      var name = projectOf(tr);
+      view.mainMatched++; view.shown++;
+      view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
+      var worst = view.worst[name] || "";
+      liveReasons(tr).forEach(function(r){
+        var cls = reasonClass(r);
+        if (cls === "r" || (!worst && cls)) worst = cls;
+      });
+      view.worst[name] = worst;
+    });
+    sets.fold.forEach(function(tr){
+      var matched = scopeHit(tr, terms) && reasonHitFor(tr, wantedReason) && stateHit(tr);
+      tr.hidden = stateOf(tr) === "resolved";
+      tr.style.display = matched ? "" : "none";
+      foldEntry(tr, matched);
+    });
+    view.foldProjects = panels.filter(function(p){
+      return (view.foldReasons[p.dataset.project] || null) &&
+        Object.keys(view.foldReasons[p.dataset.project]).length;
+    }).map(function(p){
+      var counts = view.foldReasons[p.dataset.project];
+      var n = 0; Object.keys(counts).forEach(function(k){ n += counts[k]; });
+      return {tab: p.dataset.tab, name: p.dataset.project || "", n: n};
+    });
+    // 已处理集合：只在已加载的 resolved 行里算，不冒充主表未结。
+    sets.resolved.forEach(function(tr){
+      var hit = scopeHit(tr, terms) && reasonHitFor(tr, wantedReason);
+      tr.hidden = !hit;
+      if (hit) view.resolvedShown++;
+    });
+    if (workFilter === "resolved") {
+      view.shown = view.resolvedShown;
+      view.tabCounts = {}; view.worst = {};
+      sets.resolved.forEach(function(tr){
+        if (tr.hidden) return;
+        var name = projectOf(tr) || tr.dataset.project || "";
+        view.tabCounts[name] = (view.tabCounts[name] || 0) + 1;
+      });
+      view.mainMatched = view.resolvedShown;
+    }
+    lastView = view;
+    // 「清空筛选」常驻显示，没有可清的条件时禁用（位置固定，筛选来回不跳）。
+    var clear = document.getElementById("workClear");
+    if (clear) clear.disabled = !view.filtering;
+    setText("workOpen", view.open); setText("workPending", view.pending);
+    setText("workProcessing", view.processing); setText("workResolved", view.resolvedShown);
     if (crossAll) {
       ensureProjectTags();
       var firstHead = null;
@@ -6091,25 +6307,35 @@ _SCRIPT = r"""
       panels.forEach(function(p){ if (panelHasTable(p, workProject.value)) matched = true; });
       if (!matched) panels.forEach(function(p){ p.hidden = true; });
     }
-    var resolvedList = document.getElementById("resolvedList"), count = 0;
-    if (resolvedList) resolvedList.querySelectorAll("tbody tr[data-rec]").forEach(function(tr){
-      var hit = (!workProject || !workProject.value || tr.dataset.tbl === workProject.value) &&
-        rowMatches(tr, terms);
-      hit = hit && reasonHit(tr) && flowHit(tr);
-      tr.hidden = !hit; if (hit) count++;
-    });
+    var resolvedList = document.getElementById("resolvedList");
     if (resolvedList) {
-      resolvedList.hidden = !count || (workFilter !== "all" && workFilter !== "resolved");
-      if (workFilter === "resolved" && count) resolvedList.open = true;
-      setText("resolvedCount", "已处理记录 · " + count + " 行（可撤销）");
+      resolvedList.hidden = !view.resolvedShown || (workFilter !== "all" && workFilter !== "resolved");
+      if (workFilter === "resolved" && view.resolvedShown) resolvedList.open = true;
+      setText("resolvedCount", "已处理记录 · " + view.resolvedShown + " 行（可撤销）");
     }
+    // 折叠老帖入口：单独按当前条件统计已载入的折叠行；「已处理」视图下整块收起。
+    panels.forEach(function(p){
+      var fold = p.querySelector("details.fold"); if (!fold) return;
+      var name = p.dataset.project || "";
+      var loaded = view.foldLoaded[name] || 0;
+      var t = fold.querySelector(".fold-t");
+      if (t) {
+        t.innerHTML = view.filtering
+          ? "已载入的折叠老帖匹配 <b class=foldN>" + (view.foldReasons[name]
+              ? Object.keys(view.foldReasons[name]).reduce(function(a, k){ return a + view.foldReasons[name][k]; }, 0) : 0) +
+            "</b> 行 · 查看"
+          : "查看折叠老帖（已载入 <b class=foldN>" + loaded + "</b> 行）";
+      }
+      var chips = fold.querySelector(".fold-chips");
+      if (chips) chips.innerHTML = countsChipsHtml(view.foldReasons[name] || {});
+      fold.hidden = workFilter === "resolved";
+    });
     var scopeEmpty = scopeEmptyBox();
     if (scopeEmpty) {
-      var filtering = !!(terms.length || filtersOn() || wanted || workFilter !== "all");
-      var resolvedShown = workFilter === "resolved" && count > 0;
+      var resolvedShown = workFilter === "resolved" && view.resolvedShown > 0;
       var showScope = false, scopeMsg = "";
       if (wanted && !matched) { showScope = true; scopeMsg = "「" + wanted + "」当前暂无待办。"; }
-      else if (filtering && visibleTodos === 0 && !resolvedShown) {
+      else if (view.filtering && view.shown === 0 && !resolvedShown) {
         showScope = true;
         scopeMsg = wanted ? "「" + wanted + "」在当前筛选下没有匹配的行。" : "当前筛选下没有匹配的行。";
       }
@@ -6120,8 +6346,11 @@ _SCRIPT = r"""
     clearInvisiblePicks();
     updateCrossCounts();
     syncCrossPillState();
-    recount(); sync(); renderFindResult(terms);
+    recount();
+    renderFindResult(terms);
+    sync();
   }
+  function applyWorkFilter(){ updateTodoView(); }
   function updateRowState(tr, state){
     tr.dataset.workState = state;
     if (state === "resolved") { var pk = tr.querySelector(".todoPick"); if (pk) pk.checked = false; }
@@ -6597,13 +6826,13 @@ _SCRIPT = r"""
     });
     picks = document.querySelectorAll("#todos .todoPick"); alls = document.querySelectorAll("#todos .todoAll");
     renderWorkStats(); applyWorkFilter();
-    if (workLive) workLive.textContent = persistentWarning || "处理进度同步于 " + chinaTime(Date.now(), false);
+    liveSay(persistentWarning || "处理进度同步于 " + chinaTime(Date.now(), false));
   }
   function refreshWork(poll){
     if (!workbench || document.hidden || overviewBusy) return Promise.resolve();
     overviewBusy = true; var epoch = overviewEpoch;
     return getJson("/api/overview", poll).then(function(j){ if (epoch === overviewEpoch) applyOverview(j); })
-      .catch(function(e){ if (!authExpired && workLive) workLive.textContent = "同步延迟：" + errText(e); })
+      .catch(function(e){ if (!authExpired) liveSay("同步延迟：" + errText(e)); })
       .then(function(){ overviewBusy = false; });
   }
   function reportKey(){ return (workProject ? workProject.value : "") + "/" + (reportDate ? reportDate.value : ""); }
@@ -6668,18 +6897,18 @@ _SCRIPT = r"""
     if (!button) return;
     var loading = !!(known && known.status === "loading");
     button.disabled = !workProject || !workProject.value || loading;
-    button.textContent = loading ? "生成中…" : "重新生成";
+    button.textContent = loading ? "生成中…" : "AI 归纳（按次计费）";
   }
   function syncDraftState(){
     syncDraftButton();
     var known = draftState[reportKey()];
     if (!workProject || !workProject.value) {
-      setDraftState("选择单个项目后由 AI 自动归纳。", ""); return;
+      setDraftState("选单个项目后，点右边的按钮才请求 AI。", ""); return;
     }
-    if (!known) { setDraftState("展开每日汇报后自动归纳，也可以手动生成。", ""); return; }
+    if (!known) { setDraftState("还没请求过 AI：点右边的按钮才生成（按次计费）。", ""); return; }
     if (known.status === "loading") { setDraftState("AI 正在归纳本期内容特征…", ""); return; }
     if (known.status === "stored") {
-      setDraftState("这一期已用过 AI 草稿（改动保存在此浏览器）；要重新归纳点「重新生成」。", ""); return;
+      setDraftState("这一期已用过 AI 草稿（改动保存在此浏览器）；要重新归纳再点一次按钮。", ""); return;
     }
     setDraftState(draftMessage(known),
       known.status === "ok" ? "ok" : (known.status === "unavailable" ||
@@ -6734,11 +6963,15 @@ _SCRIPT = r"""
     } else setDraftState(draftMessage(j),
       j.status === "unavailable" || j.status === "insufficient_evidence" ? "" : "err");
   }
+  // D-233 U1：**只有点「AI 归纳（按次计费）」才发这个请求**。展开日报、切项目、换日期、
+  // 普通复制、剪贴板失败后的手动复制都不会走到这里；切项目 / 换日期也不继承付费意图
+  // （draftState 按「项目/日期」记，切过去是另一期，不会自动再来一次）。
   function requestDraft(force){
     var key = reportKey(), table = workProject ? workProject.value : "";
-    if (!table) { setDraftState("选择单个项目后由 AI 自动归纳。", ""); return; }
+    if (!table) { setDraftState("选单个项目后，点右边的按钮才请求 AI。", ""); return; }
     if (!reportDate) return;
     var known = draftState[key];
+    if (known && known.status === "loading") return;   // 并发点击只发一次
     if (!force && known) return;
     draftState[key] = {status: "loading"};
     var seq = draftSeq[key] = (draftSeq[key] || 0) + 1;
@@ -6757,6 +6990,7 @@ _SCRIPT = r"""
       headers: {"X-Panel-Token": token, "Content-Type": "application/json"},
       body: JSON.stringify({date: reportDate.value, table_id: table, force: !!force})})
       .then(function(r){ return r.json().then(function(j){
+        if (r.status === 401) { stopPollingOn401(); throw new Error("登录已过期，自动同步已暂停，请刷新页面重新登录"); }
         if (!r.ok) { var err = new Error(j.error || ("HTTP " + r.status)); throw err; }
         return j; }); })
       .then(function(j){
@@ -6772,10 +7006,9 @@ _SCRIPT = r"""
       .catch(function(err){
         if (draftSeq[key] !== seq) return;
         stopDraftLoader("error");
-        // 失败记成终态：轮询只填空的这一期，不能每分钟重打一次付费接口。
-        // 要重试就点「重新生成」（force），服务端另有 30 秒冷却。
+        // 失败记成终态：不会自己再打一次付费接口，要重试就再点那个按钮。
         draftState[key] = {status: "error", error: "AI 草稿没生成出来：" + errText(err) +
-                                                   "。可人工填写，或点「重新生成」再试。"};
+                                                   "。可人工填写，或再点一次按钮重试。"};
         if (key === reportKey()) syncDraftState();
       });
   }
@@ -6835,20 +7068,14 @@ _SCRIPT = r"""
       .then(function(j){ if (epoch === trendEpoch) renderTrend(j); })
       .catch(function(err){ if (epoch === trendEpoch) renderTrend({periods: [], error: errText(err)}); });
   }
-  // 每日汇报展开着才算「打开了这一期日报」。只是点项目标签去处理待办，不该花钱。
+  // 每日汇报展开着才算「打开了这一期日报」——只用来决定要不要去读普通日报（免费）。
   function reportOpen(){
     var details = document.getElementById("workDetails"), daily = document.getElementById("dailyPanel");
     return !!(details && details.open && daily && daily.open);
   }
-  function maybeDraft(){
-    if (!workbench || !workProject || !workProject.value) return;
-    if (!reportOpen()) return;
-    if (!reportLoaded || !reportText || !reportText.value) return;
-    // 这一期只要动过手（生成过 / 失败过 / 没证据 / 没配 Key），就不再自动来第二次。
-    // 否则一次 429 会在页面开着的时候每分钟重打一次付费接口。
-    if (draftState[reportKey()]) return;
-    requestDraft(false);
-  }
+  // D-233 U1：自动归纳的钩子**取消**。展开日报、切项目、换日期、普通复制、
+  // 剪贴板失败后的手动复制都只读普通日报，一分钱不花；付费请求只从那个按钮进
+  // （requestDraft）。
   function composeReport(){
     if (!reportText) return;
     var text = currentReports.filter(function(r){ return r.display_mode !== "unavailable" && r.text; })
@@ -7021,7 +7248,6 @@ _SCRIPT = r"""
       if (j.error && !(j.reports || []).length) throw new Error(j.error);
       currentReports = j.reports || []; reportCache[key] = currentReports; reportLoaded = true;
       renderReports(); reportMessage.textContent = j.error || "统计同步于 " + chinaTime(Date.now(), false);
-      maybeDraft();
     }).catch(function(e){
       if (epoch !== reportEpoch || key !== reportKey()) return;
       reportMessage.textContent = "日报同步延迟：" + errText(e) + (reportLoaded ? "；已保留上次结果。" : "；暂时无法取得统计。");
@@ -7106,15 +7332,21 @@ _SCRIPT = r"""
     ["workDetails", "dailyPanel"].forEach(function(id){
       var fold = document.getElementById(id);
       if (fold) fold.addEventListener("toggle", function(){
-        if (fold.open) { activateReports(); maybeDraft(); loadTrend(false); }
+        // 展开只读普通日报和趋势（都免费），**不发**付费请求。
+        if (fold.open) { activateReports(); loadTrend(false); }
       });
     });
+    // 唯一的付费入口：点了才请求；已有内容或已有草稿时，覆盖前先确认。
     var draftButton = document.getElementById("draftReport");
     if (draftButton) draftButton.addEventListener("click", function(){
       if (!workProject.value) return;
+      var known = draftState[reportKey()];
+      if (known && known.status === "loading") return;      // 并发点击只发一次
       var filled = reportFeatures.value.trim() || reportCompetitors.value.trim();
-      if (filled) {
-        bwAskOr(draftButton, {text: "重新生成会用 AI 结果替换这两栏里已有的内容（AI 没给的项保持不动）。\n\n" +
+      var hasDraft = !!(known && (known.status === "ok" || known.status === "stored"));
+      if (filled || hasDraft) {
+        bwAskOr(draftButton, {text: "这一期已经有内容（AI 草稿或你写的字）。再点一次会用 AI 结果替换这两栏里已有的内容" +
+                              "（AI 没给的项保持不动），并且按次计费。\n\n" +
                               "要保留现在这些字就先取消，自己复制一份。", ok: "重新生成", title: "重新生成"}, function(){
           requestDraft(true);
         });
@@ -7578,7 +7810,7 @@ _SCRIPT = r"""
     if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = 0; }
     if (reportTimer) { clearInterval(reportTimer); reportTimer = 0; }
     var msg = "登录已过期，自动同步已暂停，请刷新页面重新登录。";
-    setText("workLive", msg);
+    liveSay(msg);
     setText("refreshStatus", msg);
     var rs = document.getElementById("refreshStatus");
     if (rs && rs.setAttribute) rs.setAttribute("data-state", "error");
@@ -9653,6 +9885,10 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool,
     收起不等于藏起来：以前是一行灰色小字，运营根本不知道有这一块。
     现在是一条带警示色左边线的条，条上就写着几行、各是什么问题。
     跟着项目标签走：每个项目只看得到自己的。
+
+    D-233 U1：入口上的数只说「已载入 N 行」——折叠区有 200 行的装载上限，
+    work_stats.old 又是另一套口径（含 24 小时内刚查过、已经回主表的归档帖），
+    两者相减推不出折叠数。筛选后由脚本改成「已载入的折叠老帖匹配 N 行 · 查看」。
     """
     if not todos:
         return ""
@@ -9671,8 +9907,8 @@ def _fold(todos, offset_hours: float, show_digest: bool, *, resolvable: bool,
                  "或者把链接贴到那一栏。</p>")
     return (
         "<details class=fold>"
-        f"<summary>{_icon('inbox')}<span class=fold-t>还有 <b class=foldN>{len(todos)}</b> "
-        f"行老帖也有异常（不再自动查）</span>{_counts_chips(counts)}"
+        f"<summary>{_icon('inbox')}<span class=fold-t>查看折叠老帖（已载入 <b class=foldN>{len(todos)}</b> 行）</span>"
+        f"<span class=fold-chips>{_counts_chips(counts)}</span>"
         "<span class=fold-hint><span class=fold-open>点开看</span>"
         "<span class=fold-close>收起</span></span></summary>"
         "<p class=fold-why>这些帖子发布超过了设定天数（默认 30 天），机器不再自动查，"
@@ -9769,9 +10005,11 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
                 "<div class=queuebar id=queueBar hidden><button type=button class=primary id=btnQueue disabled>"
                 "排队刷新（<span id=pickN>0</span>）</button>"
                 + (_exec_button(risk_tag) if resolvable else "") +
+                "<span class=queue-help id=queueScope>已选 0 行 · 0 个项目 · 可排队 0 行 · 可转交 0 行 · "
+                "机器五分钟内接手</span>"
                 "<span id=queueOut class=muted></span></div>"
                 + (_EXEC_BOX if resolvable else "") +
-                "<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
+                "<div id=todos class=cross-all><div class=tabs role=tablist aria-label='按项目分开看'></div></div>"
                 + _resolved_list(resolved, offset_hours))
     groups: dict = {}
     for label in project_order:
@@ -9786,31 +10024,33 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
     head = ("<tr><th><input type=checkbox class=todoAll "
             "title='全选这一页（已归档 / 没勾巡查的行不带）' aria-label='全选这一页'></th>" + _TODO_COLUMNS + "</tr>")
     tabs, panels = [], []
+    # D-233 U1：全部项目那一页签由服务端画（脚本原来是在浏览器里补的），SSR 初值和
+    # 之后每一轮 updateTodoView 算出来的是同一个口径：全部 = 各项目主表行之和。
+    tabs.append(
+        "<button type=button role=tab id='tab-__all__' class='tab on' "
+        "aria-selected=true data-tab='__all__' data-project=''>"
+        "<span class=tab-name>全部项目</span>"
+        "<span class=tab-count><span class='cnt'>"
+        f"{len(todos)}</span><span class=tab-unit>行未结</span></span></button>")
     for index, (label, (items, old)) in enumerate(groups.items()):
         tid = f"p{index}"
-        first = index == 0
         cnt_cls = ("cnt " + _worst_class(items)).strip()
-        # 「还没处理完」= 待处理 + 正在处理，连底下不再自动查的老帖一起算——和右边进度条
-        # 后面竖线前那两个数是同一个数。以前左边写「N 行要管 另 M 行已归档」、右边写
-        # 「待处理 X」，两边口径不同，要人自己换算（还以为「已归档」= 处理完了）。
-        # 老帖有两处：最近 24 小时有人查过的在主列表里（带「老帖·不自动查」标记），
-        # 其余在这一页最下面的折叠区。两处一起算。
-        old_open = len(old) + sum(1 for t in items if t.archived)
-        more = (f"<span class=more title='发布超过设定天数、机器不再自动查的老帖，问题还没处理；"
-                f"最近查过的在列表里，其余收在这一页最下面'>其中 {old_open} 行是老帖"
-                f"<span class=nw>（不再自动查）</span></span>" if old_open
-                else "<span class=more hidden></span>")
+        # D-233 U1：页签上的数**只**是这个项目主表里、当前筛选下还没处理完的行。
+        # 不再把折叠区里的老帖加进来（那会让「折叠老帖」和「主表未结」两个口径混在一个数里），
+        # 更不能用 work_stats 反写（那是整张表、含老帖和临查的另一套口径）。
+        # 每个项目不再挂老帖徽标：折叠区入口自己写着已载入几行。
         # 进度条、三个数和最近检查时间由脚本按 work_stats 填（renderProjectRows）：
-        # 它们跟着后台同步变，服务端只摆骨架。
+        # 它们是「项目详情」的全量处理进度，服务端只摆骨架。
         tabs.append(
             f"<button type=button role=tab id='tab-{tid}' "
-            f"class='tab{' on' if first else ''}' "
-            f"aria-selected={'true' if first else 'false'} data-tab='{tid}' "
+            f"class='tab' "
+            f"aria-selected=false data-tab='{tid}' "
             f"data-project='{_e(label)}' aria-controls='todos-{tid}'>"
             f"<span class=tab-name>{_e(label)}</span>"
-            f"<span class=tab-count title='左边这个数 = 右边的待处理 + 正在处理；"
-            f"已处理的收在最下面「已处理记录」里，可撤销'>"
-            f"<span class='{cnt_cls}'>{len(items) + len(old)}</span> 行还没处理完{more}</span>"
+            f"<span class=tab-count title='这个项目主表里、当前筛选下还没处理完的行"
+            f"（待处理 + 正在处理）；已处理的收在最下面「已处理记录」里，可撤销'>"
+            f"<span class='{cnt_cls}'>{len(items)}</span>"
+            f"<span class=tab-unit>行未结</span></span>"
             f"{_TAB_PROGRESS}</button>")
         if items:
             body = "".join(_todo_row(t, offset_hours, show_digest, main=True,
@@ -9823,20 +10063,22 @@ def _todo_table(todos, offset_hours: float, show_digest: bool,
         has_negative = any("有负面" in (getattr(t, "reasons", ()) or ()) for t in [*items, *old])
         hint = _todo_context_hint((project_context or {}).get(label)) if has_negative else ""
         panels.append(
-            f"<div class=tabpanel id='todos-{tid}' role=tabpanel data-tab='{tid}' "
+            f"<div class='tabpanel{' cross-head' if index == 0 else ''}' id='todos-{tid}' role=tabpanel data-tab='{tid}' "
             f"aria-labelledby='tab-{tid}' "
-            f"data-project='{_e(label)}'{'' if first else ' hidden'}>"
+            f"data-project='{_e(label)}'>"
             f"{hint}{main}{_fold(old, offset_hours, show_digest, resolvable=resolvable, keep=keep)}</div>")
     # #todos 包住所有 tab 页：脚本里「所有待办行」仍然是 `#todos tbody tr`，
     # 「新」标记、筛选、勾选计数都不用知道有几页。
+    # D-233 U1：批量条上写清「已选几行、涉及几个项目、能排队几行、能转交几行」，
+    # 范围和接手时间也在同一句里；数字由脚本每轮重算（sync），服务端只给初值。
     return (f"""<div class=queuebar id=queueBar>
   <button type=button class=primary id=btnQueue disabled>排队刷新（<span id=pickN>0</span>）</button>
   {_exec_button(risk_tag) if resolvable else ''}
-  <span class=queue-help>只处理当前项目已勾选行，机器五分钟内接手。</span>
+  <span class=queue-help id=queueScope>已选 0 行 · 0 个项目 · 可排队 0 行 · 可转交 0 行 · 机器五分钟内接手</span>
   <span id=queueOut class=muted role=status aria-live=polite></span>
 </div>
 {_EXEC_BOX if resolvable else ''}
-<div id=todos><div class=tabs role=tablist aria-label='按项目分开看'>{''.join(tabs)}</div>"""
+<div id=todos class=cross-all><div class=tabs role=tablist aria-label='按项目分开看'>{''.join(tabs)}</div>"""
             f"{''.join(panels)}</div>{_resolved_list(resolved, offset_hours)}")
 
 
@@ -10598,9 +10840,10 @@ def _balance_section(balances, balance_error: str, runway, config, outages=(),
             "看余额本身不花钱。</p>")
 
 
-def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
+def _workbench(projects, *, resolvable: bool, reports=None, todos=(), main_count: int = 0) -> str:
     """轻量项目工作区。日报异步加载，初始页面不等待历史查询。
-    todos = 页面上所有的待办行（含老帖折叠区、已处理记录），给「流量状态」筛选框列选项。"""
+    todos = 页面上所有的待办行（含老帖折叠区、已处理记录），给「流量状态」筛选框列选项。
+    main_count = 主表未结行数（「当前显示」的 SSR 初值，和脚本每轮算的是同一个口径）。"""
     reason_picks = "".join(f"<option value='reason:{_e(r)}'>只看「{_e(r)}」</option>"
                            for r in _REASON_PICKS)
     options = "".join(f"<option value='{_e(p.table_id)}'>{_e(p.label)}</option>"
@@ -10629,14 +10872,15 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
       <select id=flowFilter title='这一行「流量状态」里有选中的那一样；和左边的「问题」一起用，比如「有负面」+「爆贴或大爆」'>
         {_flow_options(todos)}
       </select></label>
-    <button type=button class=sm id=workClear hidden>清空筛选</button>
+    <button type=button class=sm id=workClear disabled
+      title='回到当前项目的默认条件：关键词清空、全部问题、全部流量状态、未结'>清空筛选</button>
     <span class=work-source id=workSource>正在读取</span>
     <span class=work-live id=workLive role=status aria-live=polite>正在同步处理进度…</span>
   </div>
-  <div class=find-result id=findResult role=status aria-live=polite hidden></div>
+  <div class=find-result id=findResult role=status aria-live=polite>当前显示 <b>{main_count}</b> 行</div>
   <div class=work-states role=group aria-label='按待办处理状态筛选'>
-    <span class=caption>全部异常待办 · 行（含老帖 / 临时检查）</span>
-    <span class=seg><button type=button data-work-filter=all aria-pressed=true>全部</button>
+    <span class=caption>主表未结 · 行</span>
+    <span class=seg><button type=button data-work-filter=all aria-pressed=true>未结<b id=workOpen>—</b></button>
     <button type=button data-work-filter=pending aria-pressed=false>待处理<b id=workPending>—</b></button>
     <button type=button data-work-filter=processing aria-pressed=false>正在处理<b id=workProcessing>—</b></button>
     <button type=button data-work-filter=resolved aria-pressed=false>已处理<b id=workResolved>—</b></button></span>
@@ -10644,13 +10888,12 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
   <div class=daily-quick id=s-daily>
     <span class=daily-quick-t>每日汇报</span><span class=muted>每天 16:00 结算 · 跟着上面选的项目</span>
     <button type=button class='sm link' id=openReport>展开看</button>
-    <span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span>
     <button type=button class='sm copy' id=copyReport disabled>复制汇报</button>
     <span class='muted daily-quick-hint'>{_e(DAILY_COPY_HINT)}</span>
   </div>
   <details class=work-details id=workDetails>
-    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span><span class='muted daily-cost-tip'>（选单项目展开可能触发付费 AI）</span></summary>
-    <div class=work-context>当前负面处理概览按帖子去重；上方全部异常按表行计数，两边数法不一样。</div>
+    <summary>项目数据与每日汇报<span class=muted>当前负面按帖子去重</span></summary>
+    <div class=work-context>当前负面处理概览按帖子去重；上方主表未结按表行计数，两边数法不一样。</div>
     <div class=work-metrics aria-label='负面帖子处理概览' aria-live=polite>
       <div class=work-metric><span class=metric-label id=metricCheckedLabel>时段内已检查</span>
         <span class=metric-value><span id=metricChecked>—</span><small class=metric-unit>篇</small></span>
@@ -10688,8 +10931,10 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
         <details class=daily-fold id=reportNotes><summary>内容特征与疑似竞品<span class=muted>AI 归纳，可改</span></summary>
           <div class=draft-bar>
             <span id=draftLoader class=bw-loader-slot></span>
-            <span class=draft-state id=draftState role=status aria-live=polite>选择单个项目后由 AI 自动归纳。</span>
-            <button type=button class=sm id=draftReport disabled>重新生成</button>
+            <span class=draft-state id=draftState role=status aria-live=polite>选单个项目后，点右边的按钮才请求 AI。</span>
+            <button type=button class=sm id=draftReport disabled
+              title='只有点这个按钮才会请求 AI 归纳（按次计费）。展开日报、切项目、换日期、复制都不会触发'>AI 归纳（按次计费）</button>
+            <span class='muted daily-cost-tip'>只在这个按钮上花钱：点一次请求一次。</span>
           </div>
           <div class=daily-extra>
             <div><label for=reportFeatures>主要内容特征</label>
@@ -10713,11 +10958,11 @@ def _workbench(projects, *, resolvable: bool, reports=None, todos=()) -> str:
 # 是错的。按代码核过：面板上「排队刷新」按钮写的就是飞书那一格；「启用」一张表、改「参数」（刷新频率、
 # 多扫最新评论、搜索检查）改的是之后每一轮花多少；每日汇报「内容特征与疑似竞品」那一栏是 AI 归纳的，
 # 按次计费。其余（已处理、转交、补列、建表、开权限、看余额）只读写飞书，不花钱。不写单价。
-# 「展开每日汇报」那半句（2026-12-13 复核）：侧栏「每日汇报（16:00）」、「展开看」、复制失败时都会把两层折叠打开，
-# 选了单个项目时一打开就自动做一次 AI 归纳（脚本 maybeDraft），所以要说清是「展开」花钱，不能笼统算进「其余按钮」。
+# D-233 U1：付费边界收成「只有点那个按钮才花钱」。展开日报、切项目、换日期、普通复制、剪贴板失败后的
+# 手动复制都不再暗中请求 AI（脚本里去掉了展开时自动归纳的那条路径），所以这句不再说「展开会花钱」。
 COST_LINE = ("会花钱的：勾「排队刷新」（飞书里勾、这里点「排队刷新」都算）；「老帖继续查」名单上的帖（停之前每轮都扣）；"
              "「加表 / 改配置」里「启用」一张表、改「参数」（之后每轮按它花）；"
-             "选了单个项目再展开每日汇报，会自动做一次 AI 归纳（点「重新生成」再做一次）；"
+             "每日汇报里点「AI 归纳（按次计费）」——只有点它才请求，展开、切项目、换日期、复制都不花钱；"
              "备用通道、搜索可见试跑（owner 用）。其余按钮不花钱。")
 # 「复制汇报」旁边那行小字：复制不用展开，但内容特征、竞品、注意点要展开了才看得到、填得上。
 DAILY_COPY_HINT = "要带上内容特征、竞品、注意点，先点「展开看」。"
@@ -10899,7 +11144,8 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     <div class='kpi stagger-in'>{bar}</div>
 
     {_workbench(projects, resolvable=resolvable, reports=reports,
-                todos=[*todos, *overview.archived_todos(), *overview.resolved])}
+                todos=[*todos, *overview.archived_todos(), *overview.resolved],
+                main_count=len(todos))}
 
     <h2 id=s-todo>要人管的行</h2>
     <div class=todo-panel id=todoList tabindex=-1 data-reason-help='{_e(json.dumps({tag: reason_title(tag) for tag, *_ in REASON_HELP}, ensure_ascii=False))}'>{_todo_table(todos, offset_hours, config.show_digest,

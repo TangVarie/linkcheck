@@ -149,26 +149,28 @@ class TestPanelDailyUI(unittest.TestCase):
 
     def test_each_project_is_a_row_with_progress_not_a_bare_number_tab(self):
         """以前是一排横着的标签，上面只有「2 +1」「14 +26」，不解释看不懂。现在一行一个
-        项目：还没处理完几行（其中几行是老帖）写成字；进度条、三个数、最近检查时间由脚本按
-        work_stats 填（2026-11-11）。"""
+        项目：主表里还没处理完几行写成字；进度条、三个数、最近检查时间由脚本按
+        work_stats 填（2026-11-11）。D-233 U1：页签上的数只数主表未结，work_stats 只给
+        项目详情用，不反写页签。"""
         page = self.page()
-        tab = page[page.index("<button type=button role=tab"):]
+        tab = page[page.index("<button type=button role=tab id='tab-p0'"):]
         tab = tab[:tab.index("</button>")]
         self.assertIn("<span class=tab-name>TUGE</span>", tab)
-        self.assertIn("行还没处理完", tab)
+        self.assertIn("行未结", tab)
         for part in ("class=pbar", "class=p-pending", "class=p-processing", "class=p-resolved",
                      "class=tab-states", "class=tab-latest"):
             self.assertIn(part, tab)
         script = panel_view._SCRIPT
         self.assertIn("function renderProjectRows(){", script)
         self.assertIn('"最近检查 " + chinaTime(latest, true)', script)
-        self.assertIn('"其中 " + Number(old) + " 行是老帖<span class=nw>（不再自动查）</span>"', script)
-        self.assertIn("cnt.textContent = sum.pending + sum.processing", script,
-                      "左边的数按 work_stats 校成待处理 + 正在处理，和右边三个数同一份")
+        self.assertIn("含老帖和临查，按行", script)
         recount = script[script.index("function recount(){"):script.index("function projectStats(")]
-        self.assertIn("projectStats(tab.dataset.project)", recount,
-                      "重数时有 work_stats 就用它：页面最多画 500 行，不能拿画出来的行数盖掉整张表的数"
-                      "（Codex 在 #100 上指出）")
+        self.assertIn("lastView.tabCounts", recount,
+                      "页签计数只来自主表命中行（统一入口算好的 lastView），不用 work_stats 反写")
+        self.assertNotIn("stats.pending + stats.processing", script,
+                         "work_stats 不许写页签：那是整张表、含老帖和临查的另一套口径")
+        rows = script[script.index("function renderProjectRows(){"):script.index("function clearWorkFilters(")]
+        self.assertNotIn(".cnt", rows, "项目详情那一段不再碰页签上的计数")
 
     def test_work_stats_count_open_old_posts_in_both_places(self):
         from tests.test_panel_workflow import todo
@@ -217,7 +219,7 @@ class TestPanelDailyUI(unittest.TestCase):
         show_tab = script[script.index("  function showTab(id, remember){"):
                           script.index("  var box = document.getElementById(\"filter\");")]
         self.assertIn("closeDrawerIfRowGone();", show_tab, "切项目时抽屉跟着关")
-        filtering = script[script.index("  function applyWorkFilter(){"):
+        filtering = script[script.index("  function updateTodoView(){"):
                            script.index("  function updateRowState(tr, state){")]
         self.assertIn("closeDrawerIfRowGone();", filtering, "筛选/搜索把这一行滤掉时抽屉跟着关")
         cleanup = script[script.index('      tr.querySelectorAll("button").forEach(function(x){ x.disabled = false; });'):]
@@ -297,7 +299,7 @@ class TestPanelDailyUI(unittest.TestCase):
             dom.by_id(name)
         self.assertNotIn("open", dom.by_id("reportNotes"))
         self.assertNotIn("open", dom.by_id("reportMethod"))
-        self.assertIn("全部异常待办 · 行", self.page())
+        self.assertIn("主表未结 · 行", self.page())
 
     def test_analysis_is_collapsed_while_operational_filters_stay_available(self):
         """首屏先给处置上下文；五指标与日报需要时再展开。"""

@@ -269,13 +269,17 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_only_rows_the_server_says_it_queued_get_the_marker(self):
         """勾成功的行就地标「排队中」——面板上分开「同样的错」和「还没刷回来」
-        的唯一信号。判据必须是服务端回的 queued_records（真写进飞书的
-        record_id），不能是「我勾了哪些」：被拒的表、整表写炸的、逐行失败的行
-        都在勾选里，却一个都没进飞书，标了就是假的。"""
-        success = self.js[self.js.index("queued_records"):]
+        的唯一信号。判据必须是服务端回的真勾上了的行，而且要按 table_id + record_id 认：
+        只给 record_id 的话，同名短号跨表会把别的表的行标错（D-233 U1）。
+        被拒的表、整表写炸的、逐行失败的行都在勾选里，却一个都没进飞书，标了就是假的。"""
+        success = self.js[self.js.index("queued_keys"):]
         success = success[:success.index("sync();")]
         self.assertIn("排队中", success)
-        self.assertIn("queuedRecords.indexOf(tr2.dataset.rec) < 0) continue", success)
+        self.assertIn('r.table_id + "/" + r.record_id', success)
+        self.assertIn("if (wanted[k]) okKeys[k] = true;", success,
+                      "服务端回的键必须是本次提交过的，不认没提交过的 ID")
+        self.assertIn("seen[rec] !== 1", success,
+                      "老服务端只给 record_id 时，同名短号在本次提交里不唯一就不许标")
         self.assertNotIn("skipped_tables", self.js,
                          "标记判据退回到了「按被拒的表排除」——那漏掉写失败的行")
 
@@ -300,11 +304,13 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_select_all_is_per_page(self):
         """一个全局「全选」会把别的项目页里的行也勾上——正好是上一条要防的事。
-        所以每页表头一个，只管自己那张表。"""
+        所以每页表头一个，只管自己那张表（跨项目视角下点一个表头，等于把当前看得见的
+        几张表一起勾上，但每张表仍只管自己的行）。"""
         self.assertNotIn('getElementById("todoAll")', self.js)
         handler = self.js[self.js.index('querySelectorAll("#todos .todoAll")'):]
-        handler = handler[:handler.index("sync();")]
-        self.assertIn('closest("table")', handler)
+        handler = handler[:handler.index("\n  });")]
+        self.assertIn('head.closest("table")', handler)
+        self.assertIn('table.querySelector(".todoAll")', handler)
 
     def test_the_last_project_page_is_remembered_locally(self):
         """重载后回到同一页。存本地：这是每个人自己的阅读位置，不是共享状态。"""
@@ -337,7 +343,10 @@ class TestQueueingIsHonest(unittest.TestCase):
 
     def test_find_tells_where_the_matches_are_and_enter_jumps(self):
         self.assertIn("renderFindResult(terms)", self.js)
-        self.assertIn("在其他项目里", self.js)
+        self.assertIn("当前显示", self.js, "「当前显示」的数字只出现一次")
+        self.assertNotIn("在其他项目里", self.js,
+                         "D-233 U1：查找结果不再追加一排重复的项目按钮")
+        self.assertIn("按项目查看", self.js, "只命中折叠老帖时给按项目查看的入口")
         self.assertIn('e.key === "Enter"', self.js)
         self.assertIn("jumpToFound()", self.js)
         self.assertIn("tr.dataset.find = findText(t)", self.js)
@@ -372,25 +381,27 @@ class TestQueueingIsHonest(unittest.TestCase):
         self.assertIn('pickBox.removeAttribute("title")', self.js)
 
 
-class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
-    """AI 草稿是「自动填、人工改」，所以两条硬约束：按需触发、不覆盖人写的东西。"""
+class TestReportDraftIsExplicitAndHarmless(unittest.TestCase):
+    """AI 草稿是「点了才生成、人工改」，硬约束：只有那个按钮发付费请求、不覆盖人写的东西。
+    （D-233 U1：原来展开日报 / 切项目会自动归纳，那条路径已经取消。）"""
 
     def setUp(self):
         self.js = panel_view._SCRIPT
 
-    def test_the_polling_path_never_calls_the_model_directly(self):
-        """轮询每 60 秒跑一次 loadReports；模型调用只能挂在它的成功回调之后，
-        而且由 draftState 挡住重复请求。"""
+    def test_the_model_is_only_called_from_the_explicit_button(self):
+        """付费请求只能挂在 requestDraft 里，而 requestDraft 只能由那个按钮触发。"""
         body = self.js[self.js.index("function requestDraft("):]
         body = body[:body.index("\n  }")]
         self.assertIn("/api/report-ai", body)
         self.assertNotIn("/api/report-ai", self.js[:self.js.index("function requestDraft(")])
+        self.assertNotIn("maybeDraft", self.js, "自动归纳的钩子已经取消，展开/切项目不再花钱")
+        self.assertEqual(self.js.count("requestDraft(true)"), 2,
+                         "只有按钮那两处（确认后 / 无需确认）会发付费请求")
 
-    def test_only_one_project_triggers_a_draft(self):
-        body = self.js[self.js.index("function maybeDraft("):]
+    def test_only_one_project_can_be_drafted(self):
+        body = self.js[self.js.index("function requestDraft("):]
         body = body[:body.index("\n  }")]
         self.assertIn("workProject.value", body)
-        self.assertIn("reportLoaded", body)
         self.assertIn("draftState", body)
 
     def test_existing_human_text_is_never_overwritten(self):
@@ -413,11 +424,13 @@ class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
         notes = notes[:notes.index("\n  }")]
         self.assertIn("known.unapplied", notes)
 
-    def test_a_tab_click_with_the_report_folded_costs_nothing(self):
-        body = self.js[self.js.index("function maybeDraft("):]
-        body = body[:body.index("\n  }")]
-        self.assertIn("if (!reportOpen()) return;", body)
-        self.assertIn('addEventListener("toggle"', self.js)
+    def test_opening_the_report_costs_nothing(self):
+        """展开外层「项目数据与每日汇报」和内层「每日汇报」只读普通日报和趋势，不发付费请求。"""
+        self.assertNotIn("maybeDraft", self.js)
+        toggle = self.js[self.js.index('["workDetails", "dailyPanel"].forEach'):]
+        toggle = toggle[:toggle.index("});\n    }")]
+        self.assertIn("activateReports()", toggle)
+        self.assertNotIn("requestDraft", toggle)
 
     def test_a_field_the_operator_cleared_is_not_refilled_after_reload(self):
         notes = self.js[self.js.index("function loadNotes("):]
@@ -435,18 +448,14 @@ class TestReportDraftIsAutomaticButHarmless(unittest.TestCase):
 
     def test_a_failed_draft_is_not_retried_by_polling(self):
         """**踩过的坑**：失败只记成 undefined，60 秒轮询会每分钟再打一次付费接口。
-        现在只要这一期动过手就不再自动来第二次，重试只能靠「重新生成」。"""
-        body = self.js[self.js.index("function maybeDraft("):]
-        body = body[:body.index("\n  }")]
-        self.assertIn("if (draftState[reportKey()]) return;", body)
-        self.assertNotIn('known.status === "ok"', body,
-                         "还在按状态挑着重试——失败态会漏过去")
+        现在没有自动路径，重试只能靠再点那个按钮。"""
         retry = self.js[self.js.index("function requestDraft("):]
         retry = retry[:retry.index("var seq = draftSeq[key]")]
         self.assertIn("if (!force && known) return;", retry)
+        self.assertIn('known.status === "loading"', retry, "并发点击只发一次")
 
     def test_failure_keeps_the_fields_editable_and_says_what_happened(self):
-        self.assertIn("可人工填写，或点「重新生成」再试", self.js)
+        self.assertIn("可人工填写，或再点一次按钮重试", self.js)
         self.assertIn("AI 草稿没生成出来", self.js)
 
     def test_the_status_line_reflects_the_current_window_only(self):

@@ -231,7 +231,7 @@ class TestArchivedTodosAreSeparated(unittest.TestCase):
         page = panel_view.overview_page(
             overview=self._overview(), error="", fetched_at=NOW.timestamp(),
             config=cfg, csrf="t")
-        self.assertIn("行老帖也有异常（不再自动查）", page)
+        self.assertIn("查看折叠老帖（已载入", page)
         self.assertIn("绕过「不再自动查」这条线", page)
         self.assertIn("取消巡查", page)
 
