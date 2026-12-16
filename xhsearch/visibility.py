@@ -1139,12 +1139,55 @@ def run_round(round_: Round, keywords: list[tuple[str, str]], state: State, api_
     return out
 
 
+def repair_first_only(round_: Round, keywords: list[tuple[str, str]], state: State,
+                      api_key: str, *, send: Optional[Send] = None,
+                      sleep: Optional[Callable[[float], None]] = None,
+                      clock: Optional[Callable[[], float]] = None,
+                      log: Optional[Callable[[str], None]] = None,
+                      timeout: float = 30.0, pace: Optional[float] = None,
+                      guard: Optional[Callable[[], str]] = None) -> RunResult:
+    """定向修复旧的第 1 页 `nosid` 记录：只重拿这些词的第 1 页一次。
+
+    只接受账本里已经有 `nosid` 第 1 页的词；不翻第 2、3 页、不动其他词和其他页。
+    新第 1 页有翻页会话值时盖掉旧的 `nosid` 页（后面的旧页一并扔掉），
+    还是没有就按新的 `nosid` 页留下；请求失败时旧第 1 页原样保留。
+    账本和普通请求一样先记后发，跑不完也不会少记。"""
+    provider = providers.get_provider(providers.TIKHUB)
+    price = provider.yuan_per_call("xhs", providers.SEARCH)
+    send = send or _send_once
+    sleep = sleep or time.sleep
+    clock = clock or time.time
+    log = log or (lambda _line: None)
+    pace = PACE_SECONDS if pace is None else pace
+    targets: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for word, digest in keywords:
+        if digest in seen:
+            raise ValueError("同一个词在修复目标里出现了两次")
+        record = state.page(round_.name, digest, 1)
+        if not first_only(round_, record):
+            raise ValueError("只能修复账本里旧的第 1 页 nosid 记录")
+        seen.add(digest)
+        targets.append((word, digest))
+    if not targets:
+        raise ValueError("没有要定向修复的词")
+    out = RunResult(round_.name, provider=provider.name)
+    try:
+        _run_round(round_, targets, [d for _w, d in targets], state, api_key, provider, price,
+                   out, send, sleep, clock, log, timeout, pace, guard, None, None,
+                   repair=set(seen))
+    except StateError as exc:
+        out.stopped = f"账本存不上，停了：{exc}"
+    out.todo = plan(round_, [d for _w, d in targets], state)[0]
+    return out
+
+
 def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str],
                state: State, api_key: str, provider: Any, price: float, out: RunResult,
                send: Send, sleep: Callable[[float], None], clock: Callable[[], float],
                log: Callable[[str], None], timeout: float, pace: float,
                guard: Optional[Callable[[], str]], budget: Optional[int] = None,
-               stale_at: Optional[float] = None) -> None:
+               stale_at: Optional[float] = None, repair: Optional[set[str]] = None) -> None:
     """`run_round` 的正文：一个词一个词、一页一页地拿。停下来的原因写在 `out.stopped`。
     `stale_at` 是 None 就不重拿放久了的第 1 页（没传 `refresh_stale`）。"""
     last_sent = [0.0]
@@ -1241,6 +1284,7 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
         number = state.number(digest) or 0
         session: dict[str, str] = {}
         refreshing = False                # 这个词的第 1 页这一次在重拿（放久了）
+        repairing = bool(repair and digest in repair)
 
         def drop_old() -> None:
             """第 1 页重拿到了：后面的旧页扔掉（和 `state.save()` 一起存）。"""
@@ -1252,7 +1296,11 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
         used_tokens: set[str] = set()
         for page in range(1, round_.pages + 1):
             record = state.page(round_.name, digest, page)
-            if page == 1 and stale_first(round_, digest, state, stale_at):
+            if page == 1 and repairing:
+                log(f"  K{number:02d} 定向重拿第 1 页（只修翻页会话值，不动其他词和后面的页）")
+                record = None
+                refreshing = True
+            elif page == 1 and stale_first(round_, digest, state, stale_at):
                 hours = (clock() - float(record["at"])) / 3600
                 log(f"  K{number:02d} 第 1 页是 {hours:.1f} 小时前拿的，后面还有页没拿到：翻页用的会话值多半"
                     "过期了，先重拿第 1 页，后面已经拿到的页也跟着重拿（同一次搜索的页才拼得到一起）")
@@ -1337,8 +1385,15 @@ def _run_round(round_: Round, keywords: list[tuple[str, str]], chosen: list[str]
                 record = state.keep_page(round_.name, digest, page, result.data, clock(), word=word)
                 if page == 1 and refreshing:
                     drop_old()
+                if repairing:
+                    probe = state.data.get("session_probe")
+                    if (isinstance(probe, dict) and probe.get("round") == round_.name
+                            and probe.get("kw") == digest):
+                        state.data.pop("session_probe", None)
                 state.save()
                 out.fetched += 1
+                if repairing:
+                    break
             else:
                 out.reused += 1
             if record.get("sdx"):
