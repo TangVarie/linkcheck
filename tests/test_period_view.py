@@ -150,9 +150,9 @@ class TestStates(unittest.TestCase):
 
     def test_empty_table(self):
         html, count = section(snap())
-        self.assertIn(e("表建好了，还没贴数。第一次（12-14）从 2026-09-01 贴到 12-13：聚光一次最多拉 90 天，"
-                        "分两次拉（2026-09-01～11-29、11-30～12-13），贴进同一张表；"
-                        "品牌词那一组之外再贴 3～5 个不带品牌的品类词。"), html)
+        self.assertIn(e("表建好了，还没贴数。从项目开始那天贴到昨天：聚光一次最多拉 90 天，超过就分几段拉，"
+                        "贴进同一张表；品牌词那一组之外再贴 3～5 个不带品牌的品类词。"), html)
+        self.assertNotRegex(pv.EMPTY, r"\d{1,2}-\d{2}", "表重建以后也是这一句，不写死日期")
         self.assertIn("表在这里：<a href='https://demo.example.cn/base/bascnDEMO1?table=tblIDX1'", html)
         self.assertIn(e("项目代号写：") + "DEMO（DEMO_phase1、DEMO_phase2 共用）、ZETA", html)
         self.assertEqual(count, "")
@@ -362,7 +362,9 @@ class TestFallback(unittest.TestCase):
     def test_a_crash_only_costs_this_block(self):
         with mock.patch.object(pv.period_check, "sheet", side_effect=KeyError("secret 3,420")):
             html, count = section(snap(rows=week()))
-        self.assertIn("这一块出错了，先不显示（KeyError）", html)
+        self.assertIn("<div class='note' title='KeyError'>", html)
+        self.assertIn(pv.FAILED, html)
+        self.assertNotIn("（KeyError）", html, "类名不上正文，只在悬停提示里")
         self.assertNotIn("3,420", html)
         self.assertEqual(count, "")
         self.assertTrue(html.startswith(pv.HEAD))
@@ -556,12 +558,13 @@ class TestBlock(unittest.TestCase):
         for bad in ("<form", "<button", "method=post", "data-manual-create"):
             self.assertNotIn(bad, html)
 
-    def test_a_crash_only_costs_this_block_and_names_the_class(self):
+    def test_a_crash_only_costs_this_block_and_keeps_the_class_in_the_tooltip(self):
         result = pcs.golden()
         with mock.patch.object(pv.period_check, "cards", side_effect=KeyError("secret 3,420")):
             html = pv.section(result)
         self.assertEqual(html, "<h2 id=s-period>这一期做出来没有</h2>"
-                               "<p class=strat-flag>这一块出错了，先不显示（KeyError）</p>")
+                               "<p class=strat-flag title='KeyError'>"
+                               "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>")
         with mock.patch.object(pv.period_check, "mmdd", side_effect=ValueError("secret")):
             self.assertEqual(pv.head_bit(result), "")
 

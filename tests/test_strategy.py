@@ -1586,8 +1586,8 @@ class TestRoutesWithTheSearchIndexFeed(TestRoutes):
         with mock.patch.object(panel.period_check, "build", side_effect=KeyError("secret 3,420")):
             body = self._call("/strategy", headers=auth)[1]
             payload = json.loads(self._call("/api/strategy", headers=auth)[1])
-        self.assertIn("<h2 id=s-period>这一期做出来没有</h2><p class=strat-flag>"
-                      "这一块出错了，先不显示（KeyError）</p>", body)
+        self.assertIn("<h2 id=s-period>这一期做出来没有</h2><p class=strat-flag title='KeyError'>"
+                      "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。</p>", body)
         self.assertNotIn("3,420", body)
         self.assertIn("S-1001", body, "别的块照常")
         self.assertEqual((payload["this_period"]["table"], payload["this_period"]["read_error"]),
