@@ -263,6 +263,21 @@ class TestFileText(unittest.TestCase):
         self.assertEqual(str(ctx.exception), ops_ai.DOCX_TOO_BIG)
         self.assertEqual(ops_ai.DOCX_UNZIPPED_MAX, 200 * 1024 * 1024)
 
+    def test_docx_body_xml_guard_rejects_before_parsing(self):
+        # 正文 word/document.xml 单独有上限：几百 KB 的压缩包能解出上百 MB 的正文，整篇建树会把面板进程顶到上 GB。
+        # 目录里记的大小超了就直接拒，不解压、不建树；没超的照常读。
+        big = docx(para("示例" * 3000))
+        with mock.patch.object(ops_ai, "DOCX_XML_MAX", 4000), \
+                mock.patch.object(ops_ai.ET, "fromstring", side_effect=AssertionError("不该建树")), \
+                self.assertRaises(ops_ai.Unreadable) as ctx:
+            ops_ai.docx_text(big)
+        self.assertEqual(str(ctx.exception), ops_ai.DOCX_XML_TOO_BIG)
+        self.assertEqual(ctx.exception.status, ops_ai.NO_TEXT)
+        with mock.patch.object(ops_ai, "DOCX_XML_MAX", 4000):
+            self.assertEqual(ops_ai.docx_text(docx(para("示例"))), "示例")
+        self.assertEqual(ops_ai.DOCX_XML_MAX, 16 * 1024 * 1024)
+        self.assertLess(ops_ai.DOCX_XML_MAX, ops_ai.DOCX_UNZIPPED_MAX)
+
     def test_cap_is_forty_thousand_characters(self):
         exactly = ops_ai.capped("字" * ops_ai.TEXT_MAX_CHARS)
         self.assertEqual((len(exactly.text), exactly.truncated), (40_000, False))
