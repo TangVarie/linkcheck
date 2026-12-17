@@ -721,6 +721,71 @@ class TestRegistryLedgerReallyReserves(FailoverTest):
         with self.assertRaises(TypeError):
             budget.reserve(0.072, now=self.AUG)
 
+    def test_a_full_month_stops_reading_and_writing_feishu(self):
+        """额度用完以后：被拒的那一次不写那一行；本轮再要同一个月的，直接拒，飞书一次都不碰。
+        update_json 每次都把整张「面板设置」重读一遍再写——每 5 分钟一轮、每个还有下一页的行
+        都来一次，用满之后到月底一直空读空写。"""
+        budget = self.budget(0.10)
+        first = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(first)
+        searches, writes = self.table.searches, len(self.table.writes)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "")
+        self.assertEqual(len(self.table.writes), writes, "额度不够就不该写")
+        self.assertEqual(self.table.searches, searches + 1)
+        for _ in range(10):
+            self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+            self.assertEqual(budget.last_error, "")
+        self.assertEqual(self.table.searches, searches + 1, "同月用满之后不该再读飞书")
+        self.assertEqual(len(self.table.writes), writes, "同月用满之后不该再写飞书")
+        self.assertEqual(self.months(), {"2026-08": 72_000_000})
+        # 换了月份照常去读、照常记
+        self.assertIsNotNone(budget.reserve(0.072, now=self.SEP))
+        # 本轮自己退了钱：记下的「满了」作废，再要就能拿到
+        self.assertTrue(first.refund())
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(self.months(), {"2026-08": 72_000_000, "2026-09": 72_000_000})
+
+    def test_refresh_keeps_page1_when_the_ledger_raises_something_unexpected(self):
+        """账本抛的不是飞书 / IO / 值错误（编程错误、回包形状不对）：不吞成「额度已满」，
+        也不冒到行级兜底把整行记成「内部错误」——停止翻页，第 1 页照常写，原因里带异常类名。"""
+        class Broken:
+            def update_json(self, key, change):   # 少一个参数：调用方传三个就 TypeError
+                raise AssertionError("不该走到这里")
+
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        page1 = _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                                 has_more=True, cursor='{"cursor":"cur-2","index":10}')
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget(1.0, settings_store=Broken())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report = self.run_with(on_get=lambda i: page1 if i == 0 else self.fail("账本出错就不该发"),
+                                   on_post=lambda _i: self.fail("不该走备胎"),
+                                   rows=[row], keys={"tikhub": "th-key"},
+                                   comment_extra_budget=budget)
+        self.assertEqual(len(self.get_calls), 1)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+        reason = report.outcomes[0].fields[self.settings.fields.failure_reason]
+        self.assertIn("月账本出错（TypeError）", reason)
+        self.assertNotIn("本月预算上限", reason)
+        self.assertNotIn("内部错误", reason)
+        self.assertIn("Traceback", out.getvalue())
+
+    def test_an_unexpected_error_while_refunding_stops_paging_without_raising(self):
+        class BrokenRefund:
+            def update_json(self, key, change, default):
+                raise KeyError("items")           # 飞书回包形状不对那一类
+
+        budget = runner.CommentExtraBudget(1.0, settings_store=BrokenRefund())
+        ticket = runner.CommentExtraTicket(budget, "2026-08", 72_000_000)
+        snapshot = analyze.Snapshot(platform="xhs")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(runner._refund_extra_ticket(snapshot, ticket))
+        self.assertIn("月账本出错（KeyError）", snapshot.extra_comment_error)
+
     def test_registry_ledger_lets_refresh_turn_the_page(self):
         """端到端：开了开关、账本在登记表里，第 2 页真的发出去、真的记账。"""
         self.settings.comment_max_pages = 2
