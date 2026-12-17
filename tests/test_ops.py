@@ -1244,7 +1244,7 @@ class TestPage(unittest.TestCase):
         self.assertNotIn(f"<p class='mn-line muted'>{ops_view.DELETE_WARNING}</p>", body)
 
     def test_edit_and_delete_say_which_row_to_screen_readers(self):
-        """D-234：一张表几十个同名「改」「删」，读屏念「改：日期 事项」「删：日期 事项」，确认框也点名；看得见的字不变。
+        """D-235：一张表几十个同名「改」「删」，读屏念「改：日期 事项」「删：日期 事项」，确认框也点名；看得见的字不变。
         没写说明的文件行用文件名，长的截到 16 个字。"""
         body = content(page())
         self.assertIn("<details><summary aria-label='改：2026-12-13 示例节点一'>改</summary>", body)
@@ -1407,7 +1407,7 @@ class TestPage(unittest.TestCase):
         self.assertIn(ops_view.NO_CODES, page((), labels=[]))
 
     def test_project_list_not_read_yet_says_refresh_not_empty(self):
-        """D-234：刚部署 / 重启、面板还没读出概览（labels_ready=False）时不说「面板上还没有项目」，说过几秒刷新；
+        """D-235：刚部署 / 重启、面板还没读出概览（labels_ready=False）时不说「面板上还没有项目」，说过几秒刷新；
         这时每一行都会算代号对不上，读不懂的行也先不列。"""
         feed = FakeFeed(snap(ROWS))
         html = ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=[], closed=[], now_ms=NOW_MS,
@@ -1461,7 +1461,7 @@ class TestDeskLinkPage(unittest.TestCase):
         self.assertEqual(ops_view.unlinked(codes, {}, [], desk_on=True), ["DEMO", "示例乐园第一期", "DEMOX第二期"])
 
     def test_link_state_marker_matches_the_unlinked_tip(self):
-        """D-234：项目头上的 data-ops-link 和页头提示卡（unlinked）同一套算法：ok / unlisted / none / unread。
+        """D-235：项目头上的 data-ops-link 和页头提示卡（unlinked）同一套算法：ok / unlisted / none / unread。
         侧栏「!」读它，不再扫文案。"""
         def link_attr(html, code):
             return re.search(r"data-ops-link='(\w+)'", top_of(html, code)).group(1)

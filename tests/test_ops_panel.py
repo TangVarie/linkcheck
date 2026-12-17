@@ -103,7 +103,7 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertIn(f'data-csrf="{headers[panel.CSRF_HEADER]}"', html)
 
     def test_cold_start_says_refresh_instead_of_no_projects(self):
-        """D-234：刚部署 / 重启、面板还没读出概览时，/ops 不说「面板上还没有项目」，说过几秒刷新（和写动作回的
+        """D-235：刚部署 / 重启、面板还没读出概览时，/ops 不说「面板上还没有项目」，说过几秒刷新（和写动作回的
         「面板还没读到项目列表」一个意思）；读不懂的行也先不列（那时每一行都会算代号对不上）。"""
         _, _, headers = self._login()
         with mock.patch.object(panel.PanelHandler, "_cached_view", lambda handler: (None, "", 0)):

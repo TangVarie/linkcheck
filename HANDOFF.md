@@ -16,7 +16,7 @@ Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只�
 
 **Railway 日志里有内部 IP 和飞书表名：看可以，不要复制进库、PR、对话。**
 
-**等 owner（D-234）**：GitHub Actions 只剩 `doctor` / `estimate`，默认分支上的 `refresh.yml` 已经不读付费 Key（给的是占位 Key），但旧分支上那份还能手动选 `queue` / `sweep`、仓库级 secrets 照样注入。要 owner 在 GitHub 设置里：删掉 Actions secrets 里的 `TIKHUB_API_KEY`、`SOCIALDATAX_API_KEY`（或把全部生产 secret 挪进只允许 `main` 的 Environment），清理旧分支，评估要不要删历史 run 日志。细节见 `docs/部署.md` C0。
+**等 owner（D-235）**：GitHub Actions 只剩 `doctor` / `estimate`，默认分支上的 `refresh.yml` 已经不读付费 Key（给的是占位 Key），但旧分支上那份还能手动选 `queue` / `sweep`、仓库级 secrets 照样注入。要 owner 在 GitHub 设置里：删掉 Actions secrets 里的 `TIKHUB_API_KEY`、`SOCIALDATAX_API_KEY`（或把全部生产 secret 挪进只允许 `main` 的 Environment），清理旧分支，评估要不要删历史 run 日志。细节见 `docs/部署.md` C0。
 
 ## 先读什么
 
@@ -27,7 +27,7 @@ Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只�
 ## 怎么测、怎么合
 
 - 只用标准库，不用 pip install（`requirements.txt` 故意是空的，Railway 靠它认 Python，别删）。
-- `python3 -m unittest discover -s tests -t .` → Linux 全量 **5663 tests OK**（skipped 50，2026-12-17 实测）；Windows 上另有两项只在 Windows 失败（文件锁 `test_cli.TestRunLock`、chmod 语义 `test_search_trial.TestLedger`），以 CI Linux 为准。PATH 里要有 node，不然会跳过浏览器脚本那几项检查。测试输出里的「❌ .env 里有看不懂的行」是测试故意造的。
+- `python3 -m unittest discover -s tests -t .` → Linux 全量 **5775 tests OK**（2026-12-17 实测；没装 Python 版 Playwright 时约 60 项浏览器用例 skip）；Windows 上另有两项只在 Windows 失败（文件锁 `test_cli.TestRunLock`、chmod 语义 `test_search_trial.TestLedger`），以 CI Linux 为准。PATH 里要有 node，不然会跳过浏览器脚本那几项检查。测试输出里的「❌ .env 里有看不懂的行」是测试故意造的。
 - 不花钱的命令：`doctor`、`estimate`、`search-trial --dry-run`、`search-trial --report-only`。**花钱的**：`sweep`、`queue`、`row`、`search-trial` 真跑、`tools/probe_channel.py`（要 owner 点头）。本地没有 `.env`，也不要建。
 - 合并流程见四库交接 §4。**审查只交给 Codex**：本地测试过了就开 PR 请 Codex，两趟都没意见、闸门 PASS 就合，不再另跑多路自审（owner 12-10，TV D-210）。**避开 00 / 08 / 16 UTC 整点前后**（cron 在跑）。合完核：面板 `/healthz`、两个服务的 Railway deployment 是 SUCCESS、合并后第一趟 cron 的 `run_end` 是 `exit_code 0`。
 

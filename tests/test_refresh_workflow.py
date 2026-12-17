@@ -1,4 +1,4 @@
-"""公开仓的手动工作流（.github/workflows/refresh.yml）只跑不花钱的模式（D-234）。
+"""公开仓的手动工作流（.github/workflows/refresh.yml）只跑不花钱的模式（D-235）。
 
 Actions 日志谁都能看，运行租约又拦不住 Actions 和 Railway 两个付费执行者：这里只留
 doctor / estimate，也不读仓库 secrets 里的付费 Key——estimate 拿的是固定占位 Key。

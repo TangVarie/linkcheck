@@ -256,7 +256,7 @@ def _side_warn_fn() -> str:
 
 
 class TestSideWarnStatic(unittest.TestCase):
-    """D-234：侧栏「!」只读项目头的 data-ops-link，不再扫 .ops-project 的文案；「!」带读屏能念的说明。"""
+    """D-235：侧栏「!」只读项目头的 data-ops-link，不再扫 .ops-project 的文案；「!」带读屏能念的说明。"""
 
     def test_side_warn_reads_the_attribute_not_the_text(self):
         fn = _side_warn_fn()

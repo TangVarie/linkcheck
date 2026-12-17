@@ -964,7 +964,7 @@ process.stdout.write(JSON.stringify(out));
             server = panel_view._todo_row(todo, 8.0, False, main=not todo.archived, resolvable=True)
             self.assertEqual(keep_marks(out[record_id]["html"]), marks, record_id)
             self.assertEqual(keep_marks(server), marks, record_id)
-            # 「详情」按钮两边都指着抽屉、初值都是收着（D-234）
+            # 「详情」按钮两边都指着抽屉、初值都是收着（D-235）
             for html in (out[record_id]["html"], server):
                 self.assertRegex(html, "class=[\"']link detail[\"'] aria-controls=[\"']?rowDrawer[\"']? "
                                        "aria-expanded=[\"']?false", record_id)

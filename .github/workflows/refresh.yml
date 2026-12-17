@@ -70,7 +70,7 @@ jobs:
 
       - name: 运行
         env:
-          # 数据通道的 Key 是固定占位串，**不读仓库 secrets 里的真 Key**（D-234）：
+          # 数据通道的 Key 是固定占位串，**不读仓库 secrets 里的真 Key**（D-235）：
           # estimate 要至少有一家通道的 Key 才起跑，但只拿它判断按哪家计价，不发请求；
           # doctor 也只看配没配、不验真假。这里永远不发付费请求，真 Key 放进 Actions secrets
           # 只多一个泄露面——旧分支上那份还带 queue / sweep 的工作流也能拿到它

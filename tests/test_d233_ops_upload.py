@@ -57,7 +57,7 @@ class TestUploadFormMarkup(unittest.TestCase):
         self.assertRegex(css, r"\.upload-foot button\.primary\{[^}]*box-shadow:none")
         self.assertRegex(css, r"\.upload-foot button\.primary\{[^}]*background-image:none")
         self.assertIn(".field-err[hidden]{display:none}", css)
-        # D-234：两段回执另起一行，没送达写作台那一段醒目；「比平时稍久」是次要色。
+        # D-235：两段回执另起一行，没送达写作台那一段醒目；「比平时稍久」是次要色。
         self.assertIn(".ops-receipt{display:block;margin-top:4px}", css)
         self.assertIn(".ops-receipt [data-state=fail]{color:var(--warning-deep);font-weight:600}", css)
         self.assertIn(".ops-slow{color:var(--t3)}", css)
