@@ -3315,7 +3315,8 @@ _TIP_SCRIPT = r"""
       }
       navGroup("今日决断");
       navLink("hero", "今日拍板", "alert-circle", pending);
-      navLink("rising", "近 3 天冒头", "file-text", newTotal);
+      // 角标和 KPI「近 72h 冒头 / 临线」同一个数（冒头 + 临线），不是近 72 小时的新帖总数。
+      navLink("rising", "近 3 天冒头", "file-text", hotCount);
       navGroup("周期与方向");
       navLink("period", "这一期进度", "table", periodPcs);
       navLink("after", "爆贴后搜索", "history", "");
