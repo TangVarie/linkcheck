@@ -1190,6 +1190,16 @@ class TestEmbeddedFonts(unittest.TestCase):
         self.assertFalse({c for c in m.group(2) if not c.isspace()} <= covered,
                          "流量看板的字已经补进子集了——那就把 .dsp 挂上，别让这条测试挡着")
 
+    def test_script_built_kpi_units_use_the_system_font(self):
+        """策略页四张 KPI 卡是 _TIP_SCRIPT 的 kpiCard 拼的，单位（「 / 30 篇新帖」「 项待补」）是动态拼接的，
+        上面那条只扫服务端出的 <small> 看不到；它们不进子集，走系统黑体，免得一个单位里两种字形。"""
+        css = css_without_comments()
+        rule = ".strat-kpi .n small{font-family:var(--f-sans)}"
+        self.assertIn(rule, css)
+        self.assertLess(css.index(".kpi .n small{"), css.index(rule), "两条一样具体，后写的才赢")
+        self.assertIn('bwMake("div", "kpi strat-kpi stagger-group")', panel_view._TIP_SCRIPT)
+        self.assertIn('bwMake("small", "", unit)', panel_view._TIP_SCRIPT)
+
     def test_display_font_rules_match_the_text_the_test_collects(self):
         """上一条只查它认得的那几种元素；样式里新加一条用显示字体的规则而没在这里登记，
         它就漏查了。所以把「哪些规则用 --f-dsp」也钉住。"""

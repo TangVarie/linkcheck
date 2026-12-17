@@ -1743,6 +1743,8 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .ph-bar h1{margin:0;min-width:0}
 .ph-bar .strat-copy-btn{flex:none;margin:0}
 .strat-kpi{margin:16px 0 0}
+/* 策略页 KPI 卡是脚本拼的，单位（「篇新帖」「项待补」……）不进显示字体子集，走系统黑体 */
+.strat-kpi .n small{font-family:var(--f-sans)}
 .strat-cockpit{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;
   margin:16px 0 8px;align-items:start}
 .strat-card{min-width:0;padding:18px 20px;background:var(--surface);border:1px solid var(--border-strong);
