@@ -655,5 +655,111 @@ class TestRailwayLedgerMustSurviveTheRound(FailoverTest):
         self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
 
 
+class TestRegistryLedgerReallyReserves(FailoverTest):
+    """Railway 上走的是登记表「面板设置」那本账（cli 没设 COMMENT_EXTRA_STATE_PATH 时用 _panel_store）。
+    以前 update_json 少传第三个参数，TypeError 被吞成「已达本月预算上限」：开了也一页都不翻。
+    这里用真的 SettingsStore 加 test_trial_panel 的表替身，签名和生产一模一样。"""
+
+    AUG = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    SEP = datetime(2026, 9, 1, 0, 5, tzinfo=timezone.utc)   # 北京时间 9 月 1 日 08:05
+
+    def setUp(self):
+        super().setUp()
+        from tests.test_trial_panel import SettingsTable, settings_store
+        self.table = SettingsTable()
+        self.store = settings_store(self.table)
+        self.settings.detail_within_days = 0
+
+    def budget(self, cap: float) -> runner.CommentExtraBudget:
+        return runner.CommentExtraBudget(cap, settings_store=self.store)
+
+    def months(self) -> dict:
+        return json.loads(self.table.value(runner.COMMENT_EXTRA_STORE_KEY))["months_minor"]
+
+    def test_reserves_within_the_cap_and_refuses_over_it(self):
+        budget = self.budget(0.15)
+        first = budget.reserve(0.072, now=self.AUG)
+        second = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(budget.last_error, "")
+        self.assertEqual(self.months(), {"2026-08": 144_000_000})
+        # 第 3 次累计 ¥0.216 > ¥0.15：拒，而且说的是额度用完、不是账本坏了
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "")
+        # 另一个进程（下一轮 cron）读同一张表，看到的是同一本账
+        self.assertIsNone(self.budget(0.15).reserve(0.072, now=self.AUG))
+
+    def test_refund_gives_the_money_back(self):
+        budget = self.budget(0.10)
+        ticket = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(ticket)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertTrue(ticket.refund())
+        self.assertEqual(self.months(), {"2026-08": 0})
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+
+    def test_a_new_beijing_month_starts_from_zero(self):
+        budget = self.budget(0.10)
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertIsNotNone(budget.reserve(0.072, now=self.SEP))
+        self.assertEqual(self.months(), {"2026-08": 72_000_000, "2026-09": 72_000_000})
+
+    def test_a_failed_write_says_ledger_not_cap(self):
+        self.table.fail_on = lambda key, _value: key == runner.COMMENT_EXTRA_STORE_KEY
+        budget = self.budget(1.0)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "FeishuError")
+
+    def test_programming_errors_are_not_swallowed_as_cap_reached(self):
+        class Broken:
+            def update_json(self, key, change):   # 少一个参数：调用方传三个就 TypeError
+                raise AssertionError("不该走到这里")
+
+        budget = runner.CommentExtraBudget(1.0, settings_store=Broken())
+        with self.assertRaises(TypeError):
+            budget.reserve(0.072, now=self.AUG)
+
+    def test_registry_ledger_lets_refresh_turn_the_page(self):
+        """端到端：开了开关、账本在登记表里，第 2 页真的发出去、真的记账。"""
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        pages = [
+            _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                             has_more=True, cursor='{"cursor":"cur-2","index":10}'),
+            _tikhub_xhs_page([_raw_xhs_comment("p2-1", "第二页路人")], total=40),
+        ]
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget.from_settings(self.settings, settings_store=self.store)
+        report = self.run_with(on_get=lambda i: pages[i],
+                               on_post=lambda _i: self.fail("不该走备胎"),
+                               rows=[row], keys={"tikhub": "th-key"},
+                               comment_extra_budget=budget)
+        self.assertEqual(len(self.get_calls), 2)
+        fields = report.outcomes[0].fields
+        self.assertNotIn("本月预算上限", fields.get(self.settings.fields.failure_reason, ""))
+        self.assertEqual(sum(self.months().values()), 72_000_000)
+
+    def test_refresh_reports_a_broken_ledger_as_such(self):
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        self.table.fail_on = lambda key, _value: key == runner.COMMENT_EXTRA_STORE_KEY
+        page1 = _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                                 has_more=True, cursor='{"cursor":"cur-2","index":10}')
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget.from_settings(self.settings, settings_store=self.store)
+        report = self.run_with(on_get=lambda i: page1 if i == 0 else self.fail("账本没记上就不该发"),
+                               on_post=lambda _i: self.fail("不该走备胎"),
+                               rows=[row], keys={"tikhub": "th-key"},
+                               comment_extra_budget=budget)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+        reason = report.outcomes[0].fields[self.settings.fields.failure_reason]
+        self.assertIn("月账本没记上（FeishuError）", reason)
+        self.assertNotIn("本月预算上限", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

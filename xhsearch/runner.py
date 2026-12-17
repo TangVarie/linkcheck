@@ -762,8 +762,14 @@ class CommentExtraBudget:
     * 全程使用 `_YUAN_SCALE = 10^9` 纳元整数定点累加，避免浮点漂移；
     * 先预留并落盘（配置了 `state_path` 或 `settings_store` 时），再允许发起网络请求；
       若落盘失败则当场回滚内存预留并返回 `None`（失败关闭，不发无账请求）；
-    * 仅当请求本地未发出或供应商明确免单时才 `refund`，超时 / 结果未知一律按已扣费保留。
+    * 仅当请求本地未发出或供应商明确免单时才 `refund`，超时 / 结果未知一律按已扣费保留；
+    * `reserve` 返回 `None` 时，`last_error` 分清两种：空串 = 本月额度用完；非空 = 账本没读写成
+      （只记异常类名）。按线程记，同时翻页的几行互不串。登记表那条路只接飞书 / IO / 值错误，
+      TypeError 这类编程错误照常抛出，不再被吞成「已达本月预算上限」。
     """
+
+    # 登记表「面板设置」那本账读写失败时会抛的：飞书报错、网络 / 文件、值太长或坏 JSON。
+    _STORE_ERRORS = (feishu.FeishuError, OSError, ValueError)
 
     def __init__(
         self,
@@ -779,6 +785,12 @@ class CommentExtraBudget:
         self._lock = threading.Lock()
         self._months_minor: dict[str, int] = {}
         self._loaded = False
+        self._why = threading.local()
+
+    @property
+    def last_error(self) -> str:
+        """这个线程上一次 `reserve` 为什么没给票：空串 = 额度用完（或给了票），非空 = 账本没读写成。"""
+        return getattr(self._why, "text", "")
 
     @classmethod
     def from_settings(
@@ -851,6 +863,7 @@ class CommentExtraBudget:
             raise
 
     def reserve(self, yuan: float, *, now: Optional[datetime] = None) -> Optional[CommentExtraTicket]:
+        self._why.text = ""
         if self.cap_minor <= 0:
             return None
         need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
@@ -876,14 +889,18 @@ class CommentExtraBudget:
                     return {"v": 1, "months_minor": keep}
 
                 try:
-                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
-                except Exception:  # noqa: BLE001
+                    # 第三个参数（没有这个键 / 坏了时的初值）不能省：SettingsStore.update_json 没给它默认值，
+                    # 以前省了，TypeError 被吞成「已达本月预算上限」，开了也一页都不翻。
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change, {})
+                except self._STORE_ERRORS as exc:
+                    self._why.text = type(exc).__name__
                     return None
                 return CommentExtraTicket(self, month, need_minor) if allowed else None
 
             try:
                 self._load_locked()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                self._why.text = type(exc).__name__
                 return None
             used = self._months_minor.get(month, 0)
             if used + need_minor > self.cap_minor:
@@ -892,8 +909,9 @@ class CommentExtraBudget:
             if self.state_path:
                 try:
                     self._persist_file_locked()
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     self._months_minor[month] = used
+                    self._why.text = type(exc).__name__
                     return None
             return CommentExtraTicket(self, month, need_minor)
 
@@ -910,9 +928,9 @@ class CommentExtraBudget:
                     return {"v": 1, "months_minor": keep}
 
                 try:
-                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change, {})
                     return True
-                except Exception:  # noqa: BLE001
+                except self._STORE_ERRORS:
                     return False
 
             self._months_minor[month] = max(0, self._months_minor.get(month, 0) - minor_yuan)
@@ -2773,7 +2791,11 @@ def _fetch_extra_comment_pages(
 
         monthly_ticket = comment_extra_budget.reserve(unit_yuan, now=now)
         if monthly_ticket is None:
-            snapshot.extra_comment_error = "评论多翻页已达本月预算上限，保留已拿到的前几页"
+            # 账本没记上和额度用完要分开说：前者该查登记表 / 存盘，调高预算没用。
+            why = comment_extra_budget.last_error
+            snapshot.extra_comment_error = (
+                f"评论多翻页的月账本没记上（{why}），这一页不发，保留已拿到的前几页" if why
+                else "评论多翻页已达本月预算上限，保留已拿到的前几页")
             break
 
         if row_budget is not None and not row_budget.top_up(1, unit_yuan, record_stop=False):
