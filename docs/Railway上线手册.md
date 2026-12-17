@@ -69,7 +69,7 @@ cd linkcheck
 python3 -m unittest discover -s tests -t .
 ```
 
-**做完应该看到**：`Ran 792 tests ... OK`，一秒内跑完。
+**做完应该看到**：最后一行是 `OK`（测试个数随版本变；没装 Node / Playwright 时页面脚本那几类测试记成 `skipped`，不算失败），一两分钟内跑完。
 这一步不需要任何密钥、不联网、不花钱。跑不通就是 Python 版本太老。
 
 ---
@@ -382,7 +382,8 @@ python3 cli.py doctor
 - **和面板「搜索可见试跑」各记各的账**：这个上限只管日检；试跑另有写死的上限，每本账最多 ¥20（面板那本 +
   命令行每个本地目录各一本），只有人亲手起才花。一个月最多花「每月上限 + 试跑各本账剩下的」。
 - 账本、租约和结果都存在登记表那个 base 的「面板设置」里（键以 `visibility.daily.` 开头），所以要先配
-  `FEISHU_REGISTRY`，cron 那边还要有 `TIKHUB_API_KEY`（搜索只走 TikHub）。细节见 [`面板.md`](面板.md) 二·七最后。
+  `FEISHU_REGISTRY`，cron 那边还要有日检所走渠道的 Key：默认 `TIKHUB_API_KEY`；
+  设了 `SEARCH_DAILY_PROVIDER=socialdatax` 就要 SocialDataX 的 Key（见 [`部署.md`](部署.md)）。细节见 [`面板.md`](面板.md) 二·七最后。
 
 #### 已经拆成 queue / sweep 两个服务、暂时不合并的话
 
@@ -576,7 +577,7 @@ Railway 按「资源 × 分钟」计费，**内存通常是账单里最大的一
 分层刷新间隔、快照里显示几条评论。改完 `git push` 就生效。
 
 改判定逻辑记得跑一遍 `python3 -m unittest discover -s tests -t .`——
-792 个测试全离线，一秒跑完，能挡掉绝大部分改坏的情况。
+测试全离线，一两分钟跑完，能挡掉绝大部分改坏的情况。
 
 ### 6.5 只改文档的合并不重新部署（Watch Paths，2026-12-07 设）
 

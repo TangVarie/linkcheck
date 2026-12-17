@@ -616,7 +616,11 @@ def reconcile_shared_balance(
     window_start: Optional[int | str] = None,
     window_end: Optional[int | str] = None,
 ) -> dict[str, Any]:
-    """按共享供应商账户时间窗对账：不互传密钥、输出不暴露账户绝对余额，余额差只计一次，绝不与分项实扣重复相加。"""
+    """按共享供应商账户时间窗对账：不互传密钥、输出不暴露账户绝对余额，余额差只计一次，绝不与分项实扣重复相加。
+
+    `peer_ledgers` 生产上还没人传：外部语料抓取那边还不产出分项账本，跨服务对账没接线（1.0 之后再接），
+    现在只有测试传；面板上的余额对账按单服务估算，那句话也这么写（visibility.render_report）。
+    """
     if balance_delta is not None and (balance_before is not None or balance_after is not None):
         raise ValueError("pass either balance_delta or balance_before/balance_after, not both")
     acct_code = _clean_currency(account_currency)

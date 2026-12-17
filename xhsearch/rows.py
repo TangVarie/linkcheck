@@ -838,11 +838,12 @@ def gone_check_reserve(calls: list[ToolCall], settings: Settings,
       * 评论页在 TikHub 回了空壳（只收 TikHub 一次，空壳不降级，后面「最新」那一页、
         楼中楼也不发）+ 确认的 detail（悲观口径：TikHub 收了钱却失败、再降到备胎，
         两家都收，见 _call_price；调用数按最多打 channels 家）。
-    差额才是要多留的；跑完照常按实花 settle 退还。
+    差额才是要多留的；行结束时没用完的预留退回总预算（RowReservation.close）。
 
     和计划里的调用同一个口径（_call_price 末尾那条 ⚠️）：读超时后「发出去了没回答」
     按已扣费记的那一笔、限流退避后重打的那一次，都不预留。确认这一次撞上它们时，
-    这一行会比预留多记至多一次主通道的单价，settle 照实入账，后面的行按真实余量放行。
+    那一次另领一张 AttemptTicket（超出这一行预留池的部分向总预算原子追加，总预算不够就不发），
+    逐次照实入账，后面的行按真实余量放行。
     """
     if any(c.platform == "xhs" and c.purpose == "detail" for c in calls):
         return 0, 0.0
@@ -1039,9 +1040,9 @@ def estimate_yuan(
     * 报给人看的「预计花费」要用乐观口径（默认）——报最贵的会让每次估算
       都虚高，没人会信。
     * **预算闸门的预留必须用悲观口径**。预留时主通道是健康的，可跑到一半
-      它倒了、这一行就走了贵十几倍的备胎——等 settle() 事后校正时，钱已经
-      花出去了，`MAX_YUAN_PER_RUN` 在这一行上已经被越过。悲观预留 + 事后
-      settle 退还差额，既不让上限被突破，也不会长期压低吞吐。
+      它倒了、这一行就走了贵十几倍的备胎——等事后再校正时，钱已经
+      花出去了，`MAX_YUAN_PER_RUN` 在这一行上已经被越过。悲观预留 + 行结束时
+      退回没用完的预留（RowReservation.close），既不让上限被突破，也不会长期压低吞吐。
 
     「实际会走的那家」= 通道顺序里第一家**配了 key、本轮没被判死、且吃这种
     参数形态**的。按配置主通道计价的话，只配了备胎 key 的部署（完全合法）
@@ -1106,8 +1107,9 @@ def _call_price(call: ToolCall, settings: Settings, keys: Optional[dict[str, str
 
     ⚠️ 没算进去的两种（都要先撞上别的故障才会发生，预留不为它们加码）：
     读超时那几次「发出去了没回答」按已扣费记的账（runner._call 里 unanswered
-    那一笔），和限流退避之后重打的那一次。真撞上时，这一行会比预留多记至多
-    一次主通道的单价，settle 照实入账，后面的行按真实余量放行。
+    那一笔），和限流退避之后重打的那一次。真撞上时，那一次另领一张 AttemptTicket
+    （超出这一行预留池的部分向总预算原子追加，总预算不够就不发），逐次照实入账，
+    后面的行按真实余量放行。
     """
     able: dict[str, tuple[float, bool]] = {}
     for name in settings.channels.for_platform(call.platform):

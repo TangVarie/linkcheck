@@ -8,7 +8,7 @@
 
 计费的外呼只有三处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
 
-* **运营打开单个项目日报时的 DeepSeek 草稿**（POST `/api/report-ai`，见
+* **运营在单个项目日报里点「AI 归纳（按次计费）」按钮时的 DeepSeek 草稿（D-233 U1）**（POST `/api/report-ai`，见
   `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、整个进程一天最多真问
   `REPORT_AI_DAILY_CAP` 次（可选，默认 `report_ai.DAILY_CAP`）、有超时，不参与任何轮询，也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
 * **运营面板「AI 读文件」草拟节点和指标**（POST `/api/ops/draft`，见 `ops_ai.py`，12-11 加）：
@@ -195,7 +195,8 @@ class PanelConfig:
     # 读不到就是空串，页脚整块不显示（本地跑、别的平台跑都不该硬编一个假值）。
     commit: str = ""
     api_keys: dict = field(default_factory=dict)
-    # DeepSeek 只用于用户打开单项目日报后的按需草稿，不在轮询或巡检中调用。
+    # DeepSeek 只用于人点了按钮才发的两处草稿（日报「AI 归纳」、运营面板「AI 找节点和指标」），
+    # 不在轮询或巡检中调用。
     deepseek_api_key: str = ""
     deepseek_timeout: float = 20.0
     # 日报 AI 草稿一天最多真问几次（REPORT_AI_DAILY_CAP，可选）：不设就是 report_ai.DAILY_CAP。

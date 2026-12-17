@@ -33,8 +33,9 @@
   用满了就是「今天的请求次数用满了」，今天查完。只有一个词回 400、今天又已经拿到过页的不算不通
   （多半是 TikHub 不认这个词），照旧算一遍。
 * **和面板「搜索可见试跑」各记各的账**：试跑还是它自己写死的上限（每本账 280 次 / ¥20），
-  每月上限只管日检。合在一本账里要两边共用一份租约、试跑每发一次多存一个键——为一个 owner
-  开了日检就要删掉的功能，在花钱的路上多加一处竞争，不值。试跑只有人亲手点才花钱。
+  每月上限只管日检。日检开了以后试跑也保留（owner 12-13 定试跑接着修，见 D-217），两边分账：
+  合在一本账里要两边共用一份租约、试跑每发一次多存一个键，在花钱的路上多加一处竞争，不值。
+  试跑只有人亲手点才花钱。
 
 ## 两边同时跑不会花两份钱
 
@@ -1404,7 +1405,8 @@ def run_day(*, cap: float, settings_store: Any, tables: Optional[list], settings
         if hourly and search_provider == providers.SOCIALDATAX:
             log("⚠ 日检缺少 SocialDataX 密钥，本轮不查")
         elif hourly:
-            log(f"⚠ 设了 {ENV}，但没配 TIKHUB_API_KEY（搜索只走 TikHub）：搜索可见日检不查")
+            log(f"⚠ 设了 {ENV}，日检走 TikHub（SEARCH_DAILY_PROVIDER 留空或是 tikhub），"
+                "但没配 TIKHUB_API_KEY：搜索可见日检不查")
         return Outcome("no_key")
     try:
         mark = _parse(settings_store.read_one(KEY_MARK))
