@@ -1149,6 +1149,17 @@ class TestEmbeddedFonts(unittest.TestCase):
                          "把它们写进 panel_fonts.DISPLAY_TEXT 再跑 tools/build_panel_fonts.py")
         self.assertLessEqual(set(panel_fonts.DISPLAY_TEXT) - {" "}, covered)
 
+    def test_the_subset_is_exactly_what_the_source_asks_for(self):
+        """子集要能按源码复现：display.chars.txt 不多也不少，正好是 build_panel_fonts.py
+        要的那些字（DISPLAY_TEXT + ALWAYS + LEGACY_EXTRA）。多出来的字下次重出就会悄悄掉回系统字。"""
+        from xhsearch import panel_fonts
+        wanted = set(panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS + panel_fonts.LEGACY_EXTRA)
+        self.assertEqual(set(panel_fonts.covered_chars()), wanted)
+        from pathlib import Path
+        build = (Path(__file__).resolve().parent.parent / "tools" / "build_panel_fonts.py").read_text(
+            encoding="utf-8")
+        self.assertIn("panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS + panel_fonts.LEGACY_EXTRA", build)
+
     def test_only_covered_page_titles_use_the_display_font(self):
         """D-233：只有字已补进子集的那几页大标题才收回系统字体覆盖。
 
