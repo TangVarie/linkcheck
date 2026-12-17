@@ -248,6 +248,90 @@ def _fixture_rows(today):
     return rows, tp1, tm1, tp3
 
 
+def _side_warn_fn() -> str:
+    script = ops_view._OPS_SCRIPT
+    start = script.index("var OPS_SIDE_WARN")
+    end = script.index("function opsSideIcon(", start)
+    return script[start:end]
+
+
+class TestSideWarnStatic(unittest.TestCase):
+    """D-234：侧栏「!」只读项目头的 data-ops-link，不再扫 .ops-project 的文案；「!」带读屏能念的说明。"""
+
+    def test_side_warn_reads_the_attribute_not_the_text(self):
+        fn = _side_warn_fn()
+        self.assertIn('getAttribute("data-ops-link")', fn)
+        self.assertIn('querySelector("[data-ops-state]")', fn)
+        for bad in ("textContent ||", ".ops-project", '"还没对上" +'):
+            self.assertNotIn(bad, fn)
+        self.assertNotIn("opsIsUnlinked", ops_view._OPS_SCRIPT)
+
+    def test_warn_and_draft_sit_together_on_the_right(self):
+        """buildOpsSide 先放「!」再放「未存」：相邻选择器照这个顺序写，两个都在时挨着靠右，不各占一个 auto 外边距；
+        空着的那个不占位（不然只有一个时也离右边一截）。"""
+        css = panel_view._STYLE
+        self.assertIn(".side-warn:not(:empty) + .side-draft{margin-left:4px}", css)
+        self.assertIn(".side-warn:empty,.side-draft:empty{display:none}", css)
+        self.assertNotIn(".side-draft + .side-warn", css)
+        script = ops_view._OPS_SCRIPT
+        self.assertLess(script.index('w.className = "side-warn"'), script.index('d.className = "side-draft"'))
+
+
+@unittest.skipUnless(shutil.which("node"), "没装 node")
+class TestSideWarnScript(unittest.TestCase):
+    """真跑 setSideWarn（假 DOM，页面是真渲染出来的）：四种 data-ops-link 各亮不亮，和页头提示卡一个口径。"""
+
+    def _run(self, html):
+        from tests import run_node_program
+        from tests.test_ops_ai import DOM, tree_of
+        script = (_side_warn_fn()
+                  + "\nfunction boxByCode(code){ return qa(\"[data-code]\").filter(function(b){"
+                    " return b.getAttribute(\"data-code\") === code; })[0] || null; }\n")
+        steps = """
+        report.side = {};
+        qa("[data-code]").forEach(function(b){
+          var code = b.getAttribute("data-code"), w = document.createElement("span");
+          setSideWarn(w, code);
+          var first = {text: w.textContent, title: w.getAttribute("title"), label: w.getAttribute("aria-label")};
+          // 同一个元素再刷一次成「对上了」：说明一起摘掉。
+          var st = q("[data-ops-state]", b); st.setAttribute("data-ops-link", "ok");
+          setSideWarn(w, code);
+          report.side[code] = {first: first, cleared: [w.textContent, w.getAttribute("title"), w.getAttribute("aria-label")]};
+        });
+        """
+        program = (DOM.replace("__SCRIPT__", script).replace("__STEPS__", steps)
+                   .replace("__REPLIES__", "[]").replace("__STORED__", "{}")
+                   .replace("__TREE__", json.dumps(tree_of(html), ensure_ascii=False)))
+        got = json.loads(run_node_program(program).stdout.strip().splitlines()[-1])
+        self.assertNotIn("crash", got, got.get("crash"))
+        return got["side"]
+
+    def test_each_link_state(self):
+        from tests.test_ops import CN_ROWS, cn_page, row
+        # DEMO 对上了，可它的文件说明里正好写着「还没对上写作台代号」：老的扫文案会误亮「!」。
+        rows = CN_ROWS + [row("recC9", "2026-12-08", "DEMO", "知识", "还没对上写作台代号那会儿的旧资料")]
+        html = cn_page(mapping={"示例乐园第一期": "SLLY", "DEMOX第二期": "GONE"}, rows=rows)
+        self.assertIn("还没对上写作台代号那会儿的旧资料", html)
+        side = self._run(html)
+        self.assertEqual(side["DEMO"]["first"], {"text": "", "title": None, "label": None}, "ok：不亮")
+        self.assertEqual(side["示例乐园第一期"]["first"]["text"], "")
+        self.assertEqual(side["DEMOX第二期"]["first"],
+                         {"text": "!", "title": "写作台的代号表里没有对上的那个代号",
+                          "label": "写作台的代号表里没有对上的那个代号"}, "unlisted：提示卡算它，侧栏也亮")
+        self.assertEqual(side["样例山庄"]["first"],
+                         {"text": "!", "title": "还没对上写作台代号", "label": "还没对上写作台代号"})
+        for code in ("DEMOX第二期", "样例山庄"):
+            self.assertEqual(side[code]["cleared"], ["", None, None], "对上以后「!」和说明一起摘掉")
+
+    def test_unread_code_list_keeps_the_old_rule(self):
+        """这次没读到代号表（unread）：照旧，只有压根没对上的才亮。"""
+        from tests.test_ops import cn_page
+        side = self._run(cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=None))
+        self.assertEqual(side["示例乐园第一期"]["first"]["text"], "")
+        self.assertEqual(side["DEMO"]["first"]["text"], "", "DEMO 本身是写作台那种代号，算对上")
+        self.assertEqual(side["样例山庄"]["first"]["text"], "!")
+
+
 @unittest.skipUnless(HAVE_PLAYWRIGHT, "没装 playwright，跳过浏览器断言")
 class TestOpsScheduleBrowser(unittest.TestCase):
     @classmethod

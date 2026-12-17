@@ -1724,7 +1724,8 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .side-filter .side-filter-all{margin:6px 0 0;padding:4px 0}
 .side-warn{margin-left:auto;color:var(--warning-deep);font-weight:700}
 .side-draft{margin-left:auto;color:var(--warning-deep);font-size:var(--mi);font-weight:600}
-.side-draft + .side-warn{margin-left:4px}
+.side-warn:not(:empty) + .side-draft{margin-left:4px}
+.side-warn:empty,.side-draft:empty{display:none}
 .strat-filter-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:var(--sm);color:var(--t2)}
 .strat-filter-note button{margin-left:4px;height:28px;padding:0 10px;font-size:var(--mi)}
 .ph-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}

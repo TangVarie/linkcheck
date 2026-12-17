@@ -5,7 +5,8 @@
 * **表单校验的纯函数**（`check_*`、`parse_add`、`parse_edit`、`parse_upload`）：日期认得出、类别对、代号是面板上的、
   目标写了、字数不超。错了抛 `Invalid`（面板回 400 和这一句）。
 * **`Ops`**：真去写「项目要事」表（batch_create / batch_update / delete_record），上传时把原文件传进飞书当附件、
-  再交给写作台；写成功以后当场重读这张表（`manual_numbers.Feed.notes_reload`），整页刷新就是新的样子。
+  再交给写作台；写成功以后当场重读这张表（`manual_numbers.Feed.notes_reload`），局部回包（`_render_regions`，页面先就地
+  换掉那几块）和兜底的整页刷新都是新的样子；重读没成时局部回包不画表格（`NOTES_STALE`）。
   飞书那一步失败抛 `Failed`（面板回 502 和这一句）。
 
 上传按顺序走五步（每一步失败都有一句看得懂的话）：核文件 → 原文件传进飞书拿 file_token（失败不挡）→
@@ -97,7 +98,7 @@ NO_PROJECTS = "面板还没读到项目列表，过几秒刷新再试"
 # 写进表了、但写完重读「项目要事」表没成（飞书限频、超时）：局部回包不拿写之前那份画表格（刚加的行不出现、删掉的
 # 又回来），页面上的表格先不动，回执后面接这一句（`_render_regions` 的 stale）。
 NOTES_STALE = "（表里已经写好；下面的表格这次没重读成，1 分钟后刷新再看，别重复提交）"
-DESK_NOT_CONNECTED = "写作台还没接上：文件已存，接上以后要重新上传一次"
+DESK_NOT_CONNECTED = "写作台还没接上：文件已存，接上以后在这一行再点一次「重新交给写作台」（不用重新上传）"
 # 写作台代号（见模块说明）。
 DESK_CODES_KEY = panel_settings.KEY_DESK_CODES
 DESK_CODE = ops_desk.DESK_CODE

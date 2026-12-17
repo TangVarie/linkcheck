@@ -1422,7 +1422,7 @@ class TestResultScript(unittest.TestCase):
         await tick();
         """
         got = self.run_page(steps, [{"ok": True, "j": {"ok": True, "message": "删了。"}}])
-        self.assertEqual(got["asked"], ["删掉这一行？"])
+        self.assertEqual(got["asked"], ["删掉这一行（2026-12-08 示例节点二）？"])
         self.assertEqual(got["calls"], [{"url": "/api/ops/delete", "token": "tok", "body": {"record_id": "recN2"}}])
         self.assertTrue(got["reloaded"])
         self.assertEqual(got["said"], {"code": "DEMO", "text": "删了。", "at": "out-DEMO-node"})

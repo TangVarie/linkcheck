@@ -4189,10 +4189,11 @@ class PanelHandler(BaseHTTPRequestHandler):
     # —— 运营面板（/ops，2026-12-11 加）——
 
     def _ops_labels(self) -> tuple:
-        """面板上的项目名、停用了的表名（同一份缓存，不另读飞书）。概览还没读出来就是两个空的。"""
+        """面板上的项目名、停用了的表名（同一份缓存，不另读飞书）。概览还没读出来（刚部署 / 重启的头几秒）项目名是
+        None（和「面板上确实没有项目」的空表分开），停用的表名是空的。"""
         overview, _, _ = self._cached_view()
         if overview is None:
-            return [], []
+            return None, []
         return ([p.label for p in overview.projects],
                 list(getattr(overview, "disabled_tables", None) or []))
 
@@ -4202,6 +4203,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         没接上 / 读挂了只那一小节说一句。"""
         feed = self.deps.manual
         labels, closed = self._ops_labels()
+        labels_ready = labels is not None
+        labels = labels or []
         notes = feed.notes_view() if feed is not None else None
         manual = feed.view() if feed is not None else None
         view = None
@@ -4214,7 +4217,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                              desk_denied=view is not None and view.denied,
                              csrf=csrf_token(self.deps.config, self._session_token()),
                              ai_on=self.deps.ops is not None and self.deps.ops.ai is not None,
-                             feishu_base=getattr(self.deps.config, "feishu_base", ""))
+                             feishu_base=getattr(self.deps.config, "feishu_base", ""),
+                             labels_ready=labels_ready)
 
     def _ops_file(self):
         """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""
@@ -4261,6 +4265,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return self._send_json(400, {"error": "请求体要是一个 JSON 对象"})
         labels, closed = self._ops_labels()
+        labels = labels or []                   # 项目列表还没读到：照旧当空的，写动作那边回「过几秒刷新再试」
         partial = (self.headers.get("X-Ops-Partial") or "") == "1"
         try:
             return self._send_json(200, ops.act(action, payload, labels=labels, closed=closed,
