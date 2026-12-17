@@ -9,8 +9,8 @@
 计费的外呼只有三处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
 
 * **运营打开单个项目日报时的 DeepSeek 草稿**（POST `/api/report-ai`，见
-  `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、有超时，不参与任何轮询，
-  也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+  `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、整个进程一天最多真问
+  `report_ai.DAILY_CAP` 次、有超时，不参与任何轮询，也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
 * **运营面板「AI 读文件」草拟节点和指标**（POST `/api/ops/draft`，见 `ops_ai.py`，12-11 加）：
   同一份字 24 小时只真问一次、「重新读一遍」60 秒冷却、整个进程一天最多真问
   `ops_ai.DAILY_CAP` 次；回的是草稿不写表，人勾选后才走 `/api/ops/add_many` 写进「项目要事」。
@@ -5328,7 +5328,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                                  if ops is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
-    print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"
+    print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（单项目日报里人点了「AI 归纳」才调，"
+                                  f"每天最多 {report_ai_mod.DAILY_CAP} 次）"
           if report_drafts is not None else "未配置 DEEPSEEK_API_KEY"), flush=True)
     try:
         server.serve_forever(poll_interval=0.5)

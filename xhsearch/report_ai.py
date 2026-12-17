@@ -14,9 +14,10 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from datetime import date
 from typing import Any, Callable, Optional
 
-from . import daily_report
+from . import daily_report, period_check
 from .config import Settings
 
 API_URL = "https://api.deepseek.com/chat/completions"
@@ -32,6 +33,10 @@ MAX_FEATURES_CHARS = 300
 CACHE_SECONDS = 15 * 60
 # 「重新生成」的服务端冷却。口令是运营共用的，连点不能变成连续计费。
 FORCE_COOLDOWN_SECONDS = 30
+# 一天最多真问几次（北京时间，整个进程算），照 ops_ai.DAILY_CAP：换日期、换项目都是新证据，
+# 缓存和冷却都挡不住，口令又是共用的，花多少得有个上界。
+DAILY_CAP = 60
+CAP_REACHED = "今天 AI 归纳已用满 {cap} 次，明天再试；可以人工填写。"
 
 _SYSTEM = """你是内容运营日报分析员。只根据用户给出的 JSON 工作。
 negative_posts：截至汇报时刻，最近一次检查时第一页评论里仍有负面词的帖子（含运营已处理的），
@@ -284,14 +289,16 @@ def normalize_draft(value: Any, evidence: dict) -> dict:
 
 
 class ReportDrafts:
-    """按项目/周期/证据指纹缓存；同一证据的并发请求只调用一次 DeepSeek。"""
+    """按项目/周期/证据指纹缓存；同一证据的并发请求只调用一次 DeepSeek；
+    一天最多真问 `DAILY_CAP` 次（北京时间，整个进程算）。"""
 
     def __init__(self, api_key: str, reports, *, timeout: float = 20.0,
                  opener: Optional[Callable] = None,
-                 wall: Callable[[], float] = time.time):
+                 wall: Callable[[], float] = time.time, daily_cap: int = DAILY_CAP):
         self.api_key = api_key.strip()
         self.reports = reports
         self.timeout = float(timeout)
+        self.daily_cap = int(daily_cap)
         self._opener = opener or urllib.request.urlopen
         self._wall = wall
         self._cache: dict[str, tuple[float, dict]] = {}
@@ -299,6 +306,8 @@ class ReportDrafts:
         # 扔掉别人正拿着的锁，同一份证据的下一个请求拿到新锁，就并发计费了。
         self._locks: dict[str, list] = {}
         self._force_at: dict[str, float] = {}
+        self._day: Optional[date] = None
+        self._calls = 0
         self._lock = threading.Lock()
 
     @contextmanager
@@ -314,6 +323,9 @@ class ReportDrafts:
                 entry[1] -= 1
                 if not entry[1]:
                     self._locks.pop(key, None)
+
+    def _today(self) -> date:
+        return period_check.beijing_today(int(self._wall() * 1000))
 
     def _call(self, messages: list[dict]) -> dict:
         body = json.dumps({
@@ -412,6 +424,14 @@ class ReportDrafts:
                     # 排队等锁的时候，前一个请求已经把同一份证据生成好了
                     #（force 也一样：它要的「重新生成」刚刚发生过）。
                     return {**cached[1], "cached": True}
+                # 每天的上限在真外呼前、和占位同一把锁里数：两个同时到的请求不会都挤过最后一次。
+                day = self._today()
+                if self._day != day:
+                    self._day, self._calls = day, 0
+                if self._calls >= self.daily_cap:
+                    return {"status": "throttled", "features": "", "competitors": [],
+                            "error": CAP_REACHED.format(cap=self.daily_cap)}
+                self._calls += 1
                 # 冷却从**这一次真实外呼**开始算，不是从「点重新生成」开始算：
                 # 自动生成完立刻连点，同样要挡住。
                 self._force_at[throttle_key] = self._wall()
