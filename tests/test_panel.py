@@ -312,6 +312,15 @@ class TestSessions(unittest.TestCase):
         token = panel.issue_session(config(secret=b"other"))
         self.assertFalse(panel.valid_session(config(), token))
 
+    def test_changing_the_password_revokes_issued_sessions(self):
+        """PANEL_SECRET 设了就跨重启固定：只换 PANEL_PASSWORD 时，旧口令下签出的会话也得失效。"""
+        old = config(password="old-passphrase-123")
+        token = panel.issue_session(old)
+        self.assertTrue(panel.valid_session(old, token))
+        self.assertFalse(panel.valid_session(config(password="new-passphrase-456"), token))
+        self.assertTrue(panel.valid_session(config(password="old-passphrase-123"), token),
+                        "同一个口令、同一个密钥，重启后照样认")
+
     def test_garbage_rejected_without_raising(self):
         cfg = config()
         for junk in ("", "x", "....", "abc.def", "9999999999999999999999.x"):

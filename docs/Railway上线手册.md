@@ -440,7 +440,7 @@ python3 cli.py doctor
 
 | 名字 | 值 |
 |---|---|
-| `PANEL_PASSWORD` | 面板口令，**至少 12 个字符**。没设它面板会拒绝启动 |
+| `PANEL_PASSWORD` | 面板口令，**至少 12 个字符**。没设它面板会拒绝启动。换口令会让所有已登录的会话一起失效（大家重登一次） |
 | `PANEL_SECRET` | 签会话 Cookie，**≥32 字符**。不设就每次重启所有人掉线重登；设了就别短，猜中它能绕过口令且不走登录节流。生成：`python3 -c "import secrets; print(secrets.token_hex(32))"` |
 | `FEISHU_DOMAIN` | `https://xxx.feishu.cn`，就是你打开多维表格时地址栏那一段 |
 

@@ -2812,7 +2812,7 @@ def issue_session(config: PanelConfig, *, now: Optional[float] = None) -> str:
     # `now if now is not None else ...`，不是 `now or ...`：
     # now=0（epoch）是合法值，用 or 会把它当成「没传」而悄悄取当前时间。
     expiry = int(_clock(now) + SESSION_TTL_SECONDS)
-    return f"{expiry}.{_sign(config.secret, expiry)}"
+    return f"{expiry}.{_sign(config, expiry)}"
 
 
 def valid_session(config: PanelConfig, token: str, *,
@@ -2826,7 +2826,7 @@ def valid_session(config: PanelConfig, token: str, *,
         return False
     # 先验签名再看过期：反过来的话，一个过期时间字段就成了不需要签名也能
     # 走到的分支，而签名比较是这里唯一真正拦人的东西。
-    if not hmac.compare_digest(signature, _sign(config.secret, expiry)):
+    if not hmac.compare_digest(signature, _sign(config, expiry)):
         return False
     return expiry > _clock(now)
 
@@ -2849,8 +2849,16 @@ def csrf_token(config: PanelConfig, session: str) -> str:
                     hashlib.sha256).hexdigest()
 
 
-def _sign(secret: bytes, expiry: int) -> str:
-    return hmac.new(secret, str(expiry).encode("ascii"), hashlib.sha256).hexdigest()
+def _sign(config: PanelConfig, expiry: int) -> str:
+    """会话签名里带上口令的摘要：换 PANEL_PASSWORD 就让所有已发出的会话一起失效。
+
+    共享口令轮换是这个面板唯一的收回权限手段。只签过期时间的话，设了 PANEL_SECRET
+    （跨重启固定）时只换口令，旧 Cookie 在剩下的有效期里照样能用。摘要定长 32 字节，
+    和过期时间拼在一起不会有歧义；CSRF token 由会话派生，跟着一起变。
+    """
+    message = (b"session:" + hashlib.sha256(config.password.encode("utf-8")).digest()
+               + str(expiry).encode("ascii"))
+    return hmac.new(config.secret, message, hashlib.sha256).hexdigest()
 
 
 def check_password(config: PanelConfig, attempt: str) -> bool:
