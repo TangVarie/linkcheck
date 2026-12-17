@@ -1408,3 +1408,41 @@ class TestKeptRowsAreReported(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             cli._refresh_table("estimate", None, settings, {}, table, self.NOW)
         self.assertNotIn("这张表", out.getvalue())
+
+
+class TestStopHandlerDoesNotPrint(unittest.TestCase):
+    """ROB-009 的信号处理器只置标志位。那一行提示不走 print：主线程正在 print 时
+    信号打进来，再进同一个 BufferedWriter 会抛 RuntimeError（reentrant call），
+    从任意位置冒进主线程——正好可能是刷新或写回的半路。"""
+
+    def setUp(self):
+        import signal
+        previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in previous.items()])
+        self.addCleanup(cli._SIGNALLED.clear)
+
+    def test_handler_sets_both_flags_without_print(self):
+        import signal
+        import threading
+        stop = threading.Event()
+        cli._install_stop_handlers(stop)
+        handler = signal.getsignal(signal.SIGTERM)
+        with mock.patch("builtins.print", side_effect=AssertionError("信号处理器里不该 print")), \
+                mock.patch.object(cli.os, "write") as write:
+            handler(signal.SIGTERM, None)
+            handler(signal.SIGTERM, None)       # 第二次只置位，不再重复提示
+        self.assertTrue(stop.is_set())
+        self.assertTrue(cli._SIGNALLED.is_set())
+        self.assertEqual(write.call_count, 1)
+        fd, data = write.call_args.args
+        self.assertEqual(fd, 2)
+        self.assertIn("收到 SIGTERM", data.decode("utf-8"))
+
+    def test_a_closed_stderr_does_not_raise_into_the_main_thread(self):
+        import signal
+        import threading
+        stop = threading.Event()
+        cli._install_stop_handlers(stop)
+        with mock.patch.object(cli.os, "write", side_effect=OSError("bad fd")):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        self.assertTrue(stop.is_set())

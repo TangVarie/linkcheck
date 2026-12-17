@@ -1159,7 +1159,9 @@ def _install_stop_handlers(stop: threading.Event) -> None:
     人工 Ctrl-C 都会让本轮所有未写回的付费结果直接蒸发，下一轮再付一次。
 
     信号处理器里只做 set()：它跑在主线程的任意指令边界上，
-    在里面写飞书或打大段日志是重入地雷。
+    在里面写飞书或打大段日志是重入地雷。那一行提示也不走 print：主线程正在
+    print 时信号打进来，再进同一个 BufferedWriter 会抛
+    `RuntimeError: reentrant call`，从任意位置冒进主线程。直接 os.write 到 stderr 的 fd。
 
     同时置模块级的 `_SIGNALLED`：巡查收到信号照常收尾、正常返回之后，sweep 收尾的
     搜索可见日检看它——要停机了就不再起新的付费请求（见 `_search_daily`）。
@@ -1169,7 +1171,11 @@ def _install_stop_handlers(stop: threading.Event) -> None:
         if not stop.is_set():
             stop.set()
             name = signal.Signals(signum).name
-            print(f"\n⚠ 收到 {name}：停止派发新行，把已完成的结果写回后退出", flush=True)
+            try:
+                os.write(2, f"\n⚠ 收到 {name}：停止派发新行，把已完成的结果写回后退出\n"
+                         .encode("utf-8"))
+            except OSError:
+                pass
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
