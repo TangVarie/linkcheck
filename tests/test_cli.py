@@ -425,6 +425,24 @@ class TestDotenvParsing(unittest.TestCase):
         self.assertIsNone(name)
         self.assertIn("不合法", problem)
 
+    def test_problem_text_never_echoes_the_value(self):
+        """问题会打到控制台 / 日志里，看不懂的那一行可能就是一个密钥：只说变量名，不回显值。"""
+        secret = "sk-not-a-real-key-123"
+        cases = {
+            secret: None,                                   # 没有等号
+            f'API_KEY="{secret}': "API_KEY",                # 引号没配对
+            f"API_KEY='{secret}": "API_KEY",
+            f'API_KEY="{secret}"{secret}': "API_KEY",       # 收尾引号后面还有内容
+        }
+        for line, name in cases.items():
+            with self.subTest(line=line):
+                parsed, _, problem = self.parse(line)
+                self.assertIsNone(parsed)
+                self.assertTrue(problem)
+                self.assertNotIn(secret, problem)
+                if name:
+                    self.assertIn(name, problem)
+
     def test_comment_and_blank_lines_are_not_problems(self):
         for line in ("", "   ", "# 注释"):
             name, value, problem = self.parse(line)
@@ -462,6 +480,24 @@ class TestDotenvParsing(unittest.TestCase):
     def test_clean_env_file_starts_normally(self):
         with mock.patch.object(cli, "load_dotenv", side_effect=lambda *a, **k: None):
             cli.load_env_or_exit()   # 不抛即通过
+
+
+class TestEnvExampleCoversSettings(unittest.TestCase):
+    """.env.example 是「所有环境变量和默认值的权威说明」（HANDOFF「先读什么」）。
+    build_settings 读的开关它没写，新维护者就会以为没有这个开关
+    （VISIBILITY_CHECK / HIDDEN_COMMENTS_DETAIL 曾经就漏了）。"""
+
+    def test_every_switch_read_by_build_settings_is_documented(self):
+        import inspect
+        import pathlib
+        import re
+        source = inspect.getsource(cli.build_settings)
+        names = set(re.findall(r'_(?:bool|numeric)_env\(\s*"([A-Z0-9_]+)"', source))
+        self.assertIn("VISIBILITY_CHECK", names)   # 正则本身没失灵
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / ".env.example").read_text(encoding="utf-8")
+        missing = sorted(n for n in names if not re.search(rf"\b{n}=", text))
+        self.assertEqual(missing, [], ".env.example 里没写这些变量")
 
 
 class TestRunLock(unittest.TestCase):
