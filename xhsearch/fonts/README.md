@@ -20,4 +20,4 @@ npm pack @fontsource/noto-sans-sc@5.3.1 && tar -xzf fontsource-noto-sans-sc-5.3.
 python3 tools/build_panel_fonts.py package/files <设计系统包>/components/fonts/archivo.woff2
 ```
 
-要收的字写在 `xhsearch/panel_fonts.py` 的 `DISPLAY_TEXT`（外加 `ALWAYS` 的标点数字和 `LEGACY_EXTRA` 里D-233 带进来的 21 个字）；`display.chars.txt` 必须正好是这三样的并集，`tests/test_design.py` 钉着。
+要收的字写在 `xhsearch/panel_fonts.py` 的 `DISPLAY_TEXT`（外加 `ALWAYS` 的标点数字和 `LEGACY_EXTRA` 里D-233 带进来的 22 个字）；`display.chars.txt` 必须正好是这三样的并集，`tests/test_design.py` 钉着。
