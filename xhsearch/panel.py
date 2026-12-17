@@ -117,12 +117,19 @@ STRATEGY_PATH = "/strategy"
 BOARD_PATH = "/board"
 DATA_PATH = "/data"
 PEOPLE_PATH = "/people"
+# 评论维护汇总（/upkeep，2026-12-17 加，见 upkeep.py）：一个项目从留痕起巡查了多少篇、检出多少负面、标了几次
+# 「已处理」、转交控评几次，加业务表此刻的几样人工记录。只读、不花钱；和上面几页不同，它有人打开才另读一趟
+# 「巡检留痕」和业务表的几列（panel.Upkeep，缓存半小时）。CSV：汇总一个项目一行，帖子明细一个飞书行一行。
+UPKEEP_PATH = "/upkeep"
+UPKEEP_CSV = UPKEEP_PATH + ".csv"
+UPKEEP_POSTS_CSV = UPKEEP_PATH + "-posts.csv"
 # 运营面板（/ops，2026-12-11 加，见 ops.py / ops_view.py）：运营记节点、指标，传方向、知识文件。和监控面板同一道口令；
 # 写的是「项目要事」表（POST /api/ops/<动作>，要 CSRF 头），上传时交给写作台（ops_desk.py，两个环境变量都可选）。
 OPS_PATH = "/ops"
 OPS_FILE_PATH = "/ops/file"
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
-LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH)
+LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH,
+                 UPKEEP_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -2021,6 +2028,106 @@ class DailyReports:
         self.warning = ""
 
 
+class Upkeep:
+    """「评论维护汇总」（/upkeep，口径见 upkeep.py）的读数。**只读、不花钱、有人打开这一页才读。**
+
+    读三样，都缓存 TTL_SECONDS（结案时一天看几次，不必每次整段重读）：
+    * 「巡检留痕」：最近 RETENTION_DAYS 天的扫描（所有项目一次读）+ 全部处理状态和启用记录
+      （Journal.read_history 自己攒着）。和日报、趋势图读的是同一张表，读法也一样。
+    * 业务表：每张按需 search 一趟，只请求那几列（upkeep.wanted_columns）。监控面板平时那一趟
+      不读「笔记状态」「已删除评论留底」，不为这一页去改它。
+    * 攒负面记录：「面板设置」里 negatives.<表> 那一格（开了「最新评论」「展开楼中楼」的表才有）。
+    一次只有一趟在读（_lock）：两个人同时打开，第二个等第一个读完拿缓存。"""
+
+    TTL_SECONDS = 1800
+
+    def __init__(self, projects: Projects, reports: "DailyReports", *,
+                 wall: Callable[[], float] = time.time):
+        self.projects = projects
+        self.reports = reports
+        self._wall = wall
+        self._lock = threading.Lock()
+        self._events: Optional[tuple] = None                 # (读的时刻, 事件)
+        self._facts: dict = {}                               # table_id → (读的时刻, facts, 说明)
+        self._ledgers: dict = {}                             # table_id → (读的时刻, rows, 说明)
+
+    def get(self, overview: Optional[summary.Overview], *, table_id: str = "",
+            since_ms: Optional[int] = None, until_ms: Optional[int] = None) -> "upkeep_mod.Found":
+        from . import upkeep as upkeep_mod
+        if overview is None:
+            return upkeep_mod.Found(error="监控数据还未就绪，请稍后再试")
+        chosen = [p for p in overview.projects if not table_id or p.table_id == table_id]
+        if table_id and not chosen:
+            raise ValueError("项目不在当前监控清单里")
+        with self._lock:
+            now = self._wall()
+            try:
+                events, read_at = self._journal_events(now)
+            except Exception as exc:                            # noqa: BLE001
+                return upkeep_mod.Found(error=f"读取「巡检留痕」失败：{exc}")
+            items = []
+            for project in chosen:
+                facts, fact_note = self._table_facts(project, now)
+                ledger, ledger_note = self._ledger(project, now)
+                totals, lines = upkeep_mod.summarize(
+                    project.label, project.table_id, events, facts=facts, ledger_rows=ledger,
+                    accumulating=project.negatives_accumulate or bool(ledger),
+                    since_ms=since_ms, until_ms=until_ms)
+                totals.notes[:0] = [n for n in (fact_note, ledger_note) if n]
+                items.append((totals, lines))
+        warning = self.reports.warning
+        return upkeep_mod.Found(items=items, as_of=read_at,
+                                warning=("部分处理状态留痕待同步，「已处理」「转交」可能少算。"
+                                         if warning else ""))
+
+    def _journal_events(self, now: float) -> tuple[list, float]:
+        from . import daily_report
+        cached = self._events
+        if cached and now - cached[0] < self.TTL_SECONDS:
+            return cached[1], cached[0]
+        reports = self.reports
+        if reports.resolutions is not None:
+            # 刚点的「已处理」「转交」先写进留痕（和日报、趋势图一样），不然这一页看不到。
+            reports.resolutions.flush_journal(reports)
+        now_ms = int(now * 1000)
+        journal = reports._journal()
+        start = now_ms - (daily_report.RETENTION_DAYS + 1) * daily_report.DAY_MS
+        events = [*journal.read_scans(start, now_ms + 1), *journal.read_history(now_ms + 1)]
+        self._events = (now, events)
+        return events, now
+
+    def _table_facts(self, project, now: float) -> tuple[Optional["upkeep_mod.TableFacts"], str]:
+        from . import upkeep as upkeep_mod
+        if not project.columns:
+            reason = project.error or project.incomplete_reason or "还没读完"
+            return None, f"业务表这一趟没读到（{reason}），表里那几样不知道。"
+        cached = self._facts.get(project.table_id)
+        if cached and now - cached[0] < self.TTL_SECONDS:
+            return cached[1], cached[2]
+        settings = self.projects.settings
+        label_column = self.projects.config.label_column
+        try:
+            records = self.projects._bitable(project.app_token, project.table_id).search(
+                upkeep_mod.wanted_columns(project.columns, settings, label_column), filter_spec=None)
+            facts, note = upkeep_mod.table_facts(records, project.columns, settings, label_column), ""
+        except Exception as exc:                                # noqa: BLE001
+            facts, note = None, f"业务表读不到（{exc}），表里那几样不知道。"
+        self._facts[project.table_id] = (now, facts, note)
+        return facts, note
+
+    def _ledger(self, project, now: float) -> tuple[Optional[dict], str]:
+        cached = self._ledgers.get(project.table_id)
+        if cached and now - cached[0] < self.TTL_SECONDS:
+            return cached[1], cached[2]
+        try:
+            raw = self.projects._store().get_json(negatives.store_key(project.table_id), {})
+            rows, note = (raw.get("rows") if isinstance(raw, dict) else None), ""
+        except Exception as exc:                                # noqa: BLE001
+            rows, note = None, f"攒负面记录读不到（{type(exc).__name__}），只按留痕算。"
+        self._ledgers[project.table_id] = (now, rows, note)
+        return rows, note
+
+
 class Standby:
     """面板上那个「SocialDataX 备用通道」开关。存什么、关着意味着什么，见 standby.py。
 
@@ -2950,6 +3057,8 @@ class _Deps:
     queueing: Optional["Queueing"] = None
     resolutions: Optional["Resolutions"] = None
     reports: Optional["DailyReports"] = None
+    # 评论维护汇总（/upkeep）的读数。None = 没接登记表 / 只测渲染：页面只说一句。
+    upkeep: Optional["Upkeep"] = None
     report_drafts: Optional["report_ai_mod.ReportDrafts"] = None
     # 「搜索可见试跑」那一栏（见 trial.py）。None = 没接登记表，那一栏只说一句怎么接。
     trial: Optional["trial_mod.Trial"] = None
@@ -3066,6 +3175,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
             return self._people_export(path)
+        if path == UPKEEP_PATH:
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=UPKEEP_PATH))
+            return self._send_html(200, self._upkeep_page())
+        if path in (UPKEEP_CSV, UPKEEP_POSTS_CSV):
+            if not self._authed():
+                return self._send_json(401, {"error": "未登录"})
+            return self._upkeep_export(path)
         if path == "/api/daily-report":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -4219,6 +4336,57 @@ class PanelHandler(BaseHTTPRequestHandler):
         return panel_view.people_page(query=query, problems=problems, found=found, error=error,
                                       fetched_at=fetched_at, now_ms=now_ms)
 
+    # —— 评论维护汇总（/upkeep，2026-12-17 加，见 upkeep.py）——
+
+    def _upkeep_query(self):
+        """查询串 → (项目清单, 选的 table_id, 起止日期, 问题, 结果, 现在)。日期写错不读，只说哪里错。"""
+        from . import upkeep as upkeep_mod
+        query = parse_qs(urlparse(self.path).query)
+        first = lambda name: (query.get(name) or [""])[0].strip()[:40]       # noqa: E731
+        table_id, problems = first("t"), []
+        overview, error, _fetched_at = self._cached_view()
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        listed = [(p.table_id, p.label) for p in overview.projects] if overview is not None else []
+        if table_id and overview is not None and table_id not in dict(listed):
+            problems.append("选的项目不在当前监控清单里（停用了或者移除了），下面按全部项目算。")
+            table_id = ""
+        try:
+            since = upkeep_mod.parse_day(first("from"), "开始日期")
+            until = upkeep_mod.parse_day(first("to"), "结束日期")
+            since_ms, until_ms = upkeep_mod.window(since, until)
+        except ValueError as exc:
+            problems.append(str(exc))
+            return listed, table_id, first("from"), first("to"), problems, None, error, now_ms
+        if overview is None:
+            return listed, table_id, first("from"), first("to"), problems, None, error, now_ms
+        if self.deps.upkeep is None:
+            found = upkeep_mod.Found(error="没接登记表：「巡检留痕」在登记表 base 里，读不到。截图发 owner。")
+        else:
+            found = self.deps.upkeep.get(overview, table_id=table_id, since_ms=since_ms, until_ms=until_ms)
+        return (listed, table_id, since.isoformat() if since else "", until.isoformat() if until else "",
+                problems, found, error, now_ms)
+
+    def _upkeep_page(self) -> str:
+        listed, table_id, since, until, problems, found, error, now_ms = self._upkeep_query()
+        return panel_view.upkeep_page(projects=listed, table_id=table_id, since=since, until=until,
+                                      problems=problems, found=found, error=error, now_ms=now_ms)
+
+    def _upkeep_export(self, path: str):
+        from . import upkeep as upkeep_mod
+        _listed, _table_id, _since, _until, problems, found, error, now_ms = self._upkeep_query()
+        if found is None:
+            return self._send_json(503 if not problems else 400,
+                                   {"error": "；".join(problems) or error or "面板还在第一次读表，稍后再导出"})
+        if found.error:
+            return self._send_json(503, {"error": found.error})
+        day = datetime.now(board_mod.SHANGHAI).strftime("%Y%m%d")
+        if path == UPKEEP_CSV:
+            text = upkeep_mod.summary_csv([t for t, _ in found.items], now_ms)
+            return self._send(200, text.encode("utf-8"), "text/csv; charset=utf-8",
+                              download=f"upkeep-{day}.csv")
+        return self._send(200, upkeep_mod.posts_csv(found.items).encode("utf-8"),
+                          "text/csv; charset=utf-8", download=f"upkeep-posts-{day}.csv")
+
     # —— 运营面板（/ops，2026-12-11 加）——
 
     def _ops_labels(self) -> tuple:
@@ -5168,6 +5336,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  settings: Optional[Settings] = None,
                  resolutions: Optional[Resolutions] = None,
                  reports: Optional["DailyReports"] = None,
+                 upkeep: Optional["Upkeep"] = None,
                  report_drafts: Optional["report_ai_mod.ReportDrafts"] = None,
                  trial: Optional["trial_mod.Trial"] = None,
                  standby: Optional[Standby] = None,
@@ -5183,7 +5352,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
     deps = _Deps(
         config=config, cache=cache, settings=settings, logs=logs, table_logs=table_logs,
         balances=balances, projects=projects, queueing=queueing,
-        resolutions=resolutions, reports=reports, report_drafts=report_drafts,
+        resolutions=resolutions, reports=reports, upkeep=upkeep, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
         search_daily=search_daily, brand_views=brand_views, manual=manual, ops=ops,
         render_login=render_login or panel_view.login_page,
@@ -5282,6 +5451,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     server = build_server(config, cache, logs=logs, table_logs=table_logs, balances=balances,
                           projects=projects, queueing=queueing,
                           settings=resolved, resolutions=resolutions, reports=reports,
+                          upkeep=Upkeep(projects, reports) if reports is not None else None,
                           report_drafts=report_drafts,
                           trial=build_trial(config, projects, resolved),
                           standby=Standby(projects, resolved, config.api_keys),

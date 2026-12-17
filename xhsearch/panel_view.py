@@ -11332,11 +11332,12 @@ def _sidebar_nav(*, todos, projects: int, runs: int,
 
     # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：策略面板（/strategy）、运营面板（/ops）
     # 都不挂在监控侧栏，回工作台的链接在顶栏。
-    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）是监控这边的子页，不是这一页里的锚点：
+    # 流量看板（/board）、数据大库（/data）、素人发帖（/people）、评论维护（/upkeep）是监控这边的子页，不是这一页里的锚点：
     # 不带 data-sec，侧栏高亮不管它们。分组不叫「运营」（和运营面板撞名，12-11 改）。
     lookup = (f"<a href='/board'>{_icon('table', 'icon')}<span>流量看板</span></a>"
               f"<a href='/data'>{_icon('database', 'icon')}<span>数据大库</span></a>"
-              f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>")
+              f"<a href='/people'>{_icon('users', 'icon')}<span>素人发帖</span></a>"
+              f"<a href='/upkeep'>{_icon('file-text', 'icon')}<span>评论维护</span></a>")
     week = f"<div class=grp>每周</div>{links_for(weekly)}" if weekly else ""
     return (f"<nav><div class=grp>每天</div>{links_for(daily)}{week}"
             f"<div class=grp>设置</div>{links_for(setup)}"
@@ -13045,8 +13046,9 @@ _BOARD_SCRIPT = r"""
 
 # 监控这边几页（流量看板、数据大库、素人发帖）的顶栏：工作台 + 监控面板（/monitor）+ 三个子页（12-08 定的）。
 # 三个面板不互相跳，统一从工作台进（owner 12-08 / 12-11）：不链策略面板、运营面板。
+# 评论维护（/upkeep，2026-12-17）是监控这边的第四个子页，排在最后。
 _BD_LINKS = (("/", "工作台"), ("/monitor", "监控面板"), ("/board", "流量看板"), ("/data", "数据大库"),
-             ("/people", "素人发帖"))
+             ("/people", "素人发帖"), ("/upkeep", "评论维护"))
 # 从策略面板点进流量看板 / 数据大库（链接带 via=strategy，board.VIA_STRATEGY；owner 12-13 批的放宽）：顶栏换成这一套，
 # 有「回策略面板」，不挂监控面板、素人发帖——不然从策略一路点得进监控面板。看板、大库两个链接也带着 via。
 _BD_LINKS_STRATEGY = (("/", "工作台"), ("/strategy", "回策略面板"), ("/board", "流量看板"), ("/data", "数据大库"))
@@ -13817,3 +13819,148 @@ def people_page(*, query: "people_mod.Query", problems: list, found: Optional["p
 
 def _days(n: int):
     return timedelta(days=n)
+
+
+# ---------- 评论维护汇总（/upkeep，2026-12-17 加，见 upkeep.py）----------
+#
+# 结案要的「巡查覆盖了多少篇、删评控评各多少、处理过几次负面」：指标一行一个，项目一列一个（选了一个项目就一列）。
+# 数有两种来源，页面上分开写：「巡检留痕」里的（跟着选的日子走）和业务表**此刻**的人工记录（不跟日子走）。
+# 不知道的写原因（表里没有这一列 / 业务表没读到），不写 0。评论正文一个字都不出（CSV 也不出）。
+
+# 一行：(字, 单位, 取数, 小字说明, 括号里再带的篇数)。取数回 None = 不知道（表里没这一列 / 业务表没读到）。
+# 字里带「（此刻）」的是业务表现在的样子，别的都出自「巡检留痕」：这个项目还没启用留痕时，那些格写「还没留痕」，不写 0。
+_UP_NOW = "（此刻）"
+_UP_GROUPS = (
+    ("巡查覆盖", (
+        ("表里帖子数（此刻）", "篇", lambda t: t.table_posts, None, None),
+        ("勾了「是否巡查」（此刻）", "篇", lambda t: t.monitored, None, None),
+        ("巡查看过评论的帖子", "篇", lambda t: t.patrolled_posts, None, None),
+        ("巡查看评论次数", "次", lambda t: t.patrol_times, None, None),
+    )),
+    ("负面 / 竞品评论", (
+        ("检出的评论", "条", lambda t: t.negative_comments, None, None),
+        ("涉及帖子", "篇", lambda t: t.negative_posts, None, None),
+        ("其中此后没再扫到（删评旁证）", "条", lambda t: t.gone_comments,
+         "可能被删了，也可能只是被挤出了评论第一页", None),
+    )),
+    ("处理", (
+        ("发现负面后标过「已处理」", "篇", lambda t: t.handled_posts, None, None),
+        ("发现负面后标「已处理」次数", "次", lambda t: t.handled_clicks, "点完又撤销的不算", None),
+        ("还有负面没标「已处理」", "篇", lambda t: t.open_posts, None, None),
+    )),
+    ("控评 / 删评（人工记录）", (
+        ("转交评论区 · 控评", "次", lambda t: t.control_handoffs, "12-02 起才有这个按钮",
+         lambda t: t.control_posts),
+        ("转交评论区 · 补承接评", "次", lambda t: t.follow_handoffs, "12-02 起才有这个按钮",
+         lambda t: t.follow_posts),
+        ("「笔记状态」标「控评&置顶」（此刻）", "篇", lambda t: t.control_tagged, "控评和置顶算在一起", None),
+        ("「笔记状态」标「待删除竞品评论」（此刻）", "篇", lambda t: t.delete_tagged, None, None),
+        ("「已删除评论留底」截图（此刻）", "张", lambda t: t.shots, None, lambda t: t.shot_posts),
+    )),
+)
+
+UPKEEP_RULES = (
+    "「巡检留痕」2026-10-28 才上线，扫描记录只留 200 天：启用之前的巡查、负面、处理查不到，不是 0。",
+    "「巡查看过评论」= 那一轮评论页读成功了。篇按帖子算（短链展开前后算同一篇，和日报一个数法），次数按每一轮算。",
+    "负面 / 竞品评论只算命中「负面词」的；机器只看评论第一页（项目开了的话再加最新 10 条和楼中楼），条数是下限。"
+    "按评论 ID 去重（同一篇登记了好几行也只算一次），按第一次扫到那天落在不在选的日子里算。",
+    "「此后没再扫到」：最后一次扫到之后，同一篇下一次查负面时它不在了。可能是删了，也可能只是被挤出了第一页，"
+    "只能当删评的旁证。系统从来不记删评本身。",
+    "「已处理」是运营在面板上点的按钮，按帖子算，不是删评那一刻；面板自己补的状态不算，点完又退回「待处理」的不算；"
+    "负面在选的日子之前检出、日子里才点的「已处理」照算。",
+    "「转交评论区」是 2026-12-02 起面板上的按钮，按期望动作（控评 / 补承接评）分开数；之前的转交没有记录。",
+    "标「此刻」的几样是业务表现在的样子，不跟着选的日子走。「笔记状态」是人工打的，「控评&置顶✅」把控评和置顶算在一起；"
+    "「已删除评论留底」数的是截图张数。",
+)
+
+
+def _up_value(totals: "Any", label: str, getter, unit: str, sub) -> str:
+    if _UP_NOW not in label and totals.started_ms is None:
+        return "<td class=na>还没留痕</td>"
+    value = getter(totals)
+    if value is None:
+        why = "业务表没读到" if totals.table_posts is None else "表里没有这一列"
+        return f"<td class=na>{_e(why)}</td>"
+    posts = sub(totals) if sub is not None else None
+    extra = f"<span class=muted>（{posts} 篇）</span>" if posts else ""
+    return f"<td class=num>{value} {_e(unit)}{extra}</td>"
+
+
+def _up_table(items: list) -> str:
+    head = "<tr><th>指标</th>" + "".join(f"<th class=num>{_e(t.label)}</th>" for t, _ in items) + "</tr>"
+    span = len(items) + 1
+    body = ""
+    for group, rows in _UP_GROUPS:
+        body += f"<tr><td colspan={span}><b>{_e(group)}</b></td></tr>"
+        for label, unit, getter, hint, sub in rows:
+            tip = f"<span class=muted>（{_e(hint)}）</span>" if hint else ""
+            body += (f"<tr><td>{_e(label)}{tip}</td>"
+                     + "".join(_up_value(t, label, getter, unit, sub) for t, _ in items) + "</tr>")
+    return (f"<div class=tablewrap><table class=dl><thead>{head}</thead>"
+            f"<tbody>{body}</tbody></table></div>")
+
+
+def _up_form(projects: list, table_id: str, since: str, until: str) -> str:
+    options = [("", "全部项目")] + [(tid, label) for tid, label in projects]
+    return (
+        "<form class=dl-form method=get action=/upkeep>"
+        f"<div><span class=lbl>项目</span>{_dl_select('t', options, table_id, '项目')}</div>"
+        "<div class=two-col><span class=lbl>日子（都空着 = 留痕里有的全部；按北京时间，两头都含）</span>"
+        f"<div class=pair><input type=date name=from value='{_e(since)}' aria-label=从>"
+        f"<span>到</span><input type=date name=to value='{_e(until)}' aria-label=到></div></div>"
+        "<div class='wide dl-go'><button type=submit class=secondary>查看</button>"
+        "<a href='/upkeep'>清空</a></div></form>")
+
+
+def upkeep_page(*, projects: list, table_id: str, since: str, until: str, problems: list,
+                found: Optional[Any], error: str, now_ms: Optional[int] = None,
+                offset_hours: float = 8.0) -> str:
+    """/upkeep 整页。projects = [(table_id, 项目名)]；found = upkeep.Found（None = 监控数据还没读出来，
+    或者日期写错了没去读）。来自飞书的字一律 _e。"""
+    # 标题不挂 .dsp：「评论维护汇总」几个字不在显示字体的子集里（和流量看板一样走系统黑体，见 panel_fonts）。
+    from . import upkeep as upkeep_mod
+    if now_ms is None:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    top = _bd_top("/upkeep", _bd_where("评论维护"))
+    read = (f"留痕 {_clock(int(found.as_of * 1000), now_ms, offset_hours)} 读的，半小时内再打开用这一份"
+            if found is not None and found.as_of else "留痕有人打开这一页才读")
+    header = (f"<header class=ph><p class=eb>内部，勿外发 · {_e(read)}</p>"
+              "<h1>评论维护汇总</h1><p class=lede>结案要的数：巡查看过多少篇帖子的评论、检出多少条负面 / 竞品评论、"
+              "发现之后标了几次「已处理」、转交评论区控评几次，加上表里此刻记着的「控评&置顶」、删评截图。"
+              "<b>只读，不花钱。</b>「此后没再扫到」只是删评的旁证，系统不记删评本身。</p></header>")
+    notes = "".join(f"<div class=note>{_icon('alert-triangle')}<span>{_e(p)}</span></div>" for p in problems)
+    form = _up_form(projects, table_id, since, until)
+    if found is None:
+        body = form if problems else _first_read_empty(error)
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{body}</div></div>"
+        return _shell("评论维护汇总", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    if found.error:
+        notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(found.error)}</span></div>"
+        inner = f"<div class='main bd-page'>{top}<div class=content>{header}{notes}{form}</div></div>"
+        return _shell("评论维护汇总", inner, theme_in_body=False, script=_BOARD_SCRIPT)
+    if found.warning:
+        notes += f"<div class=note>{_icon('alert-triangle')}<span>{_e(found.warning)}</span></div>"
+    items = found.items
+    params = [(k, v) for k, v in (("t", table_id), ("from", since), ("to", until)) if v]
+    query = ("?" + _urlencode(params)) if params else ""
+    copy_id = "upText"
+    text = "\n".join(upkeep_mod.summary_text(t, now_ms) for t, _ in items)
+    posts = sum(len(lines) for _, lines in items)
+    actions = ("<div class=dl-sumrow><p class=dl-sum>" + (f"共 <b>{len(items)}</b> 个项目。" if items else "没有项目。")
+               + "</p>"
+               + (f"<button type=button class='sm primary' data-copy={copy_id}>复制结案口径</button>"
+                  "<span class=muted>一个项目一段话，数字后面带着口径</span>"
+                  f"<a class=act href='/upkeep.csv{_e(query)}'>导出汇总 CSV（{len(items)} 个项目）</a>"
+                  f"<a class=act href='/upkeep-posts.csv{_e(query)}'>导出帖子明细 CSV（{posts} 行）</a>"
+                  if items else "")
+               + "</div>"
+               + (f"<label class=sr-only for={copy_id}>复制结案口径</label>"
+                  f"<textarea id={copy_id} class=daily-text readonly hidden>{_e(text)}</textarea>" if items else ""))
+    table = _up_table(items) if items else f"<div class=empty>{_icon('inbox')}监控清单里还没有项目。</div>"
+    per_project = "".join(
+        f"<p class=mn-line><b>{_e(t.label)}</b>：{_e(' '.join(t.notes))}</p>" for t, _ in items if t.notes)
+    rules = ("<details class=dl-cond><summary>这些数怎么算的</summary><ul>"
+             + "".join(f"<li>{_e(r)}</li>" for r in UPKEEP_RULES) + "</ul></details>")
+    content = f"{header}{notes}{actions}{_dl_cond(form, len(params), bare=not params)}{table}{per_project}{rules}"
+    inner = f"<div class='main bd-page'>{top}<div class=content>{content}</div></div>"
+    return _shell("评论维护汇总", inner, theme_in_body=False, script=_BOARD_SCRIPT)

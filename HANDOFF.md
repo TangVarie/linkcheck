@@ -31,7 +31,16 @@ Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只�
 - 不花钱的命令：`doctor`、`estimate`、`search-trial --dry-run`、`search-trial --report-only`。**花钱的**：`sweep`、`queue`、`row`、`search-trial` 真跑、`tools/probe_channel.py`（要 owner 点头）。本地没有 `.env`，也不要建。
 - 合并流程见四库交接 §4。**审查只交给 Codex**：本地测试过了就开 PR 请 Codex，两趟都没意见、闸门 PASS 就合，不再另跑多路自审（owner 12-10，TV D-210）。**避开 00 / 08 / 16 UTC 整点前后**（cron 在跑）。合完核：面板 `/healthz`、两个服务的 Railway deployment 是 SUCCESS、合并后第一趟 cron 的 `run_end` 是 `exit_code 0`。
 
-## 12-16 工作台第三轮：平面视觉、监控计数、运营日程/上传、筛选与策略矩阵（D-233，最新）
+## 12-17 监控面板「评论维护汇总」页与导出（D-234，最新）
+
+- **为什么**：结案要「巡查覆盖多少篇、删评控评各多少、处理过几次负面」，数据散在「巡检留痕」、业务表、攒负面记录里，以前只有 `tools/export_comment_handling.py`（要 `.env`、本机跑）。现在监控面板上开 `/upkeep` 就有，能复制结案口径、导出 CSV。
+- **新文件**：`xhsearch/upkeep.py`（纯函数：日子解析、业务表那几列的事实 `table_facts`、`summarize` 出每个项目的 `Totals` 和每篇的 `PostLine`、CSV 与结案那段话）；`xhsearch/comment_handling.py`（把 `tools/export_comment_handling.py` 里纯的那几样原样挪进来，面板不能 import `tools/`；脚本照旧从这里再导出，行为不变）。
+- **面板**：`panel.Upkeep`（读留痕 200 天扫描 + 处理状态、每张业务表 search 一趟只要真有的那几列、「面板设置」攒负面那一格；各缓存 30 分钟，一把锁；读前先 flush 刚点的「已处理」「转交」）；路由 `/upkeep`（页面，未登录跳登录，已加进 `LOGIN_TARGETS`）、`/upkeep.csv`、`/upkeep-posts.csv`（未登录 401，日期写错 400 且不读表）；`panel_view.upkeep_page`，监控侧栏「查数」和看板 / 大库 / 素人发帖顶栏都加了「评论维护」（策略面板 via 进来的顶栏不加）。h1 不用 `.dsp`（字不在 BW Display 子集里，同流量看板做法）。
+- **口径要点**：留痕 10-28 才有，之前不是 0（页面、CSV 写「还没留痕」）；删评系统不记，只给「此后没再扫到」旁证和业务表「已删除评论留底」截图数；「已处理」按帖子、只算首次检出负面之后的手动点击，紧跟「退回待处理」的算撤销，auto 不算；转交 12-02 起才有。评论正文不进页面 / CSV。**只读、0 付费请求、写白名单不变（仍只有 `排队刷新`）**。
+- **测试**：新增 `tests/test_upkeep.py`（33 项：表事实、汇总口径、撤销 / auto / 别的表 / 日子窗口 / 短链别名 / 没留痕 / 缺口、CSV BOM 与防公式且不含评论正文、页面、读数缓存与失败、路由登录 / 400 / 未知项目、各子页链接、没接登记表）；`tests/test_portal.py` 顶栏链接数 5→6 并钉策略 via 不带 `/upkeep`；`tests.test_export_comment_handling` 22 项照过。Playwright 1366 / 390 截图自检无横向滚动。**没对真飞书数据跑过**——合并部署后第一次打开请对一个项目抽查。
+- **文档**：`docs/面板.md` §二·十一、`docs/运营手册.md` §3.18。
+
+## 12-16 工作台第三轮：平面视觉、监控计数、运营日程/上传、筛选与策略矩阵（D-233）
 
 - **U5/U6 全站平面视觉与字体**：`xhsearch/panel_view.py` `_STYLE` 删除 D-229 拟物键面 / 卡片投影 / 抽屉外 `.main` 缩放；五级按钮改为平面底色 + 细线，主动作按下仅 `scale(.97)` + 按压底色，悬停只换底色，无投影 / 内渐变 / 位移；静态工作区 `.pc/.addbox/a.card/#opsSchedulePanel` 去投影去抬升；`xhsearch/panel_fonts.py` 与 `xhsearch/fonts/display.woff2` / `display.chars.txt` 补齐「运营面板 / 策略面板 / 数据大库 / 素人发帖」实际固定标题，OFL 与哈希 URL 保留，Archivo 未动；`tests/test_design.py` 等价改验最终平面样式、键盘焦点与主题，页面标题实际渲染字体已用 Chromium CDP 核对。
 - **U1 监控页**：新增统一行视图 `collectRows/updateTodoView`，先按 `table_id+record_id` 去重并分主表 / 折叠老帖 / 已处理 / obsolete；主表数与各项目页签只算当前条件下已加载主表行，不再由 `work_stats` 反写；未结 / 待处理 / 正在处理 / 已处理、最急 / 有负面按各自口径重算；表头 checked/indeterminate/disabled 每轮重算，隐藏 / 移走行清勾且不复活；快捷问题只改问题，清空筛选保留当前项目并恢复未结默认；批量条显示已选行 / 项目 / 可排队 / 可转交数，队列结果按 table+record 核实，转交按项目拆单、失败保留供手动重试；日报只在显式「AI 归纳（按次计费）」入口请求，展开 / 切项目 / 换日期 / 复制零付费，已有草稿覆盖前确认；401 后停轮询并保留过期提示；M1～M4 探针 7 项全 true。新增 `tests/test_d233_ui_detail_consistency.py`、`tests/test_d233_monitor_batch_and_paid.py`；同步 `docs/运营手册.md`、`docs/日报与工作台.md`。
