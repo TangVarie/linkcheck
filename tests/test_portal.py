@@ -310,7 +310,7 @@ class TestPortalOverHttp(unittest.TestCase):
 
     def test_monitor_sub_pages_keep_their_links_but_not_the_ops_one(self):
         _s, _l, auth = self._login()
-        for path in ("/board", "/data", "/people"):
+        for path in ("/board", "/data", "/people", "/upkeep"):
             top = top_bar(self._call(path, headers=auth)[1])
             self.assertIn("<a href='/'>工作台</a>", top, path)
             self.assertIn("监控面板", top, path)
@@ -319,10 +319,10 @@ class TestPortalOverHttp(unittest.TestCase):
             self.assertNotIn("href='/strategy'", top, path)
             self.assertNotIn(">运营<", top, path)
             self.assertIn("<a href='/monitor'>监控面板</a>", top, path)
-            for sub in ("/board", "/data", "/people"):
+            for sub in ("/board", "/data", "/people", "/upkeep"):
                 if sub != path:
                     self.assertIn(f"href='{sub}'", top, path)
-            self.assertEqual(top.count("<a "), 5, path)
+            self.assertEqual(top.count("<a "), 6, path)
 
     def test_board_and_data_from_strategy_go_back_to_strategy(self):
         """UI-34：带 via=strategy 进来的看板、大库，顶栏是「回策略面板」，不出去监控面板的链接。"""
@@ -335,6 +335,7 @@ class TestPortalOverHttp(unittest.TestCase):
             self.assertIn("策略面板 › ", top, path)
             self.assertNotIn("href='/monitor'", html, path)
             self.assertNotIn("href='/people", top, path)
+            self.assertNotIn("href='/upkeep", top, path)
             other = "/data" if path == "/board" else "/board"
             self.assertIn(f"href='{other}?via=strategy'", top, path)
             # 认不出来的 via 当没带：还是监控面板的顶栏。
