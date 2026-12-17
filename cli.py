@@ -1635,17 +1635,25 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     stuck = _stuck_line([report for _l, _t, report, _m, _c in pending], standby_state)
     if stuck:
         print("\n" + stuck)
-    if mode == "estimate" and multi:
-        notes = []
-        if unknown_cost:
-            notes.append(f"另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列或元数据不可读，"
-                         "建完之后会全表判到期）")
-        if unread_cost:
-            notes.append(f"另有 {unread_cost} 张表读取失败或分页残缺、**无法估算**"
-                         "（以上仅为已完整读回表的部分合计）")
-        tail = ("，" + "；".join(notes)) if notes else ""
-        print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
+    if mode == "estimate":
+        if multi:
+            notes = []
+            if unknown_cost:
+                notes.append(f"另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列或元数据不可读，"
+                             "建完之后会全表判到期）")
+            if unread_cost:
+                notes.append(f"另有 {unread_cost} 张表读取失败或分页残缺、**无法估算**"
+                             "（以上仅为已完整读回表的部分合计）")
+            tail = ("，" + "；".join(notes)) if notes else ""
+            print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
+        print(ESTIMATE_EXTRAS)
     return _finish(worst)
+
+
+# estimate 只算巡查这一轮；sweep 收尾的搜索可见日检、开了的评论多翻页（W-66）不在这个数里，
+# 它们和巡查扣同一家供应商的余额。日志是公开的，这里不打上限金额，金额看 tools/estimate_cost.py。
+ESTIMATE_EXTRAS = ("  另有搜索可见日检、评论多翻页，各按自己的月上限封顶，不在此数内"
+                   "（开没开、上限多少：python3 tools/estimate_cost.py）")
 
 
 def _stuck_line(reports: list, standby_state: "standby.State | None") -> str:

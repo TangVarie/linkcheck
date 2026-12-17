@@ -1349,6 +1349,32 @@ class TestReadKeep(unittest.TestCase):
             self.assertEqual(len(seen), 2)
             self.assertTrue(all(k is expected for k in seen), mode)
 
+    def test_estimate_says_search_daily_and_multipage_are_not_in_the_total(self):
+        """estimate 的合计只算巡查；日检、评论多翻页各按自己的月上限封顶，要说一句不在此数内。
+        单表（--table）没有合计行也要说；sweep 不说。"""
+        from types import SimpleNamespace
+        tables = [("甲", SimpleNamespace(table_id="tblA")), ("乙", SimpleNamespace(table_id="tblB"))]
+        for mode, picked, said in (("estimate", tables, True), ("estimate", tables[:1], True),
+                                   ("sweep", tables, False)):
+            out = io.StringIO()
+            with self.subTest(mode=mode, tables=len(picked)), \
+                    mock.patch.object(cli, "_tables", return_value=picked), \
+                    mock.patch.object(cli, "_daily_journal", return_value=None), \
+                    mock.patch.object(cli, "_install_stop_handlers"), \
+                    mock.patch.object(cli, "_event_sink", return_value=(None, "")), \
+                    mock.patch.object(cli, "_read_keep", return_value=None), \
+                    mock.patch.object(cli, "_search_daily", return_value=None), \
+                    mock.patch.object(cli, "_refresh_table",
+                                      return_value=(0, set(), 3, (0.5 if mode == "estimate" else 0.0),
+                                                    None)), \
+                    contextlib.redirect_stdout(out):
+                cli._run_locked(mode, None, None, cli.Settings(), {"tikhub": "fake"})
+            text = out.getvalue()
+            self.assertEqual(cli.ESTIMATE_EXTRAS in text, said, text)
+            if said:
+                self.assertIn("各按自己的月上限封顶，不在此数内", text)
+                self.assertNotIn("¥", cli.ESTIMATE_EXTRAS, "公开日志里不打上限金额")
+
     def test_serve_hands_the_list_to_every_collect(self):
         """钉住 cmd_serve 的形状：produce 里的 panel.collect 必须带 kept=_read_keep(quiet=True, …)。
         少了它，面板上的名单是空的、名单上的老帖显示成「老帖·不自动查」、日报不报，
