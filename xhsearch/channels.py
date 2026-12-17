@@ -182,7 +182,7 @@ def outages(balances: Any, settings: Any, api_keys: Any) -> list:
 
     纯函数，不发任何请求——余额是 `BalanceFeed` 早就取好的（那两个端点官方
     标明零费用），通道顺序来自 settings，能力来自 providers 那张实测登记表。
-    面板「永远不发付费请求」这条不变量一点没动。
+    面板「数据通道上不发付费请求（只有搜索可见试跑那个按钮例外）」这条不变量一点没动。
     """
     by_name = {getattr(b, "channel", ""): b for b in (balances or [])}
     keys = providers.credentials(api_keys)
