@@ -2,7 +2,8 @@
 
 ## 为什么这件事值得单独一个模块
 
-面板最硬的一条不变量是「**永远不发付费请求**」——它和 cron 是两个容器，
+面板最硬的一条不变量是「**数据通道上永远不发付费请求**」，唯一的例外是「搜索可见试跑」
+那个按钮（人点确认才发、有写死的总上限，见 trial.py）——它和 cron 是两个容器，
 `runlock.py` 是文件锁拦不住跨容器的第二个付费执行者（钱花两份 + 人工标签
 被旧快照覆盖 + 飞书写冲突）。余额查询是个请求，所以它必须被单独关起来，
 而不是顺手塞进 `providers.py` 里蹭现成的请求管道——那等于把面板接到了
@@ -615,7 +616,11 @@ def reconcile_shared_balance(
     window_start: Optional[int | str] = None,
     window_end: Optional[int | str] = None,
 ) -> dict[str, Any]:
-    """按共享供应商账户时间窗对账：不互传密钥、输出不暴露账户绝对余额，余额差只计一次，绝不与分项实扣重复相加。"""
+    """按共享供应商账户时间窗对账：不互传密钥、输出不暴露账户绝对余额，余额差只计一次，绝不与分项实扣重复相加。
+
+    `peer_ledgers` 生产上还没人传：外部语料抓取那边还不产出分项账本，跨服务对账没接线（1.0 之后再接），
+    现在只有测试传；面板上的余额对账按单服务估算，那句话也这么写（visibility.render_report）。
+    """
     if balance_delta is not None and (balance_before is not None or balance_after is not None):
         raise ValueError("pass either balance_delta or balance_before/balance_after, not both")
     acct_code = _clean_currency(account_currency)

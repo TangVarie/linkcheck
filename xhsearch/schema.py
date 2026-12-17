@@ -147,10 +147,11 @@ def expected_schema(settings: Settings) -> list[tuple]:
 
 
 def downstream_columns(settings: Settings) -> tuple[str, ...]:
-    """只给下游（数据仓库）读的机器列：`评论数观测时间`、`评论区明细`。
+    """只给下游（数据仓库）读的机器列：`评论数观测时间`、`评论区明细`，以及 W-66 的
+    五列读者评论拆分（拆分状态加四个计数，见下面返回值）。
 
     它们和别的机器列有一处不一样：**老表缺了不算问题**。巡查、判定、运营看的
-    每一格都不靠它们，缺了只是下游少两样更准的东西——为这个把每张老表的体检
+    每一格都不靠它们，缺了只是下游少几样更准的东西——为这个把每张老表的体检
     都染红、催运营挨个去点，不值得。所以：
 
     * `schema_problems`（体检、面板项目卡的红绿）缺了不报；建了但类型不对照报
@@ -171,7 +172,7 @@ def downstream_columns(settings: Settings) -> tuple[str, ...]:
 
 
 def downstream_missing(settings: Settings, meta) -> list[str]:
-    """下游用的那两列里，这张表还没建的。"""
+    """下游用的那几列里，这张表还没建的。"""
     return [name for name in downstream_columns(settings) if name not in (meta or {})]
 
 

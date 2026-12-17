@@ -18,7 +18,11 @@
 12-12 界面小改又加了几条（`.tip` 浅青提示卡、`.why` 按钮旁一句、`button.danger-ink` 红字的「删」、
 `.out[data-state]` 成功的几秒后淡出 / 没成的红字留着）。
 一屏只留一个填色按钮：每个项目块里是「上传」；别的（加节点、加指标、存、对上、删……）都是浅灰或红字。
-操作的结果写在刚点的按钮 / 那一行下面（每个结果位置有自己的 id，刷新以后脚本照 id 摆回去、滚到眼前），
+写成功以后先局部刷新：请求带 `X-Ops-Partial`，服务端只回刚落库的那几块 HTML（`regions`：几张表、项目头、
+页头提示卡，ops.py `_render_regions`），脚本过三道闸门（服务端实例号 / 版本号 revision / 浏览器请求序号，旧回包一个格子
+都不碰）就地换掉，别的表单里没存的字不动；回包没带 `regions`（或改写作台代号牵动了别的几期）、又没有别的草稿要保的，
+才把那句话记进 sessionStorage、整页刷新兜底。
+操作的结果写在刚点的按钮 / 那一行下面（每个结果位置有自己的 id，整页刷新以后脚本照 id 摆回去、滚到眼前），
 页面顶上（顶栏下）同时一条；成功的几秒后淡出，没成的一直留着，直到下一次操作；传文件、重新交只成了一半的
 （服务端回 `stay`）也留着。
 表里来的字、写作台来的字（项目名、卡的全文、一句话说明、文件名）一律过 `_e`；浏览器那头显示回包也只用 textContent。
@@ -93,11 +97,14 @@ FILES_BUTTON = "补上「附件」列"
 # 读不懂的行就在这一页列出来（第几行、哪里不对、去飞书这一行），不叫人去别的面板看（12-13 夜）。
 PROBLEM_ROWS = "表里有 {n} 行读不懂，这一页不显示："
 NO_CODES = "面板上还没有项目。"
+# 刚部署 / 重启的头几秒，面板还没读出概览（项目列表）：和「确实没有项目」分开说，同 ops.NO_PROJECTS 一个意思。
+LABELS_UNREAD = "面板还没读到项目列表，过几秒刷新。"
 # 页头下面那张提示卡（排期第 6 行）：{n} 个、{names} 是转义好的项目名链接（点了跳到那一块）。
 UNLINKED = ("{n} 个项目还没对上写作台代号（{names}）：传上去的文件先存着，写作台不整理。"
             "在每个项目顶上那一行选好代号。")
 DELETE_WARNING = "删了这一行，写手那边已经整理好的背景卡不会跟着退，要退就截图发 owner。"
-DESK_OFF = "写作台还没接上：文件照样存进表里，但不会整理成背景卡；接上以后要把文件再传一次。"
+DESK_OFF = ("写作台还没接上：文件照样存进表里，但不会整理成背景卡；接上以后在文件那一行点「重新交给写作台」"
+            "（原文件没存进飞书的那几行才要重传）。")
 # 背景卡（12-12 界面小改，排期第 10 行：原来叫「AI 整理结果」、在块最底下，现在一句话、在代号那一行下面）。
 CARD = "背景卡"
 DESK_UNREAD = "背景卡：这次没读到写作台，暂时看不到（传文件不受影响），过 1 分钟刷新再看。"
@@ -178,6 +185,8 @@ UPLOAD_SAVED_DESK = "已送达写作台"
 UPLOAD_NOT_DESK = "没送达写作台"
 UPLOAD_NET_UNKNOWN = "网络断了，这次有没有写进去说不准：先别重发，先核实。"
 UPLOAD_VERIFY = "刷新这一页核实"
+# 改了写作台代号、同一写作台代号（改前或改后）还有别的几期，而页面上另有没存的草稿、不整页刷新时，接在回执后面。
+LINK_SIBLINGS_STALE = "（同一写作台代号的其他几期，刷新页面后提示才会更新）"
 NODES_PAST = "已过的 {n} 个"
 NODES_NONE_AHEAD = "接下来没有要到的节点。"
 FINDINGS = "策略记的发现（{n} 条）"
@@ -292,19 +301,29 @@ def _submit(label: str, *, primary: bool = False) -> str:
     return f"<button type=submit class={cls}>{_e(label)}</button>"
 
 
-def _delete(rid: str, warn: str = "", *, done: str = "") -> str:
+def _row_label(note: pn.Note) -> str:
+    """「改」「删」是哪一行：日期 + 事项 / 名称 / 一句话说明（没有就文件名），截到 16 个字。读屏念按钮、点「删」时浏览器
+    问的那一下都带上，一张表几十个同名按钮也分得清。"""
+    text = note.text or (note.files[0].name if note.files else "")
+    return f"{note.day.isoformat()} {_clip(text)}".strip()
+
+
+def _delete(rid: str, warn: str = "", *, done: str = "", label: str = "") -> str:
     """行上的「删」：红字、不填色（悬停才有浅红底），点了先确认。没成写在这一行（`data-out`）；删掉了这一行就没了，
-    刷新回来那句话写在这一小节的结果位置（`data-done`）。"""
-    ask = "删掉这一行？" + (f"\n\n{warn}" if warn else "")
+    刷新回来那句话写在这一小节的结果位置（`data-done`）。`label`（`_row_label`）= 删的是哪一行：读屏念「删：…」，
+    确认那一下也说；看得见的字还是「删」。"""
+    ask = (f"删掉这一行（{label}）？" if label else "删掉这一行？") + (f"\n\n{warn}" if warn else "")
     done_attr = f" data-done='{_e(done)}'" if done else ""
-    return (f"<button type=button class='sm danger-ink' data-ops-delete='{_e(rid)}' "
+    name_attr = f" aria-label='{_e('删：' + label)}'" if label else ""
+    return (f"<button type=button class='sm danger-ink' data-ops-delete='{_e(rid)}'{name_attr} "
             f"data-confirm='{_e(ask)}' data-out='{_e(_row_out(rid))}'{done_attr}>删</button>")
 
 
 def _edit(note: pn.Note, inner: str, *, after: str = "") -> str:
     """「改」：点开是一张小表单；存好了刷新回来，那句话写在这一行的结果位置（折叠会收起，写在外面看得见）。
-    `after` 摆在表单最后（指标名称框下面那一句）。"""
-    return (f"<details><summary>改</summary><form class=row data-ops=edit data-done='{_e(_row_out(note.record_id))}'>"
+    `after` 摆在表单最后（指标名称框下面那一句）。读屏念「改：日期 事项」（`_row_label`），看得见的字还是「改」。"""
+    return (f"<details><summary aria-label='{_e('改：' + _row_label(note))}'>改</summary>"
+            f"<form class=row data-ops=edit data-done='{_e(_row_out(note.record_id))}'>"
             f"{_hidden('record_id', note.record_id)}{inner}{_submit('存')}{_out()}{after}</form></details>")
 
 
@@ -346,6 +365,10 @@ _OPS_STYLE = (
     ".upload-foot button[hidden]{display:none}"
     ".field-err{margin:4px 0 0;color:var(--danger-deep)}"
     ".field-err[hidden]{display:none}"
+    # 上传回执（已存表 / 已送达写作台）另起一行；没送达写作台那一段用警示色加粗，免得漏点「重新交给写作台」。
+    ".ops-receipt{display:block;margin-top:4px}"
+    ".ops-receipt [data-state=fail]{color:var(--warning-deep);font-weight:600}"
+    ".ops-slow{color:var(--t3)}"
 )
 
 
@@ -389,7 +412,8 @@ def _nodes_rows(code: str, notes, today) -> str:
             f"data-ops-day='{_e(note.day.isoformat())}' data-ops-text='{_e(note.text)}'>"
             f"<td data-label=日期>{_e(note.day.isoformat())}</td>"
             f"<td data-label=事项>{_e(note.text)}</td>"
-            f"<td data-label=还剩几天>{_when_chip(days)}</td><td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE))}"
+            f"<td data-label=还剩几天>{_when_chip(days)}</td>"
+            f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.NODE), label=_row_label(note))}"
             f"{_out(_row_out(note.record_id))}</td></tr>")
     if ahead:
         body = _table(_NODE_HEAD, ahead, "ops-nodes")
@@ -428,7 +452,7 @@ def _metrics_rows(code: str, notes, today) -> str:
                     f"<td data-label=名称>{_e(note.text)} <span class=muted>· {_e(_counted(note))}</span></td>"
                     f"<td data-label=目标>{_e(target)}</td>"
                     f"<td data-label=截止日>{_e(note.day.isoformat())}</td>"
-                    f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.METRIC))}"
+                    f"<td>{edit}{_delete(note.record_id, done=_add_id(code, pn.METRIC), label=_row_label(note))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     return _table(("名称", "目标", "截止日", ""), rows, "ops-metrics") or _line("还没有指标。")
 
@@ -573,7 +597,7 @@ def _files_rows(code: str, notes, today, *, ai_on: bool = False, desk_on: bool =
                     f"<td data-label=类别>{_e(note.kind)}</td>"
                     f"<td data-label=一句话说明>{_e(shown)}</td>"
                     f"<td data-label=文件>{_file_links(note)}</td><td>{edit}{draft}{resend}"
-                    f"{_delete(note.record_id, DELETE_WARNING, done=_up_id(code))}"
+                    f"{_delete(note.record_id, DELETE_WARNING, done=_up_id(code), label=_row_label(note))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     body = _table(("日期", "类别", "一句话说明", "文件", ""), rows, "ops-files") or _line("还没有传过文件。")
     said = ((f"「{RESEND}」：{RESEND_WHAT}。" if desk_on else "")
@@ -759,7 +783,7 @@ def _findings_rows(code: str, notes) -> tuple[str, int]:
                     f"<td data-label=日期>{_e(note.day.isoformat())}</td>"
                     f"<td data-label=内容>{_e(note.text)}</td>"
                     f"<td data-label=链接>{link}</td>"
-                    f"<td>{_delete(note.record_id, done=_add_id(code, pn.FINDING))}"
+                    f"<td>{_delete(note.record_id, done=_add_id(code, pn.FINDING), label=_row_label(note))}"
                     f"{_out(_row_out(note.record_id))}</td></tr>")
     return (_table(("日期", "内容", "链接", ""), rows, "ops-finds") or _line("还没有发现。")), len(rows)
 
@@ -806,12 +830,23 @@ def rows_html(code: str, section: str, notes, today, *, ai_on: bool = False, des
     return ""
 
 
-def _state_marker(link: "ops.Link", status: Optional["ops_desk.DeskStatus"]) -> str:
+def link_state(link: "ops.Link", desk_codes: Optional[list]) -> str:
+    """写作台代号对上的四种现状，和页头提示卡 `unlinked()` 同一套算法：unread = 这次没读到写作台的代号表；
+    none = 还没对上；unlisted = 对上的代号写作台的代号表里没有（传上去不会整理）；ok = 对上了、代号表里有。"""
+    if desk_codes is None:
+        return "unread"
+    if not link.desk_code:
+        return "none"
+    return "ok" if link.desk_code in {entry.code for entry in desk_codes} else "unlisted"
+
+
+def _state_marker(link: "ops.Link", status: Optional["ops_desk.DeskStatus"], desk_codes: Optional[list]) -> str:
     """项目顶上那一块里的结构化状态（D-233 U2）：日程面板和状态表只读这几个 data 属性，不再去猜 `.mn-line` 里的文案。
 
     `data-ops-linked` = 这个面板代号对没对上写作台代号；`data-card-status` = 背景卡现状
     （ready 整理好了 / building 正在整理 / failed 没整理成 / none 还没有卡 / unread 这次没读到 / unlinked 没对上代号）；
-    `data-card-version` = 写手现在能用的那一版（整理好的卡里最大的版本号，没有就空）。"""
+    `data-card-version` = 写手现在能用的那一版（整理好的卡里最大的版本号，没有就空）；
+    `data-ops-link` = `link_state()` 那四种（侧栏「!」读它，和页头提示卡同一个口径）。"""
     linked = bool(link.desk_code)
     state, version = "unlinked", ""
     if linked:
@@ -830,7 +865,8 @@ def _state_marker(link: "ops.Link", status: Optional["ops_desk.DeskStatus"]) -> 
         else:
             state = "none"
     return (f"<span class=ops-state data-ops-state data-ops-linked='{1 if linked else 0}' "
-            f"data-card-status='{state}' data-card-version='{_e(version)}' hidden></span>")
+            f"data-card-status='{state}' data-card-version='{_e(version)}' "
+            f"data-ops-link='{link_state(link, desk_codes)}' hidden></span>")
 
 
 def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Link"] = None,
@@ -847,7 +883,7 @@ def project_head_html(code: str, labels: list, notes, *, link: Optional["ops.Lin
     if link.desk_code and siblings:
         shared = LINKED_SHARED if len(siblings) == 1 else LINKED_SHARED_MANY
         card += _line(shared.format(others=_block_links(list(siblings))))
-    return _state_marker(link, status) + top + card
+    return _state_marker(link, status, desk_codes) + top + card
 
 
 def _project(code: str, labels: list, notes, today, desk_on: bool,
@@ -1008,11 +1044,10 @@ def unlinked(codes, links: Optional[dict], desk_codes: Optional[list], *, desk_o
     代号的（和 `_ready` 一样）。"""
     if not desk_on or desk_codes is None:
         return []
-    listed = {entry.code for entry in desk_codes}
     # 12-13 起，对上的代号写作台的代号表里没有的（面板代号本身是大写字母和数字、写作台却没有这个代号）也算：
-    # 传上去写作台不会整理，项目顶上那一行叫人点「换」。
+    # 传上去写作台不会整理，项目顶上那一行叫人点「换」。和项目头上 `data-ops-link` 同一个 `link_state()`。
     return [code for code in codes
-            if ((links or {}).get(code) or ops.link_of(code, {})).desk_code not in listed]
+            if link_state((links or {}).get(code) or ops.link_of(code, {}), desk_codes) in ("none", "unlisted")]
 
 
 def _unlinked_tip(codes: list) -> str:
@@ -1037,14 +1072,15 @@ def _top(here: str) -> str:
 def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["manual_numbers.Snapshot"],
          labels, closed=(), now_ms: int, desk: Optional[dict], csrf: str = "",
          offset_hours: float = 8.0, links: Optional[dict] = None, desk_codes: Optional[list] = None,
-         ai_on: bool = False, desk_denied: bool = False, feishu_base: str = "") -> str:
+         ai_on: bool = False, desk_denied: bool = False, feishu_base: str = "", labels_ready: bool = True) -> str:
     """/ops 整页。`notes` 是 Feed.notes_view()（None = 没接登记表），`manual` 是 Feed.view()（看搜索指数表
     有没有，没有就不能建表）；`labels` / `closed` 是面板上的项目名和停用了的表名；`desk` 是 {面板代号: DeskStatus}
     （只有对上了写作台代号的），None = 写作台没接上。`links` 是 {面板代号: ops.Link}（不给 = 只认面板代号本身就是
     写作台那种代号的），`desk_codes` 是写作台的代号表（[DeskCode, …]，None = 这次没读到）；这两样都在
     ops.Ops.desk_view 里一起拿。`ai_on` = 配了 AI 的钥匙（每个方向 / 知识文件那一行多一个「AI 找节点和指标」）。
     `desk_denied` = 写作台最近一次回 401 / 404（钥匙不对、没开这个接口），页头说一句（12-13 加）。
-    `feishu_base` 拼读不懂的那几行「去飞书这一行」的链接（12-13 夜）。"""
+    `feishu_base` 拼读不懂的那几行「去飞书这一行」的链接（12-13 夜）。`labels_ready` False = 面板还没读出概览（刚部署 /
+    重启的头几秒，`labels` 这时是空的）：不说「面板上还没有项目」，说过几秒刷新。"""
     top = _top("/ops")
     blocked = _table_state(notes, manual)
     lede = _e(LEDE)
@@ -1052,7 +1088,7 @@ def page(*, notes: Optional["manual_numbers.NotesSnapshot"], manual: Optional["m
         body = blocked
     else:
         body, now_lede = _ready(notes, labels, closed, now_ms, desk, offset_hours, links, desk_codes, ai_on=ai_on,
-                                desk_denied=desk_denied, feishu_base=feishu_base)
+                                desk_denied=desk_denied, feishu_base=feishu_base, labels_ready=labels_ready)
         lede = (now_lede + _e(CARD_WHAT)) if now_lede else lede
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{lede}</p></header>"
@@ -1111,7 +1147,7 @@ def _problems(found, feishu_base: str, location: Optional[dict]) -> str:
 
 def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hours: float,
            links: Optional[dict] = None, desk_codes: Optional[list] = None, *, ai_on: bool = False,
-           desk_denied: bool = False, feishu_base: str = "") -> tuple:
+           desk_denied: bool = False, feishu_base: str = "", labels_ready: bool = True) -> tuple:
     """表能用时整页的正文 + 页头那一句现状（拼不出是空串）。"""
     parts = []
     today = period_check.beijing_today(now_ms)
@@ -1134,10 +1170,11 @@ def _ready(notes, labels, closed, now_ms: int, desk: Optional[dict], offset_hour
                      + "<p class=mn-line><button type=button class=sm data-ops-files-column data-out=opsFilesOut>"
                      f"{_e(FILES_BUTTON)}</button></p>{_out('opsFilesOut')}</div>")
     found = pn.sheet(notes.rows, labels, today, closed=closed)
-    if found.problems:
+    # 项目列表还没读到时每一行都会算「代号对不上」：这时不列读不懂的行，读到了再说。
+    if found.problems and labels_ready:
         parts.append(_problems(found, feishu_base, notes.location))
     if not codes:
-        parts.append(_empty(_e(NO_CODES)))
+        parts.append(_empty(_e(NO_CODES if labels_ready else LABELS_UNREAD)))
         return "".join(parts), ""
     link_of = {code: (links or {}).get(code) or ops.link_of(code, {}) for code in codes}
     # 写作台代号 → 对上它的面板项目（照面板顺序）：两个以上的，每一块都说一句是同一张背景卡（12-13 夜）。
@@ -1173,16 +1210,19 @@ def file_error_page() -> str:
     return _shell(TITLE, inner, theme_in_body=False, script=_BOARD_SCRIPT)
 
 
-# 运营面板的脚本（接在 _BOARD_SCRIPT 后面：主题开关那一段共用）。所有写都是 POST /api/ops/<动作>，带 CSRF 头；
-# 成功就把回包那句话和该写在哪（结果位置的 id）记进 sessionStorage、整页刷新，刷新出来摆回刚点的那个按钮 /
-# 那一行下面、滚到眼前，页面顶上（#opsToast）同时一条；成功的几秒后淡出（样式），用 textContent 显示（不当 HTML）。
+# 运营面板的脚本（接在 _BOARD_SCRIPT 后面：主题开关那一段共用）。所有写都是 POST /api/ops/<动作>，带 CSRF 头和
+# X-Ops-Partial；成功先局部替换（回包的 regions 过实例号 / revision / 请求序号三道闸门，见 applyRegions），那句话就地
+# 写在刚点的按钮 / 那一行下面；不能留在本页时（没有 regions、改代号牵动别的几期，又没有别的草稿要保）才把那句话和
+# 该写在哪（结果位置的 id）记进 sessionStorage、整页刷新，刷新出来摆回原处、滚到眼前。页面顶上（#opsToast）同时一条；
+# 成功的几秒后淡出（样式），用 textContent 显示（不当 HTML）。
 # 没成的写在按钮下面（红字）和顶上，一直留着，下一次操作才清掉；不再弹浏览器对话框（共通第 4 条）。
 # 结果位置：表单自己的 .out（有 id 的刷新后照 id 找回来）；表单上 data-done = 成功以后写在哪（「改」写回这一行、
 # 「对上」写回项目块顶上）；行上的按钮 data-out = 没成写在哪（这一行）、data-done = 成功以后写在哪（删了这一行就没了，
 # 写到这一小节的结果位置）。上传：浏览器用 FileReader 把文件读成 base64 和别的字段一起 JSON 发过去（服务端不用解析 multipart）。
 # AI 找节点和指标（12-11 晚加）：POST /api/ops/draft 拿草稿，照 draft_templates() 那三个 <template> 摆在这个项目
 # 「方向和知识文件」那一小节下面；AI 回的字只用 value / textContent 填。人点「把勾上的存进表」才 POST /api/ops/add_many，
-# 全存上了整页刷新；没全存上的留在原处、每一条后面写为什么。页面上的几句话从下面 _DRAFT_TEXT 来（一处写）。
+# 全存上了先局部换掉那几张表（没有 regions、也没有别的草稿时才整页刷新）；没全存上的留在原处、每一条后面写为什么。
+# 页面上的几句话从下面 _DRAFT_TEXT 来（一处写）。
 _DRAFT_TEXT = json.dumps({
     "button": DRAFT_BUTTON, "wait": DRAFT_WAIT, "slow": DRAFT_SLOW, "retry": DRAFT_RETRY, "drop": DRAFT_DROP,
     "quote": DRAFT_QUOTE, "unpicked": DRAFT_UNPICKED, "missing": DRAFT_MISSING, "saving": DRAFT_SAVING,
@@ -1203,7 +1243,7 @@ _UPLOAD_TEXT = json.dumps({
     "exclTitle": UPLOAD_EXCL_TITLE, "exclToFile": UPLOAD_EXCL_TO_FILE, "exclToPaste": UPLOAD_EXCL_TO_PASTE,
     "useFile": UPLOAD_USE_FILE, "usePaste": UPLOAD_USE_PASTE,
     "savedRow": UPLOAD_SAVED_ROW, "savedDesk": UPLOAD_SAVED_DESK, "notDesk": UPLOAD_NOT_DESK,
-    "netUnknown": UPLOAD_NET_UNKNOWN, "verify": UPLOAD_VERIFY,
+    "netUnknown": UPLOAD_NET_UNKNOWN, "verify": UPLOAD_VERIFY, "siblingsStale": LINK_SIBLINGS_STALE,
     "errContent": "选一个文件，或者把文字粘贴进来",
     "errBoth": "文件和粘贴的文字只能二选一",
     "errDayEmpty": "日期空着",
@@ -1337,8 +1377,9 @@ _OPS_SCRIPT = r"""
   // D-233 U3：「已存表」和「已送达写作台」分开说（只读回执，不改后端那句话）。
   function receiptNotes(rc){
     if (!rc || !rc.row_saved) return [];
-    return [{key: "row", text: UP.savedRow},
-            {key: "desk", text: rc.desk_delivered ? UP.savedDesk : UP.notDesk}];
+    return [{key: "row", text: UP.savedRow, state: "ok"},
+            {key: "desk", text: rc.desk_delivered ? UP.savedDesk : UP.notDesk,
+             state: rc.desk_delivered ? "ok" : "fail"}];
   }
   function appendReceiptNotes(where, rc){
     var notes = receiptNotes(rc);
@@ -1350,6 +1391,7 @@ _OPS_SCRIPT = r"""
       if (i) box.appendChild(document.createTextNode(" "));
       var s = document.createElement("span");
       s.setAttribute("data-receipt", n.key);
+      s.setAttribute("data-state", n.state);
       s.textContent = n.text;
       box.appendChild(s);
     });
@@ -2231,8 +2273,11 @@ _OPS_SCRIPT = r"""
         var text = j.message || "好了";
         var at = done || (out && out.id) || "";
         var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
-        var canStayOnPage = !!(j.regions || formEditedInFlight || hasOtherDirtyDrafts(form || btn));
+        // 改了写作台代号、共用同一代号的别的几期头上那句也跟着变：局部回包只重画了这一期，没别的草稿就整页刷新一次。
+        var siblingsStale = action === "desk_code" && !!(j.regions && j.regions.siblings_changed);
+        var canStayOnPage = !!((j.regions && !siblingsStale) || formEditedInFlight || hasOtherDirtyDrafts(form || btn));
         if (canStayOnPage) {
+          if (siblingsStale) text += UP.siblingsStale;
           if (form && action === "add") {
             if (!ctx.fp || formFp(form) === ctx.fp) resetConfirmedForm(form, "add");
           } else if (uploadForm && !uploadHandled && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
@@ -2852,11 +2897,22 @@ _OPS_SCRIPT = r"""
 
   // 只切换可见项目，不替换表单，文件框和未完成步骤仍是原来的 DOM。
   var opsSideRefs = null;
-  function opsIsUnlinked(code){
+  // 侧栏「!」只读项目头上的结构化属性 data-ops-link（服务端 link_state()，和页头提示卡同一个口径；D-233 U2 不扫文案）：
+  // none 还没对上 / unlisted 对上的代号写作台代号表里没有 → 亮；unread 这次没读到代号表 → 只有压根没对上的亮（照旧）。
+  var OPS_SIDE_WARN = {none: "还没对上写作台代号", unlisted: "写作台的代号表里没有对上的那个代号"};
+  function opsUnlinkedWhy(code){
     var box = boxByCode(code);
-    var sec = box && box.closest ? box.closest(".ops-project") : null;
-    var mark = "还没对上" + "写作台代号";
-    return !!(sec && (sec.textContent || "").indexOf(mark) >= 0);
+    var st = box && box.querySelector ? box.querySelector("[data-ops-state]") : null;
+    if (!st || !st.getAttribute) return "";
+    var s = st.getAttribute("data-ops-link") || "";
+    if (s === "unread" && st.getAttribute("data-ops-linked") === "0") s = "none";
+    return OPS_SIDE_WARN[s] || "";
+  }
+  function setSideWarn(w, code){
+    var why = opsUnlinkedWhy(code);
+    w.textContent = why ? "!" : "";
+    if (why) { w.setAttribute("title", why); w.setAttribute("aria-label", why); w.setAttribute("role", "img"); }
+    else { w.removeAttribute("title"); w.removeAttribute("aria-label"); w.removeAttribute("role"); }
   }
   function opsSideIcon(){
     return '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>';
@@ -2887,7 +2943,7 @@ _OPS_SCRIPT = r"""
       } else {
         var w = document.createElement("span");
         w.className = "side-warn";
-        w.textContent = opsIsUnlinked(code) ? "!" : "";
+        setSideWarn(w, code);
         a.appendChild(w);
         var d = document.createElement("span");
         d.className = "side-draft";
@@ -2922,7 +2978,7 @@ _OPS_SCRIPT = r"""
       var ref = opsSideRefs.links[code];
       ref.el.className = code === cur ? "on" : "";
       if (ref.draft) ref.draft.textContent = isProjectDirty(code) ? "未存" : "";
-      if (ref.warn) ref.warn.textContent = opsIsUnlinked(code) ? "!" : "";
+      if (ref.warn) setSideWarn(ref.warn, code);
     });
   }
   function setupProjectJump(){

@@ -102,6 +102,23 @@ class TestOpsOverHttp(unittest.TestCase):
         self.assertIn("示例节点一", html)
         self.assertIn(f'data-csrf="{headers[panel.CSRF_HEADER]}"', html)
 
+    def test_cold_start_says_refresh_instead_of_no_projects(self):
+        """D-235：刚部署 / 重启、面板还没读出概览时，/ops 不说「面板上还没有项目」，说过几秒刷新（和写动作回的
+        「面板还没读到项目列表」一个意思）；读不懂的行也先不列（那时每一行都会算代号对不上）。"""
+        _, _, headers = self._login()
+        with mock.patch.object(panel.PanelHandler, "_cached_view", lambda handler: (None, "", 0)):
+            status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
+            post_status, body = self._post("add", {"code": "DEMO", "kind": "节点", "day": "2026-12-20",
+                                                   "text": "示例节点"}, headers)
+        self.assertEqual(status, 200)
+        self.assertIn(ops_view.LABELS_UNREAD, html)
+        self.assertNotIn(ops_view.NO_CODES, html)
+        self.assertNotIn("行读不懂", html)
+        self.assertEqual((post_status, body), (400, {"error": ops.NO_PROJECTS}), "写动作照旧：项目列表没读到就不写")
+        self.assertEqual(self.table.created, [], "一行都没写")
+        status, html, _ = self._call("/ops", headers={"Cookie": headers["Cookie"]})
+        self.assertNotIn(ops_view.LABELS_UNREAD, html, "读到了就是平常那一页")
+
     def test_unreadable_row_links_to_the_configured_feishu_base(self):
         """表里有一行读不懂（ROWS 里 DEMO2 那条指标没写目标）：GET /ops 这一页就列出来，「去飞书这一行」的链接拼在
         面板配置的飞书地址上（12-13 夜起不叫人去监控面板看）。"""

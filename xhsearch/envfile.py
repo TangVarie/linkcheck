@@ -63,7 +63,9 @@ def parse_line(line: str) -> tuple[Optional[str], Optional[str], str]:
     if stripped.startswith("export "):
         stripped = stripped[len("export "):].lstrip()
     if "=" not in stripped:
-        return None, None, f"没有 `=`，看不懂：{line.strip()!r}"
+        # 问题提示都不回显原文和值（这一行可能就是一个没写等号的密钥），
+        # 只说变量名；行号由 load_dotenv 补上。
+        return None, None, "没有 `=`，看不懂"
 
     name, _, rest = stripped.partition("=")
     name = name.strip()
@@ -83,13 +85,13 @@ def parse_line(line: str) -> tuple[Optional[str], Optional[str], str]:
                 break
             index += 1
         else:
-            return None, None, f"{name} 的值有未配对的引号：{line.strip()!r}"
+            return None, None, f"{name} 的值有未配对的引号"
         if index >= len(rest):
-            return None, None, f"{name} 的值有未配对的引号：{line.strip()!r}"
+            return None, None, f"{name} 的值有未配对的引号"
         body = rest[1:index]
         tail = rest[index + 1:].strip()
         if tail and not tail.startswith("#"):
-            return None, None, f"{name} 的收尾引号后面还有内容：{tail!r}"
+            return None, None, f"{name} 的收尾引号后面还有内容"
         return name, (_unescape(body) if quote == '"' else body), ""
 
     # 无引号：行内注释必须用空白隔开（和 dotenv 的通行约定一致）。
@@ -104,8 +106,10 @@ def load_dotenv(directory: Optional[Path] = None, *,
                 issues: Optional[list[str]] = None) -> None:
     """读 directory（默认仓库根）下的 .env。文件不存在就静默跳过。
 
-    看不懂的行不再静默吞掉：追加进 issues（调用方负责提示），
-    空值的变量也照常设置（`KEY=` 表示"明确置空"，和"没写这一行"不同）。
+    看不懂的行不再静默吞掉：追加进 issues（调用方负责提示）；提示里只有行号和
+    变量名，不回显值（那一行可能是密钥）。
+    空值跳过、不写入（`KEY=` 和没写这一行一样，免得把「没填」变成「填了空串」）：
+    想把某个变量设成空串，在平台环境变量里设，.env 里留空不生效。
     """
     root = directory or Path(__file__).resolve().parent.parent
     try:

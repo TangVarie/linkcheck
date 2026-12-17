@@ -11,8 +11,9 @@
 3. 同表并发写 —— 飞书返回写冲突（1254291）。
 
 而平台自带的互斥都不够用：Railway 的"上一轮没跑完就跳过"是**按 cron service**
-生效的，官方部署方案却建了 queue、sweep 两个 service，它们之间没有任何互斥
-（而且 UTC 00:05/08:05/16:05 三个时刻还会天然同分钟触发）；GitHub 的
+生效的。现在的官方部署是一个 cron service，里面 `queue && sweep` 串行（docs/部署.md）；
+老文档建过 queue、sweep 两个 service，它们之间没有任何互斥（而且 UTC 00:05/08:05/16:05
+三个时刻还会天然同分钟触发），还没合并的部署照样有这个洞；GitHub 的
 concurrency group 只约束用同一个 group 的 workflow，管不到 Railway 和 VPS；
 VPS 的 crontab 默认允许重叠，文档里的 flock 示例只包了 queue 一条。
 

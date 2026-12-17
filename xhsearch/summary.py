@@ -1639,6 +1639,17 @@ def still_resolved(todo: TodoRow, entry: Any, sticky: set[str]) -> bool:
     return set(todo.reasons) <= sticky     # 又刷过了：只剩刷新消不掉的才继续收着
 
 
+def is_processing(entry: Any, todo: TodoRow) -> bool:
+    """这一行按那条记录是不是「正在处理」。**纯函数。**
+
+    待办列表（apply_resolutions）和日报快照（snapshot_report）都用这一个判法，
+    两边的「处理中」不会各说各的。有没标过的新问题就不算，回到「待处理」。"""
+    return (isinstance(entry, dict) and entry.get("state") == "processing"
+            and same_post(entry, todo)
+            and isinstance(entry.get("reasons"), list)
+            and set(todo.reasons) <= set(entry["reasons"]))
+
+
 def apply_resolutions(overview: Overview, resolved: dict,
                       settings: Settings) -> Overview:
     """按「已解决」记录把行收起来。返回一份新的 Overview，**不改传进来的那份**
@@ -1650,10 +1661,7 @@ def apply_resolutions(overview: Overview, resolved: dict,
 
     def apply(todo: TodoRow) -> Optional[TodoRow]:
         entry = resolved.get(resolution_key(todo.table_id, todo.record_id))
-        if (isinstance(entry, dict) and entry.get("state") == "processing"
-                and same_post(entry, todo)
-                and isinstance(entry.get("reasons"), list)
-                and set(todo.reasons) <= set(entry["reasons"])):
+        if is_processing(entry, todo):
             return replace(todo, work_state="processing",
                            working_at_ms=_int_ms(entry.get("at")),
                            handoff_at_ms=_int_ms(entry.get("handoff")),
@@ -1844,10 +1852,7 @@ def snapshot_report(overview: Overview, resolved: dict, settings: Settings,
             todo = TodoRow(record_id=row.record_id, project=project.label, record_url="", link_cell="",
                            reasons=row.reasons, checked_at_ms=row.last_checked_ms,
                            post_key=row.post_key, post_alias=row.post_alias)
-            if (isinstance(entry, dict) and entry.get("state") == "processing"
-                    and same_post(entry, todo)
-                    and isinstance(entry.get("reasons"), list)
-                    and set(todo.reasons) <= set(entry["reasons"])):
+            if is_processing(entry, todo):
                 return "processing"
             return "resolved" if still_resolved(todo, entry, sticky) else "pending"
 

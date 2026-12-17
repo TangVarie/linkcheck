@@ -548,6 +548,44 @@ class TestOpsDraftPreservationScript(unittest.TestCase):
         self.assertTrue(got_sw["jumpPrevented"], "用户取消跨项目跳转时留在原项目")
         self.assertEqual(len(got_sw["asked"]), 2)
 
+    def test_desk_code_change_touching_siblings_reloads_unless_other_drafts_are_dirty(self):
+        # 改写作台代号的局部回包只重画这一期的头；带 siblings_changed（共用同一代号的别的几期头上那句也要变）时：
+        # 页面上没有别的没存草稿 → 记下那句话、整页刷新一次；有 → 留在本页，回执后面说一句刷新后才更新。
+        from tests.test_ops import cn_page
+        html_text = cn_page(mapping={"示例乐园第一期": "SLLY", "样例山庄": "SLLY"})
+
+        def reply(siblings_changed):
+            regions = {"code": "示例乐园第一期", "revision": 1}
+            if siblings_changed:
+                regions["siblings_changed"] = True
+            return [{"ok": True, "j": {"ok": True, "message": "对上了：IDLE",
+                                       "receipt": {"code": "示例乐园第一期", "desk_code": "IDLE", "unfinished": []},
+                                       "regions": regions}}]
+
+        steps = """
+        var box = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "示例乐园第一期"; })[0];
+        var other = qa("[data-code]").filter(function(b){ return b.getAttribute("data-code") === "DEMO"; })[0];
+        if (__DIRTY__) q("[name=text]", qa("form[data-ops=add]", other)[0]).value = "别的项目没存的节点";
+        var deskForm = q("form[data-ops=desk_code]", box);
+        q("select", deskForm).value = "IDLE";
+        deskForm.fire("submit");
+        await tick(); await tick();
+        report.sayText = document.getElementById("say-示例乐园第一期").textContent;
+        """
+        clean = self.run_dom(steps.replace("__DIRTY__", "false"), reply(True), html_text=html_text)
+        self.assertEqual(clean["calls"][0]["body"], {"code": "示例乐园第一期", "desk_code": "IDLE"})
+        self.assertTrue(clean["reloaded"], "没有别的草稿：整页刷新，兄弟项目的提示一起更新")
+        self.assertEqual(clean["said"]["text"], "对上了：IDLE")
+
+        dirty = self.run_dom(steps.replace("__DIRTY__", "true"), reply(True), html_text=html_text)
+        self.assertFalse(dirty["reloaded"], "别的项目有没存的草稿：不整页刷新")
+        self.assertIsNone(dirty["said"])
+        self.assertEqual(dirty["sayText"], "对上了：IDLE" + ops_view.LINK_SIBLINGS_STALE)
+
+        alone = self.run_dom(steps.replace("__DIRTY__", "false"), reply(False), html_text=html_text)
+        self.assertFalse(alone["reloaded"], "没有共用同一代号的别的几期：照旧只局部刷新")
+        self.assertEqual(alone["sayText"], "对上了：IDLE")
+
     def test_cross_project_upload_anchor_guard_and_transient_502_keeps_retry(self):
         # 带 gaps 的页面会渲染 #up-DEMO2 的「去传文件」锚点；DEMO 有脏草稿时跳去 DEMO2 必须拦截，跳去自身 #up-DEMO 不拦截
         statuses = {

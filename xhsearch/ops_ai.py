@@ -4,7 +4,8 @@
 一步一步（`ops.Ops.draft` 串起来，这里是它用的几样）：
 
 1. 文件 → 字（`local_text`）：.md / .txt 本地先按 UTF-8、再按 GB18030 解；.docx 本地拆（zipfile + `word/document.xml`，
-   段落和表格每一格，解压后最多 200 MB，和写作台一样）；.pdf 本地读不了，交给写作台读（`ops_desk.Desk.extract`）。
+   段落和表格每一格，解压后最多 200 MB，和写作台一样；正文 `word/document.xml` 单独最多 16 MB）；.pdf 本地读不了，
+   交给写作台读（`ops_desk.Desk.extract`）。
    最多 4 万字（`TEXT_MAX_CHARS`），多的截掉、页面上说一句。
 2. 字 → AI（`Drafts.draft`）：一次请求，JSON 模式，提示词里给今天（北京时间）和文件日期，只要文件里写明的：
    节点 `{date, text ≤ 40 字, quote ≤ 60 字原话}`、指标 `{name, count_as, target, deadline, quote}`，各最多 15 条。
@@ -47,6 +48,9 @@ from .report_ai import API_URL, MAX_RESPONSE_BYTES, MODEL
 
 TEXT_MAX_CHARS = 40_000
 DOCX_UNZIPPED_MAX = 200 * 1024 * 1024
+# 正文 word/document.xml 单独的上限：ElementTree 整篇建树要它十来倍的内存（面板是单进程，几百 KB 的压缩包就能解出
+# 上百 MB 的正文），而最后只留前 4 万字；正常的 Word 正文远不到这么大。
+DOCX_XML_MAX = 16 * 1024 * 1024
 MAX_ITEMS = 15
 MAX_NODE_TEXT = 40
 MAX_QUOTE = 60
@@ -78,6 +82,7 @@ EMPTY_FILE = "这个文件里没有字"
 BAD_ENCODING = "这个文件的字认不出来：另存成 UTF-8 编码再传"
 BAD_DOCX = "这份 Word 打不开（可能坏了，或者其实不是 .docx）：另存一份再传"
 DOCX_TOO_BIG = "这份 Word 解开以后太大（超过 200 MB），读不了：拆小一点再传"
+DOCX_XML_TOO_BIG = "这份 Word 的正文太大（解开以后超过 16 MB），读不了：拆小一点再传"
 BAD_KIND = "AI 只读 .pdf .docx .md .txt 文件"
 CAP_REACHED = "今天 AI 读文件的次数用完了（每天 {cap} 次），明天再试"
 COOLDOWN = "刚读过这份文件，{n} 秒后才能再读一遍"
@@ -187,7 +192,8 @@ def _walk(element, lines: list) -> None:
 
 def docx_text(data: bytes) -> str:
     """.docx → 字（段落 + 表格每一格）。只用标准库：zipfile 解开 `word/document.xml` 再读。解压后超过 200 MB、
-    打不开、压缩的正文坏了、不是 Word、带 DOCTYPE（正常的 Word 不会有，免得被实体撑爆）都抛 Unreadable。"""
+    正文超过 16 MB（先看目录里记的大小、不解压就拒，读也最多读这么多）、打不开、压缩的正文坏了、不是 Word、
+    带 DOCTYPE（正常的 Word 不会有，免得被实体撑爆）都抛 Unreadable。"""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(info.file_size for info in archive.infolist()) > DOCX_UNZIPPED_MAX:
@@ -196,15 +202,17 @@ def docx_text(data: bytes) -> str:
                 info = archive.getinfo("word/document.xml")
             except KeyError as exc:
                 raise Unreadable(BAD_DOCX) from exc
+            if info.file_size > DOCX_XML_MAX:
+                raise Unreadable(DOCX_XML_TOO_BIG)
             with archive.open(info) as handle:
-                xml = handle.read(DOCX_UNZIPPED_MAX + 1)
+                xml = handle.read(DOCX_XML_MAX + 1)
     except Unreadable:
         raise
     except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, OSError, EOFError, RuntimeError,
             NotImplementedError, ValueError) as exc:     # zlib.error：目录好、压缩的正文坏了（codex review on lc#161）
         raise Unreadable(BAD_DOCX) from exc
-    if len(xml) > DOCX_UNZIPPED_MAX:
-        raise Unreadable(DOCX_TOO_BIG)
+    if len(xml) > DOCX_XML_MAX:
+        raise Unreadable(DOCX_XML_TOO_BIG)
     if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
         raise Unreadable(BAD_DOCX)
     try:

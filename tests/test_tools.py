@@ -360,6 +360,58 @@ class TestCostModelMatchesTheRealCallPlan(unittest.TestCase):
             result["xhs_calls_per_day"] + result["douyin_calls_per_day"], places=6)
 
 
+class TestEstimateNamesTheCappedExtras(unittest.TestCase):
+    """搜索可见日检、评论多翻页（W-66）和巡查扣同一家供应商的余额，但不在分层刷新的数里。
+    月度规划脚本得单列出来（开了写月上限，没开写「关」），不然充值按低估的数做。不发任何请求。"""
+
+    ENV = "SEARCH_VISIBILITY_MONTHLY_CAP_YUAN"
+
+    def test_both_off_by_default(self):
+        lines = estimate_cost.capped_extras(Settings(), {})
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("  搜索可见日检：关"), lines[0])
+        self.assertTrue(lines[1].startswith("  评论多翻页：关"), lines[1])
+
+    def test_caps_are_shown_when_switched_on(self):
+        settings = Settings()
+        settings.comment_max_pages = 3
+        settings.comment_extra_monthly_cap_yuan = 12.5
+        search, comment = estimate_cost.capped_extras(settings, {self.ENV: "30"})
+        self.assertIn("按月上限封顶", search)
+        self.assertIn("¥30.00/月", search)
+        self.assertIn("按月上限封顶", comment)
+        self.assertIn("¥12.50/月", comment)
+        self.assertIn("每篇最多 3 页", comment)
+
+    def test_multipage_needs_both_switches_like_production(self):
+        settings = Settings()
+        settings.comment_extra_monthly_cap_yuan = 12.5     # 页数还是 1
+        self.assertIn("评论多翻页：关", estimate_cost.capped_extras(settings, {})[1])
+        settings.comment_max_pages, settings.comment_extra_monthly_cap_yuan = 3, 0.0
+        self.assertIn("评论多翻页：关", estimate_cost.capped_extras(settings, {})[1])
+
+    def test_unreadable_search_cap_counts_as_off_and_says_why(self):
+        search = estimate_cost.capped_extras(Settings(), {self.ENV: "很多"})[0]
+        self.assertIn("搜索可见日检：关", search)
+        self.assertIn("看不懂", search)
+
+    def test_main_prints_both_lines_without_sending_anything(self):
+        settings = Settings()
+        out = io.StringIO()
+        with mock.patch.object(cli, "load_env_or_exit"), \
+                mock.patch.object(cli, "build_settings", return_value=settings), \
+                mock.patch.dict("os.environ", {self.ENV: ""}), \
+                mock.patch("sys.argv", ["estimate_cost.py", "20", "0.7"]), \
+                mock.patch.object(transport, "get", side_effect=AssertionError("不该发请求")), \
+                mock.patch.object(transport, "post", side_effect=AssertionError("不该发请求")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(estimate_cost.main(), 0)
+        text = out.getvalue()
+        self.assertIn("各按自己的月上限封顶", text)
+        self.assertIn("  搜索可见日检：关", text)
+        self.assertIn("  评论多翻页：关", text)
+
+
 class TestPricingIsConfigurable(unittest.TestCase):
     """SUP-005：价格和汇率会变，改价不该需要改代码重新发版。"""
 

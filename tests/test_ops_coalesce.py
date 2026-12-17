@@ -44,7 +44,7 @@ class TestSameAuthCoalescingAndIsolation(unittest.TestCase):
         ]
         overview = summary.Overview(projects=projects, generated_at=NOW)
         cache = NS(view=lambda: (overview, "", NOW.timestamp()), snapshot=lambda: (overview, "", NOW.timestamp()))
-        cfg = panel.PanelConfig(password="example", secret=b"x" * 32, registry_target="demo", read_only=False)
+        cfg = panel.PanelConfig(password="example", secret=b"x" * 32, registry_target="demo")
         calls = []
         calls_lock = threading.Lock()
 

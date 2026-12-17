@@ -1,7 +1,35 @@
-# linkcheck 交接（2026-12-09）
+# linkcheck 交接（2026-12-17）
 
-> **先读 TV 的 [docs/handoff-2026-12-09-four-repos.md](https://github.com/TangVarie/truth-vault/blob/main/docs/handoff-2026-12-09-four-repos.md)**：四个库、两个会话的分工、等 owner 的、排了日子的都在那份里。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
+> **先读 TV 的 [docs/roc-1.0-release.md](https://github.com/TangVarie/truth-vault/blob/main/docs/roc-1.0-release.md)（扶摇ROC 1.0 版本说明，2026-12-17）**：五个仓各管什么、1.0 审查结论与修复、已知限制、等 owner 拍板的都在那份里；12-09 那份四库交接留作历史。待办只有一份，在 TV 的 `OPEN-ITEMS.md`；决定在 TV 的 `DECISIONS.md`。这一页只写 linkcheck 自己的。
 > linkcheck 归本会话管（提交 trailer 里 Claude-Session 是 `session_01XUu7oe…` 的那个）。
+
+## 线上跑着什么
+
+Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只改文档不部署）：
+
+- **面板服务**：根地址 `/` 是工作台首页（登录后三张卡：监控面板 `/monitor`、运营面板 `/ops`、策略面板 `/strategy`）。监控面板（建表、补列、巡查结果、老帖继续查、「搜索指数（每周一贴）」那一块、人设帖子列表 `/people`、流量看板 `/board`、数据湖 `/data`）和**策略面板** `/strategy`（爆了没置顶 / 置顶掉了、近 72 小时新帖、「这一期做出来没有」（linkcheck#132：搜索指数比开始前 7 天的判词、逐日图、页头「搜索指数填到」，读的是下面那张人工填的表，后台读）、评论区要动的、掉了的帖、搜索可见结果）。三个面板不互相跳（owner 12-08 / 12-11），每个面板顶栏都有「工作台」回 `/`，不链另外两个；owner 认可的例外只有三处：首页卡片下面「常用页：流量看板 · 数据大库 · 素人发帖」、从策略面板进的看板 / 大库顶栏「回策略面板」（链接带 `via=strategy`）、策略面板「去流量看板填执行期」（见 `docs/面板.md` 开头）。免口令的只有 `/healthz`（回 `ok`）。面板上的「搜索可见试跑」也在这里跑（日志只打开始和结束两行）。
+- **cron 服务**：定时巡查（`sweep`，每趟结束有一行 `run_end`，看 `exit_code`、`rows`、`stopped`）；每日搜索可见检查（月上限是 owner 在面板上设的；TikHub 回 400 且说明里写「不扣费」的不记账，整轮都是 400 就当搜索挂了、一小时后再试，#120）。
+- **关键运行参数**（D-224，2026-12-15 起两个服务都是）：`VISIBILITY_CHECK` 关（不再全帖龄每轮调详情）、`DETAIL_WITHIN_DAYS=7`（盯发布后 7 天高危窗口）、`HIDDEN_COMMENTS_DETAIL` 默认开（7 天以外「有数没条」补查）；`COMMENT_MAX_PAGES` 默认 1、不翻页（D-223）。这几个改了就是改付费调用量，先问 owner。说明见 `.env.example`、`docs/Railway上线手册.md` §5.4。
+- 标准模板 **70 列**（12-15 W-66 起：前 65 列 + 5 列评论拆分机器列，见下面 D-221 / D-223 那一节）；老表缺这五列体检照旧全绿。
+- 状态全在飞书（不连 Supabase）。TikHub 账户和 Jev 共用。
+- PR-3a 起多一个飞书 base「linkcheck · 人工填的数」，里面一张「搜索指数」表：监控投流每周一贴，面板只读（监控面板「搜索指数（每周一贴）」那一块和策略面板「这一期做出来没有」读同一份）；只有人在监控面板那一块点「建「搜索指数」表」才建，位置记在「面板设置」的 `manual.numbers`。不是监控表，cron 和 `doctor` 都不碰它（`docs/表结构.md` §七、`docs/运营手册.md` §3.13 / §3.14）。
+
+**Railway 日志里有内部 IP 和飞书表名：看可以，不要复制进库、PR、对话。**
+
+**等 owner（D-235）**：GitHub Actions 只剩 `doctor` / `estimate`，默认分支上的 `refresh.yml` 已经不读付费 Key（给的是占位 Key），但旧分支上那份还能手动选 `queue` / `sweep`、仓库级 secrets 照样注入。要 owner 在 GitHub 设置里：删掉 Actions secrets 里的 `TIKHUB_API_KEY`、`SOCIALDATAX_API_KEY`（或把全部生产 secret 挪进只允许 `main` 的 Environment），清理旧分支，评估要不要删历史 run 日志。细节见 `docs/部署.md` C0。
+
+## 先读什么
+
+1. `README.md`，尤其 §四「防止写坏表的五处设计」（必读）。
+2. `.env.example`：所有环境变量和默认值的权威说明（不加必填的变量）。
+3. `docs/搜索可见试跑.md`、`docs/面板.md`、`docs/表结构.md`、`docs/Railway上线手册.md`（§5.4 cron、§5.6b 面板）、`docs/待验证清单.md`（⚠️ 是推断、✅ 是实测）。
+
+## 怎么测、怎么合
+
+- 只用标准库，不用 pip install（`requirements.txt` 故意是空的，Railway 靠它认 Python，别删）。
+- `python3 -m unittest discover -s tests -t .` → Linux 全量 **5775 tests OK**（2026-12-17 实测；没装 Python 版 Playwright 时约 60 项浏览器用例 skip）；Windows 上另有两项只在 Windows 失败（文件锁 `test_cli.TestRunLock`、chmod 语义 `test_search_trial.TestLedger`），以 CI Linux 为准。PATH 里要有 node，不然会跳过浏览器脚本那几项检查。测试输出里的「❌ .env 里有看不懂的行」是测试故意造的。
+- 不花钱的命令：`doctor`、`estimate`、`search-trial --dry-run`、`search-trial --report-only`。**花钱的**：`sweep`、`queue`、`row`、`search-trial` 真跑、`tools/probe_channel.py`（要 owner 点头）。本地没有 `.env`，也不要建。
+- 合并流程见四库交接 §4。**审查只交给 Codex**：本地测试过了就开 PR 请 Codex，两趟都没意见、闸门 PASS 就合，不再另跑多路自审（owner 12-10，TV D-210）。**避开 00 / 08 / 16 UTC 整点前后**（cron 在跑）。合完核：面板 `/healthz`、两个服务的 Railway deployment 是 SUCCESS、合并后第一趟 cron 的 `run_end` 是 `exit_code 0`。
 
 ## 12-17 监控面板「评论维护汇总」页与导出（D-234，最新）
 
@@ -88,37 +116,13 @@
     2. **多翻页开关默认关**：`COMMENT_MAX_PAGES` 默认 `1`（不翻页、0 元新增成本）；仅当 owner 显式同时设 `COMMENT_MAX_PAGES`（`2–50`）与正数 `COMMENT_EXTRA_MONTHLY_CAP_YUAN`（北京时间自然月上限）时，才在第 1 页成功后钉死同一家供应商向后翻页（不跨供应商传游标，每页按现有单价先过月度与单轮定点数预算预留；置顶、评论状态、评论区快照和蓝词仍只看第 1 页）。
 - **上线与团队交接核对**：三个面板维持独立不互跳（D-213），所有求助提示统一「截图发 owner」（`tests/test_owner_words_guard.py` 守卫）。需要给老表落 `W-66` 五列时，在监控面板「owner 用的设置」点一次「补齐缺的列」即可（对外分享视图会自动藏好新列）。
 
-## 线上跑着什么
-
-Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只改文档不部署）：
-
-- **面板服务**：根地址 `/` 是工作台首页（登录后三张卡：监控面板 `/monitor`、运营面板 `/ops`、策略面板 `/strategy`）。监控面板（建表、补列、巡查结果、老帖继续查、「搜索指数（每周一贴）」那一块、人设帖子列表 `/people`、流量看板 `/board`、数据湖 `/data`）和**策略面板** `/strategy`（爆了没置顶 / 置顶掉了、近 72 小时新帖、「这一期做出来没有」（linkcheck#132：搜索指数比开始前 7 天的判词、逐日图、页头「搜索指数填到」，读的是下面那张人工填的表，后台读）、评论区要动的、掉了的帖、搜索可见结果）。三个面板不互相跳（owner 12-08 / 12-11），每个面板顶栏都有「工作台」回 `/`，不链另外两个；owner 认可的例外只有三处：首页卡片下面「常用页：流量看板 · 数据大库 · 素人发帖」、从策略面板进的看板 / 大库顶栏「回策略面板」（链接带 `via=strategy`）、策略面板「去流量看板填执行期」（见 `docs/面板.md` 开头）。免口令的只有 `/healthz`（回 `ok`）。面板上的「搜索可见试跑」也在这里跑（日志只打开始和结束两行）。
-- **cron 服务**：定时巡查（`sweep`，每趟结束有一行 `run_end`，看 `exit_code`、`rows`、`stopped`）；每日搜索可见检查（月上限是 owner 在面板上设的；TikHub 回 400 且说明里写「不扣费」的不记账，整轮都是 400 就当搜索挂了、一小时后再试，#120）。
-- 状态全在飞书（不连 Supabase）。TikHub 账户和 Jev 共用。
-- PR-3a 起多一个飞书 base「linkcheck · 人工填的数」，里面一张「搜索指数」表：监控投流每周一贴，面板只读（监控面板「搜索指数（每周一贴）」那一块和策略面板「这一期做出来没有」读同一份）；只有人在监控面板那一块点「建「搜索指数」表」才建，位置记在「面板设置」的 `manual.numbers`。不是监控表，cron 和 `doctor` 都不碰它（`docs/表结构.md` §七、`docs/运营手册.md` §3.13 / §3.14）。
-
-**Railway 日志里有内部 IP 和飞书表名：看可以，不要复制进库、PR、对话。**
-
-## 先读什么
-
-1. `README.md`，尤其 §四「防止写坏表的五处设计」（必读）。
-2. `.env.example`：所有环境变量和默认值的权威说明（不加必填的变量）。
-3. `docs/搜索可见试跑.md`、`docs/面板.md`、`docs/表结构.md`、`docs/Railway上线手册.md`（§5.4 cron、§5.6b 面板）、`docs/待验证清单.md`（⚠️ 是推断、✅ 是实测）。
-
-## 怎么测、怎么合
-
-- 只用标准库，不用 pip install（`requirements.txt` 故意是空的，Railway 靠它认 Python，别删）。
-- `python3 -m unittest discover -s tests -t .` → 12-15 收口（含 #184、#185 与 W-66）全量 **5525+ OK**；PATH 里要有 node，不然会跳过浏览器脚本那几项检查。测试输出里的「❌ .env 里有看不懂的行」是测试故意造的。
-- 不花钱的命令：`doctor`、`estimate`、`search-trial --dry-run`、`search-trial --report-only`。**花钱的**：`sweep`、`queue`、`row`、`search-trial` 真跑、`tools/probe_channel.py`（要 owner 点头）。本地没有 `.env`，也不要建。
-- 合并流程见四库交接 §4。**审查只交给 Codex**：本地测试过了就开 PR 请 Codex，两趟都没意见、闸门 PASS 就合，不再另跑多路自审（owner 12-10，TV D-210）。**避开 00 / 08 / 16 UTC 整点前后**（cron 在跑）。合完核：面板 `/healthz`、两个服务的 Railway deployment 是 SUCCESS、合并后第一趟 cron 的 `run_end` 是 `exit_code 0`。
-
-## 2026-12-09 / 12-10 已合更新（接手先看这里）
+## 2026-12-09 / 12-10 已合更新
 
 - **搜索试跑修复与首份交接（#122，`cf5d332`）**：已合。保留无翻页 session 的第 1 页、仅列当前表内词、增加不花钱标题对照。提醒 owner：可点「接着跑」（K06 / K07 第 1 页重付两次请求）和「重新出报告」（不花钱）。
 - **查不到先疑似受限、1 小时后判已失效、链接失效改名待确认（#123，`96d2cc0`）**：已合。
 - **监控面板拖动编辑默认列顺序 UI（#125，`22a3199`）**：已合；列顺序第三步见下面「排着」那一条（体检按存的顺序列「缺 N 列」）。
 - **品牌对外视图的小保护（#124，`87316cc`）**：已合（补列自动藏新列 + 面板后台每日检露出列 + 按 `(app_token, table_id, view_id)` 串行化保护与分页失败 fail-closed）。合并后首次打开品牌对外视图时按 `docs/待验证清单.md` P16 核验一次；面板日志起来约两分钟应有「🙈 对外视图日检」行。
-- **G-26 投流列精简（#126，`cee9d3e`）**：已合。`BOOST_COLUMNS` 精简为 9 列（8 投流列 + `封面文案`），总模板 65 列（60 + 5 延迟列），与 TV `mappings/_template.yaml` / G5 守卫（TV#375 `7ab6f58`）逐字对齐。
+- **G-26 投流列精简（#126，`cee9d3e`）**：已合。`BOOST_COLUMNS` 精简为 9 列（8 投流列 + `封面文案`），总模板 65 列（60 + 5 延迟列；12-15 W-66 后为 70 列），与 TV `mappings/_template.yaml` / G5 守卫（TV#375 `7ab6f58`）逐字对齐。
 - **「疑似受限」移入「流量状态」（linkcheck#127，`7fd3b2e`）**：已合。第 1 次查不到改写到 `流量状态 = 疑似受限`、`巡查状态` 保持 `正常`，第 2 次仍查不到判 `巡查状态 = 已失效` 并将 `流量状态` 换为 `待确认`，方便在同一列筛选；恢复可见自动摘掉；旧表已有 `巡查状态 = 疑似受限` 过渡兼容。**上线后注意**：老表要在飞书为 `流量状态` 补建「疑似受限」「待确认」选项（未建前自动安全跳过不写坏表）。面板「补齐缺的列」默认只把缺的选项列进清单、不替人补（`PANEL_ALLOW_OPTION_PATCH` 默认关：补选项是整列覆盖、没在真表上验过，见 `docs/面板.md`「为什么补选项默认不代劳」；12-08 的废表验证只验了列顺序，没验这个）。
 
 ## 排着、还没开工的

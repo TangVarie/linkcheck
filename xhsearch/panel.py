@@ -1,4 +1,4 @@
-"""监控面板：一个只读的常驻 HTTP 服务。
+"""监控面板：一个常驻 HTTP 服务。不发巡检付费请求，写操作只走下面 do_POST 那张白名单。
 
 **这个进程不发巡检付费请求。** 它只做三件事：读飞书表、聚合、渲染。
 巡检仍然只有那一个 Railway cron service 在跑——`xhsearch/runlock.py` 是
@@ -6,11 +6,15 @@
 代码层面的保证：这个模块不 import 供应商那一层，也不调用任何会发付费请求的
 函数——有一条测试按 AST 逐个节点检查，不是靠字符串搜。
 
-计费的外呼只有两处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
+计费的外呼只有三处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
 
-* **运营打开单个项目日报时的 DeepSeek 草稿**（POST `/api/report-ai`，见
-  `report_ai.py`）：按需、有短缓存、有超时，不参与任何轮询，也不碰业务表。
-  不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+* **运营在单个项目日报里点「AI 归纳（按次计费）」按钮时的 DeepSeek 草稿（D-233 U1）**（POST `/api/report-ai`，见
+  `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、整个进程一天最多真问
+  `REPORT_AI_DAILY_CAP` 次（可选，默认 `report_ai.DAILY_CAP`）、有超时，不参与任何轮询，也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+* **运营面板「AI 读文件」草拟节点和指标**（POST `/api/ops/draft`，见 `ops_ai.py`，12-11 加）：
+  同一份字 24 小时只真问一次、「重新读一遍」60 秒冷却、整个进程一天最多真问
+  `ops_ai.DAILY_CAP` 次；回的是草稿不写表，人勾选后才走 `/api/ops/add_many` 写进「项目要事」。
+  同样用 `DEEPSEEK_API_KEY`，不配就没有这个按钮。
 * **「搜索可见试跑」那一栏的「跑第一轮」和后面几轮**（POST `/api/trial/start`，见
   `trial.py`，2026-11-16 加）：页面上先给出「最多几次、多少钱」，人点了确认才跑；
   整个试跑有写死的上限（280 次 / ¥20），账本和租约存在登记表 base 里，重新部署不丢、
@@ -79,7 +83,8 @@ from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as
 tablespec_BadTarget = tablespec.BadTarget
 from .config import Settings
 
-# 请求体上限。面板的 POST 只有登录表单，几十字节；64 KiB 是三个数量级的余量。
+# 请求体上限。默认 64 KiB：登录表单和各个写接口的 JSON 都远小于它。只有运营面板上传
+# （POST /api/ops/upload）放宽到 ops.UPLOAD_BODY_BYTES（见 _read_body）。
 MAX_BODY_BYTES = 64 * 1024
 # 读一个请求最多等这么久。半开连接不该占着一个线程不放。
 SOCKET_TIMEOUT_SECONDS = 30.0
@@ -162,7 +167,6 @@ class PanelConfig:
     show_digest: bool = False
     # 飞书租户域名。直达链接靠它拼出来，而面板的价值有一半在那个链接上。
     feishu_base: str = "https://feishu.cn"
-    read_only: bool = True
     # 补选项默认不做：PUT fields 对 property 是整体覆盖、飞书按 id 认选项，
     # 写错一次就是清空全表那一列的值且不可逆。在一张废表上验过再开
     # （步骤见 docs/待验证清单.md）。
@@ -198,9 +202,12 @@ class PanelConfig:
     # 读不到就是空串，页脚整块不显示（本地跑、别的平台跑都不该硬编一个假值）。
     commit: str = ""
     api_keys: dict = field(default_factory=dict)
-    # DeepSeek 只用于用户打开单项目日报后的按需草稿，不在轮询或巡检中调用。
+    # DeepSeek 只用于人点了按钮才发的两处草稿（日报「AI 归纳」、运营面板「AI 找节点和指标」），
+    # 不在轮询或巡检中调用。
     deepseek_api_key: str = ""
     deepseek_timeout: float = 20.0
+    # 日报 AI 草稿一天最多真问几次（REPORT_AI_DAILY_CAP，可选）：不设就是 report_ai.DAILY_CAP。
+    report_ai_daily_cap: int = report_ai_mod.DAILY_CAP
     railway: railway.RailwayConfig = field(
         default_factory=lambda: railway.RailwayConfig(token="", environment_id=""))
     # 工作台首页和登录页的大标题（PANEL_PORTAL_TITLE，可选）：去两头空白、最多 30 个字，没设是「系统工作台」
@@ -257,6 +264,8 @@ class PanelConfig:
                                          5.0, 0.5, 3650.0),
             deepseek_api_key=(env.get("DEEPSEEK_API_KEY") or "").strip(),
             deepseek_timeout=_float_env(env, "DEEPSEEK_TIMEOUT_SECONDS", 20.0, 5.0, 60.0),
+            report_ai_daily_cap=_int_env(env, "REPORT_AI_DAILY_CAP", report_ai_mod.DAILY_CAP,
+                                         1, 1000),
             railway=railway.RailwayConfig.from_env(env),
             portal_title=panel_view.portal_title(env.get("PANEL_PORTAL_TITLE")),
             secrets=_secrets(env),
@@ -627,9 +636,10 @@ class Cache:
     整表读一遍（一张表一天 1440 次），和 cron 抢同一个飞书应用的限频额度，
     读回来的东西谁都没看。
 
-    现在：**有人看**的判据是「来了一个请求」——这个页面自己不会轮询，数据
-    只有在有人打开、刷新页面或点按钮时才会送到人眼前，所以请求就是唯一的、
-    确切的信号，不用猜。最后一个请求之后 idle_seconds 内照旧每 TTL 刷一次，
+    现在：**有人看**的判据是「来了一个人发的请求」——打开、刷新页面或点按钮。
+    页面开着时前端会定时轮询（工作台概览每 15 秒、日报每 60 秒），这些请求带
+    `X-Panel-Poll: 1`，只拿现成的快照，不算「有人在看」（见 _authed / _cached_view），
+    不然开着不动的标签页会让后台整夜整表读。最后一个人发的请求之后 idle_seconds 内照旧每 TTL 刷一次，
     和以前完全一样；过了这段时间就停下。停过之后的第一个请求会**先等一趟
     新的取数再出页面**（和点「重新取数」一样的等待），所以回来的人看到的
     永远不会比 TTL 更旧——取数失败时照旧显示上一份快照和它的时间、外加
@@ -1586,9 +1596,15 @@ class PeriodCloses:
     不把当时挂着的全报成新出现。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
     记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。两格也分开写、分开
     认：一格写成了、另一格飞书报错，下一分钟（还在宽限内）只补没写成的那一格。
+    每张表也分开认（2026-12-17）：这一趟有的表读成了、有的没读成（飞书限流、超时），读成的
+    先记下，下一分钟只给还没记的表补记，已记的不重写；所有表都读成了才算这一期记完。某张表
+    一直读不到，读满 MAX_PARTIAL_READS 趟就停，那张表这一期没有基准——不在宽限内每分钟
+    整表重读。面板重启后不知道上一个进程记全了没有，所以宽限内重启会多读一趟、只补缺的。
     """
 
     GRACE_SECONDS = 3600
+    # 一期里「读成了但还有表没读成」最多再读几趟。整趟读失败（cache 报错）不算在内，照旧宽限内每分钟重试。
+    MAX_PARTIAL_READS = 5
     KEEP_DAYS = 35
     DAY_MS = 86_400_000
     # 整份存在「面板设置」的一格里，飞书一格最多 10 万字（panel_settings.CELL_MAX_CHARS），
@@ -1606,6 +1622,8 @@ class PeriodCloses:
         self._data: Optional[dict] = None
         self._flags: Optional[dict] = None
         self._recorded: Optional[int] = None
+        # (结算时刻毫秒, 这一期已经有几趟读成了但还有表没读成)
+        self._partial_reads: tuple = (None, 0)
 
     def load(self) -> dict:
         """把存着的读进内存（只读成一次；读失败照抛，run 记一句、下一分钟再试）。"""
@@ -1654,15 +1672,13 @@ class PeriodCloses:
             return False
         if now_ms - close_ms > self.GRACE_SECONDS * 1000:
             return False
-        # 两格分开认：合在一起认的话，一格写成了就当记过，另一格这一期就永远缺着。
-        def kept(cell: Optional[dict]) -> bool:
-            return any(isinstance(per, dict) and str(close_ms) in per
-                       for per in (cell or {}).values())
+        # 两格、每张表都分开认：合在一起认的话，一格（一张表）写成了就当整期记过，另一格、
+        # 另一张表这一期就永远缺着。这里只拿到已经记了这一期的表，宽限内只补其余的。
+        def kept(cell: Optional[dict]) -> set:
+            return {table_id for table_id, per in (cell or {}).items()
+                    if isinstance(per, dict) and str(close_ms) in per}
 
         has_closes, has_flags = kept(data), kept(self._flags)
-        if has_closes and has_flags:
-            self._recorded = close_ms           # 重启之前已经记过这一期
-            return False
         cache.refresh()
         overview, error, _ = cache.snapshot()
         if overview is None or error:
@@ -1685,25 +1701,38 @@ class PeriodCloses:
             if item.get("available") and isinstance(ids, dict) and any(
                     v is not None for v in ids.values()):
                 flags[item["table_id"]] = {"at": now_ms, "n": dict(item["flags"]), "ids": ids}
-        if has_closes:
-            records = {}
-        if has_flags:
-            flags = {}
+        # 已经记了这一期的表不重写：结算时刻的数以第一次读成的为准。
+        records = {k: v for k, v in records.items() if k not in has_closes}
+        flags = {k: v for k, v in flags.items() if k not in has_flags}
+        gave_up = False
+        if not read_all:
+            # 这一趟有表没读成（飞书限流时写失败和读失败常常一起来）：读成的照记，没读成的
+            # 宽限内下一分钟再试；读满 MAX_PARTIAL_READS 趟还没读成就停，不每分钟整表重读。
+            tries = self._partial_reads[1] + 1 if self._partial_reads[0] == close_ms else 1
+            self._partial_reads = (close_ms, tries)
+            gave_up = tries >= self.MAX_PARTIAL_READS
         if not records and not flags:
-            # 记了一格、另一格这一期真没有可记的，才算记完。这一分钟有表没读成（飞书限流时
-            # 写失败和读失败常常一起来），那一格空着不等于没有，宽限内下一分钟再试。
-            if (has_closes or has_flags) and read_all:
-                self._recorded = close_ms
+            # 记了一格、另一格这一期真没有可记的，才算记完。有表没读成的话，空着不等于没有。
+            if gave_up or ((has_closes or has_flags) and read_all):
+                self._seal(close_ms, gave_up)
             return False
         if records:
             self._save_closes(records, close_ms)
         if flags:
             self._save_flags(flags, close_ms)
-        self._recorded = close_ms
+        later = "" if read_all or gave_up else "；还有项目的表没读成，下一分钟再补"
         self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目）和失效、爆贴、"
                  f"置顶掉了、爆了没置顶的数（{len(flags)} 个项目），工作台「比上一期」、日报正文"
-                 "和策略面板用")
+                 f"和策略面板用{later}")
+        if read_all or gave_up:
+            self._seal(close_ms, gave_up)
         return True
+
+    def _seal(self, close_ms: int, gave_up: bool) -> None:
+        self._recorded = close_ms
+        if gave_up:
+            self.log(f"⚠ 这一期结算时的数读了 {self.MAX_PARTIAL_READS} 趟还有项目的表没读成，"
+                     "不再重试：那几个项目这一期没有「比上一期」的基准")
 
     def _save_closes(self, records: dict, close_ms: int) -> None:
         floor = close_ms - self.KEEP_DAYS * self.DAY_MS
@@ -2900,7 +2929,7 @@ def issue_session(config: PanelConfig, *, now: Optional[float] = None) -> str:
     # `now if now is not None else ...`，不是 `now or ...`：
     # now=0（epoch）是合法值，用 or 会把它当成「没传」而悄悄取当前时间。
     expiry = int(_clock(now) + SESSION_TTL_SECONDS)
-    return f"{expiry}.{_sign(config.secret, expiry)}"
+    return f"{expiry}.{_sign(config, expiry)}"
 
 
 def valid_session(config: PanelConfig, token: str, *,
@@ -2914,7 +2943,7 @@ def valid_session(config: PanelConfig, token: str, *,
         return False
     # 先验签名再看过期：反过来的话，一个过期时间字段就成了不需要签名也能
     # 走到的分支，而签名比较是这里唯一真正拦人的东西。
-    if not hmac.compare_digest(signature, _sign(config.secret, expiry)):
+    if not hmac.compare_digest(signature, _sign(config, expiry)):
         return False
     return expiry > _clock(now)
 
@@ -2937,8 +2966,16 @@ def csrf_token(config: PanelConfig, session: str) -> str:
                     hashlib.sha256).hexdigest()
 
 
-def _sign(secret: bytes, expiry: int) -> str:
-    return hmac.new(secret, str(expiry).encode("ascii"), hashlib.sha256).hexdigest()
+def _sign(config: PanelConfig, expiry: int) -> str:
+    """会话签名里带上口令的摘要：换 PANEL_PASSWORD 就让所有已发出的会话一起失效。
+
+    共享口令轮换是这个面板唯一的收回权限手段。只签过期时间的话，设了 PANEL_SECRET
+    （跨重启固定）时只换口令，旧 Cookie 在剩下的有效期里照样能用。摘要定长 32 字节，
+    和过期时间拼在一起不会有歧义；CSRF token 由会话派生，跟着一起变。
+    """
+    message = (b"session:" + hashlib.sha256(config.password.encode("utf-8")).digest()
+               + str(expiry).encode("ascii"))
+    return hmac.new(config.secret, message, hashlib.sha256).hexdigest()
 
 
 def check_password(config: PanelConfig, attempt: str) -> bool:
@@ -3177,10 +3214,6 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"periods": [], "error": str(exc)})
             except Exception as exc:                            # noqa: BLE001
                 return self._send_json(503, {"periods": [], "error": f"读取趋势失败：{exc}"})
-        if path == "/api/logs":
-            if not self._authed():
-                return self._send_json(401, {"error": "未登录"})
-            return self._send_json(200, self._logs_payload())
         if path == "/api/projects":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -3338,7 +3371,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._do_login()
         if not self._authed():
             return self._send_json(401, {"error": "未登录"})
-        # 写路径（现在只有 logout 和强制刷新）必须带自定义头，
+        # 除 /login、/logout 外的写路径（下面这张白名单）都要带自定义头 X-Panel-Token，
         # 跨站请求带不上它。GET 全是只读的，所以不管。
         if path != "/logout" and not self._csrf_ok():
             return self._send_json(403, {"error": "缺少 " + CSRF_HEADER})
@@ -4357,10 +4390,11 @@ class PanelHandler(BaseHTTPRequestHandler):
     # —— 运营面板（/ops，2026-12-11 加）——
 
     def _ops_labels(self) -> tuple:
-        """面板上的项目名、停用了的表名（同一份缓存，不另读飞书）。概览还没读出来就是两个空的。"""
+        """面板上的项目名、停用了的表名（同一份缓存，不另读飞书）。概览还没读出来（刚部署 / 重启的头几秒）项目名是
+        None（和「面板上确实没有项目」的空表分开），停用的表名是空的。"""
         overview, _, _ = self._cached_view()
         if overview is None:
-            return [], []
+            return None, []
         return ([p.label for p in overview.projects],
                 list(getattr(overview, "disabled_tables", None) or []))
 
@@ -4370,6 +4404,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         没接上 / 读挂了只那一小节说一句。"""
         feed = self.deps.manual
         labels, closed = self._ops_labels()
+        labels_ready = labels is not None
+        labels = labels or []
         notes = feed.notes_view() if feed is not None else None
         manual = feed.view() if feed is not None else None
         view = None
@@ -4382,7 +4418,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                              desk_denied=view is not None and view.denied,
                              csrf=csrf_token(self.deps.config, self._session_token()),
                              ai_on=self.deps.ops is not None and self.deps.ops.ai is not None,
-                             feishu_base=getattr(self.deps.config, "feishu_base", ""))
+                             feishu_base=getattr(self.deps.config, "feishu_base", ""),
+                             labels_ready=labels_ready)
 
     def _ops_file(self):
         """`GET /ops/file?record=…&i=…`：换飞书的临时下载地址，302 过去；拿不到就说一句「原文件暂时打不开」。"""
@@ -4429,6 +4466,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return self._send_json(400, {"error": "请求体要是一个 JSON 对象"})
         labels, closed = self._ops_labels()
+        labels = labels or []                   # 项目列表还没读到：照旧当空的，写动作那边回「过几秒刷新再试」
         partial = (self.headers.get("X-Ops-Partial") or "") == "1"
         try:
             return self._send_json(200, ops.act(action, payload, labels=labels, closed=closed,
@@ -4520,20 +4558,6 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 只有确是数据通道的事才交给页面去改标待办（「刷新失败 · 通道故障」、不再算红）：
         # 链接认不出这类没发出去的失败也会连着几轮全挂，那些行正要人去改链接。
         return html, channels_mod.outage_marks(streaks)
-
-    def _logs_payload(self) -> dict:
-        if self.deps.logs is None:
-            return {"enabled": False, "error": "", "lines": [], "runs": []}
-        lines, error = self.deps.logs.get()
-        return {
-            "enabled": self.deps.logs.enabled,
-            "error": error,
-            # 原始日志只回最近这些行：整批几千行塞进一个 JSON 响应，
-            # 浏览器渲染比取数还慢。
-            "lines": [{"timestamp": l.timestamp, "severity": l.severity,
-                       "message": l.message} for l in lines[:300]],
-            "runs": [_run_json(r) for r in railway.build_runs(lines)],
-        }
 
     def _resolve_action(self):
         """「已解决」/ 撤销。**不写业务表**——只写注册表 base 里的「面板设置」
@@ -5190,23 +5214,6 @@ def _conflict_json(c) -> dict:
             "describe": c.describe()}
 
 
-def _run_json(run) -> dict:
-    return {
-        "run_id": run.run_id, "mode": run.mode,
-        "started_at": run.started_at, "ended_at": run.ended_at,
-        "exit_code": run.exit_code, "error": run.error,
-        "rows": run.rows, "cost_yuan": round(run.cost_yuan, 4),
-        "finished": run.finished, "ok": run.ok,
-        "breaker_tripped": run.breaker_tripped, "failovers": run.failovers,
-        "channels_dead": run.channels_dead, "stopped": run.stopped,
-        "budget_stopped": run.budget_stopped,
-        "tables": [{"label": t.label, "rows": t.rows,
-                    "cost_yuan": round(t.cost_yuan, 4), "counts": t.counts,
-                    "breaker_tripped": t.breaker_tripped,
-                    "failovers": t.failovers} for t in run.tables],
-    }
-
-
 def _keep_confirm_text(found: summary.FoundPost) -> str:
     """「继续查」确认框里那一段：对上了哪几行、什么时候起查、大概花多少。
     价钱是默认档位下的参考数（docs/运营手册.md §3.4）；加上之后名单里按这一篇的真实情况算。"""
@@ -5354,6 +5361,17 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
     return PanelServer((host, config.port), deps)
 
 
+def build_report_drafts(config: PanelConfig,
+                        reports: Optional["DailyReports"]) -> Optional["report_ai_mod.ReportDrafts"]:
+    """日报「AI 归纳」。没有日报或没配 DEEPSEEK_API_KEY 就没有它（两栏退回人工填写）；
+    一天最多真问 REPORT_AI_DAILY_CAP 次（可选，默认 report_ai.DAILY_CAP）。"""
+    if reports is None or not config.deepseek_api_key:
+        return None
+    return report_ai_mod.ReportDrafts(config.deepseek_api_key, reports,
+                                      timeout=config.deepseek_timeout,
+                                      daily_cap=config.report_ai_daily_cap)
+
+
 def build_trial(config: PanelConfig, projects: Projects,
                 settings: Settings) -> Optional["trial_mod.Trial"]:
     """「搜索可见试跑」那一栏。没接登记表就没有它——账本没地方存，就不许花钱。"""
@@ -5407,9 +5425,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
         reports.resolutions = resolutions
         reports.closes = closes
         resolutions.journaling = True
-    report_drafts = (report_ai_mod.ReportDrafts(
-        config.deepseek_api_key, reports, timeout=config.deepseek_timeout)
-        if reports is not None and config.deepseek_api_key else None)
+    report_drafts = build_report_drafts(config, reports)
     keeping = Keeping(projects)
     cache = Cache(reconciling(produce, resolutions, keeping=keeping), config.cache_seconds,
                   idle_seconds=config.idle_minutes * 60 or None)
@@ -5496,7 +5512,8 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                                  if ops is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
-    print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（仅打开单项目日报时调用）"
+    print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（单项目日报里人点了「AI 归纳」才调，"
+                                  f"每天最多 {report_drafts.daily_cap} 次）"
           if report_drafts is not None else "未配置 DEEPSEEK_API_KEY"), flush=True)
     try:
         server.serve_forever(poll_interval=0.5)

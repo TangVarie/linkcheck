@@ -125,6 +125,26 @@ class TestExistingSnapshot(unittest.TestCase):
                                "tbl/2": {"state": "processing", "reasons": ["有负面"], "at": old}})
         self.assertEqual(actual["post_states"]["pending"], 2)
 
+    def test_todo_list_and_report_agree_on_processing(self):
+        # 待办列表（apply_resolutions）和日报（snapshot_report）判「处理中」走同一个
+        # summary.is_processing：同一组记录喂给两边，每行落到的状态一致。
+        snap = project([record(i, negative=True, digest=digest(1)) for i in range(1, 5)]
+                       + [record(5, negative=True, digest=digest(1), reasons=["风控中"])])
+        checked = ms(NOW - timedelta(hours=1))
+        resolved = {"tbl/1": {"state": "processing", "reasons": ["有负面"], "at": checked},
+                    "tbl/2": {"reasons": ["有负面"], "seen": checked, "at": checked},
+                    "tbl/4": {"state": "processing", "reasons": ["有负面"], "at": checked,
+                              "post_key": "xhs:another"},
+                    "tbl/5": {"state": "processing", "reasons": ["有负面"], "at": checked}}
+        shown = summary.apply_resolutions(summary.Overview(projects=[snap]), resolved, Settings())
+        rows = {t.record_id: t.work_state
+                for t in (*shown.projects[0].todos, *shown.projects[0].adhoc_todos, *shown.resolved)}
+        self.assertEqual(rows, {"1": "processing", "2": "resolved", "3": "pending",
+                                "4": "pending", "5": "pending"})
+        counts = {state: list(rows.values()).count(state)
+                  for state in ("pending", "processing", "resolved")}
+        self.assertEqual(report(snap, resolved)["post_states"], counts)
+
     def test_window_boundaries_and_stale_rows_are_not_historical_daily_counts(self):
         # 发布时间放在窗口之前：最近检查早于发布那天 0 点的行是在原行重发、新帖还没查过（rows._old_post_state），
         # 巡查状态按 Row 读成空，不算成功巡查（summary._refresh_status）。这里测的是窗口边界，不是重发。

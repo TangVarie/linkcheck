@@ -838,7 +838,9 @@ class TestNotesSection(unittest.TestCase):
 
     def test_a_broken_render_only_breaks_this_block(self):
         html = section(notes_snapshot("ready", rows=[None]))
-        self.assertIn("这一块出错了，先不显示（AttributeError）", html)
+        self.assertIn("<div class='note' title='AttributeError'>", html)
+        self.assertIn("这一块这次没算出来，别的块不受影响", html)
+        self.assertNotIn("（AttributeError）", html)
 
 
 if __name__ == "__main__":

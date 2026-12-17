@@ -7,6 +7,7 @@
 
 from tests import run_node_program
 import base64
+import dataclasses
 import json
 import re
 import shutil
@@ -90,6 +91,8 @@ class FakeFeed:
         self.reloads = []
         self.base = base
         self.settings = settings if settings is not None else FakeStore()
+        # 写完重读没成（和 Feed.notes_reload 一样：留着上一份、只记类名）；None = 重读成了。
+        self.reload_error = None
 
     def store(self):
         return self.settings
@@ -103,6 +106,8 @@ class FakeFeed:
 
     def notes_reload(self, *, files=False):
         self.reloads.append(files)
+        if self.reload_error is not None:
+            self.snapshot = dataclasses.replace(self.snapshot, error=self.reload_error)
 
 
 class FakeTable:
@@ -442,6 +447,53 @@ class TestWrites(OpsCase):
             self.act("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "x"}, labels=[])
         self.assertEqual(str(ctx.exception), ops.NO_PROJECTS)
         self.assertEqual(self.table.created, [])
+
+    def test_partial_after_reload_failed_keeps_the_page_and_says_so(self):
+        """写进表了、写完重读没成：局部回包不拿写之前那份画表格 / 项目头（刚加的行不出现、删掉的又回来），
+        回执后面接 NOTES_STALE、留着不淡出；重读成了照旧回表格。"""
+        def partial(action, payload):
+            return self.ops.act(action, payload, labels=LABELS, closed=[], now_ms=NOW_MS, partial=True)
+
+        self.make()
+        ok = partial("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "示例节点"})
+        self.assertEqual(ok["message"], "记下了")
+        self.assertIn("node", ok["regions"]["rows"])
+        self.assertNotIn("stale", ok["regions"])
+        self.assertNotIn("stay", ok)
+
+        self.make()
+        self.feed.reload_error = "TimeoutError"
+        cases = [
+            ("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "示例节点"}, "记下了"),
+            ("edit", {"record_id": "recN1", "day": "2026-12-14", "text": "改过的节点"}, "改好了"),
+            ("delete", {"record_id": "recF1"}, "删了"),
+        ]
+        for action, payload, said in cases:
+            with self.subTest(action=action):
+                got = partial(action, payload)
+                self.assertTrue(got["ok"])
+                self.assertEqual(got["message"], said + ops.NOTES_STALE)
+                self.assertTrue(got["stay"])
+                self.assertTrue(got["regions"]["stale"])
+                self.assertNotIn("rows", got["regions"])
+                self.assertNotIn("head", got["regions"])
+                self.assertEqual(got["regions"]["code"], "DEMO")
+        got = partial("upload", {"kind": "方向", "code": "DEMO", "day": "2026-12-11", "note": "示例说明",
+                                 "filename": "示例.md", "content_b64": b64(b"# demo")})
+        self.assertTrue(got["message"].endswith(ops.NOTES_STALE))
+        self.assertTrue(got["stay"] and got["regions"]["stale"])
+        self.assertNotIn("rows", got["regions"])
+        self.assertNotIn("head", got["regions"])
+        self.assertTrue(got["receipt"]["row_saved"])
+        many = partial("add_many", {"code": "DEMO", "items": [{"kind": "节点", "day": "2026-12-20", "text": "示例"}]})
+        self.assertEqual(many["saved"], 1)
+        self.assertTrue(many["message"].endswith(ops.NOTES_STALE))
+        self.assertNotIn("rows", many["regions"])
+        # 不写「项目要事」表的（对上写作台代号）不看这一份读没读成：项目头照画。
+        linked = partial("desk_code", {"code": "DEMO", "desk_code": "DEMO"})
+        self.assertNotIn("stale", linked["regions"])
+        self.assertIn("head", linked["regions"])
+        self.assertNotIn(ops.NOTES_STALE, linked["message"])
 
     def test_add_feishu_error_is_failed(self):
         self.make()
@@ -879,6 +931,33 @@ class TestDeskCodeRoute(CnCase):
             self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
         self.assertIn("1254291", str(ctx.exception))
 
+    def test_partial_flags_siblings_sharing_the_old_or_new_desk_code(self):
+        """局部回包只重画被改的这一期的头：改前或改后的写作台代号还有别的几期在用时带 siblings_changed，
+        页面据此整页刷新（那几期头上「同一张背景卡」那句也要跟着变）；没有别的几期不带。"""
+        def partial(payload):
+            return self.ops.act("desk_code", payload, labels=CN_LABELS, closed=[], now_ms=NOW_MS, partial=True)
+
+        cases = [
+            ("原来两期共用，改走一期", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": "IDLE"}, True),
+            ("原来两期共用，解除一期", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": ""}, True),
+            ("改到别的一期在用的代号", {"样例山庄": "IDLE"}, {"code": "示例乐园第一期", "desk_code": "IDLE"}, True),
+            ("改到自动认的那一期的代号", None, {"code": "样例山庄", "desk_code": "DEMO"}, True),
+            ("谁都没共用", {"样例山庄": "IDLE"}, {"code": "示例乐园第一期", "desk_code": "SLLY"}, False),
+            ("代号没变", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": "SLLY"}, False),
+        ]
+        for what, mapping, payload, flagged in cases:
+            with self.subTest(what=what):
+                self.make_cn(mapping=mapping)
+                got = partial(payload)
+                self.assertIn("head", got["regions"])
+                self.assertEqual(got["regions"].get("siblings_changed", False), flagged)
+        self.make_cn(mapping={"示例乐园第一期": "SLLY", "样例山庄": "SLLY"})
+        self.assertNotIn("regions", self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "IDLE"}),
+                         "整页刷新的老路子不带 regions")
+
     def test_logs_only_the_desk_code(self):
         self.make_cn()
         self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
@@ -1161,8 +1240,23 @@ class TestPage(unittest.TestCase):
         """12-13 夜：「删了这一行，写手那边…」只在点「删」的确认框里，不再每张文件表下面常驻一行。"""
         body = content(page())
         self.assertEqual(body.count(ops_view.DELETE_WARNING), 3, "三行文件的「删」各带一份确认框里的话，别处没有")
-        self.assertIn(f"data-confirm='删掉这一行？\n\n{ops_view.DELETE_WARNING}'", body)
+        self.assertIn(f"data-confirm='删掉这一行（2026-12-10 主推示例方向甲）？\n\n{ops_view.DELETE_WARNING}'", body)
         self.assertNotIn(f"<p class='mn-line muted'>{ops_view.DELETE_WARNING}</p>", body)
+
+    def test_edit_and_delete_say_which_row_to_screen_readers(self):
+        """D-235：一张表几十个同名「改」「删」，读屏念「改：日期 事项」「删：日期 事项」，确认框也点名；看得见的字不变。
+        没写说明的文件行用文件名，长的截到 16 个字。"""
+        body = content(page())
+        self.assertIn("<details><summary aria-label='改：2026-12-13 示例节点一'>改</summary>", body)
+        self.assertIn("data-ops-delete='recN1' aria-label='删：2026-12-13 示例节点一' "
+                      "data-confirm='删掉这一行（2026-12-13 示例节点一）？'", body)
+        self.assertIn("aria-label='删：2026-12-31 爆贴'", body)
+        self.assertIn("aria-label='删：2026-12-09 资料.pdf'", body, "知识行没写说明：用文件名")
+        self.assertIn("aria-label='删：2026-12-11 同方向两篇爆了'", body, "发现那张表也带")
+        self.assertEqual(body.count(">删</button>"), body.count("aria-label='删："), "每一个「删」都点了名")
+        long_text = "很长的节点名" * 5
+        html = content(page([row("recL1", "2026-12-20", "DEMO", "节点", long_text)]))
+        self.assertIn(f"aria-label='删：2026-12-20 {long_text[:16]}…'", html)
 
     def test_findings_fold_is_plain_and_renamed(self):
         """12-13 夜：「发现（策略的）」改叫「策略记的发现（N 条）」，不再用警示黄底（`.fold.plain`）。"""
@@ -1312,6 +1406,17 @@ class TestPage(unittest.TestCase):
     def test_no_projects(self):
         self.assertIn(ops_view.NO_CODES, page((), labels=[]))
 
+    def test_project_list_not_read_yet_says_refresh_not_empty(self):
+        """D-235：刚部署 / 重启、面板还没读出概览（labels_ready=False）时不说「面板上还没有项目」，说过几秒刷新；
+        这时每一行都会算代号对不上，读不懂的行也先不列。"""
+        feed = FakeFeed(snap(ROWS))
+        html = ops_view.page(notes=feed.notes_view(), manual=feed.view(), labels=[], closed=[], now_ms=NOW_MS,
+                             desk=None, csrf="tok", labels_ready=False)
+        self.assertIn(ops_view.LABELS_UNREAD, html)
+        self.assertNotIn(ops_view.NO_CODES, html)
+        self.assertNotIn("行读不懂", content(html))
+        self.assertNotIn(ops_view.LABELS_UNREAD, page((), labels=[]), "读到了、确实没有项目：照旧")
+
     def test_monitor_section_names_the_ops_panel_without_a_link(self):
         """三个面板不互相跳（owner 12-11）：监控面板「项目要事」那一小块只写字、不带去 /ops 的链接。"""
         feed = FakeFeed(snap(()))
@@ -1354,6 +1459,22 @@ class TestDeskLinkPage(unittest.TestCase):
                          "没给 links：只认面板代号本身就是写作台代号的")
         # 12-13 起：代号表读到了、里面没有的代号也算没对上（DEMO 本身像写作台代号，可写作台没有它）。
         self.assertEqual(ops_view.unlinked(codes, {}, [], desk_on=True), ["DEMO", "示例乐园第一期", "DEMOX第二期"])
+
+    def test_link_state_marker_matches_the_unlinked_tip(self):
+        """D-235：项目头上的 data-ops-link 和页头提示卡（unlinked）同一套算法：ok / unlisted / none / unread。
+        侧栏「!」读它，不再扫文案。"""
+        def link_attr(html, code):
+            return re.search(r"data-ops-link='(\w+)'", top_of(html, code)).group(1)
+        html = cn_page(mapping={"示例乐园第一期": "SLLY", "DEMOX第二期": "GONE"})
+        self.assertEqual({code: link_attr(html, code) for code in CN_CODES},
+                         {"DEMO": "ok", "示例乐园第一期": "ok", "DEMOX第二期": "unlisted", "样例山庄": "none"})
+        self.assertEqual(ops_view.unlinked(CN_CODES, {c: ops.link_of(c, {"示例乐园第一期": "SLLY", "DEMOX第二期": "GONE"})
+                                                      for c in CN_CODES}, LISTED, desk_on=True),
+                         ["DEMOX第二期", "样例山庄"], "提示卡数的正好是 unlisted + none")
+        unread = cn_page(mapping={"示例乐园第一期": "SLLY"}, listed=None)
+        self.assertEqual({link_attr(unread, code) for code in CN_CODES}, {"unread"})
+        self.assertEqual(ops_view.link_state(ops.link_of("DEMO", {}), []), "unlisted")
+        self.assertEqual(ops_view.link_state(ops.link_of("样例山庄", {}), LISTED), "none")
 
     def test_unlinked_is_empty_when_nobody_can_pick(self):
         codes = ["示例乐园第一期"]
@@ -1451,7 +1572,7 @@ class TestDeskLinkPage(unittest.TestCase):
         # D-233 U2：头上先有一份结构化状态（data-ops-state），后面还是原来那两句，没有「换」。
         self.assertTrue(top.endswith(
             "aria-live=polite></div><span class=ops-state data-ops-state data-ops-linked='1' "
-            "data-card-status='none' data-card-version='' hidden></span>"
+            "data-card-status='none' data-card-version='' data-ops-link='unread' hidden></span>"
             "<p class='mn-line'>写作台：SLLY</p>"
             f"<p class='mn-line'>{ops_view.NO_DESK_PROJECT}</p><div class=share>"), top[-320:])
         self.assertNotIn("<summary>换</summary>", top, "只这一句，没有「换」")

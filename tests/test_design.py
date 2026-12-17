@@ -1149,6 +1149,17 @@ class TestEmbeddedFonts(unittest.TestCase):
                          "把它们写进 panel_fonts.DISPLAY_TEXT 再跑 tools/build_panel_fonts.py")
         self.assertLessEqual(set(panel_fonts.DISPLAY_TEXT) - {" "}, covered)
 
+    def test_the_subset_is_exactly_what_the_source_asks_for(self):
+        """子集要能按源码复现：display.chars.txt 不多也不少，正好是 build_panel_fonts.py
+        要的那些字（DISPLAY_TEXT + ALWAYS + LEGACY_EXTRA）。多出来的字下次重出就会悄悄掉回系统字。"""
+        from xhsearch import panel_fonts
+        wanted = set(panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS + panel_fonts.LEGACY_EXTRA)
+        self.assertEqual(set(panel_fonts.covered_chars()), wanted)
+        from pathlib import Path
+        build = (Path(__file__).resolve().parent.parent / "tools" / "build_panel_fonts.py").read_text(
+            encoding="utf-8")
+        self.assertIn("panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS + panel_fonts.LEGACY_EXTRA", build)
+
     def test_only_covered_page_titles_use_the_display_font(self):
         """D-233：只有字已补进子集的那几页大标题才收回系统字体覆盖。
 
@@ -1178,6 +1189,16 @@ class TestEmbeddedFonts(unittest.TestCase):
         self.assertNotIn("class=dsp", m.group(1), "流量看板的大标题不该走显示字体")
         self.assertFalse({c for c in m.group(2) if not c.isspace()} <= covered,
                          "流量看板的字已经补进子集了——那就把 .dsp 挂上，别让这条测试挡着")
+
+    def test_script_built_kpi_units_use_the_system_font(self):
+        """策略页四张 KPI 卡是 _TIP_SCRIPT 的 kpiCard 拼的，单位（「 / 30 篇新帖」「 项待补」）是动态拼接的，
+        上面那条只扫服务端出的 <small> 看不到；它们不进子集，走系统黑体，免得一个单位里两种字形。"""
+        css = css_without_comments()
+        rule = ".strat-kpi .n small{font-family:var(--f-sans)}"
+        self.assertIn(rule, css)
+        self.assertLess(css.index(".kpi .n small{"), css.index(rule), "两条一样具体，后写的才赢")
+        self.assertIn('bwMake("div", "kpi strat-kpi stagger-group")', panel_view._TIP_SCRIPT)
+        self.assertIn('bwMake("small", "", unit)', panel_view._TIP_SCRIPT)
 
     def test_display_font_rules_match_the_text_the_test_collects(self):
         """上一条只查它认得的那几种元素；样式里新加一条用显示字体的规则而没在这里登记，

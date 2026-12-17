@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -546,6 +548,282 @@ class TestMultiPageSwitchAndFixedPointBudget(FailoverTest):
             self.assertEqual(custom_cfg.comment_max_pages, 5)
             self.assertAlmostEqual(custom_cfg.comment_extra_monthly_cap_yuan, 50.5)
             self.assertEqual(custom_cfg.comment_extra_state_path, "/tmp/synth_comment_extra.json")
+
+
+class TestRailwayLedgerMustSurviveTheRound(FailoverTest):
+    """Railway 的 cron 每轮一个新容器：月账本文件不在挂载的 Volume 下，下一轮就清零，
+    「北京时间自然月上限」变成每轮上限。这种时候这一轮不翻页（失败关闭），巡查照常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.detail_within_days = 0
+        self.settings.comment_max_pages = 3
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_VOLUME_MOUNT_PATH", "FEISHU_REGISTRY"):
+            os.environ.pop(name, None)
+
+    def build(self, *, store=None):
+        out = io.StringIO()
+        with mock.patch.object(cli, "_panel_store", return_value=store) as panel_store, \
+                contextlib.redirect_stdout(out):
+            budget = cli._comment_extra_budget(self.settings, "sweep")
+        return budget, out.getvalue(), panel_store
+
+    def test_off_by_default_and_estimate_build_nothing(self):
+        self.settings.comment_max_pages = 1
+        self.assertIsNone(self.build()[0])
+        self.settings.comment_max_pages = 3
+        with mock.patch.object(cli, "_panel_store", side_effect=AssertionError("estimate 不该读飞书")):
+            self.assertIsNone(cli._comment_extra_budget(self.settings, "estimate"))
+
+    def test_local_state_path_is_used_as_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, said, panel_store = self.build()
+        self.assertEqual(budget.state_path, self.settings.comment_extra_state_path)
+        self.assertGreater(budget.cap_minor, 0)
+        self.assertNotIn("❌", said)
+        panel_store.assert_not_called()
+
+    def test_state_path_on_railway_without_a_volume_refuses_multipage(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, said, _store = self.build()
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIsNone(budget.reserve(0.072))
+        self.assertIn("❌ 评论多翻页本轮不开", said)
+        self.assertIn("没挂 Volume", said)
+
+    def test_state_path_outside_the_mounted_volume_refuses_multipage(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as volume, tempfile.TemporaryDirectory() as other:
+            os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = volume
+            self.settings.comment_extra_state_path = str(Path(other) / "extra.json")
+            budget, said, _store = self.build()
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIn("不在这个服务挂的 Volume 目录下", said)
+
+    def test_state_path_under_the_mounted_volume_is_kept(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as volume:
+            os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = volume
+            self.settings.comment_extra_state_path = str(Path(volume) / "w66" / "extra.json")
+            budget, said, _store = self.build()
+        self.assertGreater(budget.cap_minor, 0)
+        self.assertEqual(budget.state_path, self.settings.comment_extra_state_path)
+        self.assertNotIn("❌", said)
+
+    def test_registry_store_on_railway_needs_no_volume(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        store = object()
+        budget, said, _store = self.build(store=store)
+        self.assertIs(budget.settings_store, store)
+        self.assertEqual(budget.state_path, "")
+        self.assertNotIn("❌", said)
+
+    def test_no_registry_on_railway_falls_back_to_a_temp_file_and_refuses(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        budget, said, _store = self.build(store=None)
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIn("FEISHU_REGISTRY", said)
+
+    def test_the_refused_ledger_stops_refresh_from_building_its_own(self):
+        """传给 runner.refresh 的是零额度账本：它不会再按 settings 自己建一份内存账本去翻页。"""
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, _said, _store = self.build()
+        page1 = _tikhub_xhs_page(
+            [_raw_xhs_comment("p1-1", "第一页路人")],
+            total=40,
+            has_more=True,
+            cursor='{"cursor":"cur-2","index":10}',
+        )
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        report = self.run_with(
+            on_get=lambda i: page1 if i == 0 else self.fail("不该翻第 2 页"),
+            on_post=lambda _i: self.fail("不该走备胎"),
+            rows=[row],
+            comment_extra_budget=budget,
+        )
+        self.assertEqual(len(self.get_calls), 1)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+
+
+class TestRegistryLedgerReallyReserves(FailoverTest):
+    """Railway 上走的是登记表「面板设置」那本账（cli 没设 COMMENT_EXTRA_STATE_PATH 时用 _panel_store）。
+    以前 update_json 少传第三个参数，TypeError 被吞成「已达本月预算上限」：开了也一页都不翻。
+    这里用真的 SettingsStore 加 test_trial_panel 的表替身，签名和生产一模一样。"""
+
+    AUG = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    SEP = datetime(2026, 9, 1, 0, 5, tzinfo=timezone.utc)   # 北京时间 9 月 1 日 08:05
+
+    def setUp(self):
+        super().setUp()
+        from tests.test_trial_panel import SettingsTable, settings_store
+        self.table = SettingsTable()
+        self.store = settings_store(self.table)
+        self.settings.detail_within_days = 0
+
+    def budget(self, cap: float) -> runner.CommentExtraBudget:
+        return runner.CommentExtraBudget(cap, settings_store=self.store)
+
+    def months(self) -> dict:
+        return json.loads(self.table.value(runner.COMMENT_EXTRA_STORE_KEY))["months_minor"]
+
+    def test_reserves_within_the_cap_and_refuses_over_it(self):
+        budget = self.budget(0.15)
+        first = budget.reserve(0.072, now=self.AUG)
+        second = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(budget.last_error, "")
+        self.assertEqual(self.months(), {"2026-08": 144_000_000})
+        # 第 3 次累计 ¥0.216 > ¥0.15：拒，而且说的是额度用完、不是账本坏了
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "")
+        # 另一个进程（下一轮 cron）读同一张表，看到的是同一本账
+        self.assertIsNone(self.budget(0.15).reserve(0.072, now=self.AUG))
+
+    def test_refund_gives_the_money_back(self):
+        budget = self.budget(0.10)
+        ticket = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(ticket)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertTrue(ticket.refund())
+        self.assertEqual(self.months(), {"2026-08": 0})
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+
+    def test_a_new_beijing_month_starts_from_zero(self):
+        budget = self.budget(0.10)
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertIsNotNone(budget.reserve(0.072, now=self.SEP))
+        self.assertEqual(self.months(), {"2026-08": 72_000_000, "2026-09": 72_000_000})
+
+    def test_a_failed_write_says_ledger_not_cap(self):
+        self.table.fail_on = lambda key, _value: key == runner.COMMENT_EXTRA_STORE_KEY
+        budget = self.budget(1.0)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "FeishuError")
+
+    def test_programming_errors_are_not_swallowed_as_cap_reached(self):
+        class Broken:
+            def update_json(self, key, change):   # 少一个参数：调用方传三个就 TypeError
+                raise AssertionError("不该走到这里")
+
+        budget = runner.CommentExtraBudget(1.0, settings_store=Broken())
+        with self.assertRaises(TypeError):
+            budget.reserve(0.072, now=self.AUG)
+
+    def test_a_full_month_stops_reading_and_writing_feishu(self):
+        """额度用完以后：被拒的那一次不写那一行；本轮再要同一个月的，直接拒，飞书一次都不碰。
+        update_json 每次都把整张「面板设置」重读一遍再写——每 5 分钟一轮、每个还有下一页的行
+        都来一次，用满之后到月底一直空读空写。"""
+        budget = self.budget(0.10)
+        first = budget.reserve(0.072, now=self.AUG)
+        self.assertIsNotNone(first)
+        searches, writes = self.table.searches, len(self.table.writes)
+        self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(budget.last_error, "")
+        self.assertEqual(len(self.table.writes), writes, "额度不够就不该写")
+        self.assertEqual(self.table.searches, searches + 1)
+        for _ in range(10):
+            self.assertIsNone(budget.reserve(0.072, now=self.AUG))
+            self.assertEqual(budget.last_error, "")
+        self.assertEqual(self.table.searches, searches + 1, "同月用满之后不该再读飞书")
+        self.assertEqual(len(self.table.writes), writes, "同月用满之后不该再写飞书")
+        self.assertEqual(self.months(), {"2026-08": 72_000_000})
+        # 换了月份照常去读、照常记
+        self.assertIsNotNone(budget.reserve(0.072, now=self.SEP))
+        # 本轮自己退了钱：记下的「满了」作废，再要就能拿到
+        self.assertTrue(first.refund())
+        self.assertIsNotNone(budget.reserve(0.072, now=self.AUG))
+        self.assertEqual(self.months(), {"2026-08": 72_000_000, "2026-09": 72_000_000})
+
+    def test_refresh_keeps_page1_when_the_ledger_raises_something_unexpected(self):
+        """账本抛的不是飞书 / IO / 值错误（编程错误、回包形状不对）：不吞成「额度已满」，
+        也不冒到行级兜底把整行记成「内部错误」——停止翻页，第 1 页照常写，原因里带异常类名。"""
+        class Broken:
+            def update_json(self, key, change):   # 少一个参数：调用方传三个就 TypeError
+                raise AssertionError("不该走到这里")
+
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        page1 = _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                                 has_more=True, cursor='{"cursor":"cur-2","index":10}')
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget(1.0, settings_store=Broken())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report = self.run_with(on_get=lambda i: page1 if i == 0 else self.fail("账本出错就不该发"),
+                                   on_post=lambda _i: self.fail("不该走备胎"),
+                                   rows=[row], keys={"tikhub": "th-key"},
+                                   comment_extra_budget=budget)
+        self.assertEqual(len(self.get_calls), 1)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+        reason = report.outcomes[0].fields[self.settings.fields.failure_reason]
+        self.assertIn("月账本出错（TypeError）", reason)
+        self.assertNotIn("本月预算上限", reason)
+        self.assertNotIn("内部错误", reason)
+        self.assertIn("Traceback", out.getvalue())
+
+    def test_an_unexpected_error_while_refunding_stops_paging_without_raising(self):
+        class BrokenRefund:
+            def update_json(self, key, change, default):
+                raise KeyError("items")           # 飞书回包形状不对那一类
+
+        budget = runner.CommentExtraBudget(1.0, settings_store=BrokenRefund())
+        ticket = runner.CommentExtraTicket(budget, "2026-08", 72_000_000)
+        snapshot = analyze.Snapshot(platform="xhs")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(runner._refund_extra_ticket(snapshot, ticket))
+        self.assertIn("月账本出错（KeyError）", snapshot.extra_comment_error)
+
+    def test_registry_ledger_lets_refresh_turn_the_page(self):
+        """端到端：开了开关、账本在登记表里，第 2 页真的发出去、真的记账。"""
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        pages = [
+            _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                             has_more=True, cursor='{"cursor":"cur-2","index":10}'),
+            _tikhub_xhs_page([_raw_xhs_comment("p2-1", "第二页路人")], total=40),
+        ]
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget.from_settings(self.settings, settings_store=self.store)
+        report = self.run_with(on_get=lambda i: pages[i],
+                               on_post=lambda _i: self.fail("不该走备胎"),
+                               rows=[row], keys={"tikhub": "th-key"},
+                               comment_extra_budget=budget)
+        self.assertEqual(len(self.get_calls), 2)
+        fields = report.outcomes[0].fields
+        self.assertNotIn("本月预算上限", fields.get(self.settings.fields.failure_reason, ""))
+        self.assertEqual(sum(self.months().values()), 72_000_000)
+
+    def test_refresh_reports_a_broken_ledger_as_such(self):
+        self.settings.comment_max_pages = 2
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        self.table.fail_on = lambda key, _value: key == runner.COMMENT_EXTRA_STORE_KEY
+        page1 = _tikhub_xhs_page([_raw_xhs_comment("p1-1", "第一页路人")], total=40,
+                                 has_more=True, cursor='{"cursor":"cur-2","index":10}')
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        budget = runner.CommentExtraBudget.from_settings(self.settings, settings_store=self.store)
+        report = self.run_with(on_get=lambda i: page1 if i == 0 else self.fail("账本没记上就不该发"),
+                               on_post=lambda _i: self.fail("不该走备胎"),
+                               rows=[row], keys={"tikhub": "th-key"},
+                               comment_extra_budget=budget)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
+        reason = report.outcomes[0].fields[self.settings.fields.failure_reason]
+        self.assertIn("月账本没记上（FeishuError）", reason)
+        self.assertNotIn("本月预算上限", reason)
 
 
 if __name__ == "__main__":

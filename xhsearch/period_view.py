@@ -29,7 +29,7 @@
 策略面板那一块只看：没有按钮、表单、脚本，不发请求。
 **三个面板不互相跳，统一从工作台进**（owner 12-08 / 12-11）：监控那一块不链策略面板、运营面板（说到运营面板只写字），
 策略那一块说到监控面板上的按钮只写字。
-出任何错都只这一块说一句（只有类名），不让整个页面出错。
+出任何错都只这一块说一句人话（类名只在悬停提示里），不让整个页面出错。
 """
 
 from __future__ import annotations
@@ -70,10 +70,12 @@ READ_ERROR = "这一趟没读到表，下面是 {at} 读的那份；1 分钟后�
 READ_ERROR_FIRST = "这一趟没读到表；1 分钟后再读。"
 REFRESHING = "正在重读（下面是 {at} 读的那份），几秒后再刷新这一页。"
 MISSING_COLUMN = "表里找不到「{column}」这一列（改名或删了？改回来就行）"
-# 聚光的搜索指数一次最多拉 90 天（12-11 owner 自测发现）：第一次那 104 天分两次拉，贴进同一张表。
-EMPTY = ("表建好了，还没贴数。第一次（12-14）从 2026-09-01 贴到 12-13：聚光一次最多拉 90 天，"
-         "分两次拉（2026-09-01～11-29、11-30～12-13），贴进同一张表；"
-         "品牌词那一组之外再贴 3～5 个不带品牌的品类词。")
+# 聚光的搜索指数一次最多拉 90 天（12-11 owner 自测发现）：超过就分几段拉，贴进同一张表。
+# 不写具体日期：表重建、清空以后也是这一句，写死的日期一过就会让人漏贴最近几天。
+# 起点要盖住对照段：策略面板的判词比「开始前 7 天」（period_check.PRE_DAYS，闸 G3 要满 7 天有数），
+# 自动对照的上一期整段都要有数，所以从执行期开始前至少 7 天、有上一期的从上一期开始那天贴起。
+EMPTY = ("表建好了，还没贴数。从执行期开始前至少 7 天（有上一期要对照的，从上一期开始那天）贴到昨天："
+         "聚光一次最多拉 90 天，超过就分几段拉，贴进同一张表；品牌词那一组之外再贴 3～5 个不带品牌的品类词。")
 CREATED = "建好了：{link}。{granted}。这个多维表格里还有一张飞书自动建的默认表，别往那张里贴。"
 NOBODY = "没开给别人（「新建的表给谁开权限」里还没配人和群）"
 KEPT = "权限照旧（还是原来那个多维表格，这次没再开、没发通知）"
@@ -90,7 +92,8 @@ NOT_YET = "表里还没有这几个项目的数：{codes}（只有要看搜索�
 MONDAY = "今天周一，"
 ROW_WARN = "表里 {n} 行，快到飞书单表上限（套餐默认 2,000 行）：截图发 owner。"
 PROBLEMS = "有 {n} 处要改"
-FAILED = "这一块出错了，先不显示（{name}）"
+# 出错的类名不上页面（和 directions_view 等几块一样），放进悬停提示（排查用）。
+FAILED = "这一块这次没算出来，别的块不受影响；刷新一次还这样就截图发 owner。"
 COLUMNS = ("项目代号", "指标", "填到", "缺的日子", "截图读数")
 
 
@@ -98,8 +101,9 @@ def _line(text_html: str, cls: str = "mn-line") -> str:
     return f"<p class='{cls}'>{text_html}</p>"
 
 
-def _note(text_html: str, icon: str = "alert-triangle", cls: str = "note") -> str:
-    return f"<div class='{cls}'>{_icon(icon)}<span>{text_html}</span></div>"
+def _note(text_html: str, icon: str = "alert-triangle", cls: str = "note", title: str = "") -> str:
+    tip = f" title='{_e(title)}'" if title else ""
+    return f"<div class='{cls}'{tip}>{_icon(icon)}<span>{text_html}</span></div>"
 
 
 def _empty(text_html: str, icon: str = "inbox") -> str:
@@ -299,7 +303,7 @@ def monitor_section(snapshot: Optional["manual_numbers.Snapshot"],
                         offset_hours=offset_hours, closed=closed, paste=paste)
     except Exception as exc:                                    # noqa: BLE001
         return (f"{HEAD}<p class=sub>{_e(SUB)}</p>"
-                f"{_note(_e(FAILED.format(name=type(exc).__name__)))}"), ""
+                f"{_note(_e(FAILED), title=type(exc).__name__)}"), ""
 
 
 def _monitor(snapshot, sheet, labels, *, feishu_base: str, now_ms: int,
@@ -494,7 +498,7 @@ def notes_section(snapshot: Optional["manual_numbers.Snapshot"],
                       offset_hours=offset_hours, closed=closed)
     except Exception as exc:                                    # noqa: BLE001
         return (f"{NOTES_OPEN}{NOTES_HEAD}<p class=sub>{_e(NOTES_SUB)}</p>"
-                f"{_note(_e(FAILED.format(name=type(exc).__name__)))}</div>")
+                f"{_note(_e(FAILED), title=type(exc).__name__)}</div>")
 
 
 def _notes(snapshot, notes, labels, *, feishu_base: str, now_ms: int, offset_hours: float,
@@ -735,15 +739,15 @@ def _block_sub(result: Optional["period_check.Result"], offset_hours: float) -> 
 
 
 def failed(name: str) -> str:
-    """这一块出错了：标题 + 一句（只有类名），别的都不显示。"""
-    return f"{BLOCK_HEAD}<p class=strat-flag>{_e(FAILED.format(name=name))}</p>"
+    """这一块出错了：标题 + 一句人话（类名只在悬停提示里），别的都不显示。"""
+    return f"{BLOCK_HEAD}<p class=strat-flag title='{_e(name)}'>{_e(FAILED)}</p>"
 
 
 def section(result: Optional["period_check.Result"], offset_hours: float = 8.0,
             surges: Optional[dict] = None) -> str:
     """策略面板「这一期做出来没有」整块。`result` 是 period_check.build 的结果；None = 没接登记表。
     `surges` 是块③分好的组（after_burst.surges_by_table：{table_id: [(起点, 组名, 几篇)]}）；不给、块③没算出来 = 图上
-    只画投流记录的竖线。出任何错都只这一块说一句（只有类名），不让整个策略页出错。"""
+    只画投流记录的竖线。出任何错都只这一块说一句（类名只在悬停提示里），不让整个策略页出错。"""
     try:
         return _section(result, offset_hours, surges)
     except Exception as exc:                                    # noqa: BLE001

@@ -174,6 +174,12 @@ class TestStrategyWorkbenchBrowser(unittest.TestCase):
         self.assertEqual(nums, ["9 项", "0 / 13 篇新帖", "6 项", "5 项待补"])
         self.assertEqual(self.q(".strat-kpi .lead .n").inner_text().strip(), "9 项")
 
+    def test_rising_nav_badge_matches_the_kpi_hot_count(self):
+        """侧栏「近 3 天冒头」的角标是冒头 + 临线（KPI 那张卡的大数），不是新帖总数。"""
+        hot = self.page.evaluate("document.querySelectorAll('.strat-kpi .n')[1].firstChild.textContent")
+        badge = self.q("#strategyJump a[data-sec='s-rising'] .cnt").inner_text().strip()
+        self.assertEqual((hot, badge), ("0", "0"), "合成页 13 篇新帖、0 篇冒头，角标不能写 13")
+
     def test_due_rows_are_three_column_aligned(self):
         rows = self.q(".due-row")
         self.assertEqual(rows.count(), 6)

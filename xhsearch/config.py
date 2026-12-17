@@ -199,7 +199,8 @@ class Tags:
     一个标签都不打，`流量状态` 那一格是空的，而空格在运营眼里有三种读法
     （还没巡查 / 巡查了没结论 / 机器坏了），分不出来就只能一条条手工去填。
     到点之后它会自动升成「无水花」或更高档，不需要任何人去清。
-    留空值（`TAG_OBSERVING=`）可以关掉这一档，行为退回从前。
+    留空值（`TAG_OBSERVING=`）可以关掉这一档，行为退回从前。注意 .env 里留空不生效
+    （本地 .env 的空值一律跳过，见 envfile.load_dotenv）；要关掉请在平台环境变量里设成空串。
 
     风控中只认**硬证据**：上游返回了审查/受限标记。评论数的异常都不进风控——
     腰斩是 疑似限流，起不来是 无水花，口径分开，运营才知道每个标签背后是什么证据。
@@ -951,6 +952,8 @@ class Settings:
     #
     # 判定链路一点没变：打标签、评论状态、负面词、置顶全都只看评论接口。
     # 想要回来就把这个值调回 7（或 2 —— 风控和删帖最可能发生在头两天）。
+    # 生产 2026-12-15 起按 D-224 设 DETAIL_WITHIN_DAYS=7（盯发布后 7 天高危窗口，
+    # 代替全帖龄的 visibility_check）；代码默认值不变。
     detail_within_days: int = 0
 
     # 小红书评论接口说「有 N 条评论」、却一条都不给（analyze.comments_hidden）时，
@@ -973,7 +976,8 @@ class Settings:
     hidden_comments_detail: bool = True
 
     # 可见性检查：小红书**每次**巡查都多调一次 detail，看这篇对外还打不打得开。
-    # **默认关**，环境变量 VISIBILITY_CHECK=1 开（生产 2026-12-09 起开）。
+    # **默认关**，环境变量 VISIBILITY_CHECK=1 开。生产 2026-12-09 开过，2026-12-15 起
+    # 按 D-224 关闭，改用 DETAIL_WITHIN_DAYS=7 + HIDDEN_COMMENTS_DETAIL=1。
     #
     # 为什么（2026-12-09 用两篇测试帖实测，docs/待验证清单.md §8c）：帖子被藏起来
     # （仅自己可见、被平台限制）时，评论接口和一篇正常帖**一模一样**——作者 id、
@@ -1016,4 +1020,7 @@ class Settings:
     # 置顶、评论状态、评论区快照和蓝词仍只看第 1 页，多翻回的评论只进「评论区明细」与读者评论拆分列。
     comment_max_pages: int = 1
     comment_extra_monthly_cap_yuan: float = 0.0
+    # 月账本文件（COMMENT_EXTRA_STATE_PATH）：只给本地或 VPS 的持久目录用。Railway 上留空，
+    # 账本存进登记表 base 的「面板设置」；在 Railway 上指到挂载的 Volume 以外，cli 这一轮就不翻页
+    # （每轮新容器，文件账本留不住，月上限会变成每轮上限，见 cli._ephemeral_ledger）。
     comment_extra_state_path: str = ""

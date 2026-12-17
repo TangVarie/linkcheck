@@ -10,10 +10,11 @@ import json
 import threading
 import unittest
 import urllib.error
+from datetime import datetime
 from types import SimpleNamespace
 
 from xhsearch import daily_report as d
-from xhsearch import report_ai
+from xhsearch import period_check, report_ai
 from xhsearch.config import Settings
 
 START, END = d.window_for_date("2026-10-28")
@@ -541,6 +542,39 @@ class TestGenerate(unittest.TestCase):
         result = drafts.generate(overview_with(), date="2026-10-28", table_id=TABLE)
         self.assertLessEqual(len(result["features"]), report_ai.MAX_FEATURES_CHARS + 1)
         self.assertTrue(result["features"].endswith("…"))
+
+    def test_daily_cap_stops_real_calls_and_resets_after_beijing_midnight(self):
+        """换日期、换项目都是新证据，缓存和冷却挡不住；一天真问的次数要有上界（照 ops_ai）。"""
+        # 北京时间 2026-10-28 23:59:00，过两分钟就是第二天。
+        night = datetime(2026, 10, 28, 23, 59, tzinfo=period_check.BEIJING).timestamp()
+        drafts = self.make([answer({"features": f"第{i}次", "competitors": []}) for i in range(3)])
+        drafts.daily_cap = 2
+        drafts._wall = lambda: night
+        for index in range(2):
+            result = drafts.generate(overview_with(f"帖子{index}"), date="2026-10-28",
+                                     table_id=TABLE)
+            self.assertEqual(result["status"], "ok")
+        capped = drafts.generate(overview_with("帖子再换一篇"), date="2026-10-28",
+                                 table_id=TABLE)
+        self.assertEqual(capped["status"], "throttled")
+        self.assertIn("2 次", capped["error"])
+        self.assertIn("人工", capped["error"])
+        self.assertEqual(len(drafts.seen), 2, "用满以后不再外呼")
+        # 已经有的结果照样从缓存给，不占次数。
+        again = drafts.generate(overview_with("帖子0"), date="2026-10-28", table_id=TABLE)
+        self.assertTrue(again["cached"])
+        # 跨过北京零点就清零。
+        drafts._wall = lambda: night + 120
+        fresh = drafts.generate(overview_with("帖子再换一篇"), date="2026-10-28",
+                                table_id=TABLE)
+        self.assertEqual(fresh["status"], "ok")
+        self.assertEqual(len(drafts.seen), 3)
+
+    def test_default_daily_cap_matches_ops_ai(self):
+        from xhsearch import ops_ai
+        self.assertEqual(report_ai.DAILY_CAP, ops_ai.DAILY_CAP)
+        drafts = self.make([])
+        self.assertEqual(drafts.daily_cap, report_ai.DAILY_CAP)
 
     def test_failed_request_is_not_cached(self):
         drafts = self.make([TimeoutError("boom"), answer({"features": "重试成功", "competitors": []})])

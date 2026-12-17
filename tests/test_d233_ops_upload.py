@@ -57,6 +57,10 @@ class TestUploadFormMarkup(unittest.TestCase):
         self.assertRegex(css, r"\.upload-foot button\.primary\{[^}]*box-shadow:none")
         self.assertRegex(css, r"\.upload-foot button\.primary\{[^}]*background-image:none")
         self.assertIn(".field-err[hidden]{display:none}", css)
+        # D-235：两段回执另起一行，没送达写作台那一段醒目；「比平时稍久」是次要色。
+        self.assertIn(".ops-receipt{display:block;margin-top:4px}", css)
+        self.assertIn(".ops-receipt [data-state=fail]{color:var(--warning-deep);font-weight:600}", css)
+        self.assertIn(".ops-slow{color:var(--t3)}", css)
         self.assertIn(f"<style>{ops_view._OPS_STYLE}</style>", page(), "样式跟着这一页走，不动共用的样式表")
 
     def test_no_new_write_request_is_added(self):
@@ -256,6 +260,7 @@ class TestUploadScript(unittest.TestCase):
         await new Promise(function(r){ setTimeout(r, 20); });
         var box = q("[data-ops-receipt]", upForm);
         report.receipt = box ? qa("[data-receipt]", box).map(function(s){ return s.getAttribute("data-receipt") + "=" + s.textContent; }) : null;
+        report.states = box ? qa("[data-receipt]", box).map(function(s){ return s.getAttribute("data-state"); }) : null;
         report.cleared = {note: noteEl.value, files: chosen(), label: labelEl.textContent};
         """
         reply = {"ok": True, "j": {"ok": True, "message": "已交给写作台", "receipt": {
@@ -264,6 +269,7 @@ class TestUploadScript(unittest.TestCase):
             "regions": {"code": "DEMO", "revision": 1}}}
         got = self.run_dom(steps, [reply])
         self.assertEqual(got["receipt"], ["row=已存表", "desk=已送达写作台"], got["receipt"])
+        self.assertEqual(got["states"], ["ok", "ok"])
         self.assertEqual(got["cleared"], {"note": "", "files": "", "label": "还没选文件"},
                          "全部完成且指纹没变才清空")
 
@@ -274,6 +280,7 @@ class TestUploadScript(unittest.TestCase):
         upForm.fire("submit");
         await new Promise(function(r){ setTimeout(r, 20); });
         report.first = {receipt: qa("[data-receipt]", upForm).map(function(s){ return s.getAttribute("data-receipt") + "=" + s.textContent; }),
+                        states: qa("[data-receipt]", upForm).map(function(s){ return s.getAttribute("data-state"); }),
                         note: noteEl.value, files: chosen()};
         q("[data-ops-retry-step]", upForm).fire("click");
         await tick(); await tick();
@@ -293,6 +300,7 @@ class TestUploadScript(unittest.TestCase):
         ]
         got = self.run_dom(steps, replies)
         self.assertEqual(got["first"]["receipt"], ["row=已存表", "desk=没送达写作台"], got["first"])
+        self.assertEqual(got["first"]["states"], ["ok", "fail"], "没送达写作台那一段标 fail（样式上用警示色）")
         self.assertEqual((got["first"]["note"], got["first"]["files"]), ("说明", "plan.md"), "失败保留输入")
         self.assertEqual(got["urls"], ["/api/ops/upload", "/api/ops/resend"])
         self.assertEqual(got["second"]["body"], {"record_id": "recB1"})

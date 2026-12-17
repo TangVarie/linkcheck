@@ -425,6 +425,24 @@ class TestDotenvParsing(unittest.TestCase):
         self.assertIsNone(name)
         self.assertIn("不合法", problem)
 
+    def test_problem_text_never_echoes_the_value(self):
+        """问题会打到控制台 / 日志里，看不懂的那一行可能就是一个密钥：只说变量名，不回显值。"""
+        secret = "sk-not-a-real-key-123"
+        cases = {
+            secret: None,                                   # 没有等号
+            f'API_KEY="{secret}': "API_KEY",                # 引号没配对
+            f"API_KEY='{secret}": "API_KEY",
+            f'API_KEY="{secret}"{secret}': "API_KEY",       # 收尾引号后面还有内容
+        }
+        for line, name in cases.items():
+            with self.subTest(line=line):
+                parsed, _, problem = self.parse(line)
+                self.assertIsNone(parsed)
+                self.assertTrue(problem)
+                self.assertNotIn(secret, problem)
+                if name:
+                    self.assertIn(name, problem)
+
     def test_comment_and_blank_lines_are_not_problems(self):
         for line in ("", "   ", "# 注释"):
             name, value, problem = self.parse(line)
@@ -462,6 +480,24 @@ class TestDotenvParsing(unittest.TestCase):
     def test_clean_env_file_starts_normally(self):
         with mock.patch.object(cli, "load_dotenv", side_effect=lambda *a, **k: None):
             cli.load_env_or_exit()   # 不抛即通过
+
+
+class TestEnvExampleCoversSettings(unittest.TestCase):
+    """.env.example 是「所有环境变量和默认值的权威说明」（HANDOFF「先读什么」）。
+    build_settings 读的开关它没写，新维护者就会以为没有这个开关
+    （VISIBILITY_CHECK / HIDDEN_COMMENTS_DETAIL 曾经就漏了）。"""
+
+    def test_every_switch_read_by_build_settings_is_documented(self):
+        import inspect
+        import pathlib
+        import re
+        source = inspect.getsource(cli.build_settings)
+        names = set(re.findall(r'_(?:bool|numeric)_env\(\s*"([A-Z0-9_]+)"', source))
+        self.assertIn("VISIBILITY_CHECK", names)   # 正则本身没失灵
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / ".env.example").read_text(encoding="utf-8")
+        missing = sorted(n for n in names if not re.search(rf"\b{n}=", text))
+        self.assertEqual(missing, [], ".env.example 里没写这些变量")
 
 
 class TestRunLock(unittest.TestCase):
@@ -1313,6 +1349,32 @@ class TestReadKeep(unittest.TestCase):
             self.assertEqual(len(seen), 2)
             self.assertTrue(all(k is expected for k in seen), mode)
 
+    def test_estimate_says_search_daily_and_multipage_are_not_in_the_total(self):
+        """estimate 的合计只算巡查；日检、评论多翻页各按自己的月上限封顶，要说一句不在此数内。
+        单表（--table）没有合计行也要说；sweep 不说。"""
+        from types import SimpleNamespace
+        tables = [("甲", SimpleNamespace(table_id="tblA")), ("乙", SimpleNamespace(table_id="tblB"))]
+        for mode, picked, said in (("estimate", tables, True), ("estimate", tables[:1], True),
+                                   ("sweep", tables, False)):
+            out = io.StringIO()
+            with self.subTest(mode=mode, tables=len(picked)), \
+                    mock.patch.object(cli, "_tables", return_value=picked), \
+                    mock.patch.object(cli, "_daily_journal", return_value=None), \
+                    mock.patch.object(cli, "_install_stop_handlers"), \
+                    mock.patch.object(cli, "_event_sink", return_value=(None, "")), \
+                    mock.patch.object(cli, "_read_keep", return_value=None), \
+                    mock.patch.object(cli, "_search_daily", return_value=None), \
+                    mock.patch.object(cli, "_refresh_table",
+                                      return_value=(0, set(), 3, (0.5 if mode == "estimate" else 0.0),
+                                                    None)), \
+                    contextlib.redirect_stdout(out):
+                cli._run_locked(mode, None, None, cli.Settings(), {"tikhub": "fake"})
+            text = out.getvalue()
+            self.assertEqual(cli.ESTIMATE_EXTRAS in text, said, text)
+            if said:
+                self.assertIn("各按自己的月上限封顶，不在此数内", text)
+                self.assertNotIn("¥", cli.ESTIMATE_EXTRAS, "公开日志里不打上限金额")
+
     def test_serve_hands_the_list_to_every_collect(self):
         """钉住 cmd_serve 的形状：produce 里的 panel.collect 必须带 kept=_read_keep(quiet=True, …)。
         少了它，面板上的名单是空的、名单上的老帖显示成「老帖·不自动查」、日报不报，
@@ -1372,3 +1434,41 @@ class TestKeptRowsAreReported(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             cli._refresh_table("estimate", None, settings, {}, table, self.NOW)
         self.assertNotIn("这张表", out.getvalue())
+
+
+class TestStopHandlerDoesNotPrint(unittest.TestCase):
+    """ROB-009 的信号处理器只置标志位。那一行提示不走 print：主线程正在 print 时
+    信号打进来，再进同一个 BufferedWriter 会抛 RuntimeError（reentrant call），
+    从任意位置冒进主线程——正好可能是刷新或写回的半路。"""
+
+    def setUp(self):
+        import signal
+        previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in previous.items()])
+        self.addCleanup(cli._SIGNALLED.clear)
+
+    def test_handler_sets_both_flags_without_print(self):
+        import signal
+        import threading
+        stop = threading.Event()
+        cli._install_stop_handlers(stop)
+        handler = signal.getsignal(signal.SIGTERM)
+        with mock.patch("builtins.print", side_effect=AssertionError("信号处理器里不该 print")), \
+                mock.patch.object(cli.os, "write") as write:
+            handler(signal.SIGTERM, None)
+            handler(signal.SIGTERM, None)       # 第二次只置位，不再重复提示
+        self.assertTrue(stop.is_set())
+        self.assertTrue(cli._SIGNALLED.is_set())
+        self.assertEqual(write.call_count, 1)
+        fd, data = write.call_args.args
+        self.assertEqual(fd, 2)
+        self.assertIn("收到 SIGTERM", data.decode("utf-8"))
+
+    def test_a_closed_stderr_does_not_raise_into_the_main_thread(self):
+        import signal
+        import threading
+        stop = threading.Event()
+        cli._install_stop_handlers(stop)
+        with mock.patch.object(cli.os, "write", side_effect=OSError("bad fd")):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        self.assertTrue(stop.is_set())

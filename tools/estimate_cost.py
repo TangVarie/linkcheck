@@ -24,17 +24,21 @@ detail，报出来的「全表日刷」比真实贵了快一倍，拿它做决�
 真表里同篇多行（一轮只付一次）、空发布时间（短链不巡查）、已失效
 （退避复查）各有多少，跑 `python3 cli.py estimate` 看开头那几行计数。
 不含「老帖继续查」名单上的帖子（这里满归档天数就停刷）；它们多花多少看面板那一栏的「30 天多花」。
+也不含搜索可见日检（SEARCH_VISIBILITY_MONTHLY_CAP_YUAN）和评论多翻页（W-66，COMMENT_MAX_PAGES +
+COMMENT_EXTRA_MONTHLY_CAP_YUAN）：这两项各按自己的月上限封顶，和巡查扣同一家供应商的余额，
+脚本最后单列两行（开了写月上限，没开写「关」），充值时要加上。
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import cli  # noqa: E402  —— 复用同一份 .env 加载和计价覆盖，见 main()
-from xhsearch import providers  # noqa: E402
+from xhsearch import providers, search_daily  # noqa: E402
 from xhsearch.config import Settings  # noqa: E402
 
 
@@ -171,6 +175,27 @@ def _month(xhs_calls: float, dy_calls: float) -> tuple[float, float]:
              + dy_calls * sdx.yuan_per_call("douyin", "comments")) * 30)
 
 
+def capped_extras(settings: Settings, environ=None) -> list[str]:
+    """不在分层刷新那些数里、各按自己的月上限封顶的两项，一项一行：搜索可见日检、评论多翻页（W-66）。
+
+    这两项和巡查从同一家供应商（默认 TikHub）的余额里扣钱，做月度充值决策时要加上；开了的按月上限算（花不满就更少），
+    没开写「关」。开没开的判法和生产一致：日检看 `search_daily.monthly_cap`，多翻页要
+    `COMMENT_MAX_PAGES > 1` 且月上限是正数（`cli._comment_extra_budget`）。
+    """
+    env = os.environ if environ is None else environ
+    cap, problem = search_daily.monthly_cap(env)
+    if cap is not None:
+        search = f"按月上限封顶，≤ ¥{cap:,.2f}/月（{search_daily.ENV}）"
+    else:
+        search = f"关（{problem or '没设 ' + search_daily.ENV}）"
+    if settings.comment_max_pages > 1 and settings.comment_extra_monthly_cap_yuan > 0:
+        comment = (f"按月上限封顶，≤ ¥{settings.comment_extra_monthly_cap_yuan:,.2f}/月"
+                   f"（COMMENT_EXTRA_MONTHLY_CAP_YUAN，每篇最多 {settings.comment_max_pages} 页）")
+    else:
+        comment = "关（COMMENT_MAX_PAGES 是 1，或 COMMENT_EXTRA_MONTHLY_CAP_YUAN 没设正数）"
+    return [f"  搜索可见日检：{search}", f"  评论多翻页：{comment}"]
+
+
 def flat_daily(total_posts: float, xhs_share: float, xhs_detail_posts: float = 0.0) -> dict:
     """对照组：不分层，每天全表刷一遍。
 
@@ -264,6 +289,10 @@ def main() -> int:
     tik, sdx = _month(other["xhs_calls_per_day"], other["douyin_calls_per_day"])
     print(f"{label} {other['calls_per_day']:.0f} 次/天 = "
           f"TikHub ¥{tik:,.0f}/月，SocialDataX ¥{sdx:,.0f}/月  {cost}")
+
+    print("\n另有两项不在上面这些数里，各按自己的月上限封顶（和巡查扣同一家供应商的余额，充值时加上）：")
+    for line in capped_extras(settings):
+        print(line)
     return 0
 
 

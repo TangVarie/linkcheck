@@ -241,6 +241,52 @@ def _panel_store(*, log=print) -> "panel_settings.SettingsStore | None":
                                         log=log)
 
 
+def _comment_extra_budget(settings: Settings, mode: str) -> "runner.CommentExtraBudget | None":
+    """评论多翻页（W-66）这一轮用的月账本。没开（默认）或 estimate 返回 None。
+
+    账本存哪：设了 COMMENT_EXTRA_STATE_PATH 就存那个文件；没设、配了 FEISHU_REGISTRY 就存登记表
+    base 的「面板设置」；都没有就退回运行租约旁边的临时目录。在 Railway 上文件账本留不住
+    （见 _ephemeral_ledger）——那样月上限每轮清零，这一轮就不翻页：给一个零额度的账本，
+    runner.refresh 不会再按 settings 自己建一份。
+    """
+    if mode == "estimate" or settings.comment_max_pages <= 1 or settings.comment_extra_monthly_cap_yuan <= 0:
+        return None
+    store = None if settings.comment_extra_state_path else _panel_store(log=lambda _m: None)
+    fallback_path = (
+        "" if (settings.comment_extra_state_path or store is not None)
+        else os.path.join(os.path.dirname(runlock.default_path()), "comment_extra_budget.json")
+    )
+    problem = _ephemeral_ledger(settings.comment_extra_state_path or fallback_path)
+    if problem:
+        print(f"❌ 评论多翻页本轮不开（只看第 1 页，巡查照常）：{problem}")
+        return runner.CommentExtraBudget(0.0)
+    return runner.CommentExtraBudget.from_settings(
+        settings, settings_store=store, default_state_path=fallback_path)
+
+
+def _ephemeral_ledger(path: str) -> str:
+    """评论多翻页的月账本文件在 Railway 上会不会每轮清零。会就返回原因，不会返回空串。
+
+    Railway 的 cron 每 5 分钟起一个新容器、跑完就退，容器里写的文件下一轮就没了；只有这个服务
+    挂了 Volume（Railway 注入 RAILWAY_VOLUME_MOUNT_PATH）、账本又在挂载目录下才留得住。
+    不在 Railway 上（没有 RAILWAY_ENVIRONMENT_NAME）不管：本地和 VPS 的目录由部署方负责。
+    """
+    if not path or not os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").strip():
+        return ""
+    mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if mount:
+        real_mount = os.path.realpath(mount)
+        try:
+            if os.path.commonpath([real_mount, os.path.realpath(path)]) == real_mount:
+                return ""
+        except ValueError:       # 不在同一个盘符上（Windows）
+            pass
+    where = "不在这个服务挂的 Volume 目录下" if mount else "存在容器里，这个服务没挂 Volume"
+    return (f"月账本文件{where}，Railway 每轮都是新容器，「本月上限」会变成每轮上限。"
+            "把 COMMENT_EXTRA_STATE_PATH 留空、配上 FEISHU_REGISTRY（账本存进登记表 base 的「面板设置」），"
+            "或者指到 Volume 挂载目录下")
+
+
 def _negative_ledger(settings: Settings):
     """开了最新评论的表要攒负面评论（xhsearch/negatives.py），存在注册表 base 的
     「面板设置」里。没配注册表就攒不了：照老办法只看这一轮的命中，说一声。"""
@@ -1159,7 +1205,9 @@ def _install_stop_handlers(stop: threading.Event) -> None:
     人工 Ctrl-C 都会让本轮所有未写回的付费结果直接蒸发，下一轮再付一次。
 
     信号处理器里只做 set()：它跑在主线程的任意指令边界上，
-    在里面写飞书或打大段日志是重入地雷。
+    在里面写飞书或打大段日志是重入地雷。那一行提示也不走 print：主线程正在
+    print 时信号打进来，再进同一个 BufferedWriter 会抛
+    `RuntimeError: reentrant call`，从任意位置冒进主线程。直接 os.write 到 stderr 的 fd。
 
     同时置模块级的 `_SIGNALLED`：巡查收到信号照常收尾、正常返回之后，sweep 收尾的
     搜索可见日检看它——要停机了就不再起新的付费请求（见 `_search_daily`）。
@@ -1169,7 +1217,11 @@ def _install_stop_handlers(stop: threading.Event) -> None:
         if not stop.is_set():
             stop.set()
             name = signal.Signals(signum).name
-            print(f"\n⚠ 收到 {name}：停止派发新行，把已完成的结果写回后退出", flush=True)
+            try:
+                os.write(2, f"\n⚠ 收到 {name}：停止派发新行，把已完成的结果写回后退出\n"
+                         .encode("utf-8"))
+            except OSError:
+                pass
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -1373,15 +1425,7 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     disabled: set[str] = runner.Disabled()
     # 硬预算同理是整次运行的，不是每张表各领一份。
     budget = runner.RunBudget(settings.budget)
-    comment_extra_budget = None
-    if mode != "estimate" and settings.comment_max_pages > 1 and settings.comment_extra_monthly_cap_yuan > 0:
-        store = None if settings.comment_extra_state_path else _panel_store(log=lambda _m: None)
-        fallback_path = (
-            "" if (settings.comment_extra_state_path or store is not None)
-            else os.path.join(os.path.dirname(runlock.default_path()), "comment_extra_budget.json")
-        )
-        comment_extra_budget = runner.CommentExtraBudget.from_settings(
-            settings, settings_store=store, default_state_path=fallback_path)
+    comment_extra_budget = _comment_extra_budget(settings, mode)
     # 同一篇内容一轮只付一次钱：跨表也算（复查表和项目表里重复登记的那种）。
     share = runner.FetchShare()
     # 「收了钱、回的东西认不出来」的连续次数同样跨表数，否则每张表三五行永远数不到门槛。
@@ -1591,17 +1635,25 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     stuck = _stuck_line([report for _l, _t, report, _m, _c in pending], standby_state)
     if stuck:
         print("\n" + stuck)
-    if mode == "estimate" and multi:
-        notes = []
-        if unknown_cost:
-            notes.append(f"另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列或元数据不可读，"
-                         "建完之后会全表判到期）")
-        if unread_cost:
-            notes.append(f"另有 {unread_cost} 张表读取失败或分页残缺、**无法估算**"
-                         "（以上仅为已完整读回表的部分合计）")
-        tail = ("，" + "；".join(notes)) if notes else ""
-        print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
+    if mode == "estimate":
+        if multi:
+            notes = []
+            if unknown_cost:
+                notes.append(f"另有 {unknown_cost} 张表**无法估算**（缺「最近检查时间」列或元数据不可读，"
+                             "建完之后会全表判到期）")
+            if unread_cost:
+                notes.append(f"另有 {unread_cost} 张表读取失败或分页残缺、**无法估算**"
+                             "（以上仅为已完整读回表的部分合计）")
+            tail = ("，" + "；".join(notes)) if notes else ""
+            print(f"\n合计：待刷 {total_rows} 行，预计花费 ≈ ¥{total_yuan:.2f}{tail}")
+        print(ESTIMATE_EXTRAS)
     return _finish(worst)
+
+
+# estimate 只算巡查这一轮；sweep 收尾的搜索可见日检、开了的评论多翻页（W-66）不在这个数里，
+# 它们和巡查扣同一家供应商的余额。日志是公开的，这里不打上限金额，金额看 tools/estimate_cost.py。
+ESTIMATE_EXTRAS = ("  另有搜索可见日检、评论多翻页，各按自己的月上限封顶，不在此数内"
+                   "（开没开、上限多少：python3 tools/estimate_cost.py）")
 
 
 def _stuck_line(reports: list, standby_state: "standby.State | None") -> str:
@@ -1729,8 +1781,9 @@ def cmd_chats() -> int:
 def cmd_serve(selected: list[str] | None = None) -> int:
     """起监控面板。**常驻进程，但不刷表、不发巡检付费请求。**
 
-    唯一的计费外呼是按需的日报 AI 草稿（选中单个项目时一次，见 report_ai），
-    不参与任何轮询；不配 `DEEPSEEK_API_KEY` 就完全不会发生。
+    计费外呼只有三处，都是人在页面上亲手点了才发、不参与任何轮询：日报 AI 草稿（见 report_ai）、
+    运营面板 AI 读文件（见 ops_ai）——这两处不配 `DEEPSEEK_API_KEY` 就完全不会发生；
+    「搜索可见试跑」（见 trial，人点确认才跑、有写死的总上限）。写操作只走 panel.py 的白名单。
 
     它和 cron 那个服务是两个独立的 Railway service，彼此不通信——
     只通过飞书表间接耦合。面板挂了巡检照跑；面板重启，状态从表里重新读一遍就有。

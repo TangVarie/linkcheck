@@ -733,6 +733,11 @@ COMMENT_EXTRA_STORE_KEY = "comments.extra_pages.monthly"
 _BEIJING_TZ = timezone(timedelta(hours=8))
 
 
+class _CapReached(Exception):
+    """登记表那本账：这一页记不下（本月额度用完）。在 `update_json` 的 change 里抛，
+    让它不写那一行就退出；只在 `CommentExtraBudget.reserve` 里面用，不往外漏。"""
+
+
 class CommentExtraTicket:
     """评论多翻页（W-66）按北京时间自然月硬上限的预留凭证（整数纳元定点运算，幂等确认/退还）。"""
 
@@ -762,8 +767,17 @@ class CommentExtraBudget:
     * 全程使用 `_YUAN_SCALE = 10^9` 纳元整数定点累加，避免浮点漂移；
     * 先预留并落盘（配置了 `state_path` 或 `settings_store` 时），再允许发起网络请求；
       若落盘失败则当场回滚内存预留并返回 `None`（失败关闭，不发无账请求）；
-    * 仅当请求本地未发出或供应商明确免单时才 `refund`，超时 / 结果未知一律按已扣费保留。
+    * 仅当请求本地未发出或供应商明确免单时才 `refund`，超时 / 结果未知一律按已扣费保留；
+    * `reserve` 返回 `None` 时，`last_error` 分清两种：空串 = 本月额度用完；非空 = 账本没读写成
+      （只记异常类名）。按线程记，同时翻页的几行互不串。登记表那条路只接飞书 / IO / 值错误，
+      TypeError 这类编程错误照常抛出，不再被吞成「已达本月预算上限」；
+    * 登记表那条路额度不够时不写那一行（`update_json` 每次都把整张「面板设置」重读一遍再写）；
+      本轮第一次因额度拒绝后记下这个月已用多少，同月再要、加上也超的直接拒，不再读写飞书。
+      本轮自己退了钱就把这条记忆清掉。
     """
+
+    # 登记表「面板设置」那本账读写失败时会抛的：飞书报错、网络 / 文件、值太长或坏 JSON。
+    _STORE_ERRORS = (feishu.FeishuError, OSError, ValueError)
 
     def __init__(
         self,
@@ -779,6 +793,14 @@ class CommentExtraBudget:
         self._lock = threading.Lock()
         self._months_minor: dict[str, int] = {}
         self._loaded = False
+        self._why = threading.local()
+        # 登记表那条路本轮见过的「这个月已经记不下了」：(月份, 那时已用的纳元)。
+        self._full: Optional[tuple[str, int]] = None
+
+    @property
+    def last_error(self) -> str:
+        """这个线程上一次 `reserve` 为什么没给票：空串 = 额度用完（或给了票），非空 = 账本没读写成。"""
+        return getattr(self._why, "text", "")
 
     @classmethod
     def from_settings(
@@ -851,6 +873,7 @@ class CommentExtraBudget:
             raise
 
     def reserve(self, yuan: float, *, now: Optional[datetime] = None) -> Optional[CommentExtraTicket]:
+        self._why.text = ""
         if self.cap_minor <= 0:
             return None
         need_minor = _to_minor_yuan(yuan, is_charge=yuan > 0)
@@ -859,31 +882,41 @@ class CommentExtraBudget:
         month = self.beijing_month(now)
         with self._lock:
             if self.settings_store is not None and not self.state_path:
-                allowed = False
+                full = self._full
+                if full is not None and full[0] == month and full[1] + need_minor > self.cap_minor:
+                    # 本轮已经看到这个月用满了：不再为了拒一次去整表读、空写一遍。
+                    return None
+                seen_used = 0
 
                 def _change(current: Any) -> Any:
-                    nonlocal allowed
+                    nonlocal seen_used
                     months = self._parse_months(current)
                     used = months.get(month, 0)
                     if used + need_minor > self.cap_minor:
-                        allowed = False
-                        return current if isinstance(current, dict) else {"v": 1, "months_minor": months}
+                        seen_used = used
+                        raise _CapReached()       # 不写：change 抛出时 update_json 不落表
                     months[month] = used + need_minor
                     keep = dict(sorted(months.items())[-12:])
                     self._months_minor = dict(keep)
                     self._loaded = True
-                    allowed = True
                     return {"v": 1, "months_minor": keep}
 
                 try:
-                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
-                except Exception:  # noqa: BLE001
+                    # 第三个参数（没有这个键 / 坏了时的初值）不能省：SettingsStore.update_json 没给它默认值，
+                    # 以前省了，TypeError 被吞成「已达本月预算上限」，开了也一页都不翻。
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change, {})
+                except _CapReached:
+                    self._full = (month, seen_used)
                     return None
-                return CommentExtraTicket(self, month, need_minor) if allowed else None
+                except self._STORE_ERRORS as exc:
+                    self._why.text = type(exc).__name__
+                    return None
+                return CommentExtraTicket(self, month, need_minor)
 
             try:
                 self._load_locked()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                self._why.text = type(exc).__name__
                 return None
             used = self._months_minor.get(month, 0)
             if used + need_minor > self.cap_minor:
@@ -892,8 +925,9 @@ class CommentExtraBudget:
             if self.state_path:
                 try:
                     self._persist_file_locked()
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     self._months_minor[month] = used
+                    self._why.text = type(exc).__name__
                     return None
             return CommentExtraTicket(self, month, need_minor)
 
@@ -902,6 +936,9 @@ class CommentExtraBudget:
             return True
         with self._lock:
             if self.settings_store is not None and not self.state_path:
+                # 退了钱，本轮记下的「这个月满了」就不作数了（退没退成都清：宁可多读一次）。
+                self._full = None
+
                 def _change(current: Any) -> Any:
                     months = self._parse_months(current)
                     months[month] = max(0, months.get(month, 0) - minor_yuan)
@@ -910,9 +947,9 @@ class CommentExtraBudget:
                     return {"v": 1, "months_minor": keep}
 
                 try:
-                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change)
+                    self.settings_store.update_json(COMMENT_EXTRA_STORE_KEY, _change, {})
                     return True
-                except Exception:  # noqa: BLE001
+                except self._STORE_ERRORS:
                     return False
 
             self._months_minor[month] = max(0, self._months_minor.get(month, 0) - minor_yuan)
@@ -2771,14 +2808,22 @@ def _fetch_extra_comment_pages(
             snapshot.extra_comment_error = "评论多翻页在软截止前停下，保留已拿到的前几页"
             break
 
-        monthly_ticket = comment_extra_budget.reserve(unit_yuan, now=now)
+        try:
+            monthly_ticket = comment_extra_budget.reserve(unit_yuan, now=now)
+        except Exception as exc:  # noqa: BLE001
+            _extra_ledger_broke(snapshot, exc)
+            break
         if monthly_ticket is None:
-            snapshot.extra_comment_error = "评论多翻页已达本月预算上限，保留已拿到的前几页"
+            # 账本没记上和额度用完要分开说：前者该查登记表 / 存盘，调高预算没用。
+            why = comment_extra_budget.last_error
+            snapshot.extra_comment_error = (
+                f"评论多翻页的月账本没记上（{why}），这一页不发，保留已拿到的前几页" if why
+                else "评论多翻页已达本月预算上限，保留已拿到的前几页")
             break
 
         if row_budget is not None and not row_budget.top_up(1, unit_yuan, record_stop=False):
-            monthly_ticket.refund()
-            snapshot.extra_comment_error = "本轮预算不足以继续翻评论页，保留已拿到的前几页"
+            if _refund_extra_ticket(snapshot, monthly_ticket):
+                snapshot.extra_comment_error = "本轮预算不足以继续翻评论页，保留已拿到的前几页"
             break
 
         merged_args = {**base_call.arguments, **next_args}
@@ -2790,7 +2835,8 @@ def _fetch_extra_comment_pages(
         if spend.requests == 0 or (
             spend.confirmed_calls == 0 and spend.unanswered == 0 and spend.explicit_free_calls > 0
         ):
-            monthly_ticket.refund()
+            if not _refund_extra_ticket(snapshot, monthly_ticket):
+                break
         else:
             monthly_ticket.commit()
 
@@ -2816,6 +2862,27 @@ def _fetch_extra_comment_pages(
         current_data = result.data
         if snapshot.comment_count is not None and visible_loaded >= snapshot.comment_count:
             break
+
+
+def _extra_ledger_broke(snapshot: analyze.Snapshot, exc: BaseException) -> None:
+    """评论多翻页的月账本抛了意料之外的异常（编程错误、飞书回包形状不对）：停止翻页，
+    失败原因里写异常类名，日志里打 traceback。不往上抛——抛到行级兜底，整行记成
+    「内部错误」，已经付过钱的第 1 页也跟着丢了；也不吞成「额度已满」，那会让人去调预算。"""
+    name = type(exc).__name__
+    snapshot.extra_comment_error = f"评论多翻页的月账本出错（{name}），保留已拿到的前几页"
+    print(f"  ⚠ 评论多翻页的月账本出错（{name}），这一行停止翻页，保留已拿到的前几页\n    "
+          + traceback.format_exc().strip().replace("\n", "\n    "), flush=True)
+
+
+def _refund_extra_ticket(snapshot: analyze.Snapshot, ticket: CommentExtraTicket) -> bool:
+    """退还这一页的月预留。退的时候账本抛了意料之外的异常 → 记下、返回 False，调用方停止翻页。
+    （账本自己接住的飞书 / IO 错误不在这里：那种退不成只是多记了一页，照旧往下走。）"""
+    try:
+        ticket.refund()
+    except Exception as exc:  # noqa: BLE001
+        _extra_ledger_broke(snapshot, exc)
+        return False
+    return True
 
 
 def _check_visibility(snapshot: analyze.Snapshot, calls: list[ToolCall],
@@ -4836,7 +4903,7 @@ def load_rows(
     #
     # ⚠️ 这个顺序**不是逐行精确**的：`refresh` 用 ThreadPoolExecutor 派发，
     # 线程按提交顺序取活，但每个线程要先解析链接、算调用计划，才走到
-    # `budget.reserve()`。所以在预算刚好卡住的那个位置上，同时在飞的
+    # `budget.reserve_row()` / `reserve_attempt()`。所以在预算刚好卡住的那个位置上，同时在飞的
     # 几行（≤ MAX_CONCURRENCY，默认 2）谁先预留是时序决定的。
     # 保证的是「拿到预算的是排在前面的那一批」，边界上最多差几行；
     # 而差掉的那几行逾期只会更久、下一轮排得更前，不会重新变成饿死。

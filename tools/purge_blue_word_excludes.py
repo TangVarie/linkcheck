@@ -99,7 +99,10 @@ def run(tables, settings: Settings, apply: bool, *, excludes_override=None,
                 table.batch_update(updates)
         except Exception as exc:  # noqa: BLE001
             out(f"  ✗ 没删成：{exc}")
-            out("    飞书报错 = 表没动；网络超时的话说不准，不带 --apply 再跑一次看现状")
+            # batch_update 有行级二分，报错时可能已经写回了一部分（报错原文里会说
+            # 「其余 N 行已写回」），不能说「表没动」。
+            out("    飞书报错时可能已经部分写回（看上一行的「其余 N 行已写回」）；"
+                "网络超时也说不准，不带 --apply 再跑一次看现状")
             failed += 1
             continue
         changed += len(updates)

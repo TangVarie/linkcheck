@@ -11,7 +11,7 @@
 * **Archivo**：设计系统包里的 `components/fonts/archivo.woff2`（可变字体，wght 100–900、wdth 62–125）。
   本脚本把轴收窄到 `panel_fonts.ARCHIVO_AXES`，字符收窄到 `panel_fonts.ARCHIVO_RANGE`。
 
-要哪些字由 `xhsearch/panel_fonts.py` 的 DISPLAY_TEXT + ALWAYS 决定。输出：
+要哪些字由 `xhsearch/panel_fonts.py` 的 DISPLAY_TEXT + ALWAYS + LEGACY_EXTRA 决定。输出：
 `xhsearch/fonts/display.woff2`、`display.chars.txt`（收了哪些字，测试拿它查覆盖）、`archivo.woff2`。
 
 依赖 fonttools 与 brotli（`pip install fonttools brotli`）。这是出字体的工具，**面板运行时不需要**：
@@ -48,7 +48,7 @@ def build_display(slices_dir: Path, out_dir: Path) -> str:
     from fontTools.merge import Merger
     from fontTools.ttLib import TTFont
 
-    wanted = set(panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS)
+    wanted = set(panel_fonts.DISPLAY_TEXT + panel_fonts.ALWAYS + panel_fonts.LEGACY_EXTRA)
     pieces, found = [], set()
     with tempfile.TemporaryDirectory() as tmp:
         for path in sorted(slices_dir.glob("*-900-normal.woff2")):

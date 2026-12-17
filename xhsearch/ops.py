@@ -5,7 +5,8 @@
 * **表单校验的纯函数**（`check_*`、`parse_add`、`parse_edit`、`parse_upload`）：日期认得出、类别对、代号是面板上的、
   目标写了、字数不超。错了抛 `Invalid`（面板回 400 和这一句）。
 * **`Ops`**：真去写「项目要事」表（batch_create / batch_update / delete_record），上传时把原文件传进飞书当附件、
-  再交给写作台；写成功以后当场重读这张表（`manual_numbers.Feed.notes_reload`），整页刷新就是新的样子。
+  再交给写作台；写成功以后当场重读这张表（`manual_numbers.Feed.notes_reload`），局部回包（`_render_regions`，页面先就地
+  换掉那几块）和兜底的整页刷新都是新的样子；重读没成时局部回包不画表格（`NOTES_STALE`）。
   飞书那一步失败抛 `Failed`（面板回 502 和这一句）。
 
 上传按顺序走五步（每一步失败都有一句看得懂的话）：核文件 → 原文件传进飞书拿 file_token（失败不挡）→
@@ -94,7 +95,10 @@ NOT_READY = "「项目要事」表还没读到，过几秒刷新再试"
 NO_TABLE = "「项目要事」表还没建：先点「建「项目要事」表」"
 NO_ROW = "这一行找不到了（可能刚被删了）：刷新页面再试"
 NO_PROJECTS = "面板还没读到项目列表，过几秒刷新再试"
-DESK_NOT_CONNECTED = "写作台还没接上：文件已存，接上以后要重新上传一次"
+# 写进表了、但写完重读「项目要事」表没成（飞书限频、超时）：局部回包不拿写之前那份画表格（刚加的行不出现、删掉的
+# 又回来），页面上的表格先不动，回执后面接这一句（`_render_regions` 的 stale）。
+NOTES_STALE = "（表里已经写好；下面的表格这次没重读成，1 分钟后刷新再看，别重复提交）"
+DESK_NOT_CONNECTED = "写作台还没接上：文件已存，接上以后在这一行再点一次「重新交给写作台」（不用重新上传）"
 # 写作台代号（见模块说明）。
 DESK_CODES_KEY = panel_settings.KEY_DESK_CODES
 DESK_CODE = ops_desk.DESK_CODE
@@ -266,6 +270,16 @@ def _str(payload: dict, key: str) -> str:
     if not isinstance(value, str):
         raise Invalid(f"{key} 要是文字")
     return value.strip()
+
+
+def _siblings_changed(code: str, codes, old_map: dict, new_map: dict) -> bool:
+    """`code` 对上的写作台代号从 old_map 换到 new_map 以后，面板上有没有别的项目原来或现在和它对上同一个写作台代号
+    （那几期头上「两边看到的是同一张背景卡」那句要跟着变）。没换（同一个代号）回 False。"""
+    old_desk, new_desk = link_of(code, old_map).desk_code, link_of(code, new_map).desk_code
+    if old_desk == new_desk:
+        return False
+    touched = {d for d in (old_desk, new_desk) if d}
+    return any(link_of(other, new_map).desk_code in touched for other in codes if other != code)
 
 
 def codes_on_panel(labels) -> list:
@@ -545,6 +559,11 @@ class Ops:
             notes_snap = self._snapshot()
         if notes_snap is None or notes_snap.state != "ready" or notes_snap.missing:
             return out
+        if sections and notes_snap.error:
+            # 带 sections 的都是刚写了表、紧接着 notes_reload 过的。重读没成时 Feed 留着写之前那份、只记 error
+            # （重读成了 error 是空的）：拿它画表格和项目头就是写之前的样子，不画，页面保持原样、回执说一句。
+            out["stale"] = True
+            return out
         today = period_check.beijing_today(now_ms)
         found = pn.sheet(notes_snap.rows, labels, today, closed=closed)
         ai_on = self.ai is not None
@@ -584,6 +603,13 @@ class Ops:
         return out
 
     @staticmethod
+    def _mark_stale(result: dict, regions: dict) -> None:
+        """局部回包里表格这次没重读成（`_render_regions` 的 stale）：回执后面接 NOTES_STALE，那句话留着不淡出。"""
+        if regions.get("stale"):
+            result["message"] = f"{result.get('message') or ''}{NOTES_STALE}"
+            result["stay"] = True
+
+    @staticmethod
     def _section_of(kind: str) -> str:
         if kind in FILE_KINDS:
             return "files"
@@ -612,6 +638,7 @@ class Ops:
             result["regions"] = self._render_regions(
                 labels=labels, closed=closed, now_ms=now_ms, code=code, sections=(sec,) if sec else (),
             )
+            self._mark_stale(result, result["regions"])
         return result
 
     def edit(self, payload: dict, labels, closed, today: date, *, now_ms: int = 0,
@@ -639,6 +666,7 @@ class Ops:
             result["regions"] = self._render_regions(
                 labels=labels, closed=closed, now_ms=now_ms, code=note.code, sections=(sec,) if sec else (),
             )
+            self._mark_stale(result, result["regions"])
         return result
 
     def delete(self, payload: dict, *, labels=(), closed=(), now_ms: int = 0,
@@ -666,6 +694,7 @@ class Ops:
                 labels=labels, closed=closed, now_ms=now_ms, code=raw_code,
                 sections=(sec,) if sec else (), head=(sec == "files" and self.desk is not None),
             )
+            self._mark_stale(result, result["regions"])
         return result
 
     def files_column(self, *, partial: bool = False) -> dict:
@@ -817,6 +846,7 @@ class Ops:
                 "unfinished": unfinished,
             }
             result["regions"] = regions
+            self._mark_stale(result, regions)
         return result
 
     def _submit(self, desk_code: str, kind: str, day: date, note: str, filename: str, data: bytes, *,
@@ -1051,6 +1081,7 @@ class Ops:
                 out["regions"] = self._render_regions(
                     labels=labels, closed=closed, now_ms=now_ms, code=code, sections=tuple(saved_sections),
                 )
+                self._mark_stale(out, out["regions"])
         return out
 
     # —— 附件 ——
@@ -1149,14 +1180,17 @@ class Ops:
             if wanted not in {entry.code for entry in listed}:
                 raise Invalid(CODE_NOT_LISTED.format(code=wanted))
         before: list = []
+        maps: list = []
 
         def change(current: Any) -> dict:
             mapping = dict(current) if isinstance(current, dict) else {}
             before.append(mapping.get(code))
+            old_map = clean_links(mapping)
             if wanted:
                 mapping[code] = wanted
             else:
                 mapping.pop(code, None)
+            maps.append((old_map, clean_links(mapping)))
             return mapping
 
         try:
@@ -1176,6 +1210,10 @@ class Ops:
             result["regions"] = self._render_regions(
                 labels=labels, closed=closed, now_ms=now_ms, code=code, head=True, unlinked_tip=True,
             )
+            if maps and _siblings_changed(code, codes, *maps[-1]):
+                # 局部回包只重画这一个项目的头；和它共用（改前或改后）同一个写作台代号的另几期头上「同一张背景卡」
+                # 那句还是旧的：页面没有别的没存的草稿就整页刷新一次，有就留在本页、说一句刷新后才更新。
+                result["regions"]["siblings_changed"] = True
         return result
 
     # —— 写作台整理结果 ——
