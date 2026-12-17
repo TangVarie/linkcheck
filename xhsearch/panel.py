@@ -10,7 +10,7 @@
 
 * **运营打开单个项目日报时的 DeepSeek 草稿**（POST `/api/report-ai`，见
   `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、整个进程一天最多真问
-  `report_ai.DAILY_CAP` 次、有超时，不参与任何轮询，也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+  `REPORT_AI_DAILY_CAP` 次（可选，默认 `report_ai.DAILY_CAP`）、有超时，不参与任何轮询，也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
 * **运营面板「AI 读文件」草拟节点和指标**（POST `/api/ops/draft`，见 `ops_ai.py`，12-11 加）：
   同一份字 24 小时只真问一次、「重新读一遍」60 秒冷却、整个进程一天最多真问
   `ops_ai.DAILY_CAP` 次；回的是草稿不写表，人勾选后才走 `/api/ops/add_many` 写进「项目要事」。
@@ -198,6 +198,8 @@ class PanelConfig:
     # DeepSeek 只用于用户打开单项目日报后的按需草稿，不在轮询或巡检中调用。
     deepseek_api_key: str = ""
     deepseek_timeout: float = 20.0
+    # 日报 AI 草稿一天最多真问几次（REPORT_AI_DAILY_CAP，可选）：不设就是 report_ai.DAILY_CAP。
+    report_ai_daily_cap: int = report_ai_mod.DAILY_CAP
     railway: railway.RailwayConfig = field(
         default_factory=lambda: railway.RailwayConfig(token="", environment_id=""))
     # 工作台首页和登录页的大标题（PANEL_PORTAL_TITLE，可选）：去两头空白、最多 30 个字，没设是「系统工作台」
@@ -254,6 +256,8 @@ class PanelConfig:
                                          5.0, 0.5, 3650.0),
             deepseek_api_key=(env.get("DEEPSEEK_API_KEY") or "").strip(),
             deepseek_timeout=_float_env(env, "DEEPSEEK_TIMEOUT_SECONDS", 20.0, 5.0, 60.0),
+            report_ai_daily_cap=_int_env(env, "REPORT_AI_DAILY_CAP", report_ai_mod.DAILY_CAP,
+                                         1, 1000),
             railway=railway.RailwayConfig.from_env(env),
             portal_title=panel_view.portal_title(env.get("PANEL_PORTAL_TITLE")),
             secrets=_secrets(env),
@@ -5187,6 +5191,17 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
     return PanelServer((host, config.port), deps)
 
 
+def build_report_drafts(config: PanelConfig,
+                        reports: Optional["DailyReports"]) -> Optional["report_ai_mod.ReportDrafts"]:
+    """日报「AI 归纳」。没有日报或没配 DEEPSEEK_API_KEY 就没有它（两栏退回人工填写）；
+    一天最多真问 REPORT_AI_DAILY_CAP 次（可选，默认 report_ai.DAILY_CAP）。"""
+    if reports is None or not config.deepseek_api_key:
+        return None
+    return report_ai_mod.ReportDrafts(config.deepseek_api_key, reports,
+                                      timeout=config.deepseek_timeout,
+                                      daily_cap=config.report_ai_daily_cap)
+
+
 def build_trial(config: PanelConfig, projects: Projects,
                 settings: Settings) -> Optional["trial_mod.Trial"]:
     """「搜索可见试跑」那一栏。没接登记表就没有它——账本没地方存，就不许花钱。"""
@@ -5240,9 +5255,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
         reports.resolutions = resolutions
         reports.closes = closes
         resolutions.journaling = True
-    report_drafts = (report_ai_mod.ReportDrafts(
-        config.deepseek_api_key, reports, timeout=config.deepseek_timeout)
-        if reports is not None and config.deepseek_api_key else None)
+    report_drafts = build_report_drafts(config, reports)
     keeping = Keeping(projects)
     cache = Cache(reconciling(produce, resolutions, keeping=keeping), config.cache_seconds,
                   idle_seconds=config.idle_minutes * 60 or None)
@@ -5329,7 +5342,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
     print("品牌对外视图：" + ("每天查一遍「帖子清单」开头的视图露没露名单以外的列，补列时新列自动藏"
           if watch is not None else "未就绪（要先配 FEISHU_REGISTRY）"), flush=True)
     print("DeepSeek 日报草稿：" + ("已接入 deepseek-flash（单项目日报里人点了「AI 归纳」才调，"
-                                  f"每天最多 {report_ai_mod.DAILY_CAP} 次）"
+                                  f"每天最多 {report_drafts.daily_cap} 次）"
           if report_drafts is not None else "未配置 DEEPSEEK_API_KEY"), flush=True)
     try:
         server.serve_forever(poll_interval=0.5)

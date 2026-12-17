@@ -187,6 +187,30 @@ class TestPanelWiring(unittest.TestCase):
         self.assertEqual(cfg.deepseek_api_key, "")
         self.assertEqual(cfg.deepseek_timeout, 20.0)
 
+    def test_daily_cap_is_optional_and_reaches_the_drafts(self):
+        """REPORT_AI_DAILY_CAP 可选：不设就是 report_ai.DAILY_CAP；设了就是它，传进 ReportDrafts。"""
+        base = {"PANEL_PASSWORD": "a-long-enough-password", "DEEPSEEK_API_KEY": "sk-x"}
+        cfg = panel.PanelConfig.from_env(base)
+        self.assertEqual(cfg.report_ai_daily_cap, report_ai.DAILY_CAP)
+        reports = object()
+        self.assertEqual(panel.build_report_drafts(cfg, reports).daily_cap, report_ai.DAILY_CAP)
+        cfg = panel.PanelConfig.from_env({**base, "REPORT_AI_DAILY_CAP": "120"})
+        self.assertEqual(cfg.report_ai_daily_cap, 120)
+        drafts = panel.build_report_drafts(cfg, reports)
+        self.assertEqual(drafts.daily_cap, 120)
+        self.assertIs(drafts.reports, reports)
+        # 没日报、没 Key 都没有这个按钮
+        self.assertIsNone(panel.build_report_drafts(cfg, None))
+        no_key = panel.PanelConfig.from_env({"PANEL_PASSWORD": "a-long-enough-password"})
+        self.assertIsNone(panel.build_report_drafts(no_key, reports))
+
+    def test_daily_cap_out_of_range_refuses_to_start(self):
+        for value in ("0", "-1", "1001", "很多"):
+            with self.subTest(value=value), self.assertRaises(panel.ConfigError):
+                panel.PanelConfig.from_env({
+                    "PANEL_PASSWORD": "a-long-enough-password",
+                    "REPORT_AI_DAILY_CAP": value})
+
 
 if __name__ == "__main__":
     unittest.main()
