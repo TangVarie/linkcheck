@@ -7,6 +7,7 @@
 
 from tests import run_node_program
 import base64
+import dataclasses
 import json
 import re
 import shutil
@@ -90,6 +91,8 @@ class FakeFeed:
         self.reloads = []
         self.base = base
         self.settings = settings if settings is not None else FakeStore()
+        # 写完重读没成（和 Feed.notes_reload 一样：留着上一份、只记类名）；None = 重读成了。
+        self.reload_error = None
 
     def store(self):
         return self.settings
@@ -103,6 +106,8 @@ class FakeFeed:
 
     def notes_reload(self, *, files=False):
         self.reloads.append(files)
+        if self.reload_error is not None:
+            self.snapshot = dataclasses.replace(self.snapshot, error=self.reload_error)
 
 
 class FakeTable:
@@ -442,6 +447,53 @@ class TestWrites(OpsCase):
             self.act("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "x"}, labels=[])
         self.assertEqual(str(ctx.exception), ops.NO_PROJECTS)
         self.assertEqual(self.table.created, [])
+
+    def test_partial_after_reload_failed_keeps_the_page_and_says_so(self):
+        """写进表了、写完重读没成：局部回包不拿写之前那份画表格 / 项目头（刚加的行不出现、删掉的又回来），
+        回执后面接 NOTES_STALE、留着不淡出；重读成了照旧回表格。"""
+        def partial(action, payload):
+            return self.ops.act(action, payload, labels=LABELS, closed=[], now_ms=NOW_MS, partial=True)
+
+        self.make()
+        ok = partial("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "示例节点"})
+        self.assertEqual(ok["message"], "记下了")
+        self.assertIn("node", ok["regions"]["rows"])
+        self.assertNotIn("stale", ok["regions"])
+        self.assertNotIn("stay", ok)
+
+        self.make()
+        self.feed.reload_error = "TimeoutError"
+        cases = [
+            ("add", {"kind": "节点", "code": "DEMO", "day": "2026-12-20", "text": "示例节点"}, "记下了"),
+            ("edit", {"record_id": "recN1", "day": "2026-12-14", "text": "改过的节点"}, "改好了"),
+            ("delete", {"record_id": "recF1"}, "删了"),
+        ]
+        for action, payload, said in cases:
+            with self.subTest(action=action):
+                got = partial(action, payload)
+                self.assertTrue(got["ok"])
+                self.assertEqual(got["message"], said + ops.NOTES_STALE)
+                self.assertTrue(got["stay"])
+                self.assertTrue(got["regions"]["stale"])
+                self.assertNotIn("rows", got["regions"])
+                self.assertNotIn("head", got["regions"])
+                self.assertEqual(got["regions"]["code"], "DEMO")
+        got = partial("upload", {"kind": "方向", "code": "DEMO", "day": "2026-12-11", "note": "示例说明",
+                                 "filename": "示例.md", "content_b64": b64(b"# demo")})
+        self.assertTrue(got["message"].endswith(ops.NOTES_STALE))
+        self.assertTrue(got["stay"] and got["regions"]["stale"])
+        self.assertNotIn("rows", got["regions"])
+        self.assertNotIn("head", got["regions"])
+        self.assertTrue(got["receipt"]["row_saved"])
+        many = partial("add_many", {"code": "DEMO", "items": [{"kind": "节点", "day": "2026-12-20", "text": "示例"}]})
+        self.assertEqual(many["saved"], 1)
+        self.assertTrue(many["message"].endswith(ops.NOTES_STALE))
+        self.assertNotIn("rows", many["regions"])
+        # 不写「项目要事」表的（对上写作台代号）不看这一份读没读成：项目头照画。
+        linked = partial("desk_code", {"code": "DEMO", "desk_code": "DEMO"})
+        self.assertNotIn("stale", linked["regions"])
+        self.assertIn("head", linked["regions"])
+        self.assertNotIn(ops.NOTES_STALE, linked["message"])
 
     def test_add_feishu_error_is_failed(self):
         self.make()
@@ -878,6 +930,33 @@ class TestDeskCodeRoute(CnCase):
         with self.assertRaises(ops.Failed) as ctx:
             self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "SLLY"})
         self.assertIn("1254291", str(ctx.exception))
+
+    def test_partial_flags_siblings_sharing_the_old_or_new_desk_code(self):
+        """局部回包只重画被改的这一期的头：改前或改后的写作台代号还有别的几期在用时带 siblings_changed，
+        页面据此整页刷新（那几期头上「同一张背景卡」那句也要跟着变）；没有别的几期不带。"""
+        def partial(payload):
+            return self.ops.act("desk_code", payload, labels=CN_LABELS, closed=[], now_ms=NOW_MS, partial=True)
+
+        cases = [
+            ("原来两期共用，改走一期", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": "IDLE"}, True),
+            ("原来两期共用，解除一期", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": ""}, True),
+            ("改到别的一期在用的代号", {"样例山庄": "IDLE"}, {"code": "示例乐园第一期", "desk_code": "IDLE"}, True),
+            ("改到自动认的那一期的代号", None, {"code": "样例山庄", "desk_code": "DEMO"}, True),
+            ("谁都没共用", {"样例山庄": "IDLE"}, {"code": "示例乐园第一期", "desk_code": "SLLY"}, False),
+            ("代号没变", {"示例乐园第一期": "SLLY", "样例山庄": "SLLY"},
+             {"code": "示例乐园第一期", "desk_code": "SLLY"}, False),
+        ]
+        for what, mapping, payload, flagged in cases:
+            with self.subTest(what=what):
+                self.make_cn(mapping=mapping)
+                got = partial(payload)
+                self.assertIn("head", got["regions"])
+                self.assertEqual(got["regions"].get("siblings_changed", False), flagged)
+        self.make_cn(mapping={"示例乐园第一期": "SLLY", "样例山庄": "SLLY"})
+        self.assertNotIn("regions", self.act_cn("desk_code", {"code": "示例乐园第一期", "desk_code": "IDLE"}),
+                         "整页刷新的老路子不带 regions")
 
     def test_logs_only_the_desk_code(self):
         self.make_cn()

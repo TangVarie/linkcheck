@@ -178,6 +178,8 @@ UPLOAD_SAVED_DESK = "已送达写作台"
 UPLOAD_NOT_DESK = "没送达写作台"
 UPLOAD_NET_UNKNOWN = "网络断了，这次有没有写进去说不准：先别重发，先核实。"
 UPLOAD_VERIFY = "刷新这一页核实"
+# 改了写作台代号、同一写作台代号（改前或改后）还有别的几期，而页面上另有没存的草稿、不整页刷新时，接在回执后面。
+LINK_SIBLINGS_STALE = "（同一写作台代号的其他几期，刷新页面后提示才会更新）"
 NODES_PAST = "已过的 {n} 个"
 NODES_NONE_AHEAD = "接下来没有要到的节点。"
 FINDINGS = "策略记的发现（{n} 条）"
@@ -1203,7 +1205,7 @@ _UPLOAD_TEXT = json.dumps({
     "exclTitle": UPLOAD_EXCL_TITLE, "exclToFile": UPLOAD_EXCL_TO_FILE, "exclToPaste": UPLOAD_EXCL_TO_PASTE,
     "useFile": UPLOAD_USE_FILE, "usePaste": UPLOAD_USE_PASTE,
     "savedRow": UPLOAD_SAVED_ROW, "savedDesk": UPLOAD_SAVED_DESK, "notDesk": UPLOAD_NOT_DESK,
-    "netUnknown": UPLOAD_NET_UNKNOWN, "verify": UPLOAD_VERIFY,
+    "netUnknown": UPLOAD_NET_UNKNOWN, "verify": UPLOAD_VERIFY, "siblingsStale": LINK_SIBLINGS_STALE,
     "errContent": "选一个文件，或者把文字粘贴进来",
     "errBoth": "文件和粘贴的文字只能二选一",
     "errDayEmpty": "日期空着",
@@ -2231,8 +2233,11 @@ _OPS_SCRIPT = r"""
         var text = j.message || "好了";
         var at = done || (out && out.id) || "";
         var stay = !!j.stay || !!(rc && Array.isArray(rc.unfinished) && rc.unfinished.length > 0);
-        var canStayOnPage = !!(j.regions || formEditedInFlight || hasOtherDirtyDrafts(form || btn));
+        // 改了写作台代号、共用同一代号的别的几期头上那句也跟着变：局部回包只重画了这一期，没别的草稿就整页刷新一次。
+        var siblingsStale = action === "desk_code" && !!(j.regions && j.regions.siblings_changed);
+        var canStayOnPage = !!((j.regions && !siblingsStale) || formEditedInFlight || hasOtherDirtyDrafts(form || btn));
         if (canStayOnPage) {
+          if (siblingsStale) text += UP.siblingsStale;
           if (form && action === "add") {
             if (!ctx.fp || formFp(form) === ctx.fp) resetConfirmedForm(form, "add");
           } else if (uploadForm && !uploadHandled && (!rc || !Array.isArray(rc.unfinished) || rc.unfinished.length === 0)) {
