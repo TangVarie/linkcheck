@@ -299,7 +299,8 @@ def summarize(label: str, table_id: str, events: list, *, facts: Optional[TableF
 
     # 负面 / 竞品评论（按首次扫到筛）。collect_comments 一行一份（同一篇登记了两行就各一份）：
     # 帖子明细照行数；项目合计按「帖子 + 评论」去重，首次扫到取各行里最早的，
-    # 「没再扫到」= 哪一行在它最后一次被扫到（各行里最晚那次）之后查这一篇时它不在了；
+    # 「没再扫到」= 它最后一次被扫到（各行里最晚那次）之后，这一篇（不管哪一行）又查了负面、它不在了；
+    # 攒负面的表标了已处理之后不再留痕，那之后的「不在」看不出、不算（同 collect_comments）。
     # 哪一行标了已处理就算这一条处理过。
     everything = comment_handling.collect_comments(mine, ledger_rows=ledger_rows, accumulating=accumulating)
     comments = comment_handling.within(everything, since_ms, until_ms)
@@ -311,14 +312,23 @@ def summarize(label: str, table_id: str, events: list, *, facts: Optional[TableF
     same: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for c in everything:
         same[(c["post"], c["key"])].append(c)
+    post_checks: dict[str, list[int]] = defaultdict(list)
+    for scan in mine:
+        if scan.get("type") == "scan" and scan.get("negative_checked", True):
+            post_checks[comment_handling._post_of(scan, aliases)].append(scan["at"])
     open_posts: set[str] = set()
     negative_posts: set[str] = set()
     for (post, _key), rows in same.items():
         if not _in(min(c["first_seen_ms"] for c in rows), since_ms, until_ms):
             continue
         totals.negative_comments += 1
-        last = max(c["last_seen_ms"] or 0 for c in rows)
-        totals.gone_comments += int(any(c["gone_ms"] is not None and c["gone_ms"] > last for c in rows))
+        last = max((c["last_seen_ms"] for c in rows if c["last_seen_ms"] is not None), default=None)
+        if last is not None:
+            gone = min((at for at in post_checks.get(post, ()) if at > last), default=None)
+            handled = min((c["handled_ms"] for c in rows if c["handled_ms"] is not None), default=None)
+            if gone is not None and accumulating and handled is not None and gone > handled:
+                gone = None
+            totals.gone_comments += int(gone is not None)
         negative_posts.add(post)
         if all(c["handled_ms"] is None for c in rows):
             open_posts.add(post)
@@ -468,7 +478,8 @@ def posts_csv(found: list[tuple[Totals, list[PostLine]]]) -> str:
 
 def summary_text(t: Totals, now_ms: int) -> str:
     """一个项目一段话，结案报告里直接用。数字后面带口径，不另外解释也不会被读错。"""
-    since = day_text(t.since_ms) or day_text(t.started_ms)
+    # 选的日子早于留痕启用：起点写留痕真正开始那天，说明里再写一句（下面的 caveats）。
+    since = day_text(max((ms for ms in (t.since_ms, t.started_ms) if ms is not None), default=None))
     until = day_text((t.until_ms - 1) if t.until_ms is not None else now_ms)
     if t.started_ms is None:
         head = f"{t.label}：「巡检留痕」里还没有这个项目的记录，巡查、负面、处理查不到。"
@@ -488,4 +499,6 @@ def summary_text(t: Totals, now_ms: int) -> str:
         if t.shots is not None:
             parts.append(f"「已删除评论留底」截图 {t.shots} 张（{t.shot_posts} 篇）")
     tail = ("此刻" + "；".join(parts) + "。") if parts else ""
-    return head + tail
+    # 留痕从几点开始、有缺口、业务表没读到这些说明跟着这段话走：贴进结案报告不能当整段日子的全数。
+    caveats = [n for n in t.notes if not (t.started_ms is None and "还没有启用记录" in n)]
+    return head + tail + (("说明：" + "".join(caveats)) if caveats else "")

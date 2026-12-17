@@ -184,6 +184,9 @@ class TestSummarize(unittest.TestCase):
         # r1 查的时候不在、可 r5 之后又扫到了：不算「没再扫到」
         later = evs + [scan(T0 + 2 * H + 60_000, "r5", "xhs:a", [hit("c1")])]
         self.assertEqual(upkeep.summarize("SPX", "t1", later, facts=None)[0].gone_comments, 0)
+        # ……r1 再查一次又不在了（晚于各行最后一次扫到）：算「没再扫到」
+        again = later + [scan(T0 + 2 * H + 120_000, "r1", "xhs:a")]
+        self.assertEqual(upkeep.summarize("SPX", "t1", again, facts=None)[0].gone_comments, 1)
         # 一行在选的日子之前就扫到了，另一行在日子里才扫到：按最早那次算，不算日子里新检出的
         totals, _ = upkeep.summarize("SPX", "t1", evs, facts=None,
                                      since_ms=T0 + 1 * H + 30_000, until_ms=T0 + 9 * H)
@@ -196,6 +199,16 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual((totals.handled_posts, totals.handled_clicks), (1, 1))
         self.assertEqual(totals.negative_comments, 0)
         self.assertEqual({p.record_id: p.handled_clicks for p in lines}.get("r1"), 1)
+
+    def test_copied_closeout_keeps_coverage_caveats(self):
+        """「复制结案口径」那段话要带上留痕从几点开始、有缺口：贴进结案报告不能当整段日子的全数。"""
+        evs = events() + [{"type": "gap", "at": T0 + 5 * H, "table_id": "t1", "end": T0 + 6 * H}]
+        totals, _ = upkeep.summarize("SPX", "t1", evs, facts=None,
+                                     since_ms=T0 - 48 * H, until_ms=T0 + 24 * H)
+        text = upkeep.summary_text(totals, T0 + 30 * H)
+        self.assertIn("留痕从", text)
+        self.assertIn("缺口", text)
+        self.assertIn(f"（{upkeep.day_text(T0)} 至", text)      # 起点写留痕真正开始那天，不写选的那天
 
     def test_window_from_dates(self):
         since, until = upkeep.window(date(2026, 12, 1), date(2026, 12, 1))
