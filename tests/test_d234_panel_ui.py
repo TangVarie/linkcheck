@@ -146,6 +146,15 @@ class TestStaticGuards(unittest.TestCase):
     def test_lone_all_projects_tab_is_hidden(self):
         self.assertIn("#todos .tabs>.tab[data-tab='__all__']:only-child{display:none}", panel_view._STYLE)
 
+    def test_tooltip_points_its_trigger_at_bwtip(self):
+        js = panel_view._TIP_SCRIPT
+        self.assertIn('el.setAttribute("aria-describedby", ids ? ids + " bwTip" : "bwTip")', _func(js, "describe"))
+        undescribe = _func(js, "undescribe")
+        self.assertIn('return id !== "bwTip"', undescribe, "只拿掉 bwTip，原有的描述留着")
+        self.assertIn('el.removeAttribute("aria-describedby")', undescribe)
+        self.assertIn("describe(el);", _func(js, "show"))
+        self.assertIn("undescribe(el);", _func(js, "restoreTitle"), "hideNow / 换目标都经过 restoreTitle")
+
     def test_detail_button_controls_the_drawer(self):
         todo = _monitor_rows()[0].todos[0]
         row = panel_view._todo_row(todo, 8, False, main=True, resolvable=True)
@@ -294,6 +303,32 @@ class TestAskBrowser(_BrowserBase):
                 return text;
             }""", danger)
             self.assertEqual(got, want)
+        self.assertEqual(errors, [])
+
+
+class TestTooltipBrowser(_BrowserBase):
+    def test_title_lifted_into_tip_stays_announced(self):
+        html, payload = _monitor_page(_monitor_rows())
+        page, errors, _ = self._open(html, path="/monitor", payload=payload)
+        page.evaluate("""() => {
+            const mk = (id, title) => { const b = document.createElement('button');
+                b.type = 'button'; b.id = id; b.title = title; b.textContent = id; return b; };
+            const a = mk('tipA', '原话甲'), b = mk('tipB', '原话乙');
+            b.setAttribute('aria-describedby', 'ownHelp');
+            document.body.prepend(a, b); }""")
+        attr = lambda sel, name: page.get_attribute(sel, name)
+        page.focus("#tipA")
+        self.assertIsNone(attr("#tipA", "title"), "显示时 title 摘掉，免得和原生提示叠着")
+        self.assertEqual(attr("#tipA", "aria-describedby"), "bwTip")
+        self.assertEqual(page.text_content("#bwTip"), "原话甲")
+        # 换一个目标：上一个复原，新的追加在原有描述后面
+        page.focus("#tipB")
+        self.assertEqual(attr("#tipA", "title"), "原话甲")
+        self.assertIsNone(attr("#tipA", "aria-describedby"))
+        self.assertEqual(attr("#tipB", "aria-describedby"), "ownHelp bwTip")
+        page.keyboard.press("Escape")
+        self.assertEqual(attr("#tipB", "aria-describedby"), "ownHelp")
+        self.assertEqual(attr("#tipB", "title"), "原话乙")
         self.assertEqual(errors, [])
 
 

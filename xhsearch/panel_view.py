@@ -2480,7 +2480,20 @@ _TIP_SCRIPT = r"""
       el.removeAttribute("title");
     }
   }
+  // 读屏：显示时 title 被摘掉了，让触发元素用 aria-describedby 指向 #bwTip；原有的描述追加不覆盖，收起时只拿掉 bwTip。
+  function describe(el){
+    var ids = norm(el.getAttribute("aria-describedby"));
+    if ((" " + ids + " ").indexOf(" bwTip ") < 0) el.setAttribute("aria-describedby", ids ? ids + " bwTip" : "bwTip");
+  }
+  function undescribe(el){
+    var ids = norm(el.getAttribute("aria-describedby"));
+    if ((" " + ids + " ").indexOf(" bwTip ") < 0) return;
+    var rest = ids.split(" ").filter(function(id){ return id !== "bwTip"; }).join(" ");
+    if (rest) el.setAttribute("aria-describedby", rest);
+    else el.removeAttribute("aria-describedby");
+  }
   function restoreTitle(el){
+    undescribe(el);
     if (!savedTitle) return;
     var original = savedTitle.get(el);
     if (original === undefined) return;
@@ -2537,6 +2550,7 @@ _TIP_SCRIPT = r"""
     clearTimer("close"); clearTimer("hide");
     if (active && active !== el) restoreTitle(active);
     rememberTitle(el);
+    describe(el);
     active = el; pending = null;
     tip.textContent = text;
     tip.setAttribute("aria-hidden", "false");
