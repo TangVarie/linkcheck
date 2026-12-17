@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -546,6 +548,111 @@ class TestMultiPageSwitchAndFixedPointBudget(FailoverTest):
             self.assertEqual(custom_cfg.comment_max_pages, 5)
             self.assertAlmostEqual(custom_cfg.comment_extra_monthly_cap_yuan, 50.5)
             self.assertEqual(custom_cfg.comment_extra_state_path, "/tmp/synth_comment_extra.json")
+
+
+class TestRailwayLedgerMustSurviveTheRound(FailoverTest):
+    """Railway 的 cron 每轮一个新容器：月账本文件不在挂载的 Volume 下，下一轮就清零，
+    「北京时间自然月上限」变成每轮上限。这种时候这一轮不翻页（失败关闭），巡查照常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.detail_within_days = 0
+        self.settings.comment_max_pages = 3
+        self.settings.comment_extra_monthly_cap_yuan = 1.0
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_VOLUME_MOUNT_PATH", "FEISHU_REGISTRY"):
+            os.environ.pop(name, None)
+
+    def build(self, *, store=None):
+        out = io.StringIO()
+        with mock.patch.object(cli, "_panel_store", return_value=store) as panel_store, \
+                contextlib.redirect_stdout(out):
+            budget = cli._comment_extra_budget(self.settings, "sweep")
+        return budget, out.getvalue(), panel_store
+
+    def test_off_by_default_and_estimate_build_nothing(self):
+        self.settings.comment_max_pages = 1
+        self.assertIsNone(self.build()[0])
+        self.settings.comment_max_pages = 3
+        with mock.patch.object(cli, "_panel_store", side_effect=AssertionError("estimate 不该读飞书")):
+            self.assertIsNone(cli._comment_extra_budget(self.settings, "estimate"))
+
+    def test_local_state_path_is_used_as_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, said, panel_store = self.build()
+        self.assertEqual(budget.state_path, self.settings.comment_extra_state_path)
+        self.assertGreater(budget.cap_minor, 0)
+        self.assertNotIn("❌", said)
+        panel_store.assert_not_called()
+
+    def test_state_path_on_railway_without_a_volume_refuses_multipage(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, said, _store = self.build()
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIsNone(budget.reserve(0.072))
+        self.assertIn("❌ 评论多翻页本轮不开", said)
+        self.assertIn("没挂 Volume", said)
+
+    def test_state_path_outside_the_mounted_volume_refuses_multipage(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as volume, tempfile.TemporaryDirectory() as other:
+            os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = volume
+            self.settings.comment_extra_state_path = str(Path(other) / "extra.json")
+            budget, said, _store = self.build()
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIn("不在这个服务挂的 Volume 目录下", said)
+
+    def test_state_path_under_the_mounted_volume_is_kept(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as volume:
+            os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = volume
+            self.settings.comment_extra_state_path = str(Path(volume) / "w66" / "extra.json")
+            budget, said, _store = self.build()
+        self.assertGreater(budget.cap_minor, 0)
+        self.assertEqual(budget.state_path, self.settings.comment_extra_state_path)
+        self.assertNotIn("❌", said)
+
+    def test_registry_store_on_railway_needs_no_volume(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        store = object()
+        budget, said, _store = self.build(store=store)
+        self.assertIs(budget.settings_store, store)
+        self.assertEqual(budget.state_path, "")
+        self.assertNotIn("❌", said)
+
+    def test_no_registry_on_railway_falls_back_to_a_temp_file_and_refuses(self):
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        budget, said, _store = self.build(store=None)
+        self.assertEqual(budget.cap_minor, 0)
+        self.assertIn("FEISHU_REGISTRY", said)
+
+    def test_the_refused_ledger_stops_refresh_from_building_its_own(self):
+        """传给 runner.refresh 的是零额度账本：它不会再按 settings 自己建一份内存账本去翻页。"""
+        os.environ["RAILWAY_ENVIRONMENT_NAME"] = "production"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.settings.comment_extra_state_path = str(Path(tmp) / "extra.json")
+            budget, _said, _store = self.build()
+        page1 = _tikhub_xhs_page(
+            [_raw_xhs_comment("p1-1", "第一页路人")],
+            total=40,
+            has_more=True,
+            cursor='{"cursor":"cur-2","index":10}',
+        )
+        row = xhs_row()
+        row.seed_keywords = ["AlphaSeed"]
+        report = self.run_with(
+            on_get=lambda i: page1 if i == 0 else self.fail("不该翻第 2 页"),
+            on_post=lambda _i: self.fail("不该走备胎"),
+            rows=[row],
+            comment_extra_budget=budget,
+        )
+        self.assertEqual(len(self.get_calls), 1)
+        self.assertEqual(report.outcomes[0].status, runner.STATUS_OK)
 
 
 if __name__ == "__main__":

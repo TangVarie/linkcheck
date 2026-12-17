@@ -241,6 +241,52 @@ def _panel_store(*, log=print) -> "panel_settings.SettingsStore | None":
                                         log=log)
 
 
+def _comment_extra_budget(settings: Settings, mode: str) -> "runner.CommentExtraBudget | None":
+    """评论多翻页（W-66）这一轮用的月账本。没开（默认）或 estimate 返回 None。
+
+    账本存哪：设了 COMMENT_EXTRA_STATE_PATH 就存那个文件；没设、配了 FEISHU_REGISTRY 就存登记表
+    base 的「面板设置」；都没有就退回运行租约旁边的临时目录。在 Railway 上文件账本留不住
+    （见 _ephemeral_ledger）——那样月上限每轮清零，这一轮就不翻页：给一个零额度的账本，
+    runner.refresh 不会再按 settings 自己建一份。
+    """
+    if mode == "estimate" or settings.comment_max_pages <= 1 or settings.comment_extra_monthly_cap_yuan <= 0:
+        return None
+    store = None if settings.comment_extra_state_path else _panel_store(log=lambda _m: None)
+    fallback_path = (
+        "" if (settings.comment_extra_state_path or store is not None)
+        else os.path.join(os.path.dirname(runlock.default_path()), "comment_extra_budget.json")
+    )
+    problem = _ephemeral_ledger(settings.comment_extra_state_path or fallback_path)
+    if problem:
+        print(f"❌ 评论多翻页本轮不开（只看第 1 页，巡查照常）：{problem}")
+        return runner.CommentExtraBudget(0.0)
+    return runner.CommentExtraBudget.from_settings(
+        settings, settings_store=store, default_state_path=fallback_path)
+
+
+def _ephemeral_ledger(path: str) -> str:
+    """评论多翻页的月账本文件在 Railway 上会不会每轮清零。会就返回原因，不会返回空串。
+
+    Railway 的 cron 每 5 分钟起一个新容器、跑完就退，容器里写的文件下一轮就没了；只有这个服务
+    挂了 Volume（Railway 注入 RAILWAY_VOLUME_MOUNT_PATH）、账本又在挂载目录下才留得住。
+    不在 Railway 上（没有 RAILWAY_ENVIRONMENT_NAME）不管：本地和 VPS 的目录由部署方负责。
+    """
+    if not path or not os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").strip():
+        return ""
+    mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if mount:
+        real_mount = os.path.realpath(mount)
+        try:
+            if os.path.commonpath([real_mount, os.path.realpath(path)]) == real_mount:
+                return ""
+        except ValueError:       # 不在同一个盘符上（Windows）
+            pass
+    where = "不在这个服务挂的 Volume 目录下" if mount else "存在容器里，这个服务没挂 Volume"
+    return (f"月账本文件{where}，Railway 每轮都是新容器，「本月上限」会变成每轮上限。"
+            "把 COMMENT_EXTRA_STATE_PATH 留空、配上 FEISHU_REGISTRY（账本存进登记表 base 的「面板设置」），"
+            "或者指到 Volume 挂载目录下")
+
+
 def _negative_ledger(settings: Settings):
     """开了最新评论的表要攒负面评论（xhsearch/negatives.py），存在注册表 base 的
     「面板设置」里。没配注册表就攒不了：照老办法只看这一轮的命中，说一声。"""
@@ -1379,15 +1425,7 @@ def _run_locked(mode: str, record_ids: list[str] | None,
     disabled: set[str] = runner.Disabled()
     # 硬预算同理是整次运行的，不是每张表各领一份。
     budget = runner.RunBudget(settings.budget)
-    comment_extra_budget = None
-    if mode != "estimate" and settings.comment_max_pages > 1 and settings.comment_extra_monthly_cap_yuan > 0:
-        store = None if settings.comment_extra_state_path else _panel_store(log=lambda _m: None)
-        fallback_path = (
-            "" if (settings.comment_extra_state_path or store is not None)
-            else os.path.join(os.path.dirname(runlock.default_path()), "comment_extra_budget.json")
-        )
-        comment_extra_budget = runner.CommentExtraBudget.from_settings(
-            settings, settings_store=store, default_state_path=fallback_path)
+    comment_extra_budget = _comment_extra_budget(settings, mode)
     # 同一篇内容一轮只付一次钱：跨表也算（复查表和项目表里重复登记的那种）。
     share = runner.FetchShare()
     # 「收了钱、回的东西认不出来」的连续次数同样跨表数，否则每张表三五行永远数不到门槛。

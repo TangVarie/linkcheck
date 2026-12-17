@@ -1020,4 +1020,7 @@ class Settings:
     # 置顶、评论状态、评论区快照和蓝词仍只看第 1 页，多翻回的评论只进「评论区明细」与读者评论拆分列。
     comment_max_pages: int = 1
     comment_extra_monthly_cap_yuan: float = 0.0
+    # 月账本文件（COMMENT_EXTRA_STATE_PATH）：只给本地或 VPS 的持久目录用。Railway 上留空，
+    # 账本存进登记表 base 的「面板设置」；在 Railway 上指到挂载的 Volume 以外，cli 这一轮就不翻页
+    # （每轮新容器，文件账本留不住，月上限会变成每轮上限，见 cli._ephemeral_ledger）。
     comment_extra_state_path: str = ""
