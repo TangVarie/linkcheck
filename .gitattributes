@@ -1,0 +1,8 @@
+# D-234（扶摇ROC 1.0）：文本文件一律以 LF 入库。
+# D-232 / D-233 那几轮有改动把整文件转成了 CRLF，git blame / diff 一改就是整文件；这里让 git 在提交时统一成 LF。
+* text=auto eol=lf
+*.webp binary
+*.woff2 binary
+*.png binary
+*.jpg binary
+*.xlsx binary
