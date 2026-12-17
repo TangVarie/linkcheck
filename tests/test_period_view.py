@@ -150,9 +150,12 @@ class TestStates(unittest.TestCase):
 
     def test_empty_table(self):
         html, count = section(snap())
-        self.assertIn(e("表建好了，还没贴数。从项目开始那天贴到昨天：聚光一次最多拉 90 天，超过就分几段拉，"
-                        "贴进同一张表；品牌词那一组之外再贴 3～5 个不带品牌的品类词。"), html)
+        self.assertIn(e("表建好了，还没贴数。从执行期开始前至少 7 天（有上一期要对照的，从上一期开始那天）贴到昨天："
+                        "聚光一次最多拉 90 天，超过就分几段拉，贴进同一张表；"
+                        "品牌词那一组之外再贴 3～5 个不带品牌的品类词。"), html)
         self.assertNotRegex(pv.EMPTY, r"\d{1,2}-\d{2}", "表重建以后也是这一句，不写死日期")
+        self.assertIn(f"执行期开始前至少 {pv.period_check.PRE_DAYS} 天", pv.EMPTY,
+                      "起点要盖住策略面板判词比的「开始前 N 天」，不然新项目这一期只有数、没有判词")
         self.assertIn("表在这里：<a href='https://demo.example.cn/base/bascnDEMO1?table=tblIDX1'", html)
         self.assertIn(e("项目代号写：") + "DEMO（DEMO_phase1、DEMO_phase2 共用）、ZETA", html)
         self.assertEqual(count, "")
