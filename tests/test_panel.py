@@ -1928,6 +1928,10 @@ class TestProjectRoutesOverHttp(unittest.TestCase):
         self.assertEqual(status, 400)
         self.actions.create.assert_not_called()
 
+    def test_the_unused_logs_endpoint_is_gone(self):
+        """GET /api/logs 没有任何页面调用，已删（D-234）：登录了也是 404，不再多一个吐运行日志的口子。"""
+        self.assertEqual(self._call("/api/logs", headers=self._login())[0], 404)
+
     def test_listing_chats_is_read_only_and_needs_a_session(self):
         self.assertEqual(self._call("/api/chats")[0], 401)
         self.actions.list_chats.return_value = [{"chat_id": "oc_1", "name": "运营群"}]

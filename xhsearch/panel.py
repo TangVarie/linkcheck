@@ -1,4 +1,4 @@
-"""监控面板：一个只读的常驻 HTTP 服务。
+"""监控面板：一个常驻 HTTP 服务。不发巡检付费请求，写操作只走下面 do_POST 那张白名单。
 
 **这个进程不发巡检付费请求。** 它只做三件事：读飞书表、聚合、渲染。
 巡检仍然只有那一个 Railway cron service 在跑——`xhsearch/runlock.py` 是
@@ -6,11 +6,15 @@
 代码层面的保证：这个模块不 import 供应商那一层，也不调用任何会发付费请求的
 函数——有一条测试按 AST 逐个节点检查，不是靠字符串搜。
 
-计费的外呼只有两处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
+计费的外呼只有三处，都是**人在页面上亲手点了才发**，都不在这个模块里发：
 
 * **运营打开单个项目日报时的 DeepSeek 草稿**（POST `/api/report-ai`，见
-  `report_ai.py`）：按需、有短缓存、有超时，不参与任何轮询，也不碰业务表。
-  不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+  `report_ai.py`）：按需、15 分钟短缓存、「重新生成」30 秒冷却、有超时，不参与任何轮询，
+  也不碰业务表。不配 `DEEPSEEK_API_KEY` 就整块降级成人工填写。
+* **运营面板「AI 读文件」草拟节点和指标**（POST `/api/ops/draft`，见 `ops_ai.py`，12-11 加）：
+  同一份字 24 小时只真问一次、「重新读一遍」60 秒冷却、整个进程一天最多真问
+  `ops_ai.DAILY_CAP` 次；回的是草稿不写表，人勾选后才走 `/api/ops/add_many` 写进「项目要事」。
+  同样用 `DEEPSEEK_API_KEY`，不配就没有这个按钮。
 * **「搜索可见试跑」那一栏的「跑第一轮」和后面几轮**（POST `/api/trial/start`，见
   `trial.py`，2026-11-16 加）：页面上先给出「最多几次、多少钱」，人点了确认才跑；
   整个试跑有写死的上限（280 次 / ¥20），账本和租约存在登记表 base 里，重新部署不丢、
@@ -79,7 +83,8 @@ from . import (channels as channels_mod, feishu, handoff as handoff_mod, keep as
 tablespec_BadTarget = tablespec.BadTarget
 from .config import Settings
 
-# 请求体上限。面板的 POST 只有登录表单，几十字节；64 KiB 是三个数量级的余量。
+# 请求体上限。默认 64 KiB：登录表单和各个写接口的 JSON 都远小于它。只有运营面板上传
+# （POST /api/ops/upload）放宽到 ops.UPLOAD_BODY_BYTES（见 _read_body）。
 MAX_BODY_BYTES = 64 * 1024
 # 读一个请求最多等这么久。半开连接不该占着一个线程不放。
 SOCKET_TIMEOUT_SECONDS = 30.0
@@ -155,7 +160,6 @@ class PanelConfig:
     show_digest: bool = False
     # 飞书租户域名。直达链接靠它拼出来，而面板的价值有一半在那个链接上。
     feishu_base: str = "https://feishu.cn"
-    read_only: bool = True
     # 补选项默认不做：PUT fields 对 property 是整体覆盖、飞书按 id 认选项，
     # 写错一次就是清空全表那一列的值且不可逆。在一张废表上验过再开
     # （步骤见 docs/待验证清单.md）。
@@ -620,9 +624,10 @@ class Cache:
     整表读一遍（一张表一天 1440 次），和 cron 抢同一个飞书应用的限频额度，
     读回来的东西谁都没看。
 
-    现在：**有人看**的判据是「来了一个请求」——这个页面自己不会轮询，数据
-    只有在有人打开、刷新页面或点按钮时才会送到人眼前，所以请求就是唯一的、
-    确切的信号，不用猜。最后一个请求之后 idle_seconds 内照旧每 TTL 刷一次，
+    现在：**有人看**的判据是「来了一个人发的请求」——打开、刷新页面或点按钮。
+    页面开着时前端会定时轮询（工作台概览每 15 秒、日报每 60 秒），这些请求带
+    `X-Panel-Poll: 1`，只拿现成的快照，不算「有人在看」（见 _authed / _cached_view），
+    不然开着不动的标签页会让后台整夜整表读。最后一个人发的请求之后 idle_seconds 内照旧每 TTL 刷一次，
     和以前完全一样；过了这段时间就停下。停过之后的第一个请求会**先等一趟
     新的取数再出页面**（和点「重新取数」一样的等待），所以回来的人看到的
     永远不会比 TTL 更旧——取数失败时照旧显示上一份快照和它的时间、外加
@@ -3087,10 +3092,6 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"periods": [], "error": str(exc)})
             except Exception as exc:                            # noqa: BLE001
                 return self._send_json(503, {"periods": [], "error": f"读取趋势失败：{exc}"})
-        if path == "/api/logs":
-            if not self._authed():
-                return self._send_json(401, {"error": "未登录"})
-            return self._send_json(200, self._logs_payload())
         if path == "/api/projects":
             if not self._authed():
                 return self._send_json(401, {"error": "未登录"})
@@ -3248,7 +3249,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return self._do_login()
         if not self._authed():
             return self._send_json(401, {"error": "未登录"})
-        # 写路径（现在只有 logout 和强制刷新）必须带自定义头，
+        # 除 /login、/logout 外的写路径（下面这张白名单）都要带自定义头 X-Panel-Token，
         # 跨站请求带不上它。GET 全是只读的，所以不管。
         if path != "/logout" and not self._csrf_ok():
             return self._send_json(403, {"error": "缺少 " + CSRF_HEADER})
@@ -4385,20 +4386,6 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 链接认不出这类没发出去的失败也会连着几轮全挂，那些行正要人去改链接。
         return html, channels_mod.outage_marks(streaks)
 
-    def _logs_payload(self) -> dict:
-        if self.deps.logs is None:
-            return {"enabled": False, "error": "", "lines": [], "runs": []}
-        lines, error = self.deps.logs.get()
-        return {
-            "enabled": self.deps.logs.enabled,
-            "error": error,
-            # 原始日志只回最近这些行：整批几千行塞进一个 JSON 响应，
-            # 浏览器渲染比取数还慢。
-            "lines": [{"timestamp": l.timestamp, "severity": l.severity,
-                       "message": l.message} for l in lines[:300]],
-            "runs": [_run_json(r) for r in railway.build_runs(lines)],
-        }
-
     def _resolve_action(self):
         """「已解决」/ 撤销。**不写业务表**——只写注册表 base 里的「面板设置」
         （见 Resolutions）。不花钱，也不碰飞书表里那一行。"""
@@ -5052,23 +5039,6 @@ def _conflict_json(c) -> dict:
             "existing": c.existing, "existing_type": c.existing_type,
             "can_rename": c.can_rename, "why_not": c.why_not, "note": c.note,
             "describe": c.describe()}
-
-
-def _run_json(run) -> dict:
-    return {
-        "run_id": run.run_id, "mode": run.mode,
-        "started_at": run.started_at, "ended_at": run.ended_at,
-        "exit_code": run.exit_code, "error": run.error,
-        "rows": run.rows, "cost_yuan": round(run.cost_yuan, 4),
-        "finished": run.finished, "ok": run.ok,
-        "breaker_tripped": run.breaker_tripped, "failovers": run.failovers,
-        "channels_dead": run.channels_dead, "stopped": run.stopped,
-        "budget_stopped": run.budget_stopped,
-        "tables": [{"label": t.label, "rows": t.rows,
-                    "cost_yuan": round(t.cost_yuan, 4), "counts": t.counts,
-                    "breaker_tripped": t.breaker_tripped,
-                    "failovers": t.failovers} for t in run.tables],
-    }
 
 
 def _keep_confirm_text(found: summary.FoundPost) -> str:
