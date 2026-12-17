@@ -203,7 +203,7 @@ class TestPanelDailyUI(unittest.TestCase):
                      "drawerClose"):
             dom.by_id(name)
         script = panel_view._SCRIPT
-        self.assertIn('if (t.closest("button.detail")) { openDrawer(tr); return; }', script)
+        self.assertIn('if (t.closest("button.detail")) { openDrawer(tr, null, ev.detail === 0); return; }', script)
         self.assertIn('if (t.closest("#rowDrawer .drawer-close")) { closeDrawer(); return; }', script)
         self.assertIn('if (t.closest("a, button, input, label, select, summary")) return;', script,
                       "点行里的链接、按钮、勾选框不算点这一行")

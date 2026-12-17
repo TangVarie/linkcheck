@@ -159,6 +159,9 @@ svg{display:block;flex:none}
 .icon .ia{fill:currentColor}
 .icon .is{stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .icon .ibs{stroke:var(--icon-b);fill:none;stroke-linecap:round;stroke-linejoin:round}
+/* 脚本拼的描线图标（策略侧栏 bwIconSvg、运营侧栏 opsSideIcon）路径上不带 ib/ia/is，靠 svg 上的 stroke 属性上色；
+ * 上面 .icon 的 stroke:none 是类规则，压得过属性，不补这一条它们就整个看不见。服务端的双色图标不带 stroke 属性，不受影响。 */
+.icon[stroke]{stroke:currentColor}
 @media (hover:hover) and (prefers-reduced-motion:no-preference){
   .icon{transition:transform var(--t-sm) var(--ease-over)}
   .side nav a:hover .icon{transform:translateY(-.6px)}
@@ -556,6 +559,9 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
 .tabs{display:flex;flex-direction:column;margin-bottom:20px;border-top:1px solid var(--hl2);
   border-bottom:1px solid var(--hl)}
 .tabs:empty{display:none}
+/* 全部清零时页签区只剩脚本补的那个「全部项目 0 行未结」：一个点了也没用的控件，藏起来；
+ * 之后轮询长出项目页签，它就不是唯一一个了，自己露出来。 */
+#todos .tabs>.tab[data-tab='__all__']:only-child{display:none}
 .tabs .tab{position:relative;display:grid;align-items:center;gap:4px 16px;width:100%;height:auto;
   min-height:48px;padding:8px 12px;border-radius:0;border-top:1px solid var(--hl);background:none;
   font-weight:400;color:var(--t2);text-align:left;white-space:normal;
@@ -775,7 +781,8 @@ details>summary::before{content:"";display:inline-block;width:6px;height:6px;mar
 details[open]>summary::before{transform:rotate(45deg)}
 .fold>summary::before,.work-details>summary::before,.daily>summary::before,
 .project-detail>summary::before{content:none}
-details[open]>:not(summary){animation:detail-in var(--t-sm) var(--ease-out) both}
+/* 脚本包了展开动画的（.fold-anim，见 bwInitFolds）由它自己管高度和淡入，这里不再叠一层 */
+details[open]>:not(summary):not(.fold-anim){animation:detail-in var(--t-sm) var(--ease-out) both}
 .work-details>summary:hover,.daily>summary:hover,.project-detail>summary:hover{background:var(--fill)}
 /* ---------- 每个项目那一页底下的归档折叠区 ----------
  * **默认收起**，但要让人知道有这一块：一条警示浅底的条，条上写着几行、各是什么问题；
@@ -1716,6 +1723,10 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 @media (prefers-reduced-motion:reduce){
   .fold-anim,.fold-inner{transition:none!important;opacity:1!important;transform:none!important}
   .m-anim,.top-status:not(:empty),#bwTip.on,.bw-pop,dialog.bw-dialog[open],.drawer{animation-name:fade-in!important}
+  /* 上一条把动画名单压成只剩 fade-in，「已更新」就退不了场、一直挂在顶栏上，和要人看的失败分不清。
+   * 这里把延迟 3 秒的淡出补回来（时长也要给：全局那条把时长压成 1ms，淡出就成了一闪），
+   * 退场后 visibility:hidden，不留一块透明的挡住点击。失败（data-state=error）不受影响，照旧留着。 */
+  .top-status[data-state=ok]:not(:empty){animation-name:fade-in,fade-out!important;animation-duration:1ms,150ms!important}
 }
 /* ---------- D-230 · 策略/运营工作台对齐（侧栏 + 四格 KPI + 逐条结构化决断台 + 静默收拢） ---------- */
 .side-filter{padding:8px 12px 4px}
@@ -2109,7 +2120,8 @@ _ASK_JS = r"""
     document.addEventListener("keydown", keydown, true);
     bwPopEl = pop;
     bwPlacePop(pop, trigger);
-    bwSafeFocus(ok);
+    // 危险操作（删行）先聚焦「取消」，和下面对话框那条路一样：点完「删」顺手再按一下回车不会直接删掉。
+    bwSafeFocus(opts.danger ? cancel : ok);
   }
   function bwAsk(trigger, opts, onYes, onNo){
     opts = opts || {};
@@ -2885,9 +2897,7 @@ _TIP_SCRIPT = r"""
       bwSetClass(copyBtn, "strat-copy-btn");
       bar.appendChild(copyBtn);
     }
-    decide.hidden = true;
-    for (var hi = 0; hi < answers.length; hi++) answers[hi].hidden = true;
-    for (var hi2 = 0; hi2 < ebs.length; hi2++) ebs[hi2].hidden = true;
+    // 原来的决策句、答案块、指数行到最后（驾驶舱全建好）才藏，见本函数末尾：中途哪一步抛了，原文还在。
 
     // ---- W2 four KPI cards ----
     var pending = endedCount + surgeCount + nearCount + highCount + coldCount + warningRows;
@@ -3398,6 +3408,9 @@ _TIP_SCRIPT = r"""
       updateSpy();
     }
 
+    decide.hidden = true;
+    for (var hi = 0; hi < answers.length; hi++) answers[hi].hidden = true;
+    for (var hi2 = 0; hi2 < ebs.length; hi2++) ebs[hi2].hidden = true;
     header.setAttribute("data-craft", "1");
   }
   function bwEnhanceStrategyMatrix(){
@@ -4671,6 +4684,10 @@ _TIP_SCRIPT = r"""
       var d = items[i];
       if (d.getAttribute("data-fold-ready") === "1") continue;
       if (d.classList && (d.classList.contains("inline-caveat") || d.classList.contains("sub-pop"))) continue;
+      // 这几种折叠里有按「直接子元素」写的样式（策略面板两个大折叠里的 h2 和导语、「owner 用的设置」里的说明、
+      // 同句项目合并折叠里的第一张卡）：包一层就对不上，标题层级只在开了减少动效的机器上才对。
+      // 不包，和减少动效时一样。类名按正则拆开写：首读页的脚本里不许出现块②那个折叠的完整类名（test_strategy_layout）。
+      if (/(^|\s)(strat-(hand|detail)|owner-set|pc-same)(\s|$)/.test(String(d.className || ""))) continue;
       var sum = null, kids = [];
       for (var c = 0; c < d.children.length; c++) {
         if (d.children[c].tagName === "SUMMARY" && !sum) sum = d.children[c];
@@ -4857,16 +4874,23 @@ _TIP_SCRIPT = r"""
       }
     } catch (e) {}
   }
+  // 增强一步抛了：不拦后面几步，但要留痕——控制台写一句是哪一步，body 打 data-craft-error，截图就看得出来。
+  function bwCraftFailed(name, e){
+    try {
+      if (typeof console !== "undefined" && console.warn) console.warn("[craft]", name, e);
+      if (document.body && document.body.setAttribute) document.body.setAttribute("data-craft-error", "1");
+    } catch (_) {}
+  }
   function bwBootCraft(){
-    try { bwEnhanceStrategyPanels(); } catch (e) {}
-    try { bwEnhanceStrategyMatrix(); } catch (e) {}
-    try { bwEnhanceOps(); } catch (e) {}
-    try { bwEnhanceOpsSchedule(); } catch (e) {}
-    try { bwInitFolds(); } catch (e) {}
-    try { bwApplyEntrance(); } catch (e) {}
-    try { bwInitViewTransitions(); } catch (e) {}
-    try { bwInitTuner(); } catch (e) {}
-    try { bwSyncAnchorOffsets(); } catch (e) {}
+    try { bwEnhanceStrategyPanels(); } catch (e) { bwCraftFailed("bwEnhanceStrategyPanels", e); }
+    try { bwEnhanceStrategyMatrix(); } catch (e) { bwCraftFailed("bwEnhanceStrategyMatrix", e); }
+    try { bwEnhanceOps(); } catch (e) { bwCraftFailed("bwEnhanceOps", e); }
+    try { bwEnhanceOpsSchedule(); } catch (e) { bwCraftFailed("bwEnhanceOpsSchedule", e); }
+    try { bwInitFolds(); } catch (e) { bwCraftFailed("bwInitFolds", e); }
+    try { bwApplyEntrance(); } catch (e) { bwCraftFailed("bwApplyEntrance", e); }
+    try { bwInitViewTransitions(); } catch (e) { bwCraftFailed("bwInitViewTransitions", e); }
+    try { bwInitTuner(); } catch (e) { bwCraftFailed("bwInitTuner", e); }
+    try { bwSyncAnchorOffsets(); } catch (e) { bwCraftFailed("bwSyncAnchorOffsets", e); }
     try {
       if (typeof window !== "undefined" && !window.__bwAnchorResize) {
         window.__bwAnchorResize = 1;
@@ -5110,6 +5134,7 @@ _SCRIPT = r"""
   // ---- 待办：按项目分页 ----
   // 每个项目一个 tab。tab 上的数字是这个项目**主表**里、当前筛选下还没处理完的行数。
   // D-233 U1：全部项目那一页签由服务端画；老页面（缓存里的旧 HTML）这里补一个。
+  // 全清零页面服务端不画页签，后续由轮询长出项目页签时也靠这里补（只剩它一个时 CSS 藏着，见 .tabs:empty 下一条）。
   var crossAll = false;
   var todosHost = document.getElementById("todos");
   var tabsHost = document.querySelector("#todos .tabs");
@@ -6584,7 +6609,12 @@ _SCRIPT = r"""
       setTimeout(function(){ handoffCopy.textContent = "复制转交单"; }, 1800);
     }).catch(manual);
   });
-  function openDrawer(tr, trigger){
+  // 「详情」按钮的 aria-expanded 跟着抽屉走：开着的那一行是 true，换行或关上复位 false（aria-controls=rowDrawer 在按钮上）。
+  function markDetail(tr, on){
+    var b = tr && tr.querySelector ? tr.querySelector("button.detail") : null;
+    if (b) b.setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  function openDrawer(tr, trigger, byKey){
     if (!drawer) return;
     var prevDrawerRow = drawerRow;
     var wasOpen = !drawer.hidden && !!prevDrawerRow && prevDrawerRow !== tr;
@@ -6596,13 +6626,19 @@ _SCRIPT = r"""
       } catch (e) {}
     }
     if (drawerRow !== tr) drawerTrigger = trigger || (tr.querySelector ? tr.querySelector("button.detail") : null) || tr;
-    if (drawerRow) drawerRow.classList.remove("in-drawer");
+    if (drawerRow) { drawerRow.classList.remove("in-drawer"); if (drawerRow !== tr) markDetail(drawerRow, false); }
     // 换了一行：两个下拉回到默认，免得带着上一行选的去转交这一行。
     if (drawerRow !== tr) ["handoffWant", "handoffCause"].forEach(function(id){
       var pick = document.getElementById(id); if (pick) pick.selectedIndex = 0; });
-    drawerRow = tr; tr.classList.add("in-drawer");
+    drawerRow = tr; tr.classList.add("in-drawer"); markDetail(tr, true);
     setText("drawerError", "");
     fillDrawer(tr); drawer.hidden = false;
+    // 键盘按「详情」打开的：焦点挪进抽屉（落在「关闭」上），不然抽屉在页面最末尾，要按一长串 Tab 才到。
+    // 鼠标点的不挪：连着点几行切着看时，焦点留在表里不打断。
+    if (byKey) {
+      var closeBtn = drawer.querySelector(".drawer-close");
+      if (closeBtn && closeBtn.focus) { try { closeBtn.focus({preventScroll: true}); } catch (e) {} }
+    }
     // 换了一行就从头看：上一行滚到哪儿和这一行没关系。
     var scroller = drawer.querySelector(".drawer-scroll"); if (scroller) scroller.scrollTop = 0;
     if (wasOpen) {
@@ -6620,7 +6656,7 @@ _SCRIPT = r"""
   function closeDrawer(){
     if (!drawer) return;
     drawer.hidden = true;
-    if (drawerRow) drawerRow.classList.remove("in-drawer");
+    if (drawerRow) { drawerRow.classList.remove("in-drawer"); markDetail(drawerRow, false); }
     drawerRow = null;
     var back = drawerTrigger; drawerTrigger = null;
     if (back && document.contains && document.contains(back) && back.focus) {
@@ -6639,7 +6675,8 @@ _SCRIPT = r"""
     if (t.closest("#rowDrawer .drawer-close")) { closeDrawer(); return; }
     var tr = t.closest("#todos tr[data-rec]");
     if (!tr) return;
-    if (t.closest("button.detail")) { openDrawer(tr); return; }
+    // ev.detail 为 0：回车 / 空格按出来的 click（鼠标点的是 1 起）。
+    if (t.closest("button.detail")) { openDrawer(tr, null, ev.detail === 0); return; }
     // 点行里的链接、按钮、勾选框是在用它们；拖选文字是在复制。都不算「点这一行」。
     if (t.closest("a, button, input, label, select, summary")) return;
     if (window.getSelection && String(window.getSelection())) return;
@@ -6691,7 +6728,7 @@ _SCRIPT = r"""
       (handed ? HANDOFF_CHIP : '') + (executed ? EXEC_CHIP : '') + '</td>' +
       '<td class="diagnosis"><div class="diagnostic"><span class="diagnostic-summary' + (diagnostic ? '' : ' muted') + '">' +
       (diagnostic ? esc(diagnostic.slice(0, 48)) : '—') + '</span>' +
-      '<button type="button" class="link detail" title="在右侧打开这一行的完整信息">详情</button>' +
+      '<button type="button" class="link detail" aria-controls="rowDrawer" aria-expanded="false" title="在右侧打开这一行的完整信息">详情</button>' +
       '<div class="diagnostic-body" hidden>' + esc(diagnostic + (digest ? '\n' + digest : '')) + '</div>' +
       '<div class="negative-snapshot" hidden>' + esc(t.negative_digest || '') + '</div></div></td>' +
       '<td class="nowrap right comments num">' + esc(t.comment_count == null ? '—' : t.comment_count) + '</td><td class="nowrap when">' +
@@ -9852,7 +9889,7 @@ def _todo_row(todo, offset_hours: float, show_digest: bool, *, main: bool,
     summary_cls = "diagnostic-summary" if todo.diagnosis else "diagnostic-summary muted"
     diagnosis = (f"<div class=diagnostic><span class='{summary_cls}'>"
                  f"{_e(_clip(todo.diagnosis, 48)) if todo.diagnosis else '—'}</span>"
-                 "<button type=button class='link detail' "
+                 "<button type=button class='link detail' aria-controls=rowDrawer aria-expanded=false "
                  "title='在右侧打开这一行的完整信息'>详情</button>"
                  f"<div class=diagnostic-body hidden>{_e(todo.diagnosis)}{extra}</div>"
                  f"<div class=negative-snapshot hidden>{_e(todo.negative_digest)}</div></div>")
@@ -11067,28 +11104,35 @@ def overview_page(*, overview: Optional[summary.Overview], error: str,
     if overview is None:
         # 四态里的「骨架加载」。给骨架而不是一句「正在取数」，是因为这一屏
         # 要读完整张表，第一次可能要好几秒——一个空盒子看着像坏了。
-        boxes = "".join("<div class='sk tall'></div>" for _ in range(4))
-        lines = "".join(
-            f"<div class=sk style='margin:12px 0;width:{w}%'></div>"
-            for w in (92, 78, 85, 60))
-        problem = (f"<div class=problem>{_icon('alert-circle')}"
-                   f"<span>{_e(error)}</span></div>" if error else "")
+        # 和其他页的 _first_read_empty 一个口径：还在读就隔 FIRST_READ_RELOAD_MS 重开一次（只是再拿一次
+        # 面板缓存，不多读飞书）；第一次就没读成（error 非空）不摆骨架、不标忙、不重开，换 FIRST_READ_FAILED
+        # 那一句加「刷新再试」，错误原话只放悬停提示。
+        if error:
+            busy, lede = "", ""
+            body = _first_read_empty(error)
+        else:
+            boxes = "".join("<div class='sk tall'></div>" for _ in range(4))
+            lines = "".join(
+                f"<div class=sk style='margin:12px 0;width:{w}%'></div>"
+                for w in (92, 78, 85, 60))
+            busy = " aria-busy=true"
+            lede = ("\n      <p class=lede>正在把每张表读一遍，第一次要几秒钟。这一步<b>不花钱</b>——\n"
+                    "        飞书读表不计费。</p>")
+            body = (f"<div class=kpi>{boxes}</div>\n"
+                    f"    <div class=card style='margin-top:16px'>{lines}</div>\n"
+                    f"<script>setTimeout(function(){{location.reload()}},{FIRST_READ_RELOAD_MS})</script>")
         inner = f"""<div class=app>
 <aside class=side>
   <div class=brand>{_LOGO}<span>监控</span></div>
 </aside>
 <div class=main>
   <div class=top><span class=when>监控面板</span><span class=tools>{HOME_LINK}{_THEME_BTN}</span></div>
-  <div class=content aria-busy=true>
+  <div class=content{busy}>
     <header class=ph>
       <p class=eb>内部，勿外发</p>
-      <h1>监控面板</h1>
-      <p class=lede>正在把每张表读一遍，第一次要几秒钟。这一步<b>不花钱</b>——
-        飞书读表不计费。</p>
+      <h1>监控面板</h1>{lede}
     </header>
-    {problem}
-    <div class=kpi>{boxes}</div>
-    <div class=card style='margin-top:16px'>{lines}</div>
+    {body}
   </div>
 </div>
 </div>"""
