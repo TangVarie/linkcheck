@@ -621,7 +621,6 @@ tr.found{outline:2px solid var(--primary);outline-offset:-2px}
  * 也不挤进旁边进度条那一格。display:block 会盖掉 hidden，所以 hidden 要单独写。 */
 .tabs .more{display:block;margin-top:2px;white-space:normal}
 .tabs .more[hidden]{display:none}
-.tabs .more .nw{white-space:nowrap}
 /* 「待处理 · 正在处理 ｜ 已处理」：竖线前两个数加起来就是左边那个「还没处理完」。 */
 .tab-states .sep{margin:0 0 0 12px;color:var(--t4)}
 .tab-empty{padding:16px 0;font-size:var(--sm);color:var(--t3)}
@@ -810,8 +809,6 @@ details[open]>:not(summary):not(.fold-anim){animation:detail-in var(--t-sm) var(
 .fold-why b{color:var(--t1)}
 .resolved{margin-top:20px}
 .resolved .tablewrap{margin-top:4px}
-tr.resolvedNote td{font-size:var(--sm);color:var(--success-deep);background:var(--tint-success)}
-tr.resolvedNote button.link{margin-left:8px}
 .monitor-help{margin:-8px 0 16px;font-size:var(--sm);color:var(--t3)}
 .monitor-help p{margin:4px 0 0;padding:16px 20px;max-width:none;background:var(--tint-primary);
   line-height:1.75;color:var(--t2)}
@@ -1591,18 +1588,6 @@ dialog.bw-dialog::backdrop{background:var(--scrim)}
 .portal-cards .card:hover .go,a.act:hover .go{transform:translateX(3px)}
 a.card{transition:background-color var(--t-hover) var(--ease-out)}
 a.card:hover{background:var(--fill)}
-/* 策略面板三栏决断驾驶舱（JS 首帧增强挂载；SSR 仍是原来的 5 段裸文字） */
-.strat-hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr);
-  gap:16px;margin:16px 0 8px;align-items:stretch}
-.strat-hero-card{position:relative;min-width:0;padding:18px 20px;background:var(--surface);
-  border:1px solid var(--border-strong);border-top:2px solid var(--primary);
-  border-radius:var(--radius-container)}
-.strat-hero-card>h2{display:block;margin:0 0 8px;font-size:var(--sm);font-weight:700;color:var(--t1)}
-.strat-hero-card .strat-decide,.strat-hero-card .strat-answer{margin:0}
-.strat-hero-card .strat-answer+.strat-answer{margin-top:8px}
-.strat-hero-card .strat-copy-btn{margin:8px 0 0}
-.strat-due-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:4px 0;list-style:none}
-ul.strat-due.strat-due-list{padding-left:0}
 /* 语义色胶囊：起量/正向（青/绿）、临线/注意（赭）、风控/失效（红）、口径注脚（灰） */
 .stat-pill{display:inline-flex;align-items:center;padding:0 8px;border-radius:calc(var(--radius-control) - 4px);
   font-size:var(--sm);font-weight:700;line-height:1.5;white-space:nowrap;vertical-align:baseline}
@@ -1612,14 +1597,6 @@ ul.strat-due.strat-due-list{padding-left:0}
 .stat-pill.muted{background:var(--fill);color:var(--t3);font-size:var(--mi);font-weight:600}
 .inline-caveat{display:block;margin:8px 0 0;font-size:var(--mi);line-height:1.6;color:var(--t3)}
 .inline-caveat>summary{cursor:pointer;font-size:var(--mi);font-weight:600;color:var(--t2)}
-.sub-pop{display:inline-flex;align-items:center;margin-left:auto;font-size:var(--mi);font-weight:600;
-  color:var(--t3);vertical-align:middle}
-.sub-pop>summary{cursor:pointer;padding:2px 8px;border:1px solid var(--border);border-radius:calc(var(--radius-control) - 4px);
-  background:var(--fill);list-style:none;font-size:var(--mi);font-weight:600;color:var(--t3)}
-.sub-pop>summary::-webkit-details-marker{display:none}
-.sub-pop[open]>summary{color:var(--primary)}
-.sub-pop>.sub-pop-body{padding:8px 10px;margin-top:6px;font-size:var(--mi);line-height:1.6;color:var(--t3)}
-.strat-hero-card .stat-pill{margin:0 2px}
 /* 宽屏下每个 .pc 里指标卡与图左右并排 */
 @media (min-width:1100px){
   .pc:has(.pc-cards):has(.pc-svg),.pc:has(.pc-cards):has(.pc-chart){display:grid;
@@ -1630,7 +1607,6 @@ ul.strat-due.strat-due-list{padding-left:0}
   .pc:has(.pc-cards):has(.pc-chart)>.pc-note,.pc:has(.pc-cards):has(.pc-chart)>.pc-do{grid-column:1/-1}
   .pc:has(.pc-cards):has(.pc-svg)>.pc-cards,.pc:has(.pc-cards):has(.pc-chart)>.pc-cards{grid-column:1}
   .pc:has(.pc-cards):has(.pc-svg)>.pc-svg,.pc:has(.pc-cards):has(.pc-chart)>.pc-chart{grid-column:2;margin-top:16px}
-  .strat-hero{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.95fr)}
 }
 /* 运营面板宽屏双栏（JS 在首帧把节点/指标与资料/发现分列；SSR 标签原样不动） */
 .ops-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:12px;align-items:start}
@@ -1673,7 +1649,6 @@ ul.strat-due.strat-due-list{padding-left:0}
   .ops-cols table.ops-finds td:nth-child(3)::before{content:attr(data-label);margin-right:4px;color:var(--t3)}
 }
 @media (max-width:1100px){
-  .strat-hero{grid-template-columns:minmax(0,1fr)}
   .ops-cols{grid-template-columns:minmax(0,1fr)}
 }
 /* 全站弹性入场与折叠（kubai-elastic-entrances） */
@@ -1732,7 +1707,6 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .side-filter{padding:8px 12px 4px}
 .side-filter label{display:block;margin:0 0 6px}
 .side-filter select{width:100%;height:36px}
-.side-filter .side-filter-all{margin:6px 0 0;padding:4px 0}
 .side-warn{margin-left:auto;color:var(--warning-deep);font-weight:700}
 .side-draft{margin-left:auto;color:var(--warning-deep);font-size:var(--mi);font-weight:600}
 .side-warn:not(:empty) + .side-draft{margin-left:4px}
@@ -2049,7 +2023,6 @@ dialog.bw-dialog[open]{animation:m-dialog calc(180ms * var(--m-speed)) var(--spr
 .ops-sched-picker .pick-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .ops-sched-picker .pick-acts button{height:28px;padding:0 10px;font-size:var(--mi)}
 .ops-sched-hit{background:var(--tint-primary)!important;outline:2px solid var(--primary);outline-offset:-2px}
-.ops-sched-empty{padding:8px 0;font-size:var(--sm);color:var(--t3)}
 
 
 """
@@ -2158,7 +2131,6 @@ _ASK_JS = r"""
         if (t === dlg) dlg.close("cancel");
       });
       dlg.addEventListener("close", function(){
-        try { delete document.body.dataset.modalOpen; } catch (e) {}
         var p = bwDialogPending; bwDialogPending = null;
         if (!p) return;
         bwSafeFocus(p.trigger);
@@ -2183,7 +2155,6 @@ _ASK_JS = r"""
       if (confirm(text)) { if (onYes) onYes(); } else if (onNo) onNo();
       return;
     }
-    try { document.body.dataset.modalOpen = "1"; } catch (e) {}
     bwSafeFocus(opts.danger ? cancel : ok);
   }
   function bwCanAsk(){
@@ -4700,7 +4671,7 @@ _TIP_SCRIPT = r"""
     for (var i = 0; i < items.length; i++) {
       var d = items[i];
       if (d.getAttribute("data-fold-ready") === "1") continue;
-      if (d.classList && (d.classList.contains("inline-caveat") || d.classList.contains("sub-pop"))) continue;
+      if (d.classList && d.classList.contains("inline-caveat")) continue;
       // 这几种折叠里有按「直接子元素」写的样式（策略面板两个大折叠里的 h2 和导语、「owner 用的设置」里的说明、
       // 同句项目合并折叠里的第一张卡）：包一层就对不上，标题层级只在开了减少动效的机器上才对。
       // 不包，和减少动效时一样。类名按正则拆开写：首读页的脚本里不许出现块②那个折叠的完整类名（test_strategy_layout）。
@@ -4747,7 +4718,7 @@ _TIP_SCRIPT = r"""
   }
   function bwEntranceTargets(){
     if (!document.querySelectorAll) return [];
-    var sel = ".portal-cards > .card, .strat-hero > *, .pc, .addbox, .kpi > *, .workbench, .bd-shot, .dl-form";
+    var sel = ".portal-cards > .card, .pc, .addbox, .kpi > *, .workbench, .bd-shot, .dl-form";
     return Array.prototype.slice.call(document.querySelectorAll(sel));
   }
   function bwApplyEntrance(){
