@@ -1579,9 +1579,15 @@ class PeriodCloses:
     不把当时挂着的全报成新出现。ids 只留最近两次结算，更早的只留 n 和 new，也留 KEEP_DAYS 天。
     记不记和负面数分开判：「流量状态」列在就记，不要求「负面状态」列。两格也分开写、分开
     认：一格写成了、另一格飞书报错，下一分钟（还在宽限内）只补没写成的那一格。
+    每张表也分开认（2026-12-17）：这一趟有的表读成了、有的没读成（飞书限流、超时），读成的
+    先记下，下一分钟只给还没记的表补记，已记的不重写；所有表都读成了才算这一期记完。某张表
+    一直读不到，读满 MAX_PARTIAL_READS 趟就停，那张表这一期没有基准——不在宽限内每分钟
+    整表重读。面板重启后不知道上一个进程记全了没有，所以宽限内重启会多读一趟、只补缺的。
     """
 
     GRACE_SECONDS = 3600
+    # 一期里「读成了但还有表没读成」最多再读几趟。整趟读失败（cache 报错）不算在内，照旧宽限内每分钟重试。
+    MAX_PARTIAL_READS = 5
     KEEP_DAYS = 35
     DAY_MS = 86_400_000
     # 整份存在「面板设置」的一格里，飞书一格最多 10 万字（panel_settings.CELL_MAX_CHARS），
@@ -1599,6 +1605,8 @@ class PeriodCloses:
         self._data: Optional[dict] = None
         self._flags: Optional[dict] = None
         self._recorded: Optional[int] = None
+        # (结算时刻毫秒, 这一期已经有几趟读成了但还有表没读成)
+        self._partial_reads: tuple = (None, 0)
 
     def load(self) -> dict:
         """把存着的读进内存（只读成一次；读失败照抛，run 记一句、下一分钟再试）。"""
@@ -1647,15 +1655,13 @@ class PeriodCloses:
             return False
         if now_ms - close_ms > self.GRACE_SECONDS * 1000:
             return False
-        # 两格分开认：合在一起认的话，一格写成了就当记过，另一格这一期就永远缺着。
-        def kept(cell: Optional[dict]) -> bool:
-            return any(isinstance(per, dict) and str(close_ms) in per
-                       for per in (cell or {}).values())
+        # 两格、每张表都分开认：合在一起认的话，一格（一张表）写成了就当整期记过，另一格、
+        # 另一张表这一期就永远缺着。这里只拿到已经记了这一期的表，宽限内只补其余的。
+        def kept(cell: Optional[dict]) -> set:
+            return {table_id for table_id, per in (cell or {}).items()
+                    if isinstance(per, dict) and str(close_ms) in per}
 
         has_closes, has_flags = kept(data), kept(self._flags)
-        if has_closes and has_flags:
-            self._recorded = close_ms           # 重启之前已经记过这一期
-            return False
         cache.refresh()
         overview, error, _ = cache.snapshot()
         if overview is None or error:
@@ -1678,25 +1684,38 @@ class PeriodCloses:
             if item.get("available") and isinstance(ids, dict) and any(
                     v is not None for v in ids.values()):
                 flags[item["table_id"]] = {"at": now_ms, "n": dict(item["flags"]), "ids": ids}
-        if has_closes:
-            records = {}
-        if has_flags:
-            flags = {}
+        # 已经记了这一期的表不重写：结算时刻的数以第一次读成的为准。
+        records = {k: v for k, v in records.items() if k not in has_closes}
+        flags = {k: v for k, v in flags.items() if k not in has_flags}
+        gave_up = False
+        if not read_all:
+            # 这一趟有表没读成（飞书限流时写失败和读失败常常一起来）：读成的照记，没读成的
+            # 宽限内下一分钟再试；读满 MAX_PARTIAL_READS 趟还没读成就停，不每分钟整表重读。
+            tries = self._partial_reads[1] + 1 if self._partial_reads[0] == close_ms else 1
+            self._partial_reads = (close_ms, tries)
+            gave_up = tries >= self.MAX_PARTIAL_READS
         if not records and not flags:
-            # 记了一格、另一格这一期真没有可记的，才算记完。这一分钟有表没读成（飞书限流时
-            # 写失败和读失败常常一起来），那一格空着不等于没有，宽限内下一分钟再试。
-            if (has_closes or has_flags) and read_all:
-                self._recorded = close_ms
+            # 记了一格、另一格这一期真没有可记的，才算记完。有表没读成的话，空着不等于没有。
+            if gave_up or ((has_closes or has_flags) and read_all):
+                self._seal(close_ms, gave_up)
             return False
         if records:
             self._save_closes(records, close_ms)
         if flags:
             self._save_flags(flags, close_ms)
-        self._recorded = close_ms
+        later = "" if read_all or gave_up else "；还有项目的表没读成，下一分钟再补"
         self.log(f"📌 记下这一期结算时的负面处置数（{len(records)} 个项目）和失效、爆贴、"
                  f"置顶掉了、爆了没置顶的数（{len(flags)} 个项目），工作台「比上一期」、日报正文"
-                 "和策略面板用")
+                 f"和策略面板用{later}")
+        if read_all or gave_up:
+            self._seal(close_ms, gave_up)
         return True
+
+    def _seal(self, close_ms: int, gave_up: bool) -> None:
+        self._recorded = close_ms
+        if gave_up:
+            self.log(f"⚠ 这一期结算时的数读了 {self.MAX_PARTIAL_READS} 趟还有项目的表没读成，"
+                     "不再重试：那几个项目这一期没有「比上一期」的基准")
 
     def _save_closes(self, records: dict, close_ms: int) -> None:
         floor = close_ms - self.KEEP_DAYS * self.DAY_MS

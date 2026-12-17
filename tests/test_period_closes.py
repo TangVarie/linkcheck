@@ -88,10 +88,16 @@ class TestPeriodCloses(unittest.TestCase):
                          {"checked": 62, "negative": 10, "pending": 0, "processing": 3,
                           "resolved": 7})
         self.assertIsNone(closes.get("tblB", CLOSE_MS), "读不出来的表不记，不拿空数冒充")
+        self.assertTrue(closes.settling(CLOSE_MS, int(self.clock[0] * 1000)), "有表没读成，还没记完")
         self.clock[0] += 60
-        done, _ = self.tick(closes, cache, [item("tblA", pending=9)])
-        self.assertFalse(done)
-        self.assertEqual((cache.refreshes, self.store.writes), (1, 1), "一期只记一次")
+        done, _ = self.tick(closes, cache, [item("tblA", pending=9), item("tblB", negative=4)])
+        self.assertTrue(done, "上一分钟没读成的表这一分钟读得到了：补记")
+        self.assertEqual(closes.get("tblA", CLOSE_MS)["pending"], 0, "已记的表不重写")
+        self.assertEqual(closes.get("tblB", CLOSE_MS)["negative"], 4)
+        self.assertEqual((cache.refreshes, self.store.writes), (2, 2))
+        self.clock[0] += 60
+        self.assertFalse(self.tick(closes, cache, [item("tblA"), item("tblB")])[0])
+        self.assertEqual((cache.refreshes, self.store.writes), (2, 2), "每张表一期只记一次，记全了不再取数")
 
     def test_too_late_is_not_the_closing_number(self):
         closes, cache = self.make(panel.PeriodCloses.GRACE_SECONDS // 60 + 1), FakeCache()
@@ -108,8 +114,49 @@ class TestPeriodCloses(unittest.TestCase):
             "tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "n": {}, "new": None}}}
         done, _ = self.tick(closes, cache, [item("tblA", pending=9)])
         self.assertFalse(done)
-        self.assertEqual((cache.refreshes, self.store.writes), (0, 0))
+        self.assertEqual((cache.refreshes, self.store.writes), (1, 0),
+                         "重启后不知道上一个进程记全了没有：读一趟，记过的表不重写")
         self.assertEqual(closes.get("tblA", CLOSE_MS)["pending"], 0)
+        self.clock[0] += 60
+        self.assertFalse(self.tick(closes, cache, [item("tblA", pending=9)])[0])
+        self.assertEqual((cache.refreshes, self.store.writes), (1, 0), "看过一趟都记全了就停")
+
+    def test_a_restart_after_a_partial_read_fills_in_the_missing_table(self):
+        """上一个进程只记下了一部分表就重启了：剩下的表宽限内照样补上。"""
+        stored = {"tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "negative": 10, "pending": 0,
+                                           "processing": 3, "resolved": 7, "checked": 62}}}
+        closes, cache = self.make(5, stored), FakeCache()
+        done, _ = self.tick(closes, cache, [item("tblA", pending=9), item("tblB", negative=4)])
+        self.assertTrue(done)
+        self.assertEqual(closes.get("tblA", CLOSE_MS)["pending"], 0, "已记的表不重写")
+        self.assertEqual(closes.get("tblB", CLOSE_MS)["negative"], 4)
+
+    def test_a_table_that_never_reads_stops_after_a_few_tries(self):
+        """某张表一直读不到（权限掉了之类）：不能宽限内每分钟整表重读一趟，读满几趟就停。"""
+        closes, cache = self.make(1), FakeCache()
+        self.assertTrue(self.tick(closes, cache, [item("tblA"), item("tblB", available=False)])[0])
+        for _ in range(panel.PeriodCloses.MAX_PARTIAL_READS - 1):
+            self.clock[0] += 60
+            self.assertFalse(self.tick(closes, cache, [item("tblA"),
+                                                       item("tblB", available=False)])[0])
+        self.assertEqual(cache.refreshes, panel.PeriodCloses.MAX_PARTIAL_READS)
+        self.assertFalse(closes.settling(CLOSE_MS, int(self.clock[0] * 1000)), "停了就算记完")
+        self.assertTrue(any("不再重试" in line for line in self.logs))
+        self.clock[0] += 60
+        self.tick(closes, cache, [item("tblA"), item("tblB")])
+        self.assertEqual(cache.refreshes, panel.PeriodCloses.MAX_PARTIAL_READS, "停了就不再取数")
+        self.assertIsNone(closes.get("tblB", CLOSE_MS))
+        self.assertEqual(self.store.writes, 1)
+
+    def test_whole_read_failures_do_not_use_up_the_partial_tries(self):
+        """整趟读失败（cache 报错）照旧宽限内每分钟重试，不算进「有表没读成」的次数。"""
+        closes, cache = self.make(1), FakeCache(error="FeishuError: boom")
+        for _ in range(panel.PeriodCloses.MAX_PARTIAL_READS + 1):
+            self.assertFalse(self.tick(closes, cache, [item("tblA")])[0])
+            self.clock[0] += 60
+        cache.error = ""
+        self.assertTrue(self.tick(closes, cache, [item("tblA")])[0])
+        self.assertIsNotNone(closes.get("tblA", CLOSE_MS))
 
     def test_a_failed_read_is_retried_next_minute(self):
         closes, cache = self.make(1), FakeCache(error="FeishuError: boom")
@@ -276,6 +323,26 @@ class TestCloseFlags(unittest.TestCase):
         self.clock[0] += 60
         self.assertTrue(self.tick(closes, cache, [flagged("tblA", {"link_dead": ["r1"]})])[0])
         self.assertEqual(closes.get_flags("tblA", CLOSE_MS)["ids"]["link_dead"], ["r1"])
+
+    def test_a_partial_read_is_filled_in_next_minute_for_both_cells(self):
+        """16:00 刚过，一张表读成了、另一张飞书限流没读成：读成的先记，下一分钟只给没读成的
+        那张补记两格；读成的那张不重写，它的「新出现」也不重算。"""
+        closes, cache = self.make(1), FakeCache()
+        first = [flagged("tblA", {"hot": ["r1"]}), flagged("tblB", {"hot": ["r2"]})]
+        first[1]["available"] = False
+        self.assertTrue(self.tick(closes, cache, first)[0])
+        self.assertIsNotNone(closes.get_flags("tblA", CLOSE_MS))
+        self.assertIsNone(closes.get("tblB", CLOSE_MS))
+        self.assertIsNone(closes.get_flags("tblB", CLOSE_MS))
+        self.assertNotEqual(closes._recorded, CLOSE_MS, "有表没读成，不算记完")
+        self.clock[0] += 60
+        again = [flagged("tblA", {"hot": ["r1", "r9"]}), flagged("tblB", {"hot": ["r2"]})]
+        self.assertTrue(self.tick(closes, cache, again)[0])
+        self.assertEqual(closes.get_flags("tblA", CLOSE_MS)["ids"]["hot"], ["r1"], "已记的表不重写")
+        self.assertEqual(closes.get_flags("tblB", CLOSE_MS)["ids"]["hot"], ["r2"])
+        self.assertIsNotNone(closes.get("tblB", CLOSE_MS))
+        self.assertEqual(closes._recorded, CLOSE_MS)
+        self.assertEqual(self.store.writes, 4)
 
     def test_one_cell_kept_and_nothing_for_the_other_stops_retrying(self):
         stored = {"tblA": {str(CLOSE_MS): {"at": CLOSE_MS + 1, "negative": 10, "pending": 0,
