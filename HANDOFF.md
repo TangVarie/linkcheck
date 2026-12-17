@@ -16,6 +16,8 @@ Railway 上两个服务，都从 `main` 部署（12-07 起有 Watch Paths，只�
 
 **Railway 日志里有内部 IP 和飞书表名：看可以，不要复制进库、PR、对话。**
 
+**等 owner（D-234）**：GitHub Actions 只剩 `doctor` / `estimate`，默认分支上的 `refresh.yml` 已经不读付费 Key（给的是占位 Key），但旧分支上那份还能手动选 `queue` / `sweep`、仓库级 secrets 照样注入。要 owner 在 GitHub 设置里：删掉 Actions secrets 里的 `TIKHUB_API_KEY`、`SOCIALDATAX_API_KEY`（或把全部生产 secret 挪进只允许 `main` 的 Environment），清理旧分支，评估要不要删历史 run 日志。细节见 `docs/部署.md` C0。
+
 ## 先读什么
 
 1. `README.md`，尤其 §四「防止写坏表的五处设计」（必读）。
