@@ -119,7 +119,7 @@ RATE_LIMIT_CODE = 1254290
 #
 # **只用在读上。** 读重发多少次都改不坏表；写不一样——1254002 也可能是「其实
 # 写进去了、只是回包说失败」，盲目重发 batch_create 会多出重复行（写冲突
-# 1254291 和限流 1254290 另有自己的整块退避，见 _post_chunk）。1255001 同理不进写。
+# 1254291 和限流 1254290 另有自己的整块退避，见 _post_with_backoff）。1255001 同理不进写。
 INTERNAL_ERROR_CODE = 1255001
 _TRANSIENT_READ_CODES = frozenset({1254002, 1254607, RATE_LIMIT_CODE, WRITE_CONFLICT_CODE,
                                    INTERNAL_ERROR_CODE})
@@ -911,24 +911,32 @@ class Bitable:
         return written
 
     def _post_chunk(self, chunk: list[dict[str, Any]]) -> None:
-        """把一个分片发出去。写冲突（1254291）和限流（1254290）在这里整块退避重试。
+        """把一个分片发出去。写冲突（1254291）和限流（1254290）整块退避重试，见 _post_with_backoff。"""
+        self._post_with_backoff(self._url("records/batch_update"),
+                                json.dumps({"records": chunk}, ensure_ascii=False))
+
+    def _post_with_backoff(self, url: str, body: str) -> dict[str, Any]:
+        """发一个写请求（POST），返回 _check 过的 data。写冲突（1254291）和限流（1254290）整块退避重试。
 
         重试次数固定、退避带 full jitter：多个写入方同时撞上同一张表时，
         固定退避会让它们在同一毫秒一起回来，冲突永远解不开。限流同理，而且
         限流的请求没被执行，重发不会写两遍。
+        **只退这两个码**：1254002 / 1255001 / 1255040 可能其实已经执行过，再发会多写一遍
+        或撞幂等重复（1255006），原样抛给调用方（见 _TRANSIENT_READ_CODES 那段）。
+        batch_update、batch_create、batch_delete 共用这一处（2026-12 补：巡检留痕、
+        注册表新增原来一次 1254290 就整批失败，日报因此判成不完整）。
         """
         last: Optional[FeishuError] = None
         for attempt in range(_CONFLICT_ATTEMPTS):
             resp = transport.post_with_retry(
-                self._url("records/batch_update"),
+                url,
                 self._headers(),
-                json.dumps({"records": chunk}, ensure_ascii=False),
+                body,
                 timeout=self.timeout,
                 should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
             )
             try:
-                _check(resp)
-                return
+                return _check(resp)
             except FeishuError as exc:
                 if exc.code not in (WRITE_CONFLICT_CODE, RATE_LIMIT_CODE):
                     raise
@@ -1456,13 +1464,9 @@ class Bitable:
                      else idempotency_key(f"{client_token}:{start}"))
             url = (self._url("records/batch_create")
                    + f"?client_token={urllib.parse.quote(token, safe='')}")
-            resp = transport.post_with_retry(
-                url, self._headers(),
-                json.dumps({"records": chunk}, ensure_ascii=False),
-                timeout=self.timeout,
-                should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
-            )
-            data = _check(resp)
+            # 限流 / 写冲突整片退避重发，同一片重发用同一个键（URL 不变），飞书按幂等去重。
+            data = self._post_with_backoff(
+                url, json.dumps({"records": chunk}, ensure_ascii=False))
             created.extend(str(r.get("record_id") or "")
                            for r in (data.get("records") or []))
         return created
@@ -1473,13 +1477,9 @@ class Bitable:
         （`panel_settings.SettingsStore.delete_keys`）；业务表永远不删行。"""
         ids = [str(r) for r in record_ids if r]
         for start in range(0, len(ids), 500):
-            resp = transport.post_with_retry(
-                self._url("records/batch_delete"), self._headers(),
-                json.dumps({"records": ids[start:start + 500]}, ensure_ascii=False),
-                timeout=self.timeout,
-                should_retry=lambda r: r.status == 0 or r.status >= 500 or r.status == 429,
-            )
-            _check(resp)
+            self._post_with_backoff(
+                self._url("records/batch_delete"),
+                json.dumps({"records": ids[start:start + 500]}, ensure_ascii=False))
         return len(ids)
 
     def delete_record(self, record_id: str) -> None:

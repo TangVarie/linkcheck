@@ -370,6 +370,77 @@ class TestErrorCodeContract(unittest.TestCase):
         self.assertEqual(errors[0][1].code, 1254043)
 
 
+class TestBatchCreateDeleteBackoff(unittest.TestCase):
+    """新增 / 删行和写回一样，限流（1254290）、写冲突（1254291）整片退避重发。
+
+    原来只有 batch_update 退避：巡检留痕、注册表新增一次 1254290 就整批失败，
+    日报因此判成不完整。可能已经执行过的码（1254002 等）照旧不重发。
+    """
+
+    TOKEN = feishu.idempotency_key("留痕-测试")
+
+    def test_batch_create_retries_a_rate_limited_chunk_with_the_same_token(self):
+        urls: list[str] = []
+
+        def fake_post(url, headers, body, timeout=30.0):
+            urls.append(url)
+            if len(urls) == 1:
+                return feishu_err(feishu.RATE_LIMIT_CODE, "TooManyRequest")
+            return ok({"records": [{"record_id": "recNEW"}]})
+
+        with mock.patch.object(transport, "post", side_effect=fake_post), \
+             mock.patch("time.sleep") as slept:
+            got = make_table().batch_create([{"fields": {"a": "b"}}], client_token=self.TOKEN)
+        self.assertEqual(got, ["recNEW"])
+        self.assertEqual(len(urls), 2)
+        self.assertIn(f"client_token={self.TOKEN}", urls[0])
+        self.assertEqual(urls[0], urls[1], "同一片重发用同一个幂等键，飞书才会去重")
+        self.assertEqual(slept.call_count, 1, "重发前要退避")
+
+    def test_batch_create_does_not_resend_a_maybe_executed_failure(self):
+        calls = {"n": 0}
+
+        def fake_post(url, headers, body, timeout=30.0):
+            calls["n"] += 1
+            return feishu_err(1254002, "Fail")
+
+        with mock.patch.object(transport, "post", side_effect=fake_post), \
+             mock.patch("time.sleep"):
+            with self.assertRaises(feishu.FeishuError) as ctx:
+                make_table().batch_create([{"fields": {"a": "b"}}], client_token=self.TOKEN)
+        self.assertEqual(ctx.exception.code, 1254002)
+        self.assertEqual(calls["n"], 1)
+
+    def test_batch_delete_retries_a_rate_limited_chunk(self):
+        bodies: list[list[str]] = []
+
+        def fake_post(url, headers, body, timeout=30.0):
+            bodies.append(json.loads(body)["records"])
+            if len(bodies) == 1:
+                return feishu_err(feishu.RATE_LIMIT_CODE, "TooManyRequest")
+            return ok({})
+
+        with mock.patch.object(transport, "post", side_effect=fake_post), \
+             mock.patch("time.sleep") as slept:
+            self.assertEqual(make_table().batch_delete(["rec1", "rec2"]), 2)
+        self.assertEqual(bodies, [["rec1", "rec2"], ["rec1", "rec2"]])
+        self.assertEqual(slept.call_count, 1)
+
+    def test_rate_limit_that_never_clears_is_bounded(self):
+        calls = {"n": 0}
+
+        def fake_post(url, headers, body, timeout=30.0):
+            calls["n"] += 1
+            return feishu_err(feishu.RATE_LIMIT_CODE, "TooManyRequest")
+
+        with mock.patch.object(transport, "post", side_effect=fake_post), \
+             mock.patch("time.sleep"):
+            with self.assertRaises(feishu.FeishuError) as ctx:
+                make_table().batch_create([{"fields": {"a": "b"}}], client_token=self.TOKEN)
+        self.assertEqual(ctx.exception.code, feishu.RATE_LIMIT_CODE)
+        self.assertEqual(calls["n"], feishu._CONFLICT_ATTEMPTS)
+
+
 class TestNonNumericCode(unittest.TestCase):
     """上游/代理返回一个非数字 code 时，必须是 FeishuError 而不是裸 ValueError
     ——后者不是 FeishuError，会绕过 CLI 的按表隔离，整轮异常退出（COR-011）。"""
