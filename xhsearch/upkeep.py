@@ -14,12 +14,13 @@
   saw_negative_pool 时记）。篇按帖子键数（短链展开前后认作同一篇，和日报一个数法），
   次数按扫描事件数。
 * 负面 / 竞品评论：只有命中「负面词」的才进留痕；机器只看第一页（开了的话加最新 10 条和楼中楼），
-  条数是**下限**。按平台评论 ID 去重，按「首次扫到」落在哪几天里筛（comment_handling）。
+  条数是**下限**。按平台评论 ID 去重（同一篇登记了好几行也只算一次；帖子明细一行一份），
+  按「首次扫到」（各行里最早那次）落在哪几天里筛（comment_handling）。
 * 「此后没再扫到」：最后一次扫到之后，同一篇下一次查负面时它不在了。**可能是删了，也可能只是
   被挤出了第一页**，只能当删评的旁证。系统从来不记删评本身。
 * 「发现负面后标已处理」：运营在面板上点「已处理」，**按帖子算**，不是删评那一刻；面板自己补的
   状态不算。次数 = 这一篇第一次检出负面之后点「已处理」的次数，点完又退回「待处理」（撤销）
-  的那一下不算。
+  的那一下不算。检出早于选的日子、日子里才点的「已处理」照算。
 * 「转交评论区」：2026-12-02 起面板上的按钮，留痕里是带 handoff 的「正在处理」，按期望动作
   （控评 / 补承接评）分开数。之前转交的没有记录。
 * 业务表那几样是**此刻**的状态，不跟着选的日子走：「笔记状态」是人工打的（「控评&置顶✅」把
@@ -296,23 +297,38 @@ def summarize(label: str, table_id: str, events: list, *, facts: Optional[TableF
         entry.last_patrol_ms = max(entry.last_patrol_ms or 0, scan["at"])
     totals.patrolled_posts = len(patrolled)
 
-    # 负面 / 竞品评论（按首次扫到筛）
-    comments = comment_handling.within(
-        comment_handling.collect_comments(mine, ledger_rows=ledger_rows, accumulating=accumulating),
-        since_ms, until_ms)
-    totals.negative_comments = len(comments)
-    totals.gone_comments = sum(1 for c in comments if c["gone_ms"] is not None)
-    by_post: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    # 负面 / 竞品评论（按首次扫到筛）。collect_comments 一行一份（同一篇登记了两行就各一份）：
+    # 帖子明细照行数；项目合计按「帖子 + 评论」去重，首次扫到取各行里最早的，
+    # 「没再扫到」= 哪一行在它最后一次被扫到（各行里最晚那次）之后查这一篇时它不在了；
+    # 哪一行标了已处理就算这一条处理过。
+    everything = comment_handling.collect_comments(mine, ledger_rows=ledger_rows, accumulating=accumulating)
+    comments = comment_handling.within(everything, since_ms, until_ms)
     for c in comments:
-        by_post[(c["record_id"], c["post"])].append(c)
         entry = line(c["record_id"])
         entry.negative_comments += 1
         entry.gone_comments += int(c["gone_ms"] is not None)
         entry.first_negative_ms = min(filter(None, (entry.first_negative_ms, c["first_seen_ms"])))
-    negative_posts = {post for (_record, post) in by_post}
+    same: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for c in everything:
+        same[(c["post"], c["key"])].append(c)
+    open_posts: set[str] = set()
+    negative_posts: set[str] = set()
+    for (post, _key), rows in same.items():
+        if not _in(min(c["first_seen_ms"] for c in rows), since_ms, until_ms):
+            continue
+        totals.negative_comments += 1
+        last = max(c["last_seen_ms"] or 0 for c in rows)
+        totals.gone_comments += int(any(c["gone_ms"] is not None and c["gone_ms"] > last for c in rows))
+        negative_posts.add(post)
+        if all(c["handled_ms"] is None for c in rows):
+            open_posts.add(post)
     totals.negative_posts = len(negative_posts)
-    totals.open_posts = len({post for (_record, post), items in by_post.items()
-                             if any(c["handled_ms"] is None for c in items)})
+    totals.open_posts = len(open_posts)
+    # 「发现负面后标已处理」看的是这一行这一篇**任何时候**第一次检出负面（不只是选的日子里检出的）：
+    # 周一检出、周二标已处理，只看周二也算周二处理了一次。
+    by_post: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for c in everything:
+        by_post[(c["record_id"], c["post"])].append(c)
 
     # 人工状态：发现负面后的「已处理」、转交评论区
     statuses: dict[str, list] = defaultdict(list)

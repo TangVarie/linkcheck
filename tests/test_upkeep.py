@@ -168,6 +168,35 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual((totals.follow_handoffs, totals.patrol_times), (1, 1))
         self.assertIsNone(totals.table_posts)
 
+    def test_same_post_in_two_rows_counts_each_comment_once(self):
+        """同一篇登记了两行（两行都扫到同一条评论）：项目合计按「帖子 + 评论」去重，明细照旧一行一份。"""
+        evs = [{"type": "coverage", "at": T0, "table_id": "t1"},
+               scan(T0 + 1 * H, "r1", "xhs:a", [hit("c1")]),
+               scan(T0 + 1 * H + 60_000, "r5", "xhs:a", [hit("c1")]),
+               scan(T0 + 2 * H, "r1", "xhs:a"),                       # r1 下一次查：c1 不在了
+               status(T0 + 3 * H, "r5", "xhs:a", "resolved")]
+        totals, lines = upkeep.summarize("SPX", "t1", evs, facts=None)
+        self.assertEqual((totals.negative_comments, totals.negative_posts), (1, 1))
+        self.assertEqual(totals.gone_comments, 1)
+        self.assertEqual(totals.open_posts, 0)                       # r5 那行标了已处理，这一篇算处理过
+        by_id = {p.record_id: p for p in lines}
+        self.assertEqual((by_id["r1"].negative_comments, by_id["r5"].negative_comments), (1, 1))
+        # r1 查的时候不在、可 r5 之后又扫到了：不算「没再扫到」
+        later = evs + [scan(T0 + 2 * H + 60_000, "r5", "xhs:a", [hit("c1")])]
+        self.assertEqual(upkeep.summarize("SPX", "t1", later, facts=None)[0].gone_comments, 0)
+        # 一行在选的日子之前就扫到了，另一行在日子里才扫到：按最早那次算，不算日子里新检出的
+        totals, _ = upkeep.summarize("SPX", "t1", evs, facts=None,
+                                     since_ms=T0 + 1 * H + 30_000, until_ms=T0 + 9 * H)
+        self.assertEqual((totals.negative_comments, totals.negative_posts), (0, 0))
+
+    def test_negative_found_before_the_window_still_qualifies_handling_inside_it(self):
+        """周一检出、周二标已处理：只看周二，处理那一下照算（负面条数不算，它不是周二检出的）。"""
+        totals, lines = upkeep.summarize("SPX", "t1", events(), facts=None,
+                                         since_ms=T0 + 2 * H, until_ms=T0 + 4 * H)
+        self.assertEqual((totals.handled_posts, totals.handled_clicks), (1, 1))
+        self.assertEqual(totals.negative_comments, 0)
+        self.assertEqual({p.record_id: p.handled_clicks for p in lines}.get("r1"), 1)
+
     def test_window_from_dates(self):
         since, until = upkeep.window(date(2026, 12, 1), date(2026, 12, 1))
         self.assertEqual(until - since, upkeep.DAY_MS)
