@@ -72,7 +72,7 @@ from . import milestones, milestones_view
 from . import direction_notes, direction_notes_view
 from . import project_notes
 from . import ops as ops_mod, ops_ai, ops_desk, ops_view
-from . import knowledge_view, ops_knowledge
+from . import knowledge_collect, knowledge_view, ops_knowledge
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -4477,13 +4477,18 @@ class PanelHandler(BaseHTTPRequestHandler):
         key = ident("key") if pack else ""
         knowledge = self.deps.knowledge
         reply = knowledge.view(pack, key) if knowledge is not None else None
+        collecting = None
+        if knowledge is not None and reply is not None and isinstance(reply.data, dict):
+            detail = reply.data.get("pack_detail")
+            current = detail.get("pack") if isinstance(detail, dict) else ""
+            collecting = knowledge.collecting(current if isinstance(current, str) else "")
         return knowledge_view.page(reply=reply, desk_on=knowledge is not None, pack=pack, key=key,
-                                   csrf=csrf_token(self.deps.config, self._session_token()))
+                                   csrf=csrf_token(self.deps.config, self._session_token()), collecting=collecting)
 
     def _knowledge_action(self):
-        """`POST /api/ops/knowledge`（`{action: save | status | pack | subscribe, …}`）。登录和 CSRF 在 do_POST 里已经过了。
-        面板这头就看出不对的 400；写作台没收 400 / 409（带 `problems`、`conflict`）；写作台不认钥匙、没回 502；
-        知识库表还没建 503。都带一句中文。"""
+        """`POST /api/ops/knowledge`（`{action: save | status | pack | subscribe | draft, …}`）。登录和 CSRF 在 do_POST
+        里已经过了。面板这头就看出不对的 400；写作台没收 400 / 409（带 `problems`、`conflict`）；写作台不认钥匙、没回 502；
+        知识库表还没建 503。都带一句中文。填了小红书搜索词的 `draft` 开采成了回 202（后台采完自动交给写作台）。"""
         knowledge = self.deps.knowledge
         if knowledge is None:
             return self._send_json(400, {"error": ops_knowledge.DESK_OFF})
@@ -5445,6 +5450,17 @@ def build_trial(config: PanelConfig, projects: Projects,
                            feishu_base=config.feishu_base)
 
 
+def build_knowledge(config: PanelConfig, projects: Projects,
+                    desk: Optional[ops_desk.Desk]) -> Optional["ops_knowledge.Knowledge"]:
+    """「行业知识」页。写作台没接上就没有它。「自动起草」采小红书用 TikHub 那把钥匙；账本记在「面板设置」，
+    没接登记表就不采小红书（单子照下，只按「要覆盖什么」上网起草）。"""
+    if desk is None:
+        return None
+    collector = knowledge_collect.build(config.api_keys.get(balance_mod.TIKHUB, ""),
+                                        projects._store if projects.enabled else None)
+    return ops_knowledge.from_desk(desk, collector=collector)
+
+
 def reconciling(produce: Callable[[], summary.Overview], resolutions: Resolutions,
                 log: Callable[[str], None] = print,
                 keeping: Optional[Keeping] = None) -> Callable[[], summary.Overview]:
@@ -5514,7 +5530,7 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           board_periods=BoardPeriods(projects),
                           brand_views=watch, manual=manual, ops=ops,
                           # 行业知识页（12-18）：只要写作台接上了就有，不靠飞书的登记表。
-                          knowledge=ops_knowledge.from_desk(desk))
+                          knowledge=build_knowledge(config, projects, desk))
     cache.start()
     if search_daily is not None:
         search_daily.prime()

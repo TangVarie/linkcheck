@@ -15,6 +15,11 @@
 * **两个人同时改不互相盖掉**：每次改都带着打开时的版本号，写作台那边已经不是这一版就回 409（谁刚改过），页面说一句、
   填的字留着。
 
+**自动起草**（12-18 续，`action: draft`；owner：「一个知识包基础知识从哪里来？……运营是核实以及补充」）：在一个包下面填
+「要覆盖什么」、几个小红书搜索词、想要几条，写作台存单，三省六部的 worker 用模型自带的网页搜索逐题查出处起草，起草的一律
+是待核。**没填搜索词**就直接把单子交给写作台；**填了**就先交给 knowledge_collect（用 linkcheck 的 TikHub 采一份小红书摘要，
+后台跑、有每月额度），采完自动交。开采之前先问一次写作台：这个包已经有一单在排队 / 起草、写作台还不是能起草的那一版，就不花钱。
+
 **日志只打动作、HTTP 状态和结果**（ops_desk 打一行）：名字、条目内容、包名一个字都不打。
 """
 
@@ -23,9 +28,9 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, Callable, Optional
 
-from . import ops_desk
+from . import knowledge_collect, ops_desk
 
-ACTIONS = ("save", "status", "pack", "subscribe")
+ACTIONS = ("save", "status", "pack", "subscribe", "draft")
 STATUS_TO = ("reviewed", "retired", "draft")
 ENTRY_FIELDS = ("title", "kind", "tags", "aliases", "points", "caution", "sources", "sayable", "as_of")
 MAX_EDITOR = 20
@@ -47,6 +52,15 @@ EDITOR_TOO_LONG = f"名字最多 {MAX_EDITOR} 个字"
 BAD_FORM = "表单读不懂：刷新页面再试"
 TOO_LONG = "有一格字太多了（一格最多 {n} 字）"
 GONE = "要看的那一条 / 那个包不在了，下面是现在的样子"
+NO_SCOPE = f"先写「要覆盖什么」（1～{knowledge_collect.SCOPE_MAX} 字）"
+BAD_SEEDS = (f"小红书搜索词最多 {knowledge_collect.SEEDS_MAX} 个，每个最多 {knowledge_collect.SEED_MAX} 个字，"
+             "用顿号或逗号分开")
+BAD_WANT = f"想要几条：{knowledge_collect.WANT_MIN}～{knowledge_collect.WANT_MAX}"
+DRAFTS_OLD = "写作台还不是能自动起草的那一版：截图发 owner"
+DRAFTS_NOT_READY = "写作台的自动起草还没建好（单子表没建）：截图发 owner"
+DRAFT_BUSY = "这个包已经有一单在{state}（{who}下的）：等它跑完再下"
+DRAFT_STATE_WORDS = {"pending": "排队", "running": "起草"}
+OPEN_STATUSES = ("pending", "running")
 
 
 class Invalid(ValueError):
@@ -78,6 +92,20 @@ def _revision(raw: Any) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise Invalid(BAD_FORM)
     return raw
+
+
+def _want(raw: Any) -> int:
+    if raw in (None, ""):
+        return knowledge_collect.WANT_DEFAULT
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        raise Invalid(BAD_WANT)
+    try:
+        n = int(raw)
+    except ValueError:
+        raise Invalid(BAD_WANT) from None
+    if not knowledge_collect.WANT_MIN <= n <= knowledge_collect.WANT_MAX:
+        raise Invalid(BAD_WANT)
+    return n
 
 
 def _entry(raw: Any) -> dict:
@@ -122,16 +150,33 @@ def clean(payload: Any) -> dict:
         return {"action": "pack", "editor": _editor(payload.get("editor")), "pack": _text(payload.get("pack"), MAX_ID),
                 "title": _text(payload.get("title"), MAX_PACK_TITLE, required=True),
                 "facets": _text(payload.get("facets"), MAX_FACETS)}
+    if action == "draft":
+        scope = " ".join(_text(payload.get("scope"), knowledge_collect.SCOPE_MAX).split())
+        if not scope:
+            raise Invalid(NO_SCOPE)
+        seeds = knowledge_collect.clean_seeds(payload.get("seeds"))
+        if seeds is None:
+            raise Invalid(BAD_SEEDS)
+        return {"action": "draft", "editor": _editor(payload.get("editor")),
+                "pack": _text(payload.get("pack"), MAX_ID, required=True), "scope": scope, "seeds": seeds,
+                "want": _want(payload.get("want"))}
     return {"action": "subscribe", "code": _text(payload.get("code"), MAX_ID, required=True),
             "pack": _text(payload.get("pack"), MAX_ID, required=True), "on": payload.get("on") is True}
 
 
 class Knowledge:
-    """`desk` 是 ops_desk.Desk（写作台没接上时面板不建这个对象，页面只说一句）。"""
+    """`desk` 是 ops_desk.Desk（写作台没接上时面板不建这个对象，页面只说一句）。`collector` 是采小红书的那一个
+    （knowledge_collect.Collector；None = 这个面板不采，填了搜索词的单子说一句）。"""
 
-    def __init__(self, desk: ops_desk.Desk, *, log: Callable[[str], None] = print):
+    def __init__(self, desk: ops_desk.Desk, *, collector: Optional[knowledge_collect.Collector] = None,
+                 log: Callable[[str], None] = print):
         self.desk = desk
+        self.collector = collector
         self._log = log
+
+    def collecting(self, pack: str) -> Optional[knowledge_collect.Job]:
+        """页面上「这个包正在采 / 刚采完」那一行。"""
+        return self.collector.job_for(pack) if (self.collector is not None and pack) else None
 
     def view(self, pack: str = "", key: str = "") -> ops_desk.Knowledge:
         """页面要的那一份。没指定包、库里有包时，第二次带上第一个包去拿条目（页面默认打开第一个包）。
@@ -160,23 +205,55 @@ class Knowledge:
             body = clean(payload)
         except Invalid as exc:
             return 400, {"error": str(exc)}
+        if body["action"] == "draft" and body["seeds"]:
+            return self._draft_with_xhs(body)
+        return self._submit(body)
+
+    def _draft_with_xhs(self, body: dict) -> tuple[int, dict]:
+        """填了搜索词的单子：能采就先问一次写作台（这个包有没有一单在跑、写作台是不是能起草的那一版），再交给采集线程。"""
+        if self.collector is None:
+            return 400, {"error": knowledge_collect.NO_KEY}
+        said = self.collector.refusal()
+        if said is not None:
+            return said[0], {"error": said[1]}
+        pre = self.desk.knowledge(pack=body["pack"])
+        if pre.outcome != ops_desk.OK:
+            return self._failure(pre)
+        detail = (pre.data or {}).get("pack_detail")
+        if not isinstance(detail, dict) or "drafts_ready" not in detail:
+            return 502, {"error": DRAFTS_OLD}
+        if detail.get("drafts_ready") is not True:
+            return 503, {"error": DRAFTS_NOT_READY}
+        drafts = detail.get("drafts") if isinstance(detail.get("drafts"), list) else []
+        mine = next((j for j in drafts if isinstance(j, dict) and j.get("status") in OPEN_STATUSES), None)
+        if mine is not None:
+            who = f"「{mine.get('requested_by')}」" if mine.get("requested_by") else "别人"
+            return 409, {"error": DRAFT_BUSY.format(state=DRAFT_STATE_WORDS.get(mine.get("status"), "排队"), who=who)}
+        return self.collector.start(body, self._submit)
+
+    def _submit(self, body: dict) -> tuple[int, dict]:
         got = self.desk.knowledge_act(body)
         if got.outcome == ops_desk.OK:
             data = got.data or {}
             out: dict = {"ok": True, "message": got.message or "存好了"}
-            for k in ("entry", "pack", "changed"):
+            for k in ("entry", "pack", "changed", "job"):
                 if k in data:
                     out[k] = data[k]
             return 200, out
+        return self._failure(got)
+
+    def _failure(self, got: ops_desk.Knowledge) -> tuple[int, dict]:
         if got.outcome == ops_desk.REJECTED:
             return (409 if got.conflict else 400), {"error": got.message or REJECTED, "problems": list(got.problems),
                                                     "conflict": got.conflict}
         if got.outcome == ops_desk.DENIED:
             return 502, {"error": DENIED}
         if got.outcome == ops_desk.NOT_READY:
-            return 503, {"error": NOT_READY}
+            # 写作台说是哪张表没建（知识库 029 / 自动起草 030）就照它说的
+            return 503, {"error": got.message or NOT_READY}
         return 502, {"error": FAILED}
 
 
-def from_desk(desk: Optional[ops_desk.Desk], *, log: Callable[[str], None] = print) -> Optional[Knowledge]:
-    return Knowledge(desk, log=log) if desk is not None else None
+def from_desk(desk: Optional[ops_desk.Desk], *, collector: Optional[knowledge_collect.Collector] = None,
+              log: Callable[[str], None] = print) -> Optional[Knowledge]:
+    return Knowledge(desk, collector=collector, log=log) if desk is not None else None

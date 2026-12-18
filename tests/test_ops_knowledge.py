@@ -102,7 +102,7 @@ class TestDeskClient(unittest.TestCase):
 
     def test_too_big_is_not_sent(self):
         send = FakeSend((200, {}))
-        got = desk(send).knowledge_act({"action": "save", "entry": {"points": "字" * 70000}})
+        got = desk(send).knowledge_act({"action": "save", "entry": {"points": "字" * 120000}})
         self.assertEqual(got.outcome, ops_desk.REJECTED)
         self.assertEqual(send.calls, [])
 
@@ -495,6 +495,9 @@ class SpyKnowledge:
     def act(self, payload):
         self.acts.append(payload)
         return self.act_reply
+
+    def collecting(self, pack):
+        return None
 
 
 class TestRoutes(unittest.TestCase):

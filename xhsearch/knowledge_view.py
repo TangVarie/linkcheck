@@ -9,6 +9,10 @@
 写作台来的字（包名、条目、名字、出处……）一律过 `_e`；浏览器那头显示回包只用 textContent。出处链接只认 https。
 一屏只留一个填色按钮：「加一条」里的「存」（打开某一条的「改」时那张表单的「存」也是浅灰）。
 存成功以后：页面上没有别的没存的字就记一句话、整页刷新（看到的就是写作台那头现在的样子）；有就不刷、说一句。
+
+「自动起草」（12-18 续，在「哪些项目在用」和「条目」之间）：最近几单（排队 / 起草中 / 完成 / 没成，谁下的、起草了几条、
+没成的那句话）、这个面板正在采 / 刚采完的小红书（进程内），和「下一单」那张表单（要覆盖什么、小红书搜索词、想要几条）。
+这个包有一单在排队 / 起草、或者正在采小红书时不放表单。写作台还不是能起草的那一版就不显示这一块。
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from . import ops_desk, ops_knowledge
+from . import knowledge_collect, ops_desk, ops_knowledge
 from .ops_view import TOP_LINKS
 from .panel_view import _BOARD_SCRIPT, _LOGO, _bd_top, _e, _shell
 from .period_view import _empty, _line, _note
@@ -46,6 +50,18 @@ POINTS_HINT = "一行一条，最多 6 条，每条 160 字以内。写能直接
 SOURCES_HINT = "一行一个：名字 | https://链接（链接可以不写）。"
 ALIASES_HINT = "帖子里真会出现的叫法，用顿号分开：缩写、简称、中英混写。匹配就靠它。"
 SHANGHAI = timezone(timedelta(hours=8))
+DRAFT_TITLE = "自动起草"
+DRAFT_LEDE = ("给一个方向，写作台让模型上网逐题查权威出处，起草成条目；填了小红书搜索词，面板先采小红书上大家在问什么、"
+              "怎么说，当作出题的线索（小红书上的说法不当出处）。起草的一律是「待核」：大家核过、补充过才给写手。")
+DRAFT_NOT_READY = "写作台的自动起草还没建好（单子表没建）：截图发 owner。手动加条目照常能用。"
+DRAFT_WAIT = "这个包有一单还没跑完：跑完再下一单。"
+DRAFT_NONE = "这个包还没起草过。"
+DRAFT_STATUS = {"pending": ("排队", "a"), "running": ("起草中", "a"), "done": ("完成", "g"), "failed": ("没成", "o")}
+SCOPE_HINT = "一句话说清这个包要覆盖哪些问题，写得越具体，起草的越对路。"
+SCOPE_PLACEHOLDER = "比如：这个领域里大家最常问、最容易说错的规则和区别"
+SEEDS_HINT = ("用顿号或逗号分开，最多 5 个、每个 20 字以内；不填就不搜小红书，只按上面那句上网起草。"
+              "搜一次大约 1～2 分钟，每个词花几毛钱（有每月额度）。")
+WANT_HINT = "一次起草几条（5～40）。起草出来的要有人一条条核，别一次要太多。"
 
 
 # ---------- 小件 ----------
@@ -317,6 +333,86 @@ def _codes_block(pack: dict, codes: list, max_packs: int) -> str:
             f"{body}</div>")
 
 
+def _job_line(job: dict) -> str:
+    """写作台回的一单（deskcore/knowledge_drafts.job_view 的形状）→ 一行。"""
+    status = _s(job.get("status"))
+    word, tone = DRAFT_STATUS.get(status, (status or "?", ""))
+    who = _s(job.get("requested_by")) or "有人"
+    meta = [f"{who} {_when(job.get('created_at'))} 下的".strip()]
+    seeds = _strs(job.get("seeds"))
+    if seeds:
+        meta.append(f"小红书：{'、'.join(seeds)}（采了 {_int(job.get('notes'))} 篇）")
+    meta.append(f"想要 {_int(job.get('want'))} 条")
+    result = job.get("result") if isinstance(job.get("result"), dict) else {}
+    said = []
+    if status in ("done", "failed") and result:
+        said.append(f"起草了 {_int(result.get('added'))} 条待核")
+        skipped = [(k, label) for k, label in (("existing", "包里已有"), ("invalid", "不合格"), ("dropped", "没出处"))
+                   if _int(result.get(k))]
+        if skipped:
+            said.append("、".join(f"{label} {_int(result.get(k))}" for k, label in skipped) + " 条没收")
+    if status in ("pending", "running"):
+        quiet = _int(job.get("quiet_min"))
+        if job.get("stale") is True:
+            said.append(f"已经 {quiet} 分钟没动静了：再等等，一直这样就截图发 owner")
+        elif quiet:
+            said.append(f"{quiet} 分钟前有动静")
+    error = _s(job.get("error"))
+    body = f"<p class=kn-line>{_chip(word, tone)} <b>{_e(_s(job.get('scope')))}</b></p>"
+    body += f"<p class=kn-meta>{_e(' · '.join(meta))}</p>"
+    if said:
+        body += f"<p class=kn-line>{_e('；'.join(said))}</p>"
+    if error:
+        body += f"<p class='kn-line kn-err'>{_e(error)}</p>"
+    return f"<div class=kn-job>{body}</div>"
+
+
+def _collect_line(job: "knowledge_collect.Job") -> str:
+    """这个面板正在采 / 刚采完的小红书（进程内）。"""
+    if job.state == knowledge_collect.COLLECTING:
+        text = (f"正在采小红书（{job.by or '有人'}下的，{job.seeds} 个词）：采完自动交给写作台，"
+                "过一两分钟刷新这一页看")
+        return f"<div class=kn-job><p class=kn-line>{_chip('采小红书中', 'a')} {_e(text)}</p></div>"
+    cost = f"采了 {job.notes} 篇笔记，发了 {job.calls} 次请求，约 ¥{job.yuan:.2f}"
+    if job.state == knowledge_collect.FAILED:
+        return (f"<div class=kn-job><p class=kn-line>{_chip('交单没成', 'o')} {_e(cost)}</p>"
+                f"<p class='kn-line kn-err'>{_e(job.message)}</p></div>")
+    return f"<div class=kn-job><p class='kn-meta'>{_e(f'上一次小红书：{cost}')}</p></div>"
+
+
+def _draft_form(pack: str) -> str:
+    want = (f"<input type=number name=want value={knowledge_collect.WANT_DEFAULT} min={knowledge_collect.WANT_MIN} "
+            f"max={knowledge_collect.WANT_MAX} step=1 inputmode=numeric>")
+    return (f"<details class=kn-draft><summary>下一单</summary>"
+            f"<form class=kn-form data-kn=draft novalidate><input type=hidden name=pack value='{_e(pack)}'>"
+            + _field("要覆盖什么", _input("scope", "", knowledge_collect.SCOPE_MAX, required=True,
+                                     placeholder=SCOPE_PLACEHOLDER), SCOPE_HINT)
+            + _field("小红书搜索词（可以不填）", _input("seeds", "", knowledge_collect.SEEDS_MAX * (knowledge_collect.SEED_MAX + 1),
+                                               placeholder="比如：两三个大家真会搜的词"), SEEDS_HINT)
+            + _field("想要几条", want, WANT_HINT)
+            + f"<p class=kn-foot><button type=submit class=sm>下单</button></p>{_out()}"
+            "<ul class=kn-problems hidden></ul></form></details>")
+
+
+def _drafts_block(detail: dict, collecting: Optional["knowledge_collect.Job"]) -> str:
+    """「自动起草」那一块。写作台不是能起草的那一版（回包里没有 `drafts_ready`）→ 空串。"""
+    if "drafts_ready" not in detail:
+        return ""
+    head = f"<p class=addbox-t>{_e(DRAFT_TITLE)}</p><p class='mn-line muted'>{_e(DRAFT_LEDE)}</p>"
+    if detail.get("drafts_ready") is not True:
+        return f"<div class=share>{head}{_line(_e(DRAFT_NOT_READY), 'mn-line muted')}</div>"
+    jobs = [j for j in detail.get("drafts") or [] if isinstance(j, dict)]
+    rows = []
+    if collecting is not None:
+        rows.append(_collect_line(collecting))
+    rows.extend(_job_line(j) for j in jobs)
+    listing = "".join(rows) if rows else _line(_e(DRAFT_NONE), "mn-line muted")
+    busy = (any(_s(j.get("status")) in ("pending", "running") for j in jobs)
+            or (collecting is not None and collecting.state == knowledge_collect.COLLECTING))
+    form = _line(_e(DRAFT_WAIT), "mn-line muted") if busy else _draft_form(_s(detail.get("pack")))
+    return f"<div class=share>{head}{listing}{form}</div>"
+
+
 def _filters(counts: dict) -> str:
     def btn(value: str, label: str, n: Optional[int] = None) -> str:
         tail = f" {n}" if n is not None else ""
@@ -328,7 +424,8 @@ def _filters(counts: dict) -> str:
             "</div>")
 
 
-def _pack_section(detail: dict, codes: list, kinds: list, limits: dict) -> str:
+def _pack_section(detail: dict, codes: list, kinds: list, limits: dict,
+                  collecting: Optional["knowledge_collect.Job"] = None) -> str:
     entries = [e for e in detail.get("entries") or [] if isinstance(e, dict)]
     counts = detail.get("counts") if isinstance(detail.get("counts"), dict) else {}
     facets = _strs(detail.get("facets"))
@@ -344,6 +441,7 @@ def _pack_section(detail: dict, codes: list, kinds: list, limits: dict) -> str:
     listing = (f"<div id=knList>{cards}</div><p class='mn-line muted' id=knNone hidden>{_e(NO_MATCH)}</p>"
                if entries else _empty(_e(NO_ENTRIES)))
     return (f"<section class=addbox>{head}{_codes_block(detail, codes, _int(limits.get('project_packs')) or 5)}"
+            f"{_drafts_block(detail, collecting)}"
             f"<div class=share><p class=addbox-t>条目</p>{_filters(counts)}{add}{listing}</div></section>")
 
 
@@ -379,8 +477,9 @@ def _entry_page(detail: dict, kinds: list, limits: dict) -> str:
 
 
 def page(*, reply: Optional["ops_desk.Knowledge"], desk_on: bool, pack: str = "", key: str = "",
-         csrf: str = "") -> str:
-    """/ops/knowledge 整页。`reply` 是 ops_knowledge.Knowledge.view 的结果（写作台没接上时 None、`desk_on` False）。"""
+         csrf: str = "", collecting: Optional["knowledge_collect.Job"] = None) -> str:
+    """/ops/knowledge 整页。`reply` 是 ops_knowledge.Knowledge.view 的结果（写作台没接上时 None、`desk_on` False）；
+    `collecting` 是这个面板正在采 / 刚采完的、当前这个包的小红书（ops_knowledge.Knowledge.collecting）。"""
     top = _bd_top(PATH, WHEN, TOP_LINKS)
     parts = []
     data = reply.data if (reply is not None and reply.outcome == ops_desk.OK and isinstance(reply.data, dict)) else None
@@ -413,7 +512,7 @@ def page(*, reply: Optional["ops_desk.Knowledge"], desk_on: bool, pack: str = ""
         elif detail is not None and key:
             parts.append(_entry_page(detail, kinds, limits))
         elif detail is not None:
-            parts.append(_pack_section(detail, codes, kinds, limits))
+            parts.append(_pack_section(detail, codes, kinds, limits, collecting))
     header = (f"<header class=ph><p class=eb>内部，勿外发</p><h1>{_e(TITLE)}</h1>"
               f"<p class=lede>{_e(LEDE)}</p></header>"
               "<div class=out id=knSay role=status aria-live=polite></div>")
@@ -462,6 +561,11 @@ _KN_STYLE = (
     ".kn-bad{margin:4px 0}"
     ".kn-ver{padding:6px 0;border-top:1px solid var(--rule)}"
     ".kn-add{margin:0 0 8px}"
+    ".kn-job{padding:8px 0;border-top:1px solid var(--rule)}"
+    ".kn-job .chip{margin:0 4px 0 0}"
+    ".kn-err{color:var(--danger-deep)}"
+    ".kn-draft{margin:8px 0 0}"
+    ".kn-field input[type=number]{width:6em}"
 )
 
 # 页面脚本：名字记在 localStorage；表单 / 按钮 → POST /api/ops/knowledge（带 X-Panel-Token）；回包只用 textContent。
@@ -539,6 +643,11 @@ _KN_SCRIPT = r"""
     var btn = form.querySelector("button[type=submit]");
     var name = editor();
     if (!name) { tell(out, "先在页面最上面填你的名字（每次改都会记下是谁改的）", "error"); return; }
+    if (form.getAttribute("data-kn") === "draft") {
+      send({action: "draft", editor: name, pack: value(form, "pack"), scope: value(form, "scope"),
+            seeds: value(form, "seeds"), want: value(form, "want")}, out, box, btn, form);
+      return;
+    }
     if (form.getAttribute("data-kn") === "pack") {
       send({action: "pack", editor: name, pack: value(form, "pack"), title: value(form, "title"),
             facets: value(form, "facets")}, out, box, btn, form);
