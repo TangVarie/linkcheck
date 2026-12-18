@@ -1,7 +1,8 @@
 """「行业知识」页的「自动起草」（2026-12-18 续）：采小红书（knowledge_collect）、面板这头收拾单子和转一手
 （ops_knowledge 的 draft）、页面上那一块（knowledge_view）。
 
-全部离线：TikHub 是注入的假 `send`，写作台是假的，「面板设置」是内存里的一格。搜索词、标题、评论、名字都是编的。
+全部离线：TikHub、SocialDataX 是注入的假 `send`（组包、SocialDataX 的解包走真的 providers 那一层），写作台是假的，
+「面板设置」是内存里的一格。搜索词、标题、评论、名字、钥匙都是编的。
 """
 
 import json
@@ -27,6 +28,11 @@ COMMENT_SECRET = "只在评论里出现的字"
 NOW = 1_797_000_000.0          # 2026-12 里的某一刻（北京时间）
 
 
+TIK, SDX = providers.TIKHUB, providers.SOCIALDATAX
+KEYS = {TIK: "tik-key", SDX: "sdx-key"}
+ONLY_TIK = {TIK: "tik-key"}
+
+
 def note(i, *, likes="10", comments="3", ad=False, title=None):
     return {"note_id": f"{i:024x}", "ad": ad,
             "detail": {"title": title if title is not None else f"笔记{i}", "liked": likes, "comments": comments}}
@@ -44,29 +50,91 @@ def comment(text, likes=0, *, author=False):
     return {"content": text, "like_count": likes, "is_pinned": False, "is_author_comment": author}
 
 
-class FakeTikHub:
-    """替 providers.send_with_retry：按（用途, 词或笔记号）回编好的；照真的那样先 reserve_attempt，拿不到就不发。"""
+def _sdx(purpose, raw):
+    """SocialDataX 的原始回包 → 过一遍 providers 真的那一层解析（看解出来的形状 collect 认不认）。"""
+    return providers.get_provider(SDX).parse("xhs", purpose, 200, "application/json", json.dumps(raw), "req", "")
 
-    def __init__(self, searches=None, comments=None, *, boom=()):
+
+def sdx_search_page(*numbers):
+    """SocialDataX 搜索那一页：只有笔记号和广告标记（负数 = 广告位），没有标题、赞数。"""
+    return _sdx(providers.SEARCH, {"items": [{"note_id": f"{abs(n):024x}", "is_ad": n < 0} for n in numbers],
+                                   "next_page_token": "", "points": {"cost": 10}})
+
+
+def sdx_comment_page(*items):
+    return _sdx(kc.COMMENTS, {"items": list(items), "next_page_token": "", "points": {"cost": 10}})
+
+
+DOWN = Err(Failure.TRANSPORT, "timeout", "读超时")
+
+
+class Vendor:
+    """一家假的接口：按（用途, 词或笔记号）回编好的，表里没有的回空的一页（接口是通的，就是没有）。
+    `down`：每个请求都像挂死那样等满超时、重试一回还是没回（两次尝试都算发出去了）；`fail`：这几个请求回没通；
+    `flaky`：这几个请求头几次没通、之后照表回；`boom`：这几个请求直接抛。"""
+
+    def __init__(self, searches=None, comments=None, *, down=False, fail=(), flaky=None, boom=()):
         self.searches = searches or {}
         self.comments = comments or {}
+        self.down = down
+        self.fail = set(fail)
+        self.flaky = dict(flaky or {})
         self.boom = set(boom)
-        self.calls = []
 
-    def __call__(self, provider, key, platform, purpose, arguments, *, timeout, max_attempts, reserve_attempt):
-        assert (provider, platform) == (providers.TIKHUB, "xhs")
-        what = arguments.get("keyword") or arguments.get("note_id")
-        price = providers.get_provider(provider).yuan_per_call(platform, purpose)
-        ticket = reserve_attempt(1, price)
-        if ticket is None:
-            return providers.AttemptOutcome(Err(Failure.UNKNOWN, "budget", "没额度"), budget_blocked=True)
-        self.calls.append((purpose, what))
+    def answer(self, purpose, what):
+        if self.down or what in self.fail:
+            return DOWN
+        if self.flaky.get(what):
+            self.flaky[what] -= 1
+            return DOWN
         if what in self.boom:
             raise RuntimeError("连不上")
-        ticket.commit()
-        table = self.searches if purpose == providers.SEARCH else self.comments
-        return providers.AttemptOutcome(table.get(what, Err(Failure.TRANSPORT, "x", "没回")), attempts=1,
-                                        billed_calls=1)
+        if purpose == providers.SEARCH:
+            return self.searches.get(what, search_page())
+        return self.comments.get(what, comment_page())
+
+
+class FakeXhs:
+    """替 providers.send_with_retry：每家一份 Vendor。照真的那样：先用真的那一层组包（参数两家都得认、钥匙对得上），
+    每次尝试先 reserve_attempt、拿不到就不发；没通的请求重试一回（max_attempts=2），每次尝试等满超时（记在 elapsed）。"""
+
+    def __init__(self, tikhub=None, socialdatax=None):
+        self.vendors = {TIK: tikhub or Vendor(), SDX: socialdatax or Vendor()}
+        self.calls = []                 # 每个请求一条：(用途, 词或笔记号, 哪家)
+        self.attempts = 0
+        self.elapsed = 0.0
+
+    def __call__(self, provider, key, platform, purpose, arguments, *, timeout, max_attempts, reserve_attempt):
+        assert platform == "xhs" and key == KEYS[provider], (provider, key)
+        provider_obj = providers.get_provider(provider)
+        provider_obj.build(key, platform, purpose, arguments)
+        price = provider_obj.yuan_per_call(platform, purpose)
+        what = arguments.get("keyword") or arguments.get("note_id")
+        result = Err(Failure.UNKNOWN, providers.BUDGET_EXCEEDED_CODE, "没额度")
+        sent = 0
+        for _ in range(max_attempts):
+            ticket = reserve_attempt(1, price)
+            if ticket is None:
+                return providers.AttemptOutcome(result, attempts=sent, budget_blocked=True)
+            if not sent:
+                self.calls.append((purpose, what, provider))
+            sent += 1
+            self.attempts += 1
+            result = self.vendors[provider].answer(purpose, what)
+            ticket.commit()
+            if result is DOWN:
+                self.elapsed += timeout
+                continue
+            break
+        return providers.AttemptOutcome(result, attempts=sent, billed_calls=sent)
+
+    def by(self, provider):
+        return [(purpose, what) for purpose, what, p in self.calls if p == provider]
+
+
+def FakeTikHub(searches=None, comments=None, **kw):
+    """只有 TikHub 那一家在回（SocialDataX 那一家空着）。"""
+    return FakeXhs(Vendor(searches, comments, **kw))
 
 
 class MemStore:
@@ -93,9 +161,9 @@ class Clock:
         return self.t
 
 
-def price():
-    tikhub = providers.get_provider(providers.TIKHUB)
-    return max(tikhub.yuan_per_call("xhs", p) for p in (providers.SEARCH, kc.COMMENTS))
+def price(vendor=TIK):
+    got = providers.get_provider(vendor)
+    return max(got.yuan_per_call("xhs", p) for p in (providers.SEARCH, kc.COMMENTS))
 
 
 # ---------- 小件 ----------
@@ -174,7 +242,7 @@ class TestCollect(unittest.TestCase):
                       f"{3:024x}": comment_page(comment("第二篇的评论", 2)),
                       f"{4:024x}": comment_page()})
         budget = kc._Budget(kc.worst_calls(1))
-        got = kc.collect([SEED_A], api_key="k", budget=budget, send=tik, clock=Clock())
+        got = kc.collect([SEED_A], keys=KEYS, budget=budget, send=tik, clock=Clock())
         self.assertEqual(got["v"], 1)
         self.assertEqual(got["source"], "xhs")
         self.assertTrue(got["collected_at"].startswith("20"))
@@ -187,6 +255,8 @@ class TestCollect(unittest.TestCase):
         self.assertTrue(all(n["text"] == "" for n in got["notes"]), "搜索结果本来就不带正文")
         self.assertEqual(set(got["notes"][0]), {"q", "title", "text", "likes", "comments"}, "不带作者、笔记号、链接")
         self.assertEqual([c[0] for c in tik.calls], ["search", "comments", "comments", "comments"])
+        self.assertEqual(tik.by(SDX), [], "TikHub 通着就不碰 SocialDataX（配了钥匙也不碰）")
+        self.assertEqual((got["via"], got["down"]), ([TIK], []))
         self.assertEqual(budget.sent, 4)
         self.assertAlmostEqual(budget.yuan, 4 * price())
 
@@ -194,31 +264,161 @@ class TestCollect(unittest.TestCase):
         tik = FakeTikHub(searches={SEED_A: search_page(note(1), note(2)), SEED_B: search_page(note(3))},
                          comments={f"{1:024x}": comment_page(comment("评论"))})
         budget = kc._Budget(2)
-        got = kc.collect([SEED_A, SEED_B], api_key="k", budget=budget, send=tik, clock=Clock())
-        self.assertEqual(len(tik.calls), 2)
+        got = kc.collect([SEED_A, SEED_B], keys=KEYS, budget=budget, send=tik, clock=Clock())
+        self.assertEqual(len(tik.calls), 2, "次数用完就停，不算哪家没通、也不换家")
         self.assertEqual(budget.sent, 2)
         self.assertEqual([q["notes"] for q in got["queries"]], [2, 0])
+        self.assertEqual((got["via"], got["down"]), ([TIK], []))
 
-    def test_a_failing_call_only_loses_its_part(self):
-        tik = FakeTikHub(searches={SEED_B: search_page(note(3))}, boom={SEED_A})
-        got = kc.collect([SEED_A, SEED_B], api_key="k", budget=kc._Budget(20), send=tik, clock=Clock())
-        self.assertEqual(got["queries"], [{"q": SEED_A, "notes": 0}, {"q": SEED_B, "notes": 1}])
+    def test_a_blip_is_tried_again_on_the_same_vendor(self):
+        tik = FakeTikHub(searches={SEED_A: search_page(note(1)), SEED_B: search_page(note(3))},
+                         flaky={SEED_A: 2}, boom={f"{3:024x}"})      # 一次请求里两次尝试都没通
+        got = kc.collect([SEED_A, SEED_B], keys=KEYS, budget=kc._Budget(20), send=tik, clock=Clock())
+        self.assertEqual(got["queries"], [{"q": SEED_A, "notes": 1}, {"q": SEED_B, "notes": 1}],
+                         "搜索没回答当场再发一次；一页热评出错只少那一页")
+        self.assertEqual(tik.by(TIK), [("search", SEED_A), ("search", SEED_A), ("comments", f"{1:024x}"),
+                                       ("search", SEED_B), ("comments", f"{3:024x}")])
+        self.assertEqual(tik.by(SDX), [], "没有连着两次没通，不换家")
+        self.assertEqual(got["down"], [])
 
     def test_notes_are_taken_turn_by_turn_up_to_the_cap(self):
         seeds = [f"词{i}" for i in range(5)]
         tik = FakeTikHub(searches={s: search_page(*(note(100 * k + j) for j in range(8))) for k, s in enumerate(seeds)})
-        got = kc.collect(seeds, api_key="k", budget=kc._Budget(100), send=tik, clock=Clock())
+        got = kc.collect(seeds, keys=KEYS, budget=kc._Budget(100), send=tik, clock=Clock())
         self.assertEqual(len(got["notes"]), kc.NOTES_MAX)
         self.assertEqual([n["q"] for n in got["notes"][:5]], seeds, "每个词轮着取")
 
     def test_material_is_what_the_desk_accepts(self):
         tik = FakeTikHub(searches={SEED_A: search_page(note(1, title="标" * 200))},
                          comments={f"{1:024x}": comment_page(*(comment("评" * 200, i) for i in range(20)))})
-        got = kc.collect([SEED_A], api_key="k", budget=kc._Budget(10), send=tik, clock=Clock())
+        got = kc.collect([SEED_A], keys=KEYS, budget=kc._Budget(10), send=tik, clock=Clock())
         n = got["notes"][0]
         self.assertLessEqual(len(n["title"]), kc.NOTE_TITLE_MAX)
         self.assertLessEqual(len(n["comments"]), kc.NOTE_COMMENTS_MAX)
         self.assertTrue(all(len(c) <= kc.COMMENT_MAX for c in n["comments"]))
+
+
+class TestVendors(unittest.TestCase):
+    """TikHub 没通换 SocialDataX；两家都没通就立刻停（熔断）。"""
+
+    def sdx_with(self, seed=SEED_A):
+        return Vendor(searches={seed: sdx_search_page(-9, 1, 2, 3, 4)},
+                      comments={f"{1:024x}": sdx_comment_page(
+                                    {"content": COMMENT_SECRET, "like_count": 3, "is_pinned": False,
+                                     "is_author_comment": False, "ip_location": "上海", "author": {"name": "路人"}},
+                                    {"content": "作者回的", "like_count": 99, "is_pinned": False,
+                                     "is_author_comment": True, "ip_location": "上海", "author": {"name": "作者"}}),
+                                f"{2:024x}": sdx_comment_page()})
+
+    def test_tikhub_down_switches_to_socialdatax_and_the_seed_is_not_lost(self):
+        xhs = FakeXhs(Vendor(down=True), self.sdx_with())
+        budget = kc._Budget(kc.worst_calls(1))
+        got = kc.collect([SEED_A], keys=KEYS, budget=budget, send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(TIK), [("search", SEED_A)] * 2, "同一家连着两次没回答就熔断")
+        self.assertEqual(xhs.by(SDX), [("search", SEED_A), ("comments", f"{1:024x}"), ("comments", f"{2:024x}"),
+                                       ("comments", f"{3:024x}")],
+                         "没通的那个搜索换 SocialDataX 再发一次；它那一页没标题没赞数，按页面顺序拉前 3 篇（广告位不算）")
+        self.assertEqual(got["queries"], [{"q": SEED_A, "notes": 1}], "没标题又没热评的不带")
+        self.assertEqual(got["notes"], [{"q": SEED_A, "title": "", "text": "", "likes": 0, "comments": [COMMENT_SECRET]}])
+        self.assertEqual((got["via"], got["down"]), ([SDX], []))
+        self.assertEqual(budget.sent, 2 * 2 + 4, "TikHub 白发 2 次请求（各 2 次尝试），SocialDataX 照常 4 次")
+        self.assertLessEqual(budget.sent, kc.worst_calls(1), "换家之后也装得下")
+        self.assertAlmostEqual(budget.yuan, 4 * price(TIK) + 4 * price(SDX), msg="按实际那一家的单价算钱")
+
+    def test_tikhub_dies_midway_and_the_comment_page_that_tripped_it_goes_to_socialdatax(self):
+        tik = Vendor(searches={SEED_A: search_page(note(1, likes="9"), note(2, likes="8"), note(3, likes="7"))},
+                     comments={f"{3:024x}": comment_page(comment("TikHub 那页", 1))},
+                     fail={f"{1:024x}", f"{2:024x}"})
+        sdx = Vendor(searches={SEED_B: sdx_search_page(4)},
+                     comments={f"{2:024x}": sdx_comment_page({"content": "换家拿到的", "like_count": 1,
+                                                              "is_author_comment": False}),
+                               f"{4:024x}": sdx_comment_page({"content": "第二个词", "like_count": 1})})
+        xhs = FakeXhs(tik, sdx)
+        got = kc.collect([SEED_A, SEED_B], keys=KEYS, budget=kc._Budget(kc.worst_calls(2)), send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(TIK), [("search", SEED_A), ("comments", f"{1:024x}"), ("comments", f"{2:024x}")])
+        self.assertEqual(xhs.by(SDX), [("comments", f"{2:024x}"), ("comments", f"{3:024x}"), ("search", SEED_B),
+                                       ("comments", f"{4:024x}")], "熔断之后这一单剩下的都走 SocialDataX，不回头")
+        self.assertEqual({n["title"]: n["comments"] for n in got["notes"] if n["q"] == SEED_A},
+                         {"笔记1": [], "笔记2": ["换家拿到的"], "笔记3": []})
+        self.assertEqual((got["via"], got["down"]), ([TIK, SDX], []))
+        job = kc.Job(pack="p", state=kc.SENT, by="", at=NOW, notes=4, vendors=(TIK, SDX), via=(TIK, SDX))
+        self.assertEqual(job.outcome(), "TikHub 中途没通，后面改用 SocialDataX 采的")
+
+    def test_both_down_stops_after_the_breakers_trip(self):
+        xhs = FakeXhs(Vendor(down=True), Vendor(down=True))
+        budget = kc._Budget(kc.worst_calls(5))
+        seeds = [f"词{i}" for i in range(5)]
+        got = kc.collect(seeds, keys=KEYS, budget=budget, send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(TIK), [("search", "词0")] * 2)
+        self.assertEqual(xhs.by(SDX), [("search", "词0")] * 2, "最后一家也熔断就停：后面几个词一个请求都不发")
+        self.assertEqual(budget.sent, 8)
+        self.assertLess(budget.sent, kc.worst_calls(5))
+        self.assertLessEqual(xhs.elapsed, 2 * 2 * 2 * kc.REQUEST_TIMEOUT, "挂死的时候最坏约 3 分钟就停")
+        self.assertEqual(got["queries"], [{"q": s, "notes": 0} for s in seeds])
+        self.assertEqual((got["notes"], got["via"], got["down"]), ([], [], [TIK, SDX]))
+
+    def test_without_a_socialdatax_key_only_tikhub_is_tried(self):
+        xhs = FakeXhs(Vendor(down=True), self.sdx_with())
+        budget = kc._Budget(kc.worst_calls(2))
+        got = kc.collect([SEED_A, SEED_B], keys=ONLY_TIK, budget=budget, send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(TIK), [("search", SEED_A)] * 2)
+        self.assertEqual(xhs.by(SDX), [])
+        self.assertEqual((got["via"], got["down"]), ([], [TIK]))
+        self.assertEqual(kc.nothing_words(got["down"]),
+                         "小红书接口没通（TikHub），单子照样交了：只按「要覆盖什么」上网起草")
+
+    def test_a_vendor_that_answers_resets_its_count(self):
+        tik = Vendor(searches={SEED_A: search_page(note(1), note(2), note(3)), SEED_B: search_page(note(4))},
+                     fail={f"{1:024x}", f"{3:024x}"})
+        xhs = FakeXhs(tik, self.sdx_with())
+        got = kc.collect([SEED_A, SEED_B], keys=KEYS, budget=kc._Budget(kc.worst_calls(2)), send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(SDX), [], "没通、通了、没通：不是「连着」两次")
+        self.assertEqual((got["via"], got["down"]), ([TIK], []))
+
+    def test_a_gone_note_is_an_answer_not_an_outage(self):
+        gone = Err(Failure.GONE, providers.EMPTY_SHELL, "这篇没了")
+        tik = Vendor(searches={SEED_A: search_page(note(1), note(2))},
+                     comments={f"{1:024x}": gone, f"{2:024x}": gone})
+        xhs = FakeXhs(tik, self.sdx_with())
+        got = kc.collect([SEED_A], keys=KEYS, budget=kc._Budget(kc.worst_calls(1)), send=xhs, clock=Clock())
+        self.assertEqual(xhs.by(SDX), [])
+        self.assertEqual(len(got["notes"]), 2)
+
+    def test_only_socialdatax_configured(self):
+        xhs = FakeXhs(Vendor(searches={SEED_A: search_page(note(1))}), self.sdx_with())
+        got = kc.collect([SEED_A], keys={SDX: "sdx-key"}, budget=kc._Budget(kc.worst_calls(1)), send=xhs,
+                         clock=Clock())
+        self.assertEqual(xhs.by(TIK), [])
+        self.assertEqual(got["via"], [SDX])
+        self.assertEqual(kc.outcome_words(notes=1, vendors=[SDX], via=[SDX], down=[]), "用 SocialDataX 采的")
+
+    def test_page_words(self):
+        cases = [
+            ({"notes": 5, "vendors": [TIK, SDX], "via": [TIK], "down": []}, ""),
+            ({"notes": 5, "vendors": [TIK], "via": [TIK], "down": []}, ""),
+            ({"notes": 5, "vendors": [TIK, SDX], "via": [SDX], "down": []}, "TikHub 没通，改用 SocialDataX 采的"),
+            ({"notes": 0, "vendors": [TIK, SDX], "via": [SDX], "down": []}, "TikHub 没通，改用 SocialDataX 采的"),
+            ({"notes": 3, "vendors": [TIK, SDX], "via": [TIK], "down": [TIK, SDX]},
+             "采到一半两家接口都没通（TikHub、SocialDataX），只交了采到的这些"),
+            ({"notes": 3, "vendors": [TIK], "via": [TIK], "down": [TIK]}, "采到一半接口没通（TikHub），只交了采到的这些"),
+            ({"notes": 0, "vendors": [TIK, SDX], "via": [], "down": [TIK, SDX]}, ""),
+            ({"notes": 0, "vendors": [], "via": [], "down": []}, ""),
+        ]
+        for kw, want in cases:
+            self.assertEqual(kc.outcome_words(**kw), want, kw)
+        self.assertEqual(kc.nothing_words([TIK, SDX]),
+                         "小红书两家接口都没通（TikHub、SocialDataX），单子照样交了：只按「要覆盖什么」上网起草")
+        self.assertEqual(kc.nothing_words([]), "小红书这次一篇都没采到（词太偏），单子照样交了：只按「要覆盖什么」上网起草")
+        self.assertEqual(kc.nothing_words([]), kc.NOTHING_FOUND)
+
+    def test_held_price_is_the_dearest_vendor_that_may_be_used(self):
+        self.assertEqual(kc.vendor_chain(KEYS), [TIK, SDX])
+        self.assertEqual(kc.vendor_chain(ONLY_TIK), [TIK])
+        self.assertEqual(kc.vendor_chain({}), [])
+        self.assertAlmostEqual(kc.held_price([TIK, SDX]), max(price(TIK), price(SDX)))
+        self.assertAlmostEqual(kc.held_price([TIK, SDX]), providers.SOCIALDATAX_YUAN)
+        self.assertGreater(providers.SOCIALDATAX_YUAN, price(TIK), "SocialDataX 比 TikHub 贵：预留按它算才不少留")
+        self.assertAlmostEqual(kc.held_price([TIK]), price(TIK))
 
 
 # ---------- 后台采、交单、结账 ----------
@@ -236,12 +436,12 @@ class Spawned:
             self.work.pop(0)()
 
 
-def collector(*, key="k", store=None, cap=10.0, tik=None, logs=None, clock=None):
+def collector(*, keys=ONLY_TIK, store=None, cap=10.0, tik=None, logs=None, clock=None):
     clock = clock or Clock()
     store = MemStore() if store is None else store
     ledger = kc.Ledger(lambda: store, cap, clock=clock) if store is not False else None
     spawn = Spawned()
-    c = kc.Collector(api_key=key, ledger=ledger, send=tik or FakeTikHub(), spawn=spawn, clock=clock,
+    c = kc.Collector(keys=keys, ledger=ledger, send=tik or FakeTikHub(), spawn=spawn, clock=clock,
                      log=(logs.append if logs is not None else (lambda *_: None)))
     return c, spawn, store
 
@@ -252,8 +452,8 @@ def draft_body(seeds=(SEED_A,), pack="demo_pack"):
 
 class TestCollector(unittest.TestCase):
     def test_refusals_before_any_money(self):
-        cases = [({"key": ""}, 400, kc.NO_KEY), ({"store": False}, 400, kc.NO_LEDGER),
-                 ({"cap": 0.0}, 400, kc.CAP_OFF)]
+        cases = [({"keys": {}}, 400, kc.NO_KEY), ({"keys": {TIK: "  ", SDX: ""}}, 400, kc.NO_KEY),
+                 ({"store": False}, 400, kc.NO_LEDGER), ({"cap": 0.0}, 400, kc.CAP_OFF)]
         for kw, status, said in cases:
             with self.subTest(kw=kw):
                 c, spawn, store = collector(**kw)
@@ -311,13 +511,75 @@ class TestCollector(unittest.TestCase):
         self.assertIn("demo_pack", joined)
 
     def test_nothing_found_still_sends_without_material(self):
-        c, spawn, store = collector(tik=FakeTikHub())
+        c, spawn, store = collector(keys=KEYS, tik=FakeTikHub())
         sent = []
         c.start(draft_body(), lambda b: (sent.append(b), (200, {"ok": True, "message": "x"}))[1])
         spawn.run()
         self.assertIsNone(sent[0]["material"])
-        self.assertEqual(c.job_for("demo_pack").message, kc.NOTHING_FOUND)
+        job = c.job_for("demo_pack")
+        self.assertEqual(job.message, kc.NOTHING_FOUND, "接口是通的、一篇都没有：词太偏")
+        self.assertEqual((job.via, job.down), ((TIK,), ()))
         self.assertGreater(store.value["yuan"], 0, "没采到也照样算钱（发出去了）")
+        html = body_of(render(with_drafts(), collecting=job))
+        self.assertIn("小红书这次一篇都没采到（词太偏），单子照样交了：只按「要覆盖什么」上网起草", html)
+
+    def test_both_vendors_down_still_sends_and_says_so(self):
+        xhs = FakeXhs(Vendor(down=True), Vendor(down=True))
+        logs = []
+        c, spawn, store = collector(keys=KEYS, tik=xhs, logs=logs)
+        sent = []
+        self.assertEqual(c.start(draft_body(seeds=(SEED_A, SEED_B)),
+                                 lambda b: (sent.append(b), (200, {"ok": True, "message": "x"}))[1])[0], 202)
+        spawn.run()
+        self.assertEqual(len(xhs.calls), 4, "每家 2 次请求就停，第二个词一个请求都不发")
+        self.assertEqual(len(sent), 1, "单子照样交")
+        self.assertIsNone(sent[0]["material"])
+        job = c.job_for("demo_pack")
+        self.assertEqual((job.state, job.notes, job.calls, job.down), (kc.SENT, 0, 8, (TIK, SDX)))
+        self.assertEqual(job.message,
+                         "小红书两家接口都没通（TikHub、SocialDataX），单子照样交了：只按「要覆盖什么」上网起草")
+        self.assertAlmostEqual(store.value["yuan"], round(4 * price(TIK) + 4 * price(SDX), 4))
+        self.assertEqual(store.value["held"], 0.0)
+        html = body_of(render(with_drafts(), collecting=job))
+        self.assertIn("上一次小红书：采了 0 篇笔记，发了 8 次请求", html)
+        self.assertIn("小红书两家接口都没通（TikHub、SocialDataX），单子照样交了", html)
+        self.assertNotIn("负责人", html)
+        joined = "\n".join(logs)
+        self.assertIn("都没通：tikhub、socialdatax", joined)
+        for secret in (SEED_A, SEED_B, NAME, KEYS[TIK], KEYS[SDX]):
+            self.assertNotIn(secret, joined)
+
+    def test_tikhub_down_without_a_socialdatax_key_names_only_tikhub(self):
+        xhs = FakeXhs(Vendor(down=True), Vendor(searches={SEED_A: sdx_search_page(1)}))
+        c, spawn, _ = collector(keys=ONLY_TIK, tik=xhs)
+        c.start(draft_body(), lambda b: (200, {"ok": True, "message": "x"}))
+        spawn.run()
+        self.assertEqual(xhs.by(SDX), [])
+        job = c.job_for("demo_pack")
+        self.assertEqual(job.message, "小红书接口没通（TikHub），单子照样交了：只按「要覆盖什么」上网起草")
+        self.assertNotIn("SocialDataX", body_of(render(with_drafts(), collecting=job)))
+
+    def test_switched_to_socialdatax_is_said_on_the_page(self):
+        sdx = Vendor(searches={SEED_A: sdx_search_page(1)},
+                     comments={f"{1:024x}": sdx_comment_page({"content": COMMENT_SECRET, "like_count": 2})})
+        xhs = FakeXhs(Vendor(down=True), sdx)
+        logs = []
+        c, spawn, store = collector(keys=KEYS, tik=xhs, logs=logs)
+        sent = []
+        c.start(draft_body(), lambda b: (sent.append(b), (200, {"ok": True, "message": "排上了"}))[1])
+        self.assertEqual(store.value["held"], round(kc.worst_calls(1) * providers.SOCIALDATAX_YUAN, 4),
+                         "配了两家：预留按贵的那家（SocialDataX）算")
+        spawn.run()
+        material = sent[0]["material"]
+        self.assertEqual(material["notes"][0]["comments"], [COMMENT_SECRET])
+        self.assertEqual((material["via"], material["down"]), ([SDX], []), "摘要里记着是哪家采的（写作台丢掉这两个键）")
+        job = c.job_for("demo_pack")
+        self.assertEqual((job.state, job.notes, job.via), (kc.SENT, 1, (SDX,)))
+        self.assertAlmostEqual(store.value["yuan"], round(4 * price(TIK) + 2 * price(SDX), 4),
+                               msg="结账按实际发出的、实际那一家的单价")
+        html = body_of(render(with_drafts(), collecting=job))
+        self.assertIn("上一次小红书：采了 1 篇笔记，发了 6 次请求，约 ¥0.49；TikHub 没通，改用 SocialDataX 采的", html)
+        self.assertIn("socialdatax", "\n".join(logs))
 
     def test_desk_refusing_the_job(self):
         c, spawn, _ = collector(tik=FakeTikHub(searches={SEED_A: search_page(note(1))}))
@@ -352,10 +614,86 @@ class TestCollector(unittest.TestCase):
 
     def test_build(self):
         store = MemStore()
-        c = kc.build("k", lambda: store, env={kc.CAP_ENV: "20"})
+        c = kc.build(ONLY_TIK, lambda: store, env={kc.CAP_ENV: "20"})
         self.assertEqual(c.ledger.cap, 20.0)
-        self.assertIsNone(kc.build("k", None, env={}).ledger)
-        self.assertEqual(kc.build("", None, env={}).refusal(), (400, kc.NO_KEY))
+        self.assertEqual(c.vendors, (TIK,))
+        self.assertIsNone(kc.build(ONLY_TIK, None, env={}).ledger)
+        self.assertEqual(kc.build({}, None, env={}).refusal(), (400, kc.NO_KEY))
+        self.assertEqual(kc.build({TIK: "", SDX: ""}, None, env={}).refusal(), (400, kc.NO_KEY))
+        both = kc.build({SDX: "s", TIK: "t", "deepseek": "x"}, lambda: store, env={})
+        self.assertEqual(both.vendors, (TIK, SDX), "先 TikHub 再 SocialDataX，别的钥匙不认")
+        self.assertIsNone(both.refusal())
+        only_sdx = kc.build({SDX: "s"}, lambda: store, env={})
+        self.assertEqual(only_sdx.vendors, (SDX,))
+        self.assertIsNone(only_sdx.refusal(), "只配了 SocialDataX 也能采")
+
+
+class TestBudget(unittest.TestCase):
+    """钱在拿票时就记上，确认没收钱 / 根本没发才退（解回包抛了也不少记）。"""
+
+    def test_reserve_counts_and_only_free_or_unsent_refunds(self):
+        budget = kc._Budget(5)
+        kept = budget.reserve(1, 0.10)
+        self.assertEqual((budget.left, budget.sent), (4, 1))
+        self.assertAlmostEqual(budget.yuan, 0.10)
+        kept.commit()
+        self.assertAlmostEqual(budget.yuan, 0.10, msg="commit 不再加一遍")
+        free = budget.reserve(1, 0.072)
+        free.release_free()
+        free.release_free()
+        self.assertEqual(budget.sent, 2, "确认没收钱：次数照算")
+        self.assertAlmostEqual(budget.yuan, 0.10, msg="钱退回，只退一次")
+        unsent = budget.reserve(1, 0.10)
+        unsent.abort_unsent()
+        unsent.abort_unsent()
+        self.assertEqual((budget.left, budget.sent), (3, 2), "没发：次数、额度都退回")
+        self.assertAlmostEqual(budget.yuan, 0.10)
+        kept.release_free()
+        self.assertAlmostEqual(budget.yuan, 0.10, msg="认过的票不再退")
+        self.assertIsNone(kc._Budget(0).reserve(1, 0.1))
+
+    def test_a_parse_error_after_sending_keeps_the_charge(self):
+        sends = []
+
+        def send(provider, key, platform, purpose, arguments, *, timeout, max_attempts, reserve_attempt):
+            ticket = reserve_attempt(1, providers.get_provider(provider).yuan_per_call(platform, purpose))
+            self.assertIsNotNone(ticket)
+            sends.append(provider)
+            raise ValueError("回包里某个字段的类型怪")         # 发出去了，解回包那一步抛了：没 commit、也没退
+
+        c, spawn, store = collector(keys=ONLY_TIK, tik=send)
+        c.start(draft_body(), lambda b: (200, {"ok": True}))
+        spawn.run()
+        self.assertEqual(sends, [TIK, TIK], "连着两次出错，TikHub 熔断（没配 SocialDataX 就停）")
+        job = c.job_for("demo_pack")
+        self.assertEqual((job.calls, job.down), (2, (TIK,)))
+        self.assertAlmostEqual(job.yuan, round(2 * price(TIK), 4))
+        self.assertAlmostEqual(store.value["yuan"], round(2 * price(TIK), 4), msg="结账按记上的那两笔，不退")
+        self.assertEqual(store.value["held"], 0.0)
+
+    def test_real_send_with_retry_refunds_free_and_unsent_attempts(self):
+        """真的 send_with_retry：429（没进计费那一层）退钱、次数照算；第二次没额度就不发。"""
+        from xhsearch import transport
+
+        budget = kc._Budget(1)
+        calls = []
+
+        def fake_request(method, url, headers, body, *, timeout):
+            calls.append(url)
+            return transport.Response(429, "application/json", '{"detail": {"message": "too many"}}', "r")
+
+        original = transport.request
+        transport.request = fake_request
+        try:
+            out = providers.send_with_retry(TIK, "tik-key", "xhs", kc.COMMENTS, {"note_id": f"{1:024x}"},
+                                            timeout=1, max_attempts=2, sleep=lambda s: None,
+                                            reserve_attempt=budget.reserve)
+        finally:
+            transport.request = original
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(isinstance(out.result, Ok))
+        self.assertEqual((budget.sent, budget.left), (1, 0))
+        self.assertAlmostEqual(budget.yuan, 0.0, msg="对方没收钱的那一次退回")
 
 
 # ---------- 面板这头：收拾单子、转一手 ----------
@@ -433,6 +771,25 @@ class TestDraftAction(unittest.TestCase):
         self.assertEqual(fake.acts[0]["material"]["notes"][0]["title"], "笔记1")
         self.assertEqual(ops_knowledge.Knowledge(fake, collector=c).collecting("demo_pack").state, kc.SENT)
         self.assertIsNone(ops_knowledge.Knowledge(fake).collecting("demo_pack"))
+
+    def test_any_draft_waits_while_the_same_pack_is_being_collected(self):
+        detail = dict(with_detail(), pack_detail=dict(with_detail()["pack_detail"], drafts=[], drafts_ready=True))
+        fake = FakeDesk(ok(detail), act=ops_desk.Knowledge(
+            ops_desk.OK, "排上了", data={"ok": True, "message": "排上了", "job": {"id": "abcd1234"}}))
+        c, spawn, _ = collector(tik=FakeTikHub(searches={SEED_A: search_page(note(1))}))
+        knowledge = ops_knowledge.Knowledge(fake, collector=c)
+        self.assertEqual(knowledge.act(self.payload())[0], 202)          # 采着（后台那一下还没跑）
+        seedless = {"action": "draft", "editor": "示例乙", "pack": "demo_pack", "scope": "另一个范围"}
+        said = f"这个包正在采小红书（{NAME}下的），采完自动交给写作台：等它交了再下"
+        self.assertEqual(knowledge.act(seedless), (409, {"error": said}), "不带搜索词也不先转")
+        self.assertEqual(knowledge.act(self.payload()), (409, {"error": said}), "带搜索词的同一个包也是这一句")
+        self.assertEqual(fake.acts, [], "写作台一单都没收到")
+        other = knowledge.act(dict(seedless, pack="other_pack"))
+        self.assertEqual(other[0], 200, "别的包照常转")
+        self.assertEqual([a["pack"] for a in fake.acts], ["other_pack"])
+        spawn.run()
+        self.assertEqual([a["pack"] for a in fake.acts], ["other_pack", "demo_pack"], "采完的那一单交得过去")
+        self.assertEqual(knowledge.act(seedless)[0], 200, "采完了就不拦")
 
     def test_desk_not_ready_message_is_passed_on(self):
         said = "写作台的自动起草表还没建（migrations/030），截图发 owner；手动加条目照常能用"
@@ -519,6 +876,21 @@ class TestDraftsBlock(unittest.TestCase):
         self.assertIn("采了 3 篇笔记，发了 5 次请求，约 ¥0.36", html)
         self.assertIn("写作台没收&lt;i&gt;", html)
         self.assertIn("data-kn=draft", html)
+
+    def test_finished_line_says_which_vendor_only_when_it_matters(self):
+        plain = kc.Job(pack="demo_pack", state=kc.SENT, by="", at=NOW, notes=3, calls=5, yuan=0.36,
+                       message="排上了", vendors=(TIK, SDX), via=(TIK,))
+        html = body_of(render(with_drafts(), collecting=plain))
+        self.assertIn("上一次小红书：采了 3 篇笔记，发了 5 次请求，约 ¥0.36</p>", html, "TikHub 采的：和以前一样")
+        self.assertNotIn("排上了", html, "写作台那句在下面那一单里看")
+        switched = kc.Job(pack="demo_pack", state=kc.FAILED, by="", at=NOW, notes=2, calls=7, yuan=0.49,
+                          message="写作台没收", vendors=(TIK, SDX), via=(SDX,))
+        html = body_of(render(with_drafts(), collecting=switched))
+        self.assertIn("约 ¥0.49；TikHub 没通，改用 SocialDataX 采的", html)
+        cut = kc.Job(pack="demo_pack", state=kc.SENT, by="", at=NOW, notes=2, calls=9, yuan=0.6, message="排上了",
+                     vendors=(TIK, SDX), via=(TIK,), down=(TIK, SDX))
+        html = body_of(render(with_drafts(), collecting=cut))
+        self.assertIn("；采到一半两家接口都没通（TikHub、SocialDataX），只交了采到的这些", html)
 
     def test_script_sends_the_draft(self):
         script = knowledge_view._KN_SCRIPT

@@ -18,7 +18,7 @@
 **自动起草**（12-18 续，`action: draft`；owner：「一个知识包基础知识从哪里来？……运营是核实以及补充」）：在一个包下面填
 「要覆盖什么」、几个小红书搜索词、想要几条，写作台存单，三省六部的 worker 用模型自带的网页搜索逐题查出处起草，起草的一律
 是待核。**没填搜索词**就直接把单子交给写作台；**填了**就先交给 knowledge_collect（用 linkcheck 的 TikHub 采一份小红书摘要，
-后台跑、有每月额度），采完自动交。开采之前先问一次写作台：这个包已经有一单在排队 / 起草、写作台还不是能起草的那一版，就不花钱。
+TikHub 没通换 SocialDataX；后台跑、有每月额度），采完自动交（两家都没通也照样交，只按「要覆盖什么」上网起草）。开采之前先问一次写作台：这个包已经有一单在排队 / 起草、写作台还不是能起草的那一版，就不花钱。
 
 **日志只打动作、HTTP 状态和结果**（ops_desk 打一行）：名字、条目内容、包名一个字都不打。
 """
@@ -59,6 +59,7 @@ BAD_WANT = f"想要几条：{knowledge_collect.WANT_MIN}～{knowledge_collect.WA
 DRAFTS_OLD = "写作台还不是能自动起草的那一版：截图发 owner"
 DRAFTS_NOT_READY = "写作台的自动起草还没建好（单子表没建）：截图发 owner"
 DRAFT_BUSY = "这个包已经有一单在{state}（{who}下的）：等它跑完再下"
+DRAFT_COLLECTING = "这个包正在采小红书（{who}下的），采完自动交给写作台：等它交了再下"
 DRAFT_STATE_WORDS = {"pending": "排队", "running": "起草"}
 OPEN_STATUSES = ("pending", "running")
 
@@ -205,8 +206,14 @@ class Knowledge:
             body = clean(payload)
         except Invalid as exc:
             return 400, {"error": str(exc)}
-        if body["action"] == "draft" and body["seeds"]:
-            return self._draft_with_xhs(body)
+        if body["action"] == "draft":
+            # 这个面板正在给同一个包采小红书（别人开着的另一页下的）：不管这一单带不带搜索词都先不转。不然写作台先收了
+            # 这一单，采完的那一单交过去就被「一个包只排一单」拒掉——采小红书的钱白花，先下的那一单也丢了。
+            running = self.collecting(body["pack"])
+            if running is not None and running.state == knowledge_collect.COLLECTING:
+                return 409, {"error": DRAFT_COLLECTING.format(who=running.by or "有人")}
+            if body["seeds"]:
+                return self._draft_with_xhs(body)
         return self._submit(body)
 
     def _draft_with_xhs(self, body: dict) -> tuple[int, dict]:
