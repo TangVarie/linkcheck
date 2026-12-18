@@ -52,7 +52,8 @@ EXTRACT_PATH = "/ops/extract"
 EXTRACT_TIMEOUT = 30.0
 KNOWLEDGE_PATH = "/ops/knowledge"
 KNOWLEDGE_TIMEOUT = 10.0
-KNOWLEDGE_MAX_BYTES = 64 * 1024     # 写作台那头 POST 收的上限，同 deskcore/knowledge_ops.BODY_MAX_BYTES
+# 写作台那头 POST 收的上限，同 deskcore/knowledge_ops.BODY_MAX_BYTES（12-18 续：自动起草的单子带着小红书摘要，放到 320 KB）
+KNOWLEDGE_MAX_BYTES = 320 * 1024
 # 行业知识库那一头的结果（REJECTED / DENIED / FAILED 共用）：ok、表还没建（写作台回 503 not_ready）。
 OK, NOT_READY = "ok", "not_ready"
 KNOWLEDGE_PROBLEMS_MAX = 20
@@ -746,7 +747,7 @@ class Desk:
         名字、条目内容一个字都不打。"""
         action = payload.get("action") if isinstance(payload, dict) else ""
         body = json.dumps(payload, ensure_ascii=False)
-        what = f"改行业知识库（{action if action in ('save', 'status', 'pack', 'subscribe') else '?'}）"
+        what = f"改行业知识库（{action if action in ('save', 'status', 'pack', 'subscribe', 'draft') else '?'}）"
         if len(body.encode("utf-8")) > KNOWLEDGE_MAX_BYTES:
             self._log(f"[运营面板] {what} → 太大，没发")
             return Knowledge(REJECTED, "一次交的字太多了")
