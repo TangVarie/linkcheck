@@ -306,7 +306,10 @@ class TestPortalOverHttp(unittest.TestCase):
                 self.assertNotIn(f"href='{other}'", html, f"{path} 里有去 {other} 的链接")
                 self.assertNotIn(f'href="{other}"', html, f"{path} 里有去 {other} 的链接")
         self.assertIn("以后在运营面板上填，不用打开这张表。", pages["/monitor"], "留字去链接")
-        self.assertEqual(top_bar(pages["/ops"]).count("<a "), 1, "运营面板顶栏只有「工作台」")
+        # 运营面板顶栏：「工作台」+ 自己面板里的两页（运营面板、行业知识，12-18 加），别的面板一个不链。
+        ops_links = re.findall(r"<a href='([^']*)'", top_bar(pages["/ops"]))
+        self.assertEqual(ops_links, ["/", "/ops/knowledge"], "运营面板顶栏只有「工作台」和自己面板里的页")
+        self.assertEqual(top_bar(pages["/ops"]).count("<a "), 3)
 
     def test_monitor_sub_pages_keep_their_links_but_not_the_ops_one(self):
         _s, _l, auth = self._login()

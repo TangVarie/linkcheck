@@ -3,7 +3,8 @@
 四件事：`submit`（POST `{OPS_DESK_URL}/ops/context`）、`status`（GET `{OPS_DESK_URL}/ops/context?code=…`）、
 `codes`（GET `{OPS_DESK_URL}/ops/codes`，写作台的代号表，12-11 晚加）、`extract`（POST `{OPS_DESK_URL}/ops/extract`，
 把一份 PDF 读成字，给运营面板的「AI 找节点和指标」用，12-11 晚加：面板服务只有标准库，读不了 PDF），
-约定见 docs/面板.md「运营面板」。
+约定见 docs/面板.md「运营面板」。12-18 加第五件：`knowledge` / `knowledge_act`（GET / POST `{OPS_DESK_URL}/ops/knowledge`，
+运营面板「行业知识」页看、改写作台的行业知识库，见 ops_knowledge.py），不缓存（改完马上要看到）。
 服务对服务，请求头 `Authorization: Bearer <OPS_DESK_TOKEN>`，钥匙不进浏览器。
 
 这里的 `code` 一律是**写作台代号**（`[A-Z0-9]{1,32}`，`DESK_CODE`）：面板上的项目代号先在 ops.py 换成写作台代号
@@ -49,6 +50,12 @@ CODES_SECONDS = 300.0            # 代号表读成了记 5 分钟
 CODES_FAIL_SECONDS = 60.0        # 读挂了记 60 秒
 EXTRACT_PATH = "/ops/extract"
 EXTRACT_TIMEOUT = 30.0
+KNOWLEDGE_PATH = "/ops/knowledge"
+KNOWLEDGE_TIMEOUT = 10.0
+KNOWLEDGE_MAX_BYTES = 64 * 1024     # 写作台那头 POST 收的上限，同 deskcore/knowledge_ops.BODY_MAX_BYTES
+# 行业知识库那一头的结果（REJECTED / DENIED / FAILED 共用）：ok、表还没建（写作台回 503 not_ready）。
+OK, NOT_READY = "ok", "not_ready"
+KNOWLEDGE_PROBLEMS_MAX = 20
 # 写作台认的代号：大写字母、数字，1～32 个（`DEMO`、`DEMO2`、`X9`）。
 DESK_CODE = re.compile(r"[A-Z0-9]{1,32}")
 CARD_STATES = ("none", "pending", "building", "ready", "failed", "invalid", "unavailable")
@@ -139,6 +146,21 @@ class Extracted:
     text: str = ""
     chars: int = 0
     truncated: bool = False
+    http: int = 0
+
+
+@dataclass(frozen=True)
+class Knowledge:
+    """写作台行业知识库那一头回的（`knowledge` / `knowledge_act`）。`outcome`：ok（`data` 是写作台回的那个对象）/
+    rejected（写作台回 400 / 409 / 413：`message` 是它那句，`problems` 是一句一句要改的，`conflict` = 409 两个人撞了）/
+    denied（401 / 404：钥匙不对、写作台还没上这个接口）/ not_ready（503 not_ready：知识库的表还没建）/
+    failed（超时、别的 5xx、回包读不懂；写作台说了一句的，`message` 是那一句）。"""
+
+    outcome: str
+    message: str = ""
+    data: Optional[dict] = None
+    problems: tuple = ()
+    conflict: bool = False
     http: int = 0
 
 
@@ -701,6 +723,52 @@ class Desk:
         self._log(f"[运营面板] 写作台读字：{len(data_bytes)} 字节 → 没读成（HTTP {status}）")
         return Extracted(FAILED, http=status)
 
+    # —— 行业知识库（12-18）——
+
+    def knowledge(self, *, pack: str = "", key: str = "", auth_subject: str = "",
+                  token: Optional[str] = None) -> Knowledge:
+        """GET 写作台的行业知识库：全部包、各代号的订阅；带 `pack` 另给这个包的全部条目，再带 `key` 只给这一条和最近几版。
+        不缓存（团队刚改完要马上看到）；占一个读槽（和读卡、读代号表一样，给交文件留一个）。永远不抛；日志一行，只打
+        HTTP 状态和结果。"""
+        query = {k: v for k, v in (("pack", pack), ("key", key)) if v}
+        url = self.base + KNOWLEDGE_PATH + ("?" + urllib.parse.urlencode(query) if query else "")
+        stamp = self._acquire_read_slot()
+        if stamp is None:
+            self._log("[运营面板] 读行业知识库 → 没读到（写作台忙）")
+            return Knowledge(FAILED)
+        try:
+            return self._knowledge_call("GET", url, "", "读行业知识库", auth_subject=auth_subject, token=token)
+        finally:
+            self._release_read_slot(stamp)
+
+    def knowledge_act(self, payload: dict, *, auth_subject: str = "", token: Optional[str] = None) -> Knowledge:
+        """POST 一次改动（`{action, …}`，ops_knowledge 收拾好的）。永远不抛；日志一行，只打动作、HTTP 状态和结果，
+        名字、条目内容一个字都不打。"""
+        action = payload.get("action") if isinstance(payload, dict) else ""
+        body = json.dumps(payload, ensure_ascii=False)
+        what = f"改行业知识库（{action if action in ('save', 'status', 'pack', 'subscribe') else '?'}）"
+        if len(body.encode("utf-8")) > KNOWLEDGE_MAX_BYTES:
+            self._log(f"[运营面板] {what} → 太大，没发")
+            return Knowledge(REJECTED, "一次交的字太多了")
+        return self._knowledge_call("POST", self.base + KNOWLEDGE_PATH, body, what,
+                                    auth_subject=auth_subject, token=token)
+
+    def _knowledge_call(self, method: str, url: str, body: str, what: str, *, auth_subject: str,
+                        token: Optional[str]) -> Knowledge:
+        subject = self._subject(auth_subject, token=token)
+        status = 0
+        payload: Any = None
+        try:
+            resp = self._send(method, url, self._headers(token=token), body, timeout=KNOWLEDGE_TIMEOUT)
+            status = int(getattr(resp, "status", 0) or 0)
+            self._seen(status, subject=subject)
+            payload = _json(resp)
+        except Exception:                                       # noqa: BLE001 —— 永远不抛，算这次没成
+            status = 0
+        result = parse_knowledge(status, payload)
+        self._log(f"[运营面板] {what} → {result.outcome}（HTTP {status}）")
+        return result
+
     def forget(self, code: str, *, auth_subject: str = "", token: Optional[str] = None) -> None:
         """推进这个代号的失效世代并清掉缓存（上传、重新交成功以后）。"""
         subject = self._subject(auth_subject, token=token)
@@ -779,6 +847,26 @@ def parse_codes(payload: Any) -> Optional[list]:
         found.append(DeskCode(code=code, projects=projects, inactive=max(0, inactive or 0)))
         seen.add(code)
     return found
+
+
+def parse_knowledge(status: int, payload: Any) -> Knowledge:
+    """写作台 /ops/knowledge 的回包 → Knowledge。**纯函数。** 写作台回的话只取字符串（`message`、`problems` 里的每一句），
+    别的形状一律不要。"""
+    said = _str(payload.get("message")) if isinstance(payload, dict) else ""
+    if status == 200:
+        if isinstance(payload, dict):
+            return Knowledge(OK, said, data=payload, http=status)
+        return Knowledge(FAILED, http=status)
+    if status in DENIED_HTTP:
+        return Knowledge(DENIED, http=status)
+    if status in (400, 409, 413):
+        raw = payload.get("problems") if isinstance(payload, dict) else None
+        problems = tuple(p for p in (raw if isinstance(raw, list) else ()) if isinstance(p, str) and p)
+        return Knowledge(REJECTED, said, problems=problems[:KNOWLEDGE_PROBLEMS_MAX], conflict=status == 409,
+                         http=status)
+    if status == 503 and isinstance(payload, dict) and payload.get("error") == NOT_READY:
+        return Knowledge(NOT_READY, said, http=status)
+    return Knowledge(FAILED, said if status >= 500 else "", http=status)
 
 
 def _class(value: Any) -> str:
