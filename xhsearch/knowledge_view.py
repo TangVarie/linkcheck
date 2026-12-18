@@ -374,10 +374,15 @@ def _collect_line(job: "knowledge_collect.Job") -> str:
                 "过一两分钟刷新这一页看")
         return f"<div class=kn-job><p class=kn-line>{_chip('采小红书中', 'a')} {_e(text)}</p></div>"
     cost = f"采了 {job.notes} 篇笔记，发了 {job.calls} 次请求，约 ¥{job.yuan:.2f}"
+    how = job.outcome()                       # TikHub 没通换了 SocialDataX、采到一半都没通……平常是空的
+    if how:
+        cost += f"；{how}"
     if job.state == knowledge_collect.FAILED:
         return (f"<div class=kn-job><p class=kn-line>{_chip('交单没成', 'o')} {_e(cost)}</p>"
                 f"<p class='kn-line kn-err'>{_e(job.message)}</p></div>")
-    return f"<div class=kn-job><p class='kn-meta'>{_e(f'上一次小红书：{cost}')}</p></div>"
+    # 一篇没采到：说清是接口都没通还是词太偏（单子照样交了）
+    nothing = f"<p class=kn-line>{_e(job.message)}</p>" if not job.notes and job.message else ""
+    return f"<div class=kn-job><p class='kn-meta'>{_e(f'上一次小红书：{cost}')}</p>{nothing}</div>"
 
 
 def _draft_form(pack: str) -> str:

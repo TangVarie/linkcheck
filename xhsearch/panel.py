@@ -5452,12 +5452,13 @@ def build_trial(config: PanelConfig, projects: Projects,
 
 def build_knowledge(config: PanelConfig, projects: Projects,
                     desk: Optional[ops_desk.Desk]) -> Optional["ops_knowledge.Knowledge"]:
-    """「行业知识」页。写作台没接上就没有它。「自动起草」采小红书用 TikHub 那把钥匙；账本记在「面板设置」，
-    没接登记表就不采小红书（单子照下，只按「要覆盖什么」上网起草）。"""
+    """「行业知识」页。写作台没接上就没有它。「自动起草」采小红书先用 TikHub 那把钥匙，面板还配了 SocialDataX 的，
+    TikHub 没通就换它（和余额、备用通道拿的是同一份 config.api_keys）；账本记在「面板设置」，没接登记表就不采小红书
+    （单子照下，只按「要覆盖什么」上网起草）。"""
     if desk is None:
         return None
-    collector = knowledge_collect.build(config.api_keys.get(balance_mod.TIKHUB, ""),
-                                        projects._store if projects.enabled else None)
+    keys = {name: config.api_keys.get(name, "") for name in (balance_mod.TIKHUB, balance_mod.SOCIALDATAX)}
+    collector = knowledge_collect.build(keys, projects._store if projects.enabled else None)
     return ops_knowledge.from_desk(desk, collector=collector)
 
 
