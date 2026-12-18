@@ -1193,10 +1193,14 @@ class TestPage(unittest.TestCase):
         self.assertIn("还没有传过文件。", html)
         self.assertIn("DEMO_phase1、DEMO_phase2", html)
         self.assertIn("csrf=\"tok\"", html.replace("data-csrf", "csrf"))
-        # 顶栏只有「工作台」：三个面板不互相跳（owner 12-08 / 12-11），流量看板那几页的链接也不带。
+        # 顶栏：「工作台」+ 运营面板自己的两页（12-18 加「行业知识」）。三个面板不互相跳（owner 12-08 / 12-11），
+        # 监控面板、策略面板、流量看板那几页的链接都不带。
         top = html[html.index("<div class=top>"):html.index("<div class=content>")]
-        self.assertIn("<a href='/'>工作台</a>", top)
-        self.assertEqual(top.count("<a "), 1, top)
+        self.assertIn("<a href='/'>工作台</a><a class=on aria-current=page>运营面板</a>"
+                      "<a href='/ops/knowledge'>行业知识</a>", top)
+        self.assertEqual(top.count("<a "), 3, top)
+        for banned in ("/monitor", "/strategy", "/board", "/data", "/people"):
+            self.assertNotIn(f"href='{banned}", top, banned)
 
     def test_nodes_red_within_three_days_and_past_ones_say_so(self):
         html = page()

@@ -72,6 +72,7 @@ from . import milestones, milestones_view
 from . import direction_notes, direction_notes_view
 from . import project_notes
 from . import ops as ops_mod, ops_ai, ops_desk, ops_view
+from . import knowledge_view, ops_knowledge
 from . import people as people_mod
 from . import search_daily as search_daily_mod
 from . import search_daily_view
@@ -127,9 +128,16 @@ UPKEEP_POSTS_CSV = UPKEEP_PATH + "-posts.csv"
 # 写的是「项目要事」表（POST /api/ops/<动作>，要 CSRF 头），上传时交给写作台（ops_desk.py，两个环境变量都可选）。
 OPS_PATH = "/ops"
 OPS_FILE_PATH = "/ops/file"
+# 运营面板的「行业知识」页（/ops/knowledge，2026-12-18 加，见 ops_knowledge.py / knowledge_view.py）：团队看、写、改、核过
+# 写作台的行业知识条目，给写作台代号订知识包。条目存在写作台，面板只转一手（POST /api/ops/knowledge，要 CSRF 头）；
+# 不靠飞书的登记表，写作台接上了就能用。
+KNOWLEDGE_PATH = "/ops/knowledge"
+KNOWLEDGE_API = "/api/ops/knowledge"
+# 包代号、条目编号（查询串里的 pack / key）：面板这头只认这几种字，别的当没带；对不对写作台那头再卡。
+KNOWLEDGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # 登录后回到哪一页：只认这几个写死的路径（Location 头里只放常量，见 _do_login）。
 LOGIN_TARGETS = ("/", MONITOR_PATH, STRATEGY_PATH, BOARD_PATH, DATA_PATH, PEOPLE_PATH, OPS_PATH,
-                 UPKEEP_PATH)
+                 UPKEEP_PATH, KNOWLEDGE_PATH)
 # 登录失败的限速：同一来源在窗口内失败这么多次就先歇着。
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 300
@@ -3081,6 +3089,8 @@ class _Deps:
     manual: Optional["manual_numbers.Feed"] = None
     # 运营面板（/ops）的写操作（ops.Ops：写「项目要事」表、交给写作台）。None = 没接登记表，页面只说一句。
     ops: Optional["ops_mod.Ops"] = None
+    # 运营面板「行业知识」页（ops_knowledge.Knowledge：转给写作台）。None = 写作台没接上，页面只说一句。
+    knowledge: Optional["ops_knowledge.Knowledge"] = None
     throttle: LoginThrottle = field(default_factory=LoginThrottle)
     render_login: Callable[..., str] = lambda message, **_kw: ""
     render_page: Callable[..., str] = lambda **kw: ""
@@ -3167,6 +3177,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send_html(200, self._login_html("", next_path=OPS_PATH))
             return self._send_html(200, self._ops_page())
+        if path == KNOWLEDGE_PATH:
+            if not self._authed():
+                return self._send_html(200, self._login_html("", next_path=KNOWLEDGE_PATH))
+            return self._send_html(200, self._knowledge_page())
         if path == OPS_FILE_PATH:
             if not self._authed():
                 return self._send_html(200, self._login_html("", next_path=OPS_PATH))
@@ -3389,6 +3403,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path == "/api/ops/tables_create":
             # 运营面板「两张表一起建」（12-13 夜）：建表走项目页写路径那一套（同样的校验、同样的出错翻译）。
             return self._project_action("tables_create")
+        if path == KNOWLEDGE_API:
+            # 行业知识（12-18）：转给写作台，不靠飞书的登记表，所以排在通用的 /api/ops/<动作> 前面。
+            return self._knowledge_action()
         if path.startswith("/api/ops/"):
             return self._ops_action(path.rsplit("/", 1)[-1])
         if path == "/api/report-ai":
@@ -4447,6 +4464,43 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         return None
 
+    def _knowledge_page(self) -> str:
+        """`GET /ops/knowledge?pack=…&key=…`：每次打开都现问写作台（不缓存：团队刚改完要马上看到）。查询串里的包代号、
+        条目编号字不对就当没带。"""
+        query = parse_qs(urlparse(self.path).query)
+
+        def ident(name: str) -> str:
+            raw = (query.get(name) or [""])[0]
+            return raw if KNOWLEDGE_ID.fullmatch(raw) else ""
+
+        pack = ident("pack")
+        key = ident("key") if pack else ""
+        knowledge = self.deps.knowledge
+        reply = knowledge.view(pack, key) if knowledge is not None else None
+        return knowledge_view.page(reply=reply, desk_on=knowledge is not None, pack=pack, key=key,
+                                   csrf=csrf_token(self.deps.config, self._session_token()))
+
+    def _knowledge_action(self):
+        """`POST /api/ops/knowledge`（`{action: save | status | pack | subscribe, …}`）。登录和 CSRF 在 do_POST 里已经过了。
+        面板这头就看出不对的 400；写作台没收 400 / 409（带 `problems`、`conflict`）；写作台不认钥匙、没回 502；
+        知识库表还没建 503。都带一句中文。"""
+        knowledge = self.deps.knowledge
+        if knowledge is None:
+            return self._send_json(400, {"error": ops_knowledge.DESK_OFF})
+        body = self._read_body(MAX_BODY_BYTES)
+        if body is None:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return self._send_json(400, {"error": "请求体不是 JSON"})
+        try:
+            status, reply = knowledge.act(payload)
+        except Exception as exc:                                # noqa: BLE001 —— 只打类名，不打条目里的字
+            self.log_message("/api/ops/knowledge 出错：%s", type(exc).__name__)
+            return self._send_json(500, {"error": "出错了，稍后再试"})
+        return self._send_json(status, reply)
+
     def _ops_action(self, action: str):
         """`POST /api/ops/<动作>`（add / edit / delete / upload / resend / files_column / desk_code / draft / add_many；
         `tables_create`「两张表一起建」不走这里，do_POST 交给 `_project_action`）。
@@ -5346,6 +5400,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
                  brand_views: Optional["brand_views.Watch"] = None,
                  manual: Optional["manual_numbers.Feed"] = None,
                  ops: Optional["ops_mod.Ops"] = None,
+                 knowledge: Optional["ops_knowledge.Knowledge"] = None,
                  render_login=None, render_page=None,
                  host: str = "0.0.0.0") -> PanelServer:
     from . import panel_view
@@ -5354,7 +5409,7 @@ def build_server(config: PanelConfig, cache: Cache, *, logs: Optional[LogFeed] =
         balances=balances, projects=projects, queueing=queueing,
         resolutions=resolutions, reports=reports, upkeep=upkeep, report_drafts=report_drafts,
         trial=trial, standby=standby, keeping=keeping, board_periods=board_periods,
-        search_daily=search_daily, brand_views=brand_views, manual=manual, ops=ops,
+        search_daily=search_daily, brand_views=brand_views, manual=manual, ops=ops, knowledge=knowledge,
         render_login=render_login or panel_view.login_page,
         render_page=render_page or panel_view.overview_page,
     )
@@ -5457,7 +5512,9 @@ def serve(config: PanelConfig, produce: Callable[[], summary.Overview],
                           standby=Standby(projects, resolved, config.api_keys),
                           keeping=keeping, search_daily=search_daily,
                           board_periods=BoardPeriods(projects),
-                          brand_views=watch, manual=manual, ops=ops)
+                          brand_views=watch, manual=manual, ops=ops,
+                          # 行业知识页（12-18）：只要写作台接上了就有，不靠飞书的登记表。
+                          knowledge=ops_knowledge.from_desk(desk))
     cache.start()
     if search_daily is not None:
         search_daily.prime()
